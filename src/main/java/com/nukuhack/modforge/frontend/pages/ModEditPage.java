@@ -262,6 +262,11 @@ public class ModEditPage extends BasePage {
 			return;
 		}
 		
+		if (! com.nukuhack.modforge.backend.mods.ModIds.isValid(idField.getText())) {
+			window.snackbar.show("ui_modid_invalid", BarManager.Type.ERROR, idField.getText());
+			return;
+		}
+		
 		List<String> list = new LinkedList<>();
 		for (JTextField field : versionFields) {
 			String version = field.getText().trim();
@@ -291,9 +296,15 @@ public class ModEditPage extends BasePage {
 	private void exportMod() {
 		var gameDir = window.getRegistry().userConfig.getGameDir();
 		var mod = currentMod;
-		// SwingUtilities.invokeLater(()->exportButton.setEnabled(false));
+		if (! com.nukuhack.modforge.backend.mods.ModIds.isValid(idField.getText())) {
+			window.snackbar.show("ui_modid_invalid", BarManager.Type.ERROR, idField.getText());
+			return;
+		}
 		executor.submit(() -> {
 			try {
+				var findings = com.nukuhack.modforge.backend.service.ItemChecks.check(mod, gameDir);
+				if (! findings.isEmpty() && ! confirmExportDespite(findings))
+					return;
 				saveManifest(gameDir);
 				ModService.exportMod(mod, gameDir);
 				
@@ -305,7 +316,25 @@ public class ModEditPage extends BasePage {
 			}
 		});
 	}
-
+	
+	/** Shows the schema findings; the user can still export (warnings and doubtful errors must not lock them out). */
+	private boolean confirmExportDespite(java.util.List<com.nukuhack.modforge.backend.service.ItemChecks.Finding> findings) throws Exception {
+		var errors = findings.stream().filter(f -> f.issue().severity() == com.nukuhack.modforge.backend.mods.ItemValidator.Severity.ERROR).count();
+		var text = new StringBuilder();
+		findings.stream().limit(40).forEach(f -> text.append(errors > 0 && f.issue().severity() == com.nukuhack.modforge.backend.mods.ItemValidator.Severity.ERROR ? "✖ " : "⚠ ").append(f).append('\n'));
+		if (findings.size() > 40)
+			text.append("… +").append(findings.size() - 40).append('\n');
+		var area = new JTextArea(text.toString(), 14, 70);
+		area.setEditable(false);
+		area.setLineWrap(true);
+		area.setWrapStyleWord(true);
+		final int[] choice = {JOptionPane.NO_OPTION};
+		SwingUtilities.invokeAndWait(() -> choice[0] = JOptionPane.showConfirmDialog(this, new JScrollPane(area),
+				MainWindow.getLocalText(errors > 0 ? "ui_export_check_errors" : "ui_export_check_warnings", errors, findings.size() - errors),
+				JOptionPane.YES_NO_OPTION, errors > 0 ? JOptionPane.ERROR_MESSAGE : JOptionPane.WARNING_MESSAGE));
+		return choice[0] == JOptionPane.YES_OPTION;
+	}
+	
 	private void openFolder() {
 		var gameDir = window.getRegistry().userConfig.getGameDir();
 		var modPath = Util.modFolder(gameDir, currentMod.getId());
@@ -320,8 +349,8 @@ public class ModEditPage extends BasePage {
 			
 			try {
 				if (Files.exists(modPath)) {
-					IOUtil.deleteRecursively(modPath);
-					window.snackbar.show("ui_mod_deleted", BarManager.Type.SUCCESS, currentMod.getName());
+					var trashed = com.nukuhack.modforge.backend.mods.ModTrash.moveToTrash(modPath.getParent(), modPath, Util.getConfigDir().resolve("Trash"));
+					window.snackbar.show("ui_mod_trashed", BarManager.Type.SUCCESS, currentMod.getName(), trashed.toString());
 				}
 				
 				ModService.modCollection.remove(currentMod);

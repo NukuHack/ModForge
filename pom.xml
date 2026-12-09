@@ -19,12 +19,12 @@
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		
 		<log4j.version>2.24.3</log4j.version>
-		<spring-boot.version>3.4.5</spring-boot.version>
 		<flatlaf.version>3.4</flatlaf.version>
 		<twelvemonkeys.version>3.10.1</twelvemonkeys.version>
 		<mockito.version>5.14.2</mockito.version>
 		<bytebuddy.version>1.15.11</bytebuddy.version>
-		<template.delimiters>%{*}</template.delimiters>
+		<!-- native texture library for tests: build native/ with cargo (release profile) first -->
+		<modforge.tex.lib>${project.basedir}/native/target/release/libmodforge_tex.so</modforge.tex.lib>
 	</properties>
 	
 	<dependencies>
@@ -38,13 +38,6 @@
 			<groupId>com.formdev</groupId>
 			<artifactId>flatlaf-extras</artifactId>
 			<version>${flatlaf.version}</version>
-		</dependency>
-		
-		<!-- XML Processing -->
-		<dependency>
-			<groupId>javax.xml.bind</groupId>
-			<artifactId>jaxb-api</artifactId>
-			<version>2.3.1</version>
 		</dependency>
 		
 		<!-- Lombok -->
@@ -78,21 +71,6 @@
 			<artifactId>imageio-tga</artifactId>
 			<version>${twelvemonkeys.version}</version>
 		</dependency>
-		<dependency>
-			<groupId>com.twelvemonkeys.common</groupId>
-			<artifactId>common-image</artifactId>
-			<version>${twelvemonkeys.version}</version>
-		</dependency>
-		<dependency>
-			<groupId>com.twelvemonkeys.common</groupId>
-			<artifactId>common-io</artifactId>
-			<version>${twelvemonkeys.version}</version>
-		</dependency>
-		<dependency>
-			<groupId>com.twelvemonkeys.common</groupId>
-			<artifactId>common-lang</artifactId>
-			<version>${twelvemonkeys.version}</version>
-		</dependency>
 		
 		<!-- Mockito with explicit Byte Buddy version -->
 		<dependency>
@@ -121,10 +99,35 @@
 			<version>${bytebuddy.version}</version>
 			<scope>test</scope>
 		</dependency>
+		<dependency>
+			<groupId>org.apache.commons</groupId>
+			<artifactId>commons-compress</artifactId>
+			<version>1.27.1</version>
+		</dependency>
+		<dependency>
+			<groupId>com.github.junrar</groupId>
+			<artifactId>junrar</artifactId>
+			<version>7.5.5</version>
+		</dependency>
 	</dependencies>
 	
 	<build>
+		<resources>
+			<resource><directory>src/main/resources</directory></resource>
+			<!-- CI drops one library per platform in native/dist/<os>-<arch>/ -->
+			<resource><directory>native/dist</directory><targetPath>natives</targetPath></resource>
+		</resources>
 		<plugins>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<version>3.5.2</version>
+				<configuration>
+					<systemPropertyVariables>
+						<modforge.tex.lib>${modforge.tex.lib}</modforge.tex.lib>
+					</systemPropertyVariables>
+				</configuration>
+			</plugin>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-compiler-plugin</artifactId>

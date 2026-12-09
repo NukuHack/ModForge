@@ -2,6 +2,7 @@ package com.nukuhack.modforge.frontend.pages;
 
 import com.nukuhack.image.ConversionOptions;
 import com.nukuhack.image.ImageConverter;
+import com.nukuhack.image.KcdPrefs;
 import com.nukuhack.modforge.Util;
 import com.nukuhack.modforge.frontend.BarManager;
 import com.nukuhack.modforge.frontend.MainWindow;
@@ -10,6 +11,9 @@ import lombok.extern.slf4j.Slf4j;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.datatransfer.DataFlavor;
+import java.io.File;
+import java.util.List;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -28,6 +32,8 @@ public class KCDConverterPage extends BasePage {
 	
 	private final JTextArea logArea = new JTextArea();
 	private final JButton convertBtn;
+	private final JCheckBox rememberCheck = new JCheckBox(getLocalText("ui_kcd_remember_paths"), true);
+	private final Path prefsFile = Util.getConfigDir().resolve("kcd-converter.properties");
 	
 	public KCDConverterPage(MainWindow w) {
 		super(w);
@@ -40,6 +46,9 @@ public class KCDConverterPage extends BasePage {
 		add(header("ui_kcd_title"), BorderLayout.NORTH);
 		add(buildCenter(), BorderLayout.CENTER);
 		add(buildBottom(), BorderLayout.SOUTH);
+		enableDrop(inputField);
+		enableDrop(outputField);
+		loadPrefs();
 	}
 	
 	private JPanel buildCenter() {
@@ -117,6 +126,8 @@ public class KCDConverterPage extends BasePage {
 		optionsPanel.add(separateGlossCheck);
 		optionsPanel.add(deleteSourceCheck);
 		optionsPanel.add(recursiveCheck);
+		styleCheck(rememberCheck);
+		optionsPanel.add(rememberCheck);
 		card.add(optionsPanel, gbc);
 		
 		gbc.gridy = 3;
@@ -170,6 +181,7 @@ public class KCDConverterPage extends BasePage {
 			return;
 		}
 		
+		savePrefs(input, output);
 		convertBtn.setEnabled(false);
 		logArea.setText("");
 		
@@ -203,7 +215,10 @@ public class KCDConverterPage extends BasePage {
 				}
 				
 				appendLog(getLocalText("ui_kcd_log_done"));
-				SwingUtilities.invokeLater(() -> window.snackbar.show("ui_kcd_success_message", BarManager.Type.SUCCESS));
+				SwingUtilities.invokeLater(() -> {
+					window.snackbar.show("ui_kcd_success_message", BarManager.Type.SUCCESS);
+					requestAttention();
+				});
 				
 			} catch (Exception e) {
 				log.warn("Conversion failed", Util.limitStackTrace(e, 10));
@@ -215,6 +230,78 @@ public class KCDConverterPage extends BasePage {
 		});
 	}
 	
+
+	/** Drop a file or folder from the file manager onto a path field. */
+	private void enableDrop(JTextField field) {
+		field.setTransferHandler(new TransferHandler() {
+			@Override
+			public boolean canImport(TransferSupport s) {
+				return s.isDataFlavorSupported(DataFlavor.javaFileListFlavor);
+			}
+			
+			@Override
+			@SuppressWarnings("unchecked")
+			public boolean importData(TransferSupport s) {
+				if (! canImport(s))
+					return false;
+				try {
+					var files = (List<File>) s.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
+					if (files.isEmpty())
+						return false;
+					field.setForeground(MainWindow.TEXT);
+					field.setText(files.get(0).getAbsolutePath());
+					return true;
+				} catch (Exception e) {
+					log.warn("Drop failed: {}", e.getMessage());
+					return false;
+				}
+			}
+		});
+	}
+	
+	private String realText(JTextField f, String placeholderKey) {
+		String t = f.getText().trim();
+		return t.equals(getLocalText(placeholderKey)) ? "" : t;
+	}
+	
+	private void loadPrefs() {
+		var k = KcdPrefs.load(prefsFile);
+		rememberCheck.setSelected(k.rememberPaths);
+		saveRawCheck.setSelected(k.saveRaw);
+		separateGlossCheck.setSelected(k.separateGloss);
+		deleteSourceCheck.setSelected(k.deleteSource);
+		recursiveCheck.setSelected(k.recursive);
+		if (! k.input.isBlank()) { inputField.setForeground(MainWindow.TEXT); inputField.setText(k.input); }
+		if (! k.output.isBlank()) { outputField.setForeground(MainWindow.TEXT); outputField.setText(k.output); }
+	}
+	
+	private void savePrefs(String input, String output) {
+		var k = new KcdPrefs();
+		k.rememberPaths = rememberCheck.isSelected();
+		k.input = input;
+		k.output = output;
+		k.saveRaw = saveRawCheck.isSelected();
+		k.separateGloss = separateGlossCheck.isSelected();
+		k.deleteSource = deleteSourceCheck.isSelected();
+		k.recursive = recursiveCheck.isSelected();
+		try {
+			k.save(prefsFile);
+		} catch (java.io.IOException e) {
+			log.warn("Could not store converter settings: {}", e.getMessage());
+		}
+	}
+	
+	/** Flash the taskbar icon when a long conversion finishes while the window is in the background. */
+	private void requestAttention() {
+		try {
+			if (Taskbar.isTaskbarSupported() && Taskbar.getTaskbar().isSupported(Taskbar.Feature.USER_ATTENTION_WINDOW)
+					&& window.isActive() == false)
+				Taskbar.getTaskbar().requestWindowUserAttention(window);
+		} catch (Exception | LinkageError ignored) {
+			// purely cosmetic
+		}
+	}
+
 	private void appendLog(String message) {
 		SwingUtilities.invokeLater(() -> {
 			logArea.append(message + "\n");

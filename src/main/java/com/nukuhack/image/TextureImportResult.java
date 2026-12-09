@@ -1,8 +1,5 @@
 package com.nukuhack.image;
 
-import lombok.Getter;
-import lombok.ToString;
-import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,9 +19,6 @@ import java.util.List;
  * Inspired by the C# KCDTextureExporter's interactive feedback loop, but
  * designed as a pure data object so any frontend (Swing, REST, CLI) can use it.
  */
-@Slf4j
-@Getter
-@ToString
 public class TextureImportResult {
 	
 	/** Informational messages (shown in a log / status panel). */
@@ -131,4 +125,17 @@ public class TextureImportResult {
 		}
 		return sb.toString().trim();
 	}
+	
+	public List<String> getMessages() { return messages; }
+	public List<String> getWarnings() { return warnings; }
+	public String getSourceFileName() { return sourceFileName; }
+	public String getDetectedSourceFormat() { return detectedSourceFormat; }
+	public int getSourceWidth() { return sourceWidth; }
+	public int getSourceHeight() { return sourceHeight; }
+	public FormatProfile getProfile() { return profile; }
+	public boolean isProfileAutoDetected() { return profileAutoDetected; }
+	public boolean isConversionSucceeded() { return conversionSucceeded; }
+	public byte[] getConvertedDdsBytes() { return convertedDdsBytes; }
+	public String getOutputFormatDescription() { return outputFormatDescription; }
+	public String getActionRequired() { return actionRequired; }
 }

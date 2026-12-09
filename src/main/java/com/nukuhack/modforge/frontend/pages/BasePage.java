@@ -442,6 +442,14 @@ public abstract class BasePage extends JPanel {
                     showAddToModDialog(item);
             });
             menu.add(addToMod);
+
+            var starting = new JMenuItem(getLocalText("ui_starting_inventory_toggle"));
+            starting.addActionListener(e -> {
+                var item = itemSupplier.get();
+                if (item != null)
+                    toggleStartingInventory(item);
+            });
+            menu.add(starting);
         }
 
         if (showEditLang) {
@@ -455,6 +463,29 @@ public abstract class BasePage extends JPanel {
         }
 
         return menu;
+    }
+
+    /** Flag/unflag an item of one of the loaded mods for Henry's starting inventory (new games). */
+    protected void toggleStartingInventory(ModItem item) {
+        var mod = com.nukuhack.modforge.backend.service.ModService.modCollection.stream()
+                .filter(m -> m != null && m.containsItem(item)).findFirst().orElse(null);
+        var name = com.nukuhack.modforge.backend.service.ItemChecks.xmlAttributes(item).get("Name");
+        var gameDir = window.getRegistry().userConfig.getGameDir();
+        if (mod == null || name == null || name.isBlank() || gameDir.isBlank()) {
+            window.snackbar.show("ui_starting_inventory_not_in_mod", BarManager.Type.WARNING);
+            return;
+        }
+        try {
+            var dir = java.nio.file.Path.of(Util.modFolder(gameDir, mod.getId()));
+            var names = new java.util.TreeSet<>(com.nukuhack.modforge.backend.mods.StartingInventory.read(dir));
+            boolean added = names.add(name);
+            if (! added)
+                names.remove(name);
+            com.nukuhack.modforge.backend.mods.StartingInventory.write(dir, names);
+            window.snackbar.show(added ? "ui_starting_inventory_added" : "ui_starting_inventory_removed", BarManager.Type.SUCCESS, name);
+        } catch (java.io.IOException ex) {
+            window.snackbar.show("ui_export_failed", BarManager.Type.ERROR);
+        }
     }
 
     protected MouseAdapter mouseClicked(ModItem item) {

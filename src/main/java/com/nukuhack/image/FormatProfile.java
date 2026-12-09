@@ -1,8 +1,5 @@
 package com.nukuhack.image;
 
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-
 /**
  * KCD2 texture format profiles.
  * <p>
@@ -25,8 +22,6 @@ import lombok.extern.slf4j.Slf4j;
  *  _id            → ID_MAP         (uncompressed RGBA for exact color IDs)
  *  anything else  → UNKNOWN        (user picks manually)
  */
-@Slf4j
-@RequiredArgsConstructor
 public enum FormatProfile {
 	
 	DIFFUSE("Diffuse / Albedo (colour map)", TargetFormat.BC3, true, "sRGB colour texture. Use BC3 (DXT5) for transparency, BC1 (DXT1) for opaque."),
@@ -43,6 +38,13 @@ public enum FormatProfile {
 	public final TargetFormat targetFormat;
 	public final boolean usesAlpha;
 	public final String guidance;
+	
+	FormatProfile(String displayName, TargetFormat targetFormat, boolean usesAlpha, String guidance) {
+		this.displayName = displayName;
+		this.targetFormat = targetFormat;
+		this.usesAlpha = usesAlpha;
+		this.guidance = guidance;
+	}
 	
 	/**
 	 * Infer the KCD2 texture role from a filename.

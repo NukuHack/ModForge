@@ -160,6 +160,15 @@ public record ModService(UserConfig userConfig, ConfigService configService, Loc
 		 */
 		ItemService.writeModItems(mod, gameDir);
 		/**
+		 * "Add to Henry's starting inventory" patch table (items flagged in the mod's sidecar file)
+		 */
+		try {
+			var flagged = com.nukuhack.modforge.backend.mods.StartingInventory.read(Path.of(Util.modFolder(gameDir, mod.getId())));
+			com.nukuhack.modforge.backend.mods.StartingInventory.writeTable(Util.modStaging(gameDir, mod.getId()).resolve(mod.getId()), mod.getId(), flagged);
+		} catch (IOException e) {
+			log.warn("Could not write starting inventory table: {}", e.getMessage());
+		}
+		/**
 		 * Write icons to dds files; if possible from the un-decoded data, so no quality loss
 		 */
 		IconService.writeModIcons(mod, gameDir);
@@ -325,9 +334,10 @@ public record ModService(UserConfig userConfig, ConfigService configService, Loc
 		try (var stream = Files.list(modsFolder)) {
 			stream.filter(Files::isDirectory).forEach(modPath -> {
 				var mod = loadMod(modPath);
-				if (mod == null)
+				if (mod == null) {
 					log.warn("Cannot read mod at {}", modPath);
-
+					return;
+				}
 				if (!modCollection.contains(mod))
 					modCollection.add(mod);
 			});

@@ -1,6 +1,6 @@
 package com.nukuhack.modforge.backend.service;
 
-import com.nukuhack.image.DDSUtil;
+import com.nukuhack.image.NativeTex;
 import com.nukuhack.modforge.backend.ModData;
 import com.nukuhack.modforge.backend.model.Attribute;
 import com.nukuhack.modforge.backend.model.I;
@@ -48,7 +48,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *   <li>Edge cases: null/blank paths, missing items, fallback icon id</li>
  * </ol>
  *
- * <p>DDS codec correctness (BC1/BC3/BC7 etc.) is covered by {@code DDSUtilTest}
+ * <p>DDS codec correctness (BC1/BC3/BC7 etc.) is covered by the native crate tests (native/tests)
  * and is therefore <em>not</em> re-tested here.
  */
 @Slf4j
@@ -68,7 +68,7 @@ class IconServiceTest extends BaseServiceTest {
 
 	/**
 	 * Produces a real, decodable DDS by compressing a 64×64 gradient image via
-	 * {@link com.nukuhack.image.DDSUtil#encodeBC7} — the same path the production code uses for
+	 * {@link NativeTex#encodeBc7} — the same path the production code uses for
 	 * PNG → DDS conversion.
 	 */
 	private static byte[] realDdsBytes() throws IOException {
@@ -82,7 +82,7 @@ class IconServiceTest extends BaseServiceTest {
 				img.setRGB(x, y, (0xFF << 24) | (r << 16) | (g << 8) | b);
 			}
 		}
-		return DDSUtil.encodeBC7(img);
+		return NativeTex.encodeBc7(img);
 	}
 
 	// =========================================================================
@@ -112,7 +112,7 @@ class IconServiceTest extends BaseServiceTest {
 	 * genuinely decodable DDS entries so that every PAK-dependent test can run.
 	 *
 	 * <p>Each icon is a real BC7-compressed DDS produced by
-	 * {@link DDSUtil#encodeBC7} from a tiny 64×64 {@link BufferedImage}.
+	 * {@link NativeTex#encodeBc7} from a tiny 64×64 {@link BufferedImage}.
 	 * This is the same codec path used by the production PNG→DDS conversion, so
 	 * {@link IconService#convertToImage} will decode them without errors.
 	 *
@@ -128,7 +128,7 @@ class IconServiceTest extends BaseServiceTest {
 		Path pak = pakDir.resolve("img-test.pak");
 
 		// Produce a real BC7 DDS from a small synthetic image so that
-		// DDSUtil.decode() can actually round-trip it in the other tests.
+		// NativeTex.decodeDdsToImage() can actually round-trip it in the other tests.
 		byte[] validDds = realDdsBytes();
 
 		String[] iconNames = { "test_icon_1", "test_icon_2", "crime_investigation_icon" };
@@ -266,7 +266,7 @@ class IconServiceTest extends BaseServiceTest {
 		@Test
 		@DisplayName("PNG → DDS produces a non-empty .dds file next to the source")
 		void pngToDds() throws Exception {
-			// Create a synthetic PNG (no DDSUtil needed)
+			// Create a synthetic PNG (no native codec needed)
 			BufferedImage synth = new BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB);
 			Path pngFile = tempDir.resolve("synth.png");
 			ImageIO.write(synth, "png", pngFile.toFile());
@@ -435,8 +435,8 @@ class IconServiceTest extends BaseServiceTest {
 					Files.createDirectories(tempPng.getParent());
 					ImageIO.write(image, "png", tempPng.toFile());
 
-					// Step 3c: Convert PNG → DDS using DDSUtil
-					byte[] recompressedDds = DDSUtil.encodeBC7(image);
+					// Step 3c: Convert PNG → DDS using NativeTex
+					byte[] recompressedDds = NativeTex.encodeBc7(image);
 					assertNotNull(recompressedDds, "Failed to compress PNG to DDS: " + archivePath);
 					assertTrue(recompressedDds.length > 0, "Recompressed DDS is empty: " + archivePath);
 

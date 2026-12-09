@@ -41,3 +41,7 @@ build/
 
 ### Mac OS ###
 .DS_Store
+### Native build ###
+native/target/
+native/dist/
+*.patch

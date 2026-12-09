@@ -1,6 +1,6 @@
 package com.nukuhack.modforge.backend.service;
 
-import com.nukuhack.image.DDSUtil;
+import com.nukuhack.image.NativeTex;
 import com.nukuhack.modforge.Singleton;
 import com.nukuhack.modforge.Util;
 import com.nukuhack.modforge.backend.ModData;
@@ -66,8 +66,7 @@ public record IconService(UserConfig userConfig) {
 	}
 	
 	static BufferedImage convertToImage(byte[] ddsBytes) throws IOException {
-		final var ddsImage = DDSUtil.decode(ddsBytes);
-		return ddsImage.toBufferedImage();
+		return NativeTex.decodeDdsToImage(ddsBytes);
 	}
 	
 	/**
@@ -192,7 +191,7 @@ public record IconService(UserConfig userConfig) {
 				var img = ImageIO.read(src.toFile());
 				if (img == null)
 					throw new IOException("ImageIO could not read PNG: " + src);
-				var ddsBytes = DDSUtil.encodeBC7(img);
+				var ddsBytes = NativeTex.encodeBc7(img);
 				Files.write(dstPath, ddsBytes);
 				log.info("PNG→DDS: {} → {}", src, dstPath);
 			}

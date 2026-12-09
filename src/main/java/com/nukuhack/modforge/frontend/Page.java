@@ -27,6 +27,8 @@ public enum Page {
     ARCHIVE     ("ui_archive_title",      ArchivePage.class),
     CONVERT     ("ui_image_convert",      ConvertPage.class),
     KCD_CONVERTER("ui_kcd_title",         KCDConverterPage.class),
+    LOADOUTS    ("ui_loadouts",           LoadoutsPage.class),
+    CONFLICTS   ("ui_conflicts",          ConflictsPage.class),
     ;
 
     private final String displayName;
@@ -46,7 +48,7 @@ public enum Page {
 
     /** Pages shown in the sidebar navigation. */
     public static Page[] sidebarPages() {
-        return new Page[]{ HOME, MODS, ITEMS, LANG, ARCHIVE, CONVERT, KCD_CONVERTER };
+        return new Page[]{ HOME, MODS, LOADOUTS, CONFLICTS, ITEMS, LANG, ARCHIVE, CONVERT, KCD_CONVERTER };
     }
 
     /** Called once during init. */

@@ -35,11 +35,13 @@ public class ModsPage extends BasePage {
 		actions.add(primaryBtn("ui_mod_new", e -> createNewMod()));
 		actions.add(primaryBtn("ui_refresh", e -> refresh()));
 		actions.add(primaryBtn("ui_mod_import", e -> importMod()));
+		actions.add(primaryBtn("ui_mod_install", e -> installFromArchive()));
 		top.add(actions, BorderLayout.EAST);
 		
 		listModel = new DefaultListModel<>();
 		modList = new JList<>(listModel);
 		modList.setCellRenderer(new ModListCellRenderer());
+		modList.setTransferHandler(archiveDropHandler());
 		modList.setBackground(MainWindow.SURFACE);
 		modList.setForeground(MainWindow.TEXT);
 		modList.setFont(new Font("Roboto", Font.PLAIN, 13));
@@ -83,7 +85,7 @@ public class ModsPage extends BasePage {
 	}
 	
 	private void createNewMod() {
-		String modId = "new_mod_" + Util.randomString(8);
+		String modId = com.nukuhack.modforge.backend.mods.ModIds.generate("new_mod", 8); // letters only: the game rejects digits
 
 		if (ModService.modCollection.stream().anyMatch(mod -> mod.getId().equals(modId))) {
 			log.warn("createNewMod: mod ID '{}' already exists.", modId);
@@ -102,6 +104,72 @@ public class ModsPage extends BasePage {
 		window.navigate(Page.MOD_EDIT, m);
 	}
 	
+
+	/** Pick one or more mod archives (zip / 7z / rar / tar / gz) and install them into the game's Mods folder. */
+	private void installFromArchive() {
+		var chooser = new JFileChooser();
+		var nexus = window.getRegistry().userConfig.getNexusModsDir();
+		if (! nexus.isBlank() && java.nio.file.Files.isDirectory(java.nio.file.Path.of(nexus)))
+			chooser.setCurrentDirectory(new java.io.File(nexus));
+		chooser.setDialogTitle(MainWindow.getLocalText("ui_mod_install"));
+		chooser.setMultiSelectionEnabled(true);
+		chooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter(
+				"Mod archives (zip, 7z, rar, tar, gz, tgz)", "zip", "7z", "rar", "tar", "gz", "tgz"));
+		if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION)
+			return;
+		installArchives(java.util.Arrays.stream(chooser.getSelectedFiles()).map(java.io.File::toPath).toList());
+	}
+	
+	private void installArchives(java.util.List<java.nio.file.Path> archives) {
+		var gameDir = window.getRegistry().userConfig.getGameDir();
+		if (gameDir.isBlank()) {
+			window.snackbar.show("ui_loadout_no_gamedir", BarManager.Type.WARNING);
+			return;
+		}
+		executor.submit(() -> {
+			var modsDir = Util.modFolder(gameDir);
+			int installed = 0;
+			for (var archive : archives) {
+				try {
+					var names = com.nukuhack.modforge.backend.mods.ArchiveInstaller.install(archive, modsDir);
+					installed += names.size();
+					SwingUtilities.invokeLater(() -> window.snackbar.show("ui_mod_installed", BarManager.Type.SUCCESS, String.join(", ", names)));
+				} catch (java.io.IOException ex) {
+					log.warn("Install of {} failed: {}", archive, ex.getMessage());
+					SwingUtilities.invokeLater(() -> window.snackbar.show("ui_mod_install_failed", BarManager.Type.ERROR, archive.getFileName() + ": " + ex.getMessage()));
+				}
+			}
+			if (installed > 0)
+				window.getRegistry().modService.init();
+			SwingUtilities.invokeLater(this::refresh);
+		});
+	}
+	
+	/** Drag mod archives from the file manager onto the list to install them. */
+	private TransferHandler archiveDropHandler() {
+		return new TransferHandler() {
+			@Override
+			public boolean canImport(TransferSupport s) {
+				return s.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor);
+			}
+			
+			@Override
+			@SuppressWarnings("unchecked")
+			public boolean importData(TransferSupport s) {
+				if (! canImport(s))
+					return false;
+				try {
+					var files = (java.util.List<java.io.File>) s.getTransferable().getTransferData(java.awt.datatransfer.DataFlavor.javaFileListFlavor);
+					installArchives(files.stream().filter(java.io.File::isFile).map(java.io.File::toPath).toList());
+					return true;
+				} catch (Exception e) {
+					log.warn("Drop failed: {}", e.getMessage());
+					return false;
+				}
+			}
+		};
+	}
+
 	private void importMod() {
 		var chooser = new JFileChooser();
 		chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);

@@ -29,6 +29,10 @@ public interface UserConfig {
 	
 	void setUserName(@NonNull String username);
 	
+	@NonNull String getNexusModsDir();
+	
+	void setNexusModsDir(@NonNull String dir);
+	
 	boolean isAutoLoadGameData();
 	
 	void setAutoLoadGameData(boolean bool);
@@ -48,6 +52,8 @@ public interface UserConfig {
 		
 		private String gameDir = "";
 		private String userName = "";
+		/** Folder where mod archives are downloaded; the install dialog opens there. */
+		private String nexusModsDir = "";
 		private Language language = Language.ENGLISH;
 		/**
 		 * Load all game-data or not at startup, added so debugging is faster
@@ -79,6 +85,7 @@ public interface UserConfig {
 			final var obj = new JsonIO.JsonObject();
 			obj.put("gameDir", new JsonIO.JsonString(gameDir));
 			obj.put("userName", new JsonIO.JsonString(userName));
+			obj.put("nexusModsDir", new JsonIO.JsonString(nexusModsDir));
 			obj.put("language", new JsonIO.JsonString(language.getIsoCode()));
 			obj.put("autoLoadGameData", new JsonIO.JsonBoolean(autoLoadGameData));
 			return obj;
@@ -95,6 +102,8 @@ public interface UserConfig {
 				userName = string.getValue();
 			if (userName == null)
 				userName = "";
+			if (obj.get("nexusModsDir") instanceof JsonIO.JsonString string)
+				nexusModsDir = string.getValue() == null ? "" : string.getValue();
 			if (obj.get("language") instanceof JsonIO.JsonString string)
 				language = Language.fromIsoCode(string.getValue());
 			if (language == null)
@@ -111,18 +120,13 @@ public interface UserConfig {
 				log.error("Config save error");
 		}
 		
-		/**
-		 * Write mod-load order file (mirrors C# WriteLoadout).
-		 * IDK what this is and how to use it so left it alone ...
-		 */
+		/** Writes {@code Mods/mod_order.txt}: the game loads the listed mods in this order. */
 		public void writeLoadout(List<ModData> orderedMods) {
 			if (gameDir.isBlank())
 				return;
-			Path loadOrder = Path.of(Util.modFolder(gameDir).toString(), "mod_order.txt");
 			try {
-				Files.deleteIfExists(loadOrder);
-				var ids = orderedMods.stream().map(ModData::getId).collect(Collectors.toList());
-				Files.write(loadOrder, ids, StandardCharsets.UTF_8);
+				com.nukuhack.modforge.backend.mods.Loadouts.writeModOrder(Util.modFolder(gameDir),
+						orderedMods.stream().map(ModData::getId).collect(Collectors.toList()));
 			} catch (IOException e) {
 				log.warn("Cannot write mod_order.txt: {}", e.getMessage());
 			}

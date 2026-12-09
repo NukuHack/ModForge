@@ -38,16 +38,11 @@ class TextureImporterTest {
 		return makeSolidPng(w, h, 128, 128, 220, 255);
 	}
 	
-	/** Create a flat RGBA8 byte array (for DDSUtil direct input). */
-	private static byte[] makeSolidRgba(int w, int h, int r, int g, int b, int a) {
-		byte[] out = new byte[w * h * 4];
-		for (int i = 0; i < w * h; i++) {
-			out[i * 4] = (byte) r;
-			out[i * 4 + 1] = (byte) g;
-			out[i * 4 + 2] = (byte) b;
-			out[i * 4 + 3] = (byte) a;
-		}
-		return out;
+	/** Encode a flat 32x32 colour to DDS through the native library. */
+	private static byte[] solidDds(NativeTex.Target t, int r, int g, int b, int a) throws IOException {
+		var img = new java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+		for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) img.setRGB(x, y, a << 24 | r << 16 | g << 8 | b);
+		return NativeTex.encodeImageToDds(img, t, false);
 	}
 	
 	@Test
@@ -173,7 +168,7 @@ class TextureImporterTest {
 	
 	@Test
 	void importDxt1_diffuse_recompresses() throws IOException {
-		byte[] dxt1 = DDSUtil.encodeDXT1(makeSolidRgba(32, 32, 200, 100, 50, 255), 32, 32);
+		byte[] dxt1 = solidDds(NativeTex.Target.BC1, 200, 100, 50, 255);
 		TextureImportResult r = TextureImporter.importTexture(dxt1, "rock_dif.dds");
 		
 		assertTrue(r.isConversionSucceeded(), r.summary());
@@ -183,7 +178,7 @@ class TextureImporterTest {
 	
 	@Test
 	void importDxt5_mask_recompresses() throws IOException {
-		byte[] dxt5 = DDSUtil.encodeDXT5(makeSolidRgba(32, 32, 255, 255, 255, 200), 32, 32);
+		byte[] dxt5 = solidDds(NativeTex.Target.BC3, 255, 255, 255, 200);
 		TextureImportResult r = TextureImporter.importTexture(dxt5, "armor_mask.dds");
 		
 		assertTrue(r.isConversionSucceeded(), r.summary());
