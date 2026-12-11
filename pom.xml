@@ -121,6 +121,24 @@
 		</resources>
 		<plugins>
 			<plugin>
+				<!-- local.zip is generated from the plain-text files in src/main/localization (diff-friendly, no binary in git) -->
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-antrun-plugin</artifactId>
+				<version>3.1.0</version>
+				<executions>
+					<execution>
+						<id>zip-localization</id>
+						<phase>process-resources</phase>
+						<goals><goal>run</goal></goals>
+						<configuration>
+							<target>
+								<zip destfile="${project.build.outputDirectory}/local.zip" basedir="${project.basedir}/src/main/localization" includes="*.xml" encoding="UTF-8"/>
+							</target>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-surefire-plugin</artifactId>
 				<version>3.5.2</version>

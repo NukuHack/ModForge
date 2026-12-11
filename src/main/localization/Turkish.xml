@@ -1,0 +1,674 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Table>
+	<Row>
+		<Cell>ui_home</Cell>
+		<Cell/>
+		<Cell>Ana Sayfa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_back</Cell>
+		<Cell/>
+		<Cell>Geri</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browse</Cell>
+		<Cell/>
+		<Cell>Gözat…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_category</Cell>
+		<Cell/>
+		<Cell>Kategori:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_comment</Cell>
+		<Cell/>
+		<Cell>Yorum</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_comment_placeholder</Cell>
+		<Cell/>
+		<Cell>İsteğe bağlı açıklama</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_go</Cell>
+		<Cell/>
+		<Cell>GİT</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_id</Cell>
+		<Cell/>
+		<Cell>ID:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_image_instruction</Cell>
+		<Cell/>
+		<Cell>Dönüştürmek için bir dosya, klasör veya arşiv (.pak / .zip) seçin.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_image_convert</Cell>
+		<Cell/>
+		<Cell>Görüntü Dönüştür</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_items</Cell>
+		<Cell/>
+		<Cell>Öğeler</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_edit</Cell>
+		<Cell/>
+		<Cell>Öğe Düzenle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_localization_edit</Cell>
+		<Cell/>
+		<Cell>Yerelleştirme Düzenle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_storm</Cell>
+		<Cell/>
+		<Cell>Fırtına</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_items_loaded</Cell>
+		<Cell/>
+		<Cell>Yüklenen Öğeler</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mods_loaded</Cell>
+		<Cell/>
+		<Cell>Yüklenen Modlar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_image_convert_window</Cell>
+		<Cell/>
+		<Cell>KDC2 Görüntüsü</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_lang</Cell>
+		<Cell/>
+		<Cell>Dil:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_localization</Cell>
+		<Cell/>
+		<Cell>Yerelleştirme</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_local_not_found</Cell>
+		<Cell/>
+		<Cell>Bunun için yerelleştirme anahtarı bulunamadı.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod</Cell>
+		<Cell/>
+		<Cell>Mod:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mods</Cell>
+		<Cell/>
+		<Cell>Modlar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_author</Cell>
+		<Cell/>
+		<Cell>Yazar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_creation</Cell>
+		<Cell/>
+		<Cell>Oluşturulma Tarihi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_delete</Cell>
+		<Cell/>
+		<Cell>Modu Sil</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_editor</Cell>
+		<Cell/>
+		<Cell>Mod Düzenleyici</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_export</Cell>
+		<Cell/>
+		<Cell>PAK Olarak Dışa Aktar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_id</Cell>
+		<Cell/>
+		<Cell>Mod ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_import</Cell>
+		<Cell/>
+		<Cell>Modu İçe Aktar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_name</Cell>
+		<Cell/>
+		<Cell>İsim *</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_new</Cell>
+		<Cell/>
+		<Cell>Yeni Mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_version</Cell>
+		<Cell/>
+		<Cell>Sürüm *</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_edit</Cell>
+		<Cell/>
+		<Cell>Modları Düzenle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_local_loaded</Cell>
+		<Cell/>
+		<Cell>Yerelleştirme</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_navigate_page</Cell>
+		<Cell/>
+		<Cell>{0} konumuna gidildi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_item</Cell>
+		<Cell/>
+		<Cell>Hiçbir öğe seçilmedi.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_dir</Cell>
+		<Cell/>
+		<Cell>Dizini Aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_game_dir</Cell>
+		<Cell/>
+		<Cell>Oyun Dizini Aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_items</Cell>
+		<Cell/>
+		<Cell>Öğelere Gözat</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_mods</Cell>
+		<Cell/>
+		<Cell>Modları Aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_refresh</Cell>
+		<Cell/>
+		<Cell>Yenile</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_refresh_all</Cell>
+		<Cell/>
+		<Cell>Oyun ve mod verilerini yenile</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rule_new</Cell>
+		<Cell/>
+		<Cell>+Kural Ekle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_refresh_success</Cell>
+		<Cell/>
+		<Cell>Veriler yenilendi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rule_name</Cell>
+		<Cell/>
+		<Cell>Kural Adı *</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rule_name_placeholder</Cell>
+		<Cell/>
+		<Cell>örn. cool_ppl</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_save_changes</Cell>
+		<Cell/>
+		<Cell>Değişiklikleri Kaydet</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_save_to_mod</Cell>
+		<Cell/>
+		<Cell>Moda Kaydet</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_search_all</Cell>
+		<Cell/>
+		<Cell>Anahtar veya değer ara…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_settings</Cell>
+		<Cell/>
+		<Cell>Ayarlar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_settings_save</Cell>
+		<Cell/>
+		<Cell>Ayarları Kaydet</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_settings_saved</Cell>
+		<Cell/>
+		<Cell>Ayarlar kaydedildi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_type</Cell>
+		<Cell/>
+		<Cell>Tür:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_username_placeholder</Cell>
+		<Cell/>
+		<Cell>Adınız (mod yazarı olarak kullanılır)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_back_to_items</Cell>
+		<Cell/>
+		<Cell>Öğelere Geri Dön</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unsaved_changes</Cell>
+		<Cell/>
+		<Cell>⚠ Kaydedilmemiş değişiklikler</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_pending_changes</Cell>
+		<Cell/>
+		<Cell>✓ Bekleyen değişiklik yok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unsaved_changes_title</Cell>
+		<Cell/>
+		<Cell>Kaydedilmemiş Değişiklikler</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_discard_changes_confirm</Cell>
+		<Cell/>
+		<Cell>Kaydedilmemiş değişiklikleriniz var. İptal edilsin mi?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_description</Cell>
+		<Cell/>
+		<Cell>Açıklama</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_modifies_level</Cell>
+		<Cell/>
+		<Cell>Seviyeyi Değiştirir</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_supported_versions</Cell>
+		<Cell/>
+		<Cell>Desteklenen Sürümler</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_version</Cell>
+		<Cell/>
+		<Cell>+ Sürüm Ekle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_mod_name_required</Cell>
+		<Cell/>
+		<Cell>Mod adı zorunludur</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_mod_version_required</Cell>
+		<Cell/>
+		<Cell>Mod sürümü zorunludur</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_manifest_saved</Cell>
+		<Cell/>
+		<Cell>{0} için bildirim kaydedildi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_manifest_save_failed</Cell>
+		<Cell/>
+		<Cell>Bildirim kaydedilemedi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_exported</Cell>
+		<Cell/>
+		<Cell>Mod PAK olarak dışa aktarıldı: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_failed</Cell>
+		<Cell/>
+		<Cell>Mod dışa aktarılamadı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_mod_confirm</Cell>
+		<Cell/>
+		<Cell>&apos;&apos;{0}&apos;&apos; modunu silmek istediğinizden emin misiniz?\nBu, oyun dizininizdeki mod klasörünü kaldıracaktır.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_confirm_delete</Cell>
+		<Cell/>
+		<Cell>Silme İşlemini Onayla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_deleted</Cell>
+		<Cell/>
+		<Cell>Mod silindi: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_failed</Cell>
+		<Cell/>
+		<Cell>Mod silinemedi: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mods_loaded_count</Cell>
+		<Cell/>
+		<Cell>Yüklenen modlar: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_mod_folder</Cell>
+		<Cell/>
+		<Cell>İçe aktarılacak mod klasörünü seçin</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_import_failed_mod_null</Cell>
+		<Cell/>
+		<Cell>İçe aktarma başarısız, Mod null olamaz</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_already_exists</Cell>
+		<Cell/>
+		<Cell>Mod zaten mevcut: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_imported</Cell>
+		<Cell/>
+		<Cell>İçe aktarılan mod: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unknown</Cell>
+		<Cell/>
+		<Cell>Bilinmiyor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_external</Cell>
+		<Cell/>
+		<Cell>📥 Harici</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_editable</Cell>
+		<Cell/>
+		<Cell>✏️ Düzenlenebilir</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_directory</Cell>
+		<Cell/>
+		<Cell>Oyun Dizini</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_author_name</Cell>
+		<Cell/>
+		<Cell>Yazar Adı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_path_selected</Cell>
+		<Cell/>
+		<Cell>Yol seçilmedi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_folder</Cell>
+		<Cell/>
+		<Cell>Klasörü Aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loading</Cell>
+		<Cell/>
+		<Cell>...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_complete</Cell>
+		<Cell/>
+		<Cell>Dönüştürme tamamlandı:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_failed</Cell>
+		<Cell/>
+		<Cell>Dönüştürme başarısız</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_direction</Cell>
+		<Cell/>
+		<Cell>Yön</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_source</Cell>
+		<Cell/>
+		<Cell>Kaynak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_convert_target</Cell>
+		<Cell/>
+		<Cell>Dönüştürülecek dosyayı, klasörü veya arşivi seçin</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_what_to_convert</Cell>
+		<Cell/>
+		<Cell>Neyi dönüştürmek istediğinizi seçin</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_unknown_error</Cell>
+		<Cell/>
+		<Cell>Bilinmeyen hata — ayrıntılar için uygulama günlüğünü kontrol edin.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_output_info</Cell>
+		<Cell/>
+		<Cell>Çıktı kaynağın yanına yazıldı (arşivler bir _converted/ klasörü alır)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_error_title</Cell>
+		<Cell/>
+		<Cell>Dönüştürme Hatası</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_reason</Cell>
+		<Cell/>
+		<Cell>Sebep</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_done_title</Cell>
+		<Cell/>
+		<Cell>Tamam</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_convert_images</Cell>
+		<Cell/>
+		<Cell>Görüntüleri Dönüştür</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_game_data_startup</Cell>
+		<Cell/>
+		<Cell>Başlangıçta oyun verilerini yükle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_app_subtitle</Cell>
+		<Cell/>
+		<Cell>Kingdom Come: Deliverance II – Mod Aracı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_entry</Cell>
+		<Cell/>
+		<Cell>Detaylarını görmek için bir girdi seçin.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_attribute</Cell>
+		<Cell/>
+		<Cell>öznitelik</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_value</Cell>
+		<Cell/>
+		<Cell>değer</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_context</Cell>
+		<Cell/>
+		<Cell>ÖĞE BAĞLAMI</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_path</Cell>
+		<Cell/>
+		<Cell>Yol:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_source_tip</Cell>
+		<Cell/>
+		<Cell>Kaynak mod (Temel Oyun veya kullanıcı modu)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_language_tip</Cell>
+		<Cell/>
+		<Cell>Görüntülenecek dil</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_filter_by_attribute_tip</Cell>
+		<Cell/>
+		<Cell>Öznitelik ipucuna göre filtrele</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_entries</Cell>
+		<Cell/>
+		<Cell>Girdiler</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mods_not_Found</Cell>
+		<Cell/>
+		<Cell>&quot;— mod bulunamadı —&quot;</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_detail</Cell>
+		<Cell/>
+		<Cell>Detay</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_key</Cell>
+		<Cell/>
+		<Cell>Anahtarı Kopyala</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_value</Cell>
+		<Cell/>
+		<Cell>Değeri Kopyala</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_go_to_item_edit</Cell>
+		<Cell/>
+		<Cell>Öğe Düzenlemeye Git</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_base_game</Cell>
+		<Cell/>
+		<Cell>Temel Oyun</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_search_keys_or_values</Cell>
+		<Cell/>
+		<Cell>anahtar veya değer ara…</Cell>
+	</Row>
+
+	<!-- Turkish -->
+	<Row><Cell>ui_copy_id</Cell><Cell/><Cell>ID'yi Kopyala</Cell></Row>
+	<Row><Cell>ui_copy_all_details</Cell><Cell/><Cell>Tüm Detayları Kopyala</Cell></Row>
+	<Row><Cell>ui_edit_item</Cell><Cell/><Cell>Öğeyi Düzenle</Cell></Row>
+	<Row><Cell>ui_edit_lang</Cell><Cell/><Cell>Dili Düzenle</Cell></Row>
+	<Row><Cell>ui_add_to_mod</Cell><Cell/><Cell>Mod'a Ekle</Cell></Row>
+	<Row><Cell>ui_add_to_mod_title</Cell><Cell/><Cell>Mod'a Ekle</Cell></Row>
+	<Row><Cell>ui_add_to_mod_prompt</Cell><Cell/><Cell>Bu öğeyi eklemek için bir mod seçin:</Cell></Row>
+	<Row><Cell>ui_add</Cell><Cell/><Cell>Ekle</Cell></Row>
+	<Row><Cell>ui_cancel</Cell><Cell/><Cell>İptal</Cell></Row>
+	<Row><Cell>ui_copied_id</Cell><Cell/><Cell>ID kopyalandı: {0}</Cell></Row>
+	<Row><Cell>ui_copied_all_details</Cell><Cell/><Cell>Tüm detaylar panoya kopyalandı</Cell></Row>
+	<Row><Cell>ui_copied_key</Cell><Cell/><Cell>Anahtar kopyalandı: {0}</Cell></Row>
+	<Row><Cell>ui_copied_value</Cell><Cell/><Cell>Değer kopyalandı</Cell></Row>
+	<Row><Cell>ui_target_mod</Cell><Cell/><Cell>Hedef mod:</Cell></Row>
+	<Row><Cell>ui_attributes</Cell><Cell/><Cell>Öznitelikler</Cell></Row>
+	<Row><Cell>ui_linked_items</Cell><Cell/><Cell>Bağlantılı Öğeler</Cell></Row>
+	<Row><Cell>ui_live_preview</Cell><Cell/><Cell>Canlı Önizleme</Cell></Row>
+	<Row><Cell>ui_localization_entries</Cell><Cell/><Cell>Yerelleştirme Girdileri</Cell></Row>
+	<Row><Cell>ui_select_item</Cell><Cell/><Cell>Bir öğe seçin</Cell></Row>
+	<Row><Cell>ui_details_appear_here</Cell><Cell/><Cell>Detaylar burada görünecek.</Cell></Row>
+	<Row><Cell>ui_no_item_selected</Cell><Cell/><Cell>Öğe seçilmedi</Cell></Row>
+	<Row><Cell>ui_no_item_selected_hint</Cell><Cell/><Cell>Öğe seçilmedi — Öğeler'e gidin ve bir girdiye sağ tıklayın.</Cell></Row>
+	<Row><Cell>ui_select_mod_first</Cell><Cell/><Cell>Lütfen önce bir mod seçin</Cell></Row>
+	<Row><Cell>ui_item_added_to_mod</Cell><Cell/><Cell>Öğe moda eklendi: {0}</Cell></Row>
+	<Row><Cell>ui_item_changes_saved</Cell><Cell/><Cell>Öğe değişiklikleri kaydedildi</Cell></Row>
+	<Row><Cell>ui_translation_not_found</Cell><Cell/><Cell>(çeviri bulunamadı)</Cell></Row>
+	<Row><Cell>ui_click_to_copy_key</Cell><Cell/><Cell>Anahtarı kopyalamak için tıklayın</Cell></Row>
+	<Row><Cell>ui_lang_edit_empty_preview</Cell><Cell/><Cell>Öğe seçilmedi veya dil anahtarı bulunamadı.</Cell></Row>
+	<Row><Cell>ui_language</Cell><Cell/><Cell>Dil</Cell></Row>
+	<Row><Cell>ui_unknown_language</Cell><Cell/><Cell>Bilinmeyen dil</Cell></Row>
+	<Row><Cell>ui_no_entries_to_add</Cell><Cell/><Cell>Eklenecek girdi yok</Cell></Row>
+	<Row><Cell>ui_entries_added</Cell><Cell/><Cell>{0} girdi eklendi</Cell></Row>
+	<Row><Cell>ui_no_localization_data</Cell><Cell/><Cell>{0} için yerelleştirme verisi yok</Cell></Row>
+	<Row><Cell>ui_localization_loaded</Cell><Cell/><Cell>{0} yerelleştirme girdisi yüklendi</Cell></Row>
+	<Row><Cell>ui_no_items_to_display</Cell><Cell/><Cell>Görüntülenecek öğe yok</Cell></Row>
+	<Row><Cell>ui_showing_items</Cell><Cell/><Cell>{0} öğe gösteriliyor</Cell></Row>
+	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>KCD Doku Dışa Aktarıcı</Cell></Row>
+	<Row><Cell>ui_kcd_input_label</Cell><Cell/><Cell>Girdi (DDS dosyası veya klasörü):</Cell></Row>
+	<Row><Cell>ui_kcd_output_label</Cell><Cell/><Cell>Çıktı (TIFF dosyası veya klasörü):</Cell></Row>
+	<Row><Cell>ui_kcd_file</Cell><Cell/><Cell>Dosya...</Cell></Row>
+	<Row><Cell>ui_kcd_folder</Cell><Cell/><Cell>Klasör...</Cell></Row>
+	<Row><Cell>ui_kcd_options</Cell><Cell/><Cell>Seçenekler</Cell></Row>
+	<Row><Cell>ui_kcd_save_raw</Cell><Cell/><Cell>Ham DDS'yi kaydet</Cell></Row>
+	<Row><Cell>ui_kcd_separate_gloss</Cell><Cell/><Cell>Parlaklık haritasını ayır</Cell></Row>
+	<Row><Cell>ui_kcd_delete_source</Cell><Cell/><Cell>Kaynak dosyaları sil</Cell></Row>
+	<Row><Cell>ui_kcd_recursive</Cell><Cell/><Cell>Alt klasörleri işle</Cell></Row>
+	<Row><Cell>ui_kcd_convert</Cell><Cell/><Cell>Dönüştür</Cell></Row>
+	<Row><Cell>ui_kcd_log</Cell><Cell/><Cell>Günlük</Cell></Row>
+	<Row><Cell>ui_kcd_select_dds_file</Cell><Cell/><Cell>DDS dosyası seç</Cell></Row>
+	<Row><Cell>ui_kcd_save_tiff_as</Cell><Cell/><Cell>TIFF dosyasını farklı kaydet</Cell></Row>
+	<Row><Cell>ui_kcd_missing_paths</Cell><Cell/><Cell>Lütfen hem girdi hem de çıktı yolunu seçin.</Cell></Row>
+	<Row><Cell>ui_kcd_log_starting</Cell><Cell/><Cell>Dönüştürme başlatılıyor...</Cell></Row>
+	<Row><Cell>ui_kcd_log_input</Cell><Cell/><Cell>Girdi: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_log_output</Cell><Cell/><Cell>Çıktı: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_log_batch</Cell><Cell/><Cell>{0} toplu dönüştürülüyor (özyineli: {1})</Cell></Row>
+	<Row><Cell>ui_kcd_log_single</Cell><Cell/><Cell>Tek dosya dönüştürülüyor: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_log_invalid_input</Cell><Cell/><Cell>Girdi yolu bir .dds dosyası veya dizin değil: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_log_done</Cell><Cell/><Cell>Dönüştürme başarıyla tamamlandı!</Cell></Row>
+	<Row><Cell>ui_kcd_log_error</Cell><Cell/><Cell>HATA: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_success_message</Cell><Cell/><Cell>Dönüştürme tamamlandı!</Cell></Row>
+	<Row><Cell>ui_kcd_failed_message</Cell><Cell/><Cell>Dönüştürme başarısız oldu: {0}</Cell></Row>
+	<Row><Cell>ui_generated_id</Cell><Cell/><Cell>Yeni bir ID oluşturuldu</Cell></Row>
+	<Row><Cell>ui_generate_id</Cell><Cell/><Cell>Yeni bir ID oluştur</Cell></Row>
+	<Row><Cell>ui_archive_title</Cell><Cell/><Cell>Arşiv</Cell></Row>
+	<Row><Cell>ui_archive_description</Cell><Cell/><Cell>Bir klasörü .pak / .zip arşivine paketleyin veya mevcut bir arşivi bir klasöre çıkarın.</Cell></Row>
+	<Row><Cell>ui_archive_mode_decompress</Cell><Cell/><Cell>Çıkart</Cell></Row>
+	<Row><Cell>ui_archive_mode_compress</Cell><Cell/><Cell>Sıkıştır</Cell></Row>
+	<Row><Cell>ui_archive_input_hint_decompress</Cell><Cell/><Cell>Çıkartılacak bir arşiv dosyası (.pak / .zip) seçin.</Cell></Row>
+	<Row><Cell>ui_archive_input_hint_compress</Cell><Cell/><Cell>Arşive paketlenecek bir klasör seçin.</Cell></Row>
+	<Row><Cell>ui_archive_output_hint_decompress</Cell><Cell/><Cell>Çıkarılan dosyalar için bir hedef klasör seçin.</Cell></Row>
+	<Row><Cell>ui_archive_output_hint_compress</Cell><Cell/><Cell>Çıktı .pak dosyasının kaydedileceği yeri seçin.</Cell></Row>
+	<Row><Cell>ui_archive_input</Cell><Cell/><Cell>Girdi</Cell></Row>
+	<Row><Cell>ui_archive_output</Cell><Cell/><Cell>Çıktı</Cell></Row>
+	<Row><Cell>ui_archive_no_input</Cell><Cell/><Cell>Girdi seçilmedi</Cell></Row>
+	<Row><Cell>ui_archive_no_output</Cell><Cell/><Cell>Çıktı seçilmedi</Cell></Row>
+	<Row><Cell>ui_archive_pick_archive</Cell><Cell/><Cell>Arşiv Dosyası Seç</Cell></Row>
+	<Row><Cell>ui_archive_pick_archive_desc</Cell><Cell/><Cell>Arşiv dosyaları (.pak, .zip)</Cell></Row>
+	<Row><Cell>ui_archive_pick_folder</Cell><Cell/><Cell>Kaynak Klasör Seç</Cell></Row>
+	<Row><Cell>ui_archive_pick_folder_desc</Cell><Cell/><Cell>Sıkıştırılacak klasör</Cell></Row>
+	<Row><Cell>ui_archive_pick_output_folder</Cell><Cell/><Cell>Çıktı Klasörü Seç</Cell></Row>
+	<Row><Cell>ui_archive_pick_output_folder_desc</Cell><Cell/><Cell>Hedef klasör</Cell></Row>
+	<Row><Cell>ui_archive_pick_output_file</Cell><Cell/><Cell>Çıktı Dosyası Seç</Cell></Row>
+	<Row><Cell>ui_archive_pick_output_file_desc</Cell><Cell/><Cell>Arşiv çıktı dosyası</Cell></Row>
+	<Row><Cell>ui_archive_not_archive</Cell><Cell/><Cell>Seçilen dosya geçerli bir arşiv değil: {0}</Cell></Row>
+	<Row><Cell>ui_archive_success</Cell><Cell/><Cell>{0} başarıyla tamamlandı.</Cell></Row>
+	<Row><Cell>ui_archive_failed</Cell><Cell/><Cell>Arşiv işlemi başarısız oldu</Cell></Row>
+	<Row><Cell>ui_archive_failed_reason</Cell><Cell/><Cell>Ayrıntılar için günlükleri kontrol edin.</Cell></Row>
+	<Row><Cell>ui_archive_error_title</Cell><Cell/><Cell>İşlem Başarısız</Cell></Row>
+	<Row><Cell>ui_archive_done_title</Cell><Cell/><Cell>İşlem Tamamlandı</Cell></Row>
+</Table>

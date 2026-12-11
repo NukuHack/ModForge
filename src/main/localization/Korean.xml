@@ -1,0 +1,674 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Table>
+	<Row>
+		<Cell>ui_home</Cell>
+		<Cell/>
+		<Cell>홈</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_back</Cell>
+		<Cell/>
+		<Cell>뒤로</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browse</Cell>
+		<Cell/>
+		<Cell>찾아보기…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_category</Cell>
+		<Cell/>
+		<Cell>카테고리:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_comment</Cell>
+		<Cell/>
+		<Cell>코멘트</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_comment_placeholder</Cell>
+		<Cell/>
+		<Cell>선택적 설명</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_go</Cell>
+		<Cell/>
+		<Cell>이동</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_id</Cell>
+		<Cell/>
+		<Cell>ID:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_image_instruction</Cell>
+		<Cell/>
+		<Cell>변환할 파일, 폴더 또는 아카이브(.pak / .zip)를 선택하세요.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_image_convert</Cell>
+		<Cell/>
+		<Cell>이미지 변환</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_items</Cell>
+		<Cell/>
+		<Cell>아이템</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_edit</Cell>
+		<Cell/>
+		<Cell>아이템 편집</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_localization_edit</Cell>
+		<Cell/>
+		<Cell>로컬라이제이션 편집</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_storm</Cell>
+		<Cell/>
+		<Cell>폭풍</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_items_loaded</Cell>
+		<Cell/>
+		<Cell>로드된 아이템</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mods_loaded</Cell>
+		<Cell/>
+		<Cell>로드된 모드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_image_convert_window</Cell>
+		<Cell/>
+		<Cell>KDC2 이미지</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_lang</Cell>
+		<Cell/>
+		<Cell>언어:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_localization</Cell>
+		<Cell/>
+		<Cell>로컬라이제이션</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_local_not_found</Cell>
+		<Cell/>
+		<Cell>이에 대한 로컬라이제이션 키를 찾을 수 없습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod</Cell>
+		<Cell/>
+		<Cell>모드:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mods</Cell>
+		<Cell/>
+		<Cell>모드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_author</Cell>
+		<Cell/>
+		<Cell>제작자</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_creation</Cell>
+		<Cell/>
+		<Cell>생성일</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_delete</Cell>
+		<Cell/>
+		<Cell>모드 삭제</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_editor</Cell>
+		<Cell/>
+		<Cell>모드 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_export</Cell>
+		<Cell/>
+		<Cell>PAK로 내보내기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_id</Cell>
+		<Cell/>
+		<Cell>모드 ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_import</Cell>
+		<Cell/>
+		<Cell>모드 가져오기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_name</Cell>
+		<Cell/>
+		<Cell>이름 *</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_new</Cell>
+		<Cell/>
+		<Cell>새 모드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_version</Cell>
+		<Cell/>
+		<Cell>버전 *</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_edit</Cell>
+		<Cell/>
+		<Cell>모드 편집</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_local_loaded</Cell>
+		<Cell/>
+		<Cell>로컬라이제이션</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_navigate_page</Cell>
+		<Cell/>
+		<Cell>{0}(으)로 이동함</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_item</Cell>
+		<Cell/>
+		<Cell>선택된 아이템이 없습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_dir</Cell>
+		<Cell/>
+		<Cell>디렉토리 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_game_dir</Cell>
+		<Cell/>
+		<Cell>게임 디렉토리 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_items</Cell>
+		<Cell/>
+		<Cell>아이템 찾아보기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_mods</Cell>
+		<Cell/>
+		<Cell>모드 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_refresh</Cell>
+		<Cell/>
+		<Cell>새로고침</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_refresh_all</Cell>
+		<Cell/>
+		<Cell>게임 및 모드 데이터 새로고침</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rule_new</Cell>
+		<Cell/>
+		<Cell>+규칙 추가</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_refresh_success</Cell>
+		<Cell/>
+		<Cell>데이터 새로고침 완료</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rule_name</Cell>
+		<Cell/>
+		<Cell>규칙 이름 *</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rule_name_placeholder</Cell>
+		<Cell/>
+		<Cell>예: cool_ppl</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_save_changes</Cell>
+		<Cell/>
+		<Cell>변경사항 저장</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_save_to_mod</Cell>
+		<Cell/>
+		<Cell>모드에 저장</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_search_all</Cell>
+		<Cell/>
+		<Cell>키 또는 값 검색…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_settings</Cell>
+		<Cell/>
+		<Cell>설정</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_settings_save</Cell>
+		<Cell/>
+		<Cell>설정 저장</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_settings_saved</Cell>
+		<Cell/>
+		<Cell>설정 저장됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_type</Cell>
+		<Cell/>
+		<Cell>유형:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_username_placeholder</Cell>
+		<Cell/>
+		<Cell>이름 (모드 제작자로 사용됨)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_back_to_items</Cell>
+		<Cell/>
+		<Cell>아이템으로 돌아가기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unsaved_changes</Cell>
+		<Cell/>
+		<Cell>⚠ 저장되지 않은 변경사항</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_pending_changes</Cell>
+		<Cell/>
+		<Cell>✓ 보류 중인 변경사항 없음</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unsaved_changes_title</Cell>
+		<Cell/>
+		<Cell>저장되지 않은 변경사항</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_discard_changes_confirm</Cell>
+		<Cell/>
+		<Cell>저장되지 않은 변경사항이 있습니다. 취소하시겠습니까?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_description</Cell>
+		<Cell/>
+		<Cell>설명</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_modifies_level</Cell>
+		<Cell/>
+		<Cell>레벨 수정</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_supported_versions</Cell>
+		<Cell/>
+		<Cell>지원 버전</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_version</Cell>
+		<Cell/>
+		<Cell>+ 버전 추가</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_mod_name_required</Cell>
+		<Cell/>
+		<Cell>모드 이름은 필수입니다</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_mod_version_required</Cell>
+		<Cell/>
+		<Cell>모드 버전은 필수입니다</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_manifest_saved</Cell>
+		<Cell/>
+		<Cell>{0}에 대한 매니페스트 저장됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_manifest_save_failed</Cell>
+		<Cell/>
+		<Cell>매니페스트 저장 실패</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_exported</Cell>
+		<Cell/>
+		<Cell>모드를 PAK로 내보냄: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_failed</Cell>
+		<Cell/>
+		<Cell>모드 내보내기 실패</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_mod_confirm</Cell>
+		<Cell/>
+		<Cell>정말로 &apos;&apos;{0}&apos;&apos; 모드를 삭제하시겠습니까?\n게임 디렉토리에서 모드 폴더가 제거됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_confirm_delete</Cell>
+		<Cell/>
+		<Cell>삭제 확인</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_deleted</Cell>
+		<Cell/>
+		<Cell>모드 삭제됨: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_failed</Cell>
+		<Cell/>
+		<Cell>모드 삭제 실패: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mods_loaded_count</Cell>
+		<Cell/>
+		<Cell>로드된 모드: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_mod_folder</Cell>
+		<Cell/>
+		<Cell>가져올 모드 폴더 선택</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_import_failed_mod_null</Cell>
+		<Cell/>
+		<Cell>가져오기 실패, 모드는 null일 수 없습니다</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_already_exists</Cell>
+		<Cell/>
+		<Cell>모드가 이미 존재합니다: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_imported</Cell>
+		<Cell/>
+		<Cell>가져온 모드: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unknown</Cell>
+		<Cell/>
+		<Cell>알 수 없음</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_external</Cell>
+		<Cell/>
+		<Cell>📥 외부</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_editable</Cell>
+		<Cell/>
+		<Cell>✏️ 편집 가능</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_directory</Cell>
+		<Cell/>
+		<Cell>게임 디렉토리</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_author_name</Cell>
+		<Cell/>
+		<Cell>제작자 이름</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_path_selected</Cell>
+		<Cell/>
+		<Cell>선택된 경로 없음</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_folder</Cell>
+		<Cell/>
+		<Cell>폴더 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loading</Cell>
+		<Cell/>
+		<Cell>...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_complete</Cell>
+		<Cell/>
+		<Cell>변환 완료:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_failed</Cell>
+		<Cell/>
+		<Cell>변환 실패</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_direction</Cell>
+		<Cell/>
+		<Cell>방향</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_source</Cell>
+		<Cell/>
+		<Cell>소스</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_convert_target</Cell>
+		<Cell/>
+		<Cell>변환할 파일, 폴더 또는 아카이브 선택</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_what_to_convert</Cell>
+		<Cell/>
+		<Cell>변환할 항목 선택</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_unknown_error</Cell>
+		<Cell/>
+		<Cell>알 수 없는 오류 — 자세한 내용은 애플리케이션 로그를 확인하세요.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_output_info</Cell>
+		<Cell/>
+		<Cell>출력이 소스 옆에 기록되었습니다 (아카이브는 _converted/ 폴더를 얻습니다)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_error_title</Cell>
+		<Cell/>
+		<Cell>변환 오류</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_reason</Cell>
+		<Cell/>
+		<Cell>이유</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conversion_done_title</Cell>
+		<Cell/>
+		<Cell>완료</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_convert_images</Cell>
+		<Cell/>
+		<Cell>이미지 변환</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_game_data_startup</Cell>
+		<Cell/>
+		<Cell>시작 시 게임 데이터 로드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_app_subtitle</Cell>
+		<Cell/>
+		<Cell>Kingdom Come: Deliverance II – 모드 도구</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_entry</Cell>
+		<Cell/>
+		<Cell>세부 정보를 보려면 항목을 선택하세요.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_attribute</Cell>
+		<Cell/>
+		<Cell>속성</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_value</Cell>
+		<Cell/>
+		<Cell>값</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_context</Cell>
+		<Cell/>
+		<Cell>아이템 컨텍스트</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_path</Cell>
+		<Cell/>
+		<Cell>경로:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_source_tip</Cell>
+		<Cell/>
+		<Cell>소스 모드 (기본 게임 또는 사용자 모드)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_language_tip</Cell>
+		<Cell/>
+		<Cell>표시할 언어</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_filter_by_attribute_tip</Cell>
+		<Cell/>
+		<Cell>속성 힌트로 필터링</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_entries</Cell>
+		<Cell/>
+		<Cell>항목</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mods_not_Found</Cell>
+		<Cell/>
+		<Cell>&quot;— 모드를 찾을 수 없음 —&quot;</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_detail</Cell>
+		<Cell/>
+		<Cell>세부사항</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_key</Cell>
+		<Cell/>
+		<Cell>키 복사</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_value</Cell>
+		<Cell/>
+		<Cell>값 복사</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_go_to_item_edit</Cell>
+		<Cell/>
+		<Cell>아이템 편집으로 이동</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_base_game</Cell>
+		<Cell/>
+		<Cell>기본 게임</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_search_keys_or_values</Cell>
+		<Cell/>
+		<Cell>키 또는 값 검색…</Cell>
+	</Row>
+
+	<!-- Korean -->
+	<Row><Cell>ui_copy_id</Cell><Cell/><Cell>ID 복사</Cell></Row>
+	<Row><Cell>ui_copy_all_details</Cell><Cell/><Cell>모든 세부 정보 복사</Cell></Row>
+	<Row><Cell>ui_edit_item</Cell><Cell/><Cell>아이템 편집</Cell></Row>
+	<Row><Cell>ui_edit_lang</Cell><Cell/><Cell>언어 편집</Cell></Row>
+	<Row><Cell>ui_add_to_mod</Cell><Cell/><Cell>모드에 추가</Cell></Row>
+	<Row><Cell>ui_add_to_mod_title</Cell><Cell/><Cell>모드에 추가</Cell></Row>
+	<Row><Cell>ui_add_to_mod_prompt</Cell><Cell/><Cell>이 아이템을 추가할 모드를 선택하세요:</Cell></Row>
+	<Row><Cell>ui_add</Cell><Cell/><Cell>추가</Cell></Row>
+	<Row><Cell>ui_cancel</Cell><Cell/><Cell>취소</Cell></Row>
+	<Row><Cell>ui_copied_id</Cell><Cell/><Cell>ID 복사됨: {0}</Cell></Row>
+	<Row><Cell>ui_copied_all_details</Cell><Cell/><Cell>모든 세부 정보가 클립보드에 복사됨</Cell></Row>
+	<Row><Cell>ui_copied_key</Cell><Cell/><Cell>키 복사됨: {0}</Cell></Row>
+	<Row><Cell>ui_copied_value</Cell><Cell/><Cell>값 복사됨</Cell></Row>
+	<Row><Cell>ui_target_mod</Cell><Cell/><Cell>대상 모드:</Cell></Row>
+	<Row><Cell>ui_attributes</Cell><Cell/><Cell>속성</Cell></Row>
+	<Row><Cell>ui_linked_items</Cell><Cell/><Cell>연결된 아이템</Cell></Row>
+	<Row><Cell>ui_live_preview</Cell><Cell/><Cell>실시간 미리보기</Cell></Row>
+	<Row><Cell>ui_localization_entries</Cell><Cell/><Cell>로컬라이제이션 항목</Cell></Row>
+	<Row><Cell>ui_select_item</Cell><Cell/><Cell>아이템 선택</Cell></Row>
+	<Row><Cell>ui_details_appear_here</Cell><Cell/><Cell>세부 정보가 여기에 표시됩니다.</Cell></Row>
+	<Row><Cell>ui_no_item_selected</Cell><Cell/><Cell>선택된 아이템 없음</Cell></Row>
+	<Row><Cell>ui_no_item_selected_hint</Cell><Cell/><Cell>선택된 아이템 없음 — 아이템으로 이동하여 항목을 우클릭하세요.</Cell></Row>
+	<Row><Cell>ui_select_mod_first</Cell><Cell/><Cell>먼저 모드를 선택하세요</Cell></Row>
+	<Row><Cell>ui_item_added_to_mod</Cell><Cell/><Cell>아이템이 모드에 추가됨: {0}</Cell></Row>
+	<Row><Cell>ui_item_changes_saved</Cell><Cell/><Cell>아이템 변경 사항 저장됨</Cell></Row>
+	<Row><Cell>ui_translation_not_found</Cell><Cell/><Cell>(번역을 찾을 수 없음)</Cell></Row>
+	<Row><Cell>ui_click_to_copy_key</Cell><Cell/><Cell>클릭하여 키 복사</Cell></Row>
+	<Row><Cell>ui_lang_edit_empty_preview</Cell><Cell/><Cell>선택된 아이템이 없거나 언어 키를 찾을 수 없습니다.</Cell></Row>
+	<Row><Cell>ui_language</Cell><Cell/><Cell>언어</Cell></Row>
+	<Row><Cell>ui_unknown_language</Cell><Cell/><Cell>알 수 없는 언어</Cell></Row>
+	<Row><Cell>ui_no_entries_to_add</Cell><Cell/><Cell>추가할 항목 없음</Cell></Row>
+	<Row><Cell>ui_entries_added</Cell><Cell/><Cell>{0}개 항목 추가됨</Cell></Row>
+	<Row><Cell>ui_no_localization_data</Cell><Cell/><Cell>{0}에 대한 로컬라이제이션 데이터 없음</Cell></Row>
+	<Row><Cell>ui_localization_loaded</Cell><Cell/><Cell>{0}개 로컬라이제이션 항목 로드됨</Cell></Row>
+	<Row><Cell>ui_no_items_to_display</Cell><Cell/><Cell>표시할 아이템 없음</Cell></Row>
+	<Row><Cell>ui_showing_items</Cell><Cell/><Cell>{0}개 아이템 표시 중</Cell></Row>
+	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>KCD 텍스처 내보내기</Cell></Row>
+	<Row><Cell>ui_kcd_input_label</Cell><Cell/><Cell>입력 (DDS 파일 또는 폴더):</Cell></Row>
+	<Row><Cell>ui_kcd_output_label</Cell><Cell/><Cell>출력 (TIFF 파일 또는 폴더):</Cell></Row>
+	<Row><Cell>ui_kcd_file</Cell><Cell/><Cell>파일...</Cell></Row>
+	<Row><Cell>ui_kcd_folder</Cell><Cell/><Cell>폴더...</Cell></Row>
+	<Row><Cell>ui_kcd_options</Cell><Cell/><Cell>옵션</Cell></Row>
+	<Row><Cell>ui_kcd_save_raw</Cell><Cell/><Cell>원시 DDS 저장</Cell></Row>
+	<Row><Cell>ui_kcd_separate_gloss</Cell><Cell/><Cell>광택 맵 분리</Cell></Row>
+	<Row><Cell>ui_kcd_delete_source</Cell><Cell/><Cell>소스 파일 삭제</Cell></Row>
+	<Row><Cell>ui_kcd_recursive</Cell><Cell/><Cell>하위 폴더 처리</Cell></Row>
+	<Row><Cell>ui_kcd_convert</Cell><Cell/><Cell>변환</Cell></Row>
+	<Row><Cell>ui_kcd_log</Cell><Cell/><Cell>로그</Cell></Row>
+	<Row><Cell>ui_kcd_select_dds_file</Cell><Cell/><Cell>DDS 파일 선택</Cell></Row>
+	<Row><Cell>ui_kcd_save_tiff_as</Cell><Cell/><Cell>TIFF 파일을 다른 이름으로 저장</Cell></Row>
+	<Row><Cell>ui_kcd_missing_paths</Cell><Cell/><Cell>입력 및 출력 경로를 모두 선택하세요.</Cell></Row>
+	<Row><Cell>ui_kcd_log_starting</Cell><Cell/><Cell>변환 시작 중...</Cell></Row>
+	<Row><Cell>ui_kcd_log_input</Cell><Cell/><Cell>입력: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_log_output</Cell><Cell/><Cell>출력: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_log_batch</Cell><Cell/><Cell>{0} 일괄 변환 중 (재귀적: {1})</Cell></Row>
+	<Row><Cell>ui_kcd_log_single</Cell><Cell/><Cell>단일 파일 변환 중: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_log_invalid_input</Cell><Cell/><Cell>입력 경로가 .dds 파일 또는 디렉토리가 아님: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_log_done</Cell><Cell/><Cell>변환이 성공적으로 완료되었습니다!</Cell></Row>
+	<Row><Cell>ui_kcd_log_error</Cell><Cell/><Cell>오류: {0}</Cell></Row>
+	<Row><Cell>ui_kcd_success_message</Cell><Cell/><Cell>변환 완료!</Cell></Row>
+	<Row><Cell>ui_kcd_failed_message</Cell><Cell/><Cell>변환 실패: {0}</Cell></Row>
+	<Row><Cell>ui_generated_id</Cell><Cell/><Cell>새 ID 생성됨</Cell></Row>
+	<Row><Cell>ui_generate_id</Cell><Cell/><Cell>새 ID 생성</Cell></Row>
+	<Row><Cell>ui_archive_title</Cell><Cell/><Cell>아카이브</Cell></Row>
+	<Row><Cell>ui_archive_description</Cell><Cell/><Cell>폴더를 .pak / .zip 아카이브로 압축하거나 기존 아카이브를 폴더에 압축 해제합니다.</Cell></Row>
+	<Row><Cell>ui_archive_mode_decompress</Cell><Cell/><Cell>압축 해제</Cell></Row>
+	<Row><Cell>ui_archive_mode_compress</Cell><Cell/><Cell>압축</Cell></Row>
+	<Row><Cell>ui_archive_input_hint_decompress</Cell><Cell/><Cell>추출할 아카이브 파일(.pak / .zip)을 선택하세요.</Cell></Row>
+	<Row><Cell>ui_archive_input_hint_compress</Cell><Cell/><Cell>아카이브로 압축할 폴더를 선택하세요.</Cell></Row>
+	<Row><Cell>ui_archive_output_hint_decompress</Cell><Cell/><Cell>추출된 파일의 대상 폴더를 선택하세요.</Cell></Row>
+	<Row><Cell>ui_archive_output_hint_compress</Cell><Cell/><Cell>출력 .pak 파일을 저장할 위치를 선택하세요.</Cell></Row>
+	<Row><Cell>ui_archive_input</Cell><Cell/><Cell>입력</Cell></Row>
+	<Row><Cell>ui_archive_output</Cell><Cell/><Cell>출력</Cell></Row>
+	<Row><Cell>ui_archive_no_input</Cell><Cell/><Cell>입력이 선택되지 않음</Cell></Row>
+	<Row><Cell>ui_archive_no_output</Cell><Cell/><Cell>출력이 선택되지 않음</Cell></Row>
+	<Row><Cell>ui_archive_pick_archive</Cell><Cell/><Cell>아카이브 파일 선택</Cell></Row>
+	<Row><Cell>ui_archive_pick_archive_desc</Cell><Cell/><Cell>아카이브 파일 (.pak, .zip)</Cell></Row>
+	<Row><Cell>ui_archive_pick_folder</Cell><Cell/><Cell>소스 폴더 선택</Cell></Row>
+	<Row><Cell>ui_archive_pick_folder_desc</Cell><Cell/><Cell>압축할 폴더</Cell></Row>
+	<Row><Cell>ui_archive_pick_output_folder</Cell><Cell/><Cell>출력 폴더 선택</Cell></Row>
+	<Row><Cell>ui_archive_pick_output_folder_desc</Cell><Cell/><Cell>대상 폴더</Cell></Row>
+	<Row><Cell>ui_archive_pick_output_file</Cell><Cell/><Cell>출력 파일 선택</Cell></Row>
+	<Row><Cell>ui_archive_pick_output_file_desc</Cell><Cell/><Cell>아카이브 출력 파일</Cell></Row>
+	<Row><Cell>ui_archive_not_archive</Cell><Cell/><Cell>선택한 파일이 유효한 아카이브가 아닙니다: {0}</Cell></Row>
+	<Row><Cell>ui_archive_success</Cell><Cell/><Cell>{0} 이(가) 성공적으로 완료되었습니다.</Cell></Row>
+	<Row><Cell>ui_archive_failed</Cell><Cell/><Cell>아카이브 작업 실패</Cell></Row>
+	<Row><Cell>ui_archive_failed_reason</Cell><Cell/><Cell>자세한 내용은 로그를 확인하세요.</Cell></Row>
+	<Row><Cell>ui_archive_error_title</Cell><Cell/><Cell>작업 실패</Cell></Row>
+	<Row><Cell>ui_archive_done_title</Cell><Cell/><Cell>작업 완료</Cell></Row>
+</Table>

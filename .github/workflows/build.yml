@@ -38,6 +38,8 @@ jobs:
       - name: clippy
         run: cargo clippy --release --all-targets -- -D warnings
         working-directory: native
+      - name: translations
+        run: python3 scripts/check-localization.py
 
   # ───────────────────────────────────────────────────────────── next version number
   version:
