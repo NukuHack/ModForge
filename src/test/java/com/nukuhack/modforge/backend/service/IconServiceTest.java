@@ -431,7 +431,9 @@ class IconServiceTest extends BaseServiceTest {
 					assertNotNull(image, "Failed to decode DDS: " + archivePath);
 
 					// Step 3b: Convert BufferedImage → PNG (temporary in-memory or temp file)
-					Path tempPng = tempDir.resolve(archivePath.replace('/', '_') + ".png");
+					// index keys look like "test.pak:Libs/UI/x" – ":" is illegal in Windows file names
+					String safePath = archivePath.replace(':', '_');
+					Path tempPng = tempDir.resolve(safePath.replace('/', '_') + ".png");
 					Files.createDirectories(tempPng.getParent());
 					ImageIO.write(image, "png", tempPng.toFile());
 
@@ -443,7 +445,7 @@ class IconServiceTest extends BaseServiceTest {
 					// Step 3d: Determine output path preserving original structure
 					// Original key might be like "libs/ui/textures/test_icon_1"
 					// We want: <tmp>/img/libs/ui/textures/test_icon_1.dds
-					Path outputPath = outputRoot.resolve(archivePath + ".dds");
+					Path outputPath = outputRoot.resolve(safePath + ".dds");
 					Files.createDirectories(outputPath.getParent());
 					Files.write(outputPath, recompressedDds);
 
