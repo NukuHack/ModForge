@@ -33,8 +33,7 @@ public abstract class ModItem {
 
 	private final List<Attribute> attributes = new ArrayList<>();
 
-	// TODO: migrate from String to a richer ID type once the data model allows it —
-	//       current data contains numeric IDs (0, -1) as well as plain string names.
+	// Kept as a String on purpose: game data mixes GUIDs, plain names and numeric ids (0, -1).
 	@Getter
 	private String id;
 

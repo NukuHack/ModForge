@@ -1,6 +1,6 @@
 //! Plain DDS <-> RGBA8 helpers.
 use crate::{Result, TexError};
-use rusty_dds::{DecodeContent, Dds, EncodeLayout, SubresourceId};
+use rusty_dds::{Dds, DecodeContent, EncodeLayout, SubresourceId};
 
 /// Largest DDS payload we are willing to load (guards against hostile headers).
 pub const MAX_DDS_BYTES: usize = 1 << 30;
@@ -15,7 +15,11 @@ pub struct Rgba {
 pub fn decode_dds(bytes: &[u8]) -> Result<Rgba> {
     let dds = Dds::read_limited(bytes, MAX_DDS_BYTES)?;
     let img = dds.decode_rgba8(SubresourceId::new(0, 0, 0))?;
-    Ok(Rgba { width: img.width, height: img.height, pixels: img.pixels })
+    Ok(Rgba {
+        width: img.width,
+        height: img.height,
+        pixels: img.pixels,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,14 +55,22 @@ impl Target {
 }
 
 /// Encode tightly packed RGBA8 into a DDS file (with a full mip chain when `mips`).
-pub fn encode_dds(rgba: &[u8], width: u32, height: u32, target: Target, mips: bool) -> Result<Vec<u8>> {
+pub fn encode_dds(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    target: Target,
+    mips: bool,
+) -> Result<Vec<u8>> {
     if width == 0 || height == 0 {
         return Err(TexError::msg("image has zero size"));
     }
     if rgba.len() as u64 != width as u64 * height as u64 * 4 {
         return Err(TexError::msg(format!(
             "pixel buffer is {} bytes, expected {}x{}x4",
-            rgba.len(), width, height
+            rgba.len(),
+            width,
+            height
         )));
     }
     let mut layout = EncodeLayout::flat_2d(target.content(), width, height);

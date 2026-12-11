@@ -1,10 +1,12 @@
 //! Kingdom Come split-DDS loader.
 //!
 //! On disk a texture `foo.dds` is stored as:
-//!   * `foo.dds`      – full header + the *smallest* mips
-//!   * `foo.dds.1..N` – header-less larger mips, `.1` being the next-larger one
-//!   * `foo.dds.a`    – optional alpha/gloss texture, same scheme, header **without** the `DDS ` magic
-//!   * `foo.dds.1a..` – its larger mips
+//!
+//! * `foo.dds` - full header plus the *smallest* mips
+//! * `foo.dds.1..N` - header-less larger mips, `.1` being the next-larger one
+//! * `foo.dds.a` - optional alpha/gloss texture, same scheme, header **without** the `DDS ` magic
+//! * `foo.dds.1a..` - its larger mips
+//!
 //! The complete payload is therefore `[.N, ..., .2, .1, main]`.
 use crate::codec::MAX_DDS_BYTES;
 use crate::{Result, TexError};
@@ -33,7 +35,9 @@ fn suffixed(base: &Path, suffix: &str) -> PathBuf {
 /// Length of magic + header (+ DX10 extension) of a DDS image that *has* its magic.
 fn header_len(buf: &[u8]) -> Result<usize> {
     if buf.len() < 128 || &buf[..4] != MAGIC {
-        return Err(TexError::msg("not a DDS file (bad magic or truncated header)"));
+        return Err(TexError::msg(
+            "not a DDS file (bad magic or truncated header)",
+        ));
     }
     let four_cc = &buf[84..88];
     Ok(if four_cc == b"DX10" { 148 } else { 128 })
@@ -67,18 +71,28 @@ fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: Vec<Vec<u8>>, what: &str
     let tail = main.split_off(hl); // main == header now, tail == smallest mips
     let total = main.len() + chunks.iter().map(Vec::len).sum::<usize>() + tail.len();
     if total > MAX_DDS_BYTES {
-        return Err(TexError::msg(format!("{what}: texture larger than {} MiB", MAX_DDS_BYTES >> 20)));
+        return Err(TexError::msg(format!(
+            "{what}: texture larger than {} MiB",
+            MAX_DDS_BYTES >> 20
+        )));
     }
     for c in &chunks {
         main.extend_from_slice(c);
     }
     main.extend_from_slice(&tail);
-    let dds = Dds::read_limited(main.as_slice(), MAX_DDS_BYTES)
-        .map_err(|e| TexError::msg(format!("{what}: failed to load all necessary MIP levels ({e})")))?;
+    let dds = Dds::read_limited(main.as_slice(), MAX_DDS_BYTES).map_err(|e| {
+        TexError::msg(format!(
+            "{what}: failed to load all necessary MIP levels ({e})"
+        ))
+    })?;
     // The reader tolerates short payloads; verify the *last* mip is fully present.
     let mips = dds.header.mip_map_count.unwrap_or(1).max(1);
     dds.surface(SubresourceId::new(mips - 1, 0, 0))
-        .map_err(|e| TexError::msg(format!("{what}: failed to load all necessary MIP levels ({e})")))?;
+        .map_err(|e| {
+            TexError::msg(format!(
+                "{what}: failed to load all necessary MIP levels ({e})"
+            ))
+        })?;
     Ok(dds)
 }
 
@@ -95,5 +109,11 @@ pub fn load(base: &Path) -> Result<KcdTexture> {
     } else {
         (None, Vec::new(), None)
     };
-    Ok(KcdTexture { color, alpha, color_mips, alpha_mips, alpha_base })
+    Ok(KcdTexture {
+        color,
+        alpha,
+        color_mips,
+        alpha_mips,
+        alpha_base,
+    })
 }

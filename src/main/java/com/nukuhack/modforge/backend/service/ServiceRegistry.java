@@ -30,8 +30,7 @@ public final class ServiceRegistry {
 			configService.init();
 			localService.init();
 			itemService.init();
-			// todo : rework
-			// iconService.init();
+			// Icons are intentionally not indexed at startup yet (icon browsing is on the roadmap, see docs/ROADMAP.md).
 		}
 		
 		modService.init();

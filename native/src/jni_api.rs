@@ -33,8 +33,13 @@ fn jerr(e: jni::errors::Error) -> crate::TexError {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_nukuhack_image_NativeTex_version<'l>(env: JNIEnv<'l>, _c: JClass<'l>) -> jstring {
-    env.new_string(env!("CARGO_PKG_VERSION")).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+pub extern "system" fn Java_com_nukuhack_image_NativeTex_version<'l>(
+    env: JNIEnv<'l>,
+    _c: JClass<'l>,
+) -> jstring {
+    env.new_string(env!("CARGO_PKG_VERSION"))
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// Returns `[w:u32 LE][h:u32 LE][rgba...]`.
@@ -66,7 +71,8 @@ pub extern "system" fn Java_com_nukuhack_image_NativeTex_encodeDds<'l>(
     mips: jboolean,
 ) -> jni::sys::jbyteArray {
     guarded(&mut env, std::ptr::null_mut(), |env| {
-        let t = Target::from_id(target).ok_or_else(|| crate::TexError::msg(format!("unknown target format {target}")))?;
+        let t = Target::from_id(target)
+            .ok_or_else(|| crate::TexError::msg(format!("unknown target format {target}")))?;
         if width <= 0 || height <= 0 {
             return Err(crate::TexError::msg("invalid image size"));
         }
@@ -95,7 +101,8 @@ pub extern "system" fn Java_com_nukuhack_image_NativeTex_convertKcd<'l>(
     flags: jint,
 ) -> jobjectArray {
     guarded(&mut env, std::ptr::null_mut(), |env| {
-        let input = opt_string(env, &input)?.ok_or_else(|| crate::TexError::msg("no input path"))?;
+        let input =
+            opt_string(env, &input)?.ok_or_else(|| crate::TexError::msg("no input path"))?;
         let opts = Options {
             save_raw_dds: flags & 1 != 0,
             separate_gloss: flags & 2 != 0,
@@ -106,10 +113,13 @@ pub extern "system" fn Java_com_nukuhack_image_NativeTex_convertKcd<'l>(
         let files = convert::convert(&PathBuf::from(input), &opts)?;
         let cls = env.find_class("java/lang/String").map_err(jerr)?;
         let empty = env.new_string("").map_err(jerr)?;
-        let arr: JObjectArray = env.new_object_array(files.len() as i32, cls, empty).map_err(jerr)?;
+        let arr: JObjectArray = env
+            .new_object_array(files.len() as i32, cls, empty)
+            .map_err(jerr)?;
         for (i, f) in files.iter().enumerate() {
             let s = env.new_string(f.to_string_lossy()).map_err(jerr)?;
-            env.set_object_array_element(&arr, i as i32, s).map_err(jerr)?;
+            env.set_object_array_element(&arr, i as i32, s)
+                .map_err(jerr)?;
         }
         Ok(arr.into_raw())
     })

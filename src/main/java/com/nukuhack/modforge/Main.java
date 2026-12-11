@@ -29,6 +29,10 @@ public class Main {
 	private static final DateTimeFormatter fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 	
 	public static void main(String[] args) {
+		if (args.length > 0 && (args[0].equals("--version") || args[0].equals("-V"))) {
+			System.out.println("ModForge " + com.nukuhack.modforge.backend.update.AppInfo.version());
+			return;
+		}
 		// looks better in green but the logger logs it in red :(
 		log.info("""
 				
@@ -60,6 +64,7 @@ public class Main {
 				var window = new MainWindow(registry);
 				Singleton.setMainWindow(window);
 				window.setVisible(true);
+				checkForUpdate(window);
 
 				window.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
 				window.addWindowListener(new java.awt.event.WindowAdapter() {
@@ -120,5 +125,25 @@ public class Main {
 		}
 		
 		log.warn("Warning: No good font found");
+	}
+
+	/** Quietly asks GitHub for a newer release; tells the user at most once per version. */
+	private static void checkForUpdate(JFrame window) {
+		var current = com.nukuhack.modforge.backend.update.AppInfo.version();
+		com.nukuhack.modforge.backend.update.UpdateChecker.checkInBackground(
+				Util.getConfigDir().resolve("update-check.properties"), current,
+				com.nukuhack.modforge.backend.update.UpdateChecker.githubFetcher(com.nukuhack.modforge.backend.update.AppInfo.REPO),
+				release -> SwingUtilities.invokeLater(() -> {
+					int choice = JOptionPane.showConfirmDialog(window,
+							MainWindow.getLocalText("ui_update_available", release.tag(), current),
+							MainWindow.getLocalText("ui_update_title"), JOptionPane.YES_NO_OPTION, JOptionPane.INFORMATION_MESSAGE);
+					if (choice == JOptionPane.YES_OPTION) {
+						try {
+							Desktop.getDesktop().browse(java.net.URI.create(release.url()));
+						} catch (Exception e) {
+							log.warn("Cannot open browser: {}", e.getMessage());
+						}
+					}
+				}));
 	}
 }

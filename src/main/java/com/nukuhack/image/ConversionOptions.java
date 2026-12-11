@@ -3,8 +3,7 @@ package com.nukuhack.image;
 
 /**
  * All parameters that control a single conversion operation.
- * Mirrors the individual boolean/string parameters threaded through
- * the C# ConvertImage() / BatchProcessFiles() call chains.
+ * Bundles the boolean/string switches of the texture converter (the native library takes them as flags).
  */
 public class ConversionOptions {
 	

@@ -1,44 +1,255 @@
 name: build
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# one run per branch; a newer PR push cancels the older run, main pushes queue up so versions never collide
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  native:
+  # ───────────────────────────────────────────────────────────── formatting / lints (fast feedback)
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: cargo-lint-${{ hashFiles('native/Cargo.lock') }}
+      - name: rustfmt
+        run: cargo fmt --check
+        working-directory: native
+      - name: clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+        working-directory: native
+
+  # ───────────────────────────────────────────────────────────── next version number
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=$(tr -d '[:space:]' < VERSION)                      # MAJOR.MINOR, bump it by hand for a new minor
+          git fetch --tags --force
+          LAST=$(git tag -l "v${BASE}.*" | sed "s/^v${BASE}\.//" | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          N=$(( ${LAST:--1} + 1 ))
+          echo "version=${BASE}.${N}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${BASE}.${N}" >> "$GITHUB_OUTPUT"
+          echo "Next release: v${BASE}.${N}"
+
+  # ───────────────────────────────────────────────────────────── test + package on every platform
+  package:
+    needs: [lint, version]
+    name: package (${{ matrix.plat }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest,    target: x86_64-unknown-linux-gnu,   dir: linux-x86_64,   lib: libmodforge_tex.so }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu,  dir: linux-aarch64,  lib: libmodforge_tex.so }
-          - { os: windows-latest,   target: x86_64-pc-windows-msvc,     dir: windows-x86_64, lib: modforge_tex.dll }
-          - { os: windows-11-arm,   target: aarch64-pc-windows-msvc,    dir: windows-aarch64, lib: modforge_tex.dll }
-          - { os: macos-13,         target: x86_64-apple-darwin,        dir: macos-x86_64,   lib: libmodforge_tex.dylib }
-          - { os: macos-latest,     target: aarch64-apple-darwin,       dir: macos-aarch64,  lib: libmodforge_tex.dylib }
-    runs-on: ${{ matrix.os }}
+          - { os: ubuntu-latest,    plat: linux-x64,     libdir: linux-x86_64,    lib: libmodforge_tex.so,    exe: modforge-tex,     archive: tgz }
+          - { os: ubuntu-24.04-arm, plat: linux-arm64,   libdir: linux-aarch64,   lib: libmodforge_tex.so,    exe: modforge-tex,     archive: tgz }
+          - { os: windows-latest,   plat: windows-x64,   libdir: windows-x86_64,  lib: modforge_tex.dll,      exe: modforge-tex.exe, archive: zip }
+          - { os: windows-11-arm,   plat: windows-arm64, libdir: windows-aarch64, lib: modforge_tex.dll,      exe: modforge-tex.exe, archive: zip }
+          - { os: macos-15-intel,   plat: macos-x64,     libdir: macos-x86_64,    lib: libmodforge_tex.dylib, exe: modforge-tex,     archive: mac }
+          - { os: macos-latest,     plat: macos-arm64,   libdir: macos-aarch64,   lib: libmodforge_tex.dylib, exe: modforge-tex,     archive: mac }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MODFORGE_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+
+      # ---- native library + command line tool (each runner builds for its own architecture)
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ matrix.target }}" }
-      - run: cargo test --release --target ${{ matrix.target }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: cargo-${{ matrix.plat }}-${{ hashFiles('native/Cargo.lock') }}
+      - name: native tests
+        run: cargo test --release
         working-directory: native
-      - run: cargo build --release --target ${{ matrix.target }}
+      - name: native build
+        run: cargo build --release
         working-directory: native
+      - name: stage native library
+        shell: bash
+        run: |
+          mkdir -p "native/dist/${{ matrix.libdir }}"
+          cp "native/target/release/${{ matrix.lib }}" "native/dist/${{ matrix.libdir }}/"
+
+      # ---- Java build + tests
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: stCarolas/setup-maven@v5
+        with: { maven-version: "3.9.11" }
+      - name: maven verify
+        shell: bash
+        run: mvn -B -ntp -Drevision="$VERSION" "-Dmodforge.tex.lib=${GITHUB_WORKSPACE}/native/dist/${{ matrix.libdir }}/${{ matrix.lib }}" verify
+
+      # ---- self-contained app with its own Java runtime (jpackage)
+      - name: jpackage app image
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf build && mkdir -p build/input build/dist
+          cp "target/mod-forge-${VERSION}.jar" build/input/modforge.jar
+
+          # only the Java modules the app really uses (+ TLS and sun.misc for the update/Workshop lookups)
+          MODS=$(jdeps --ignore-missing-deps --multi-release 21 --print-module-deps build/input/modforge.jar 2>/dev/null || true)
+          MODS="${MODS:+$MODS,}java.base,java.desktop,java.logging,java.xml,java.prefs,java.net.http,jdk.crypto.ec,jdk.unsupported"
+
+          APPVER="$VERSION"
+          ICON=()
+          case "${{ matrix.archive }}" in
+            mac)
+              # macOS requires a first version number >= 1 and an .icns icon
+              APPVER=$(echo "$VERSION" | awk -F. '{ if ($1 == 0) $1 = 1; print $1"."$2"."$3 }' OFS=.)
+              mkdir -p build/icon.iconset
+              for s in 16 32 64 128 256 512; do
+                sips -z $s $s src/main/resources/Icons/modforge.png --out "build/icon.iconset/icon_${s}x${s}.png" >/dev/null
+                sips -z $((s*2)) $((s*2)) src/main/resources/Icons/modforge.png --out "build/icon.iconset/icon_${s}x${s}@2x.png" >/dev/null
+              done
+              iconutil -c icns build/icon.iconset -o build/modforge.icns
+              ICON=(--icon build/modforge.icns) ;;
+            zip) ICON=(--icon src/main/resources/Icons/modforge.ico) ;;
+            tgz) ICON=(--icon src/main/resources/Icons/modforge.png) ;;
+          esac
+
+          jpackage --type app-image --name ModForge --app-version "$APPVER" \
+            --vendor ModForge --description "Toolkit for Kingdom Come: Deliverance II mods" \
+            --input build/input --main-jar modforge.jar --main-class com.nukuhack.modforge.Main \
+            --add-modules "$MODS" \
+            --java-options "--enable-native-access=ALL-UNNAMED" --java-options "-Dfile.encoding=UTF-8" \
+            "${ICON[@]}" --dest build/dist
+
+      - name: archive app + command line tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          APP="ModForge-${VERSION}-${{ matrix.plat }}"
+          CLI="modforge-tex-${VERSION}-${{ matrix.plat }}"
+          mkdir -p "build/cli" && cp "native/target/release/${{ matrix.exe }}" build/cli/ && cp LICENSE THIRD_PARTY_NOTICES.md build/cli/
+          case "${{ matrix.archive }}" in
+            tgz)
+              tar -C build/dist -czf "out/${APP}.tar.gz" ModForge
+              tar -C build/cli  -czf "out/${CLI}.tar.gz" . ;;
+            zip)
+              pwsh -NoProfile -Command "Compress-Archive -Path 'build/dist/ModForge' -DestinationPath 'out/${APP}.zip'"
+              pwsh -NoProfile -Command "Compress-Archive -Path 'build/cli/*' -DestinationPath 'out/${CLI}.zip'" ;;
+            mac)
+              ditto -c -k --keepParent build/dist/ModForge.app "out/${APP}.zip"
+              ditto -c -k build/cli "out/${CLI}.zip" ;;
+          esac
+          ls -lh out
+
       - uses: actions/upload-artifact@v4
         with:
-          name: native-${{ matrix.dir }}
-          path: native/target/${{ matrix.target }}/release/${{ matrix.lib }}
-  java:
-    needs: native
+          name: pkg-${{ matrix.plat }}
+          path: out/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lib-${{ matrix.libdir }}
+          path: native/dist/${{ matrix.libdir }}/${{ matrix.lib }}
+          if-no-files-found: error
+
+  # ───────────────────────────────────────────────────────────── one jar that runs everywhere (needs Java 21+)
+  universal:
+    needs: [version, package]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 21, cache: maven }
       - uses: actions/download-artifact@v4
-        with: { path: native/dist-raw }
-      - name: arrange libraries
+        with:
+          pattern: lib-*
+          path: libs
+      - name: gather the six native libraries
+        shell: bash
         run: |
-          for d in native/dist-raw/native-*; do
-            p=${d#native/dist-raw/native-}; mkdir -p native/dist/$p; cp $d/* native/dist/$p/
+          for d in libs/lib-*; do
+            plat=${d#libs/lib-}
+            mkdir -p "native/dist/$plat" && cp "$d"/* "native/dist/$plat/"
           done
-      - run: mvn -B -Dmodforge.tex.lib=$PWD/native/dist/linux-x86_64/libmodforge_tex.so verify
+          find native/dist -type f | sort
+          test "$(find native/dist -type f | wc -l)" -eq 6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: stCarolas/setup-maven@v5
+        with: { maven-version: "3.9.11" }
+      - name: build universal jar (tests already ran on every platform)
+        run: mvn -B -ntp -Drevision="$VERSION" -DskipTests package
+      - name: name the jar
+        run: |
+          mkdir -p out
+          cp "target/mod-forge-${VERSION}.jar" "out/ModForge-${VERSION}-universal.jar"
       - uses: actions/upload-artifact@v4
-        with: { name: modforge-jar, path: target/*.jar }
+        with:
+          name: pkg-universal
+          path: out/*
+          if-no-files-found: error
+
+  # ───────────────────────────────────────────────────────────── tag + GitHub release (main only)
+  release:
+    needs: [version, package, universal]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[skip release]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          merge-multiple: true
+          path: release
+      - name: checksums
+        working-directory: release
+        run: |
+          find . -maxdepth 1 -type f -printf '%f  %s bytes\n' | sort
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 13   # 6 apps + 6 command line tools + universal jar
+          sha256sum ./* | sed 's#\./##' > SHA256SUMS.txt
+      - name: create tag and release
+        run: |
+          gh release create "$TAG" release/* \
+            --target "$GITHUB_SHA" \
+            --title "ModForge $TAG" \
+            --generate-notes \
+            --latest

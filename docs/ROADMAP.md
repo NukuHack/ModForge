@@ -1,19 +1,26 @@
 # Roadmap
 
-Ideas carried over from the old `TODO.txt` (nothing here is implemented yet).
+Ideas that are not implemented yet (pull requests welcome).
 
-- Icon view + edit: load icons in the loader and show at least the mod's own icons.
+**Editors**
+- Show icons in the item/perk lists and let the user replace them.
+- Use `FieldInfo` (labels, groups, help text, price scaling) in the item editor.
 - Parse more file types: `.adb` (animation database), `SurfaceTypes`, BehaviorTrees, `.gfx`, `.mtl`, `.bk2`.
-- Parse the game's `.xsd` schemas and derive editors from them.
+- Derive more editors from the game's `.xsd` schemas.
 - Make the checker look at more than `Libs/Tables`.
 - More item models beyond the current ones.
-- Files page: for files inside paks, allow overriding base-game data with a 0-byte `.tbl`
-  (`IOUtil.createEmptyFile()`).
-- Only rename `.xml` files on save; keep Storm file names untouched.
-- Missing localisation keys: `ui_path_prefix`, `ui_path_prefix_tip`, `ui_clear_prefix`, `ui_copy_prefix`.
+- Files page: for files inside paks, allow overriding base-game data with a 0-byte `.tbl`.
+- Only rename `.xml` files on save; keep STORM file names untouched.
 
-Asset type detection (from the reference exporter): `.mtl` material, `*.dds[.N[a]]` texture, `.bspace`,
-`.cgf`, `.skin`, `.xml`, `.ogg`, `.gfx`, `.caf`, `.dba`.
+**Mods**
+- Recently opened mods list.
+- Automatic mod version bump when a build changes.
+- Run the conflict checker for the files of the active loadout when writing `mod_order.txt`.
+- Loose-file conflict detection (files outside `.pak` archives).
+
+**Distribution**
+- Code signing / notarisation of the Windows and macOS packages.
+
 
 ## Tables not yet covered (from `Tables.pak`)
 

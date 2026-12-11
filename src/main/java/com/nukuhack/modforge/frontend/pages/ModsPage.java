@@ -36,6 +36,7 @@ public class ModsPage extends BasePage {
 		actions.add(primaryBtn("ui_refresh", e -> refresh()));
 		actions.add(primaryBtn("ui_mod_import", e -> importMod()));
 		actions.add(primaryBtn("ui_mod_install", e -> installFromArchive()));
+		actions.add(primaryBtn("ui_mod_restore", e -> restoreFromTrash()));
 		top.add(actions, BorderLayout.EAST);
 		
 		listModel = new DefaultListModel<>();
@@ -168,6 +169,35 @@ public class ModsPage extends BasePage {
 				}
 			}
 		};
+	}
+
+	/** Lists mods moved to the Trash folder and puts the chosen one back into Mods/. */
+	private void restoreFromTrash() {
+		var gameDir = window.getRegistry().userConfig.getGameDir();
+		if (gameDir.isBlank()) {
+			window.snackbar.show("ui_loadout_no_gamedir", BarManager.Type.WARNING);
+			return;
+		}
+		try {
+			var entries = com.nukuhack.modforge.backend.mods.ModTrash.list(Util.getConfigDir().resolve("Trash"));
+			if (entries.isEmpty()) {
+				window.snackbar.show("ui_mod_trash_empty", BarManager.Type.INFO);
+				return;
+			}
+			var labels = entries.stream().map(p -> p.getFileName().toString()).toArray(String[]::new);
+			var choice = (String) JOptionPane.showInputDialog(this, MainWindow.getLocalText("ui_mod_restore_pick"),
+					MainWindow.getLocalText("ui_mod_restore"), JOptionPane.QUESTION_MESSAGE, null, labels, labels[0]);
+			if (choice == null)
+				return;
+			var restored = com.nukuhack.modforge.backend.mods.ModTrash.restore(Util.getConfigDir().resolve("Trash").resolve(choice), Util.modFolder(gameDir));
+			executor.submit(() -> {
+				window.getRegistry().modService.init();
+				SwingUtilities.invokeLater(this::refresh);
+			});
+			window.snackbar.show("ui_mod_restored", BarManager.Type.SUCCESS, restored.getFileName().toString());
+		} catch (java.io.IOException e) {
+			window.snackbar.show("ui_mod_restore_failed", BarManager.Type.ERROR, e.getMessage());
+		}
 	}
 
 	private void importMod() {

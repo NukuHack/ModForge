@@ -8,7 +8,7 @@
 //!  * Alpha companion (`.a`): merged into the alpha channel, or written to `<stem>_alpha.tif`.
 use crate::kcd::{self, KcdTexture};
 use crate::{Result, TexError};
-use rusty_dds::{DecodeContent, Dds, SubresourceId};
+use rusty_dds::{Dds, DecodeContent, SubresourceId};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -26,14 +26,21 @@ pub struct Options {
 }
 
 fn stem(p: &Path) -> String {
-    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "texture".into())
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "texture".into())
 }
 
 fn is_srgb(dds: &Dds) -> bool {
-    dds.get_dxgi_format().map(|f| format!("{f:?}").to_ascii_lowercase().contains("srgb")).unwrap_or(false)
+    dds.get_dxgi_format()
+        .map(|f| format!("{f:?}").to_ascii_lowercase().contains("srgb"))
+        .unwrap_or(false)
 }
 
-fn write_all<F: FnOnce(&mut TiffEncoder<BufWriter<File>>) -> Result<()>>(path: &Path, f: F) -> Result<()> {
+fn write_all<F: FnOnce(&mut TiffEncoder<BufWriter<File>>) -> Result<()>>(
+    path: &Path,
+    f: F,
+) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -84,14 +91,18 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     let single_file = opts.output_file.as_deref();
 
     if single_file.is_some() && opts.separate_gloss && tex.alpha.is_some() {
-        return Err(TexError::msg("output must be a folder to separate the gloss map"));
+        return Err(TexError::msg(
+            "output must be a folder to separate the gloss map",
+        ));
     }
     let mut written = Vec::new();
 
     // raw DDS
     let mut raw_overwrote_base = false;
     if opts.save_raw_dds {
-        let target = single_file.map(Path::to_path_buf).unwrap_or_else(|| dir.join(format!("{name}.dds")));
+        let target = single_file
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| dir.join(format!("{name}.dds")));
         if let Some(p) = target.parent() {
             if !p.as_os_str().is_empty() {
                 std::fs::create_dir_all(p)?;
@@ -129,9 +140,15 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         write_all(&p, |e| Ok(e.write_image::<colortype::Gray8>(w, h, a8)?))?;
         written.push(p);
     }
-    let merge_alpha = if opts.separate_gloss { None } else { alpha8.as_deref() };
+    let merge_alpha = if opts.separate_gloss {
+        None
+    } else {
+        alpha8.as_deref()
+    };
 
-    let out_path = single_file.map(Path::to_path_buf).unwrap_or_else(|| dir.join(format!("{name}.tif")));
+    let out_path = single_file
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| dir.join(format!("{name}.tif")));
     if is_normal && !is_id {
         let f = tex.color.decode_rgba_f32(id0)?;
         let mut px = normal_to_float_rgba(&f.pixels);
@@ -140,7 +157,9 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
                 px[i * 4 + 3] = *v as f32 / 255.0;
             }
         }
-        write_all(&out_path, |e| Ok(e.write_image::<colortype::RGBA32Float>(w, h, &px)?))?;
+        write_all(&out_path, |e| {
+            Ok(e.write_image::<colortype::RGBA32Float>(w, h, &px)?)
+        })?;
     } else {
         let mut img = tex.color.decode_rgba8(id0)?;
         if let Some(a) = merge_alpha {
@@ -148,7 +167,9 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
                 img.pixels[i * 4 + 3] = *v;
             }
         }
-        write_all(&out_path, |e| Ok(e.write_image::<colortype::RGBA8>(w, h, &img.pixels)?))?;
+        write_all(&out_path, |e| {
+            Ok(e.write_image::<colortype::RGBA8>(w, h, &img.pixels)?)
+        })?;
     }
     written.push(out_path);
 
@@ -165,4 +186,75 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(written)
+}
+
+/// All `.dds` files of a folder (the split parts `.dds.1`, `.dds.a`, … do not end in `.dds` and are skipped).
+pub fn collect_inputs(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
+    fn walk(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                if recursive {
+                    walk(&path, recursive, out)?;
+                }
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, recursive, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// Converts every texture below `input_dir` (in parallel). The output folder mirrors the sub-folder layout.
+/// Every file is attempted; the result lists each file with its outcome.
+pub fn batch(
+    input_dir: &Path,
+    output_dir: Option<&Path>,
+    opts: &Options,
+    recursive: bool,
+) -> Result<Vec<(PathBuf, Result<Vec<PathBuf>>)>> {
+    let inputs = collect_inputs(input_dir, recursive)?;
+    if inputs.is_empty() {
+        return Err(TexError::msg(format!(
+            "No .dds files found in {}{}",
+            input_dir.display(),
+            if recursive { " or its subfolders" } else { "" }
+        )));
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::with_capacity(inputs.len()));
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(inputs.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(file) = inputs.get(i) else { break };
+                let mut o = opts.clone();
+                o.output_file = None;
+                o.output_dir = match output_dir {
+                    Some(root) => {
+                        let rel = file.parent().and_then(|p| p.strip_prefix(input_dir).ok());
+                        Some(rel.map_or_else(|| root.to_path_buf(), |r| root.join(r)))
+                    }
+                    None => None,
+                };
+                let r =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(file, &o)))
+                        .unwrap_or_else(|_| Err(TexError::msg("internal error (panic)")));
+                results.lock().unwrap().push((file.clone(), r));
+            });
+        }
+    });
+    let mut v = results.into_inner().unwrap();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(v)
 }

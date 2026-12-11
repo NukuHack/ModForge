@@ -16,8 +16,7 @@ import java.util.List;
  *   <li>Human-readable messages and warnings for the frontend</li>
  * </ul>
  *
- * Inspired by the C# KCDTextureExporter's interactive feedback loop, but
- * designed as a pure data object so any frontend (Swing, REST, CLI) can use it.
+ * A pure data object, so any frontend (Swing, REST, CLI) can use it.
  */
 public class TextureImportResult {
 	

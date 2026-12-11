@@ -6,13 +6,15 @@
 	
 	<groupId>com.nukuhack.modforge</groupId>
 	<artifactId>mod-forge</artifactId>
-	<version>0.4</version>
+	<version>${revision}</version>
 	<packaging>jar</packaging>
 	
 	<name>Mod Forge</name>
 	<description>KDC2 data view and edit</description>
 	
 	<properties>
+		<!-- CI passes -Drevision=<release version>; local builds are "dev" (never nags about updates) -->
+		<revision>dev</revision>
 		<java.version>21</java.version>
 		<maven.compiler.source>${java.version}</maven.compiler.source>
 		<maven.compiler.target>${java.version}</maven.compiler.target>
@@ -123,6 +125,7 @@
 				<artifactId>maven-surefire-plugin</artifactId>
 				<version>3.5.2</version>
 				<configuration>
+					<argLine>--enable-native-access=ALL-UNNAMED</argLine>
 					<systemPropertyVariables>
 						<modforge.tex.lib>${modforge.tex.lib}</modforge.tex.lib>
 					</systemPropertyVariables>
@@ -133,8 +136,7 @@
 				<artifactId>maven-compiler-plugin</artifactId>
 				<version>3.13.0</version>
 				<configuration>
-					<source>${java.version}</source>
-					<target>${java.version}</target>
+					<release>${java.version}</release>
 					<annotationProcessorPaths>
 						<path>
 							<groupId>org.projectlombok</groupId>
@@ -157,27 +159,31 @@
 						</goals>
 						<configuration>
 							<transformers>
+								<!-- merge META-INF/services so every ImageIO plugin (TIFF, TGA, ...) stays registered -->
+								<transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
 								<transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
 									<mainClass>com.nukuhack.modforge.Main</mainClass>
+									<manifestEntries>
+										<Implementation-Title>ModForge</Implementation-Title>
+										<Implementation-Version>${project.version}</Implementation-Version>
+										<Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>
+									</manifestEntries>
 								</transformer>
 							</transformers>
+							<filters>
+								<filter>
+									<artifact>*:*</artifact>
+									<excludes>
+										<exclude>META-INF/*.SF</exclude>
+										<exclude>META-INF/*.DSA</exclude>
+										<exclude>META-INF/*.RSA</exclude>
+										<exclude>module-info.class</exclude>
+										<exclude>META-INF/versions/*/module-info.class</exclude>
+									</excludes>
+								</filter>
+							</filters>
 							<createDependencyReducedPom>false</createDependencyReducedPom>
 						</configuration>
-					</execution>
-				</executions>
-			</plugin>
-			
-			<plugin>
-				<groupId>com.akathist.maven.plugins.launch4j</groupId>
-				<artifactId>launch4j-maven-plugin</artifactId>
-				<version>2.5.3</version>
-				<executions>
-					<execution>
-						<id>l4j-gui</id>
-						<phase>package</phase>
-						<goals>
-							<goal>launch4j</goal>
-						</goals>
 					</execution>
 				</executions>
 			</plugin>

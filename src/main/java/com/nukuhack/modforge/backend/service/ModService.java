@@ -154,6 +154,15 @@ public record ModService(UserConfig userConfig, ConfigService configService, Loc
 	 * This matches the extraction logic (one language folder -> one PAK).
 	 */
 	public static void exportMod(ModData mod, String gameDir) {
+		/**
+		 * Rollback copy of the current .pak files / manifest before they are overwritten (newest 5 are kept)
+		 */
+		try {
+			com.nukuhack.modforge.backend.mods.ExportBackup.backup(Path.of(Util.modFolder(gameDir, mod.getId())),
+					Util.getConfigDir().resolve("Backups"), mod.getId(), 5);
+		} catch (IOException e) {
+			log.warn("Could not back up {} before export: {}", mod.getId(), e.getMessage());
+		}
 
 		/**
 		 * Write items to XML files; returns the set of PAK stems that were written
