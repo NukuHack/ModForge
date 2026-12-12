@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/modforge-core", "crates/modforge-tex", "crates/modforge"]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/NukuHack/ModForge"
+
+[workspace.dependencies]
+modforge-core = { path = "crates/modforge-core" }
+modforge-tex = { path = "crates/modforge-tex" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

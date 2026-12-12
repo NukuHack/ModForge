@@ -1,0 +1,177 @@
+//! Update checker (`UpdateChecker.java`): GitHub latest release, notify at
+//! most once per version, opt-out via `enabled=false` or
+//! `MODFORGE_NO_UPDATE_CHECK=1` (Java: `-Dmodforge.noupdatecheck=true`).
+
+use crate::props::Properties;
+use std::path::Path;
+
+pub const REPO: &str = "NukuHack/ModForge";
+
+/// Release builds get the version from CI (`MODFORGE_VERSION`); local/dev
+/// builds report `dev`, which never triggers an update notice.
+pub fn app_version() -> &'static str {
+    match option_env!("MODFORGE_VERSION") {
+        Some(v) if !v.trim().is_empty() => v,
+        _ => "dev",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Release {
+    pub tag: String,
+    pub url: String,
+}
+
+pub fn parse_version(s: &str) -> Option<Vec<u64>> {
+    let s = s.trim().strip_prefix('v').unwrap_or(s.trim());
+    let mut parts = Vec::new();
+    for part in s.split('.').take(4) {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            break;
+        }
+        parts.push(digits.parse::<u64>().ok()?);
+        if digits.len() != part.len() {
+            break; // suffix like -rc1 ends the version
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts)
+    }
+}
+
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    let (Some(a), Some(b)) = (parse_version(candidate), parse_version(current)) else {
+        return false;
+    };
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (
+            a.get(i).copied().unwrap_or(0),
+            b.get(i).copied().unwrap_or(0),
+        );
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+pub fn parse_github_release(json: &str) -> Option<Release> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let tag = value.get("tag_name")?.as_str()?.to_string();
+    let url = value
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("https://github.com/{REPO}/releases/latest"));
+    Some(Release { tag, url })
+}
+
+/// ureq is built without a bundled crypto provider (aws-lc needs
+/// cmake/nasm on Windows); install the ring provider once.
+pub fn ensure_crypto_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        #[allow(deprecated)] // ring provider: no post-quantum, fine for two GETs
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+pub fn fetch_latest() -> Option<Release> {
+    ensure_crypto_provider();
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let mut resp = ureq::get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "ModForge")
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .build()
+        .call()
+        .ok()?;
+    if resp.status().as_u16() != 200 {
+        return None;
+    }
+    let body = resp.body_mut().read_to_string().ok()?;
+    parse_github_release(&body)
+}
+
+/// Check with an injectable fetcher; never fails. Returns the release only
+/// when newer than `current` and not already notified (state saved first).
+pub fn check(
+    state_file: &Path,
+    current: &str,
+    fetcher: &dyn Fn() -> Option<Release>,
+) -> Option<Release> {
+    if std::env::var("MODFORGE_NO_UPDATE_CHECK")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        return None;
+    }
+    let mut state = Properties::load(state_file);
+    let enabled = state
+        .get("enabled")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(true);
+    if !enabled {
+        return None;
+    }
+    let release = fetcher()?;
+    if !is_newer(&release.tag, current) {
+        return None;
+    }
+    if state.get("lastNotified") == Some(release.tag.as_str()) {
+        return None;
+    }
+    state.set("lastNotified", release.tag.clone());
+    if state.get("enabled").is_none() {
+        state.set("enabled", "true");
+    }
+    let _ = state.save(
+        state_file,
+        "ModForge update check (set enabled=false to turn it off)",
+    );
+    Some(release)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions() {
+        assert!(is_newer("v0.5.12", "0.5.11"));
+        assert!(is_newer("v0.6", "0.5.99"));
+        assert!(!is_newer("v0.5.12-rc1", "0.5.12"));
+        assert!(!is_newer("v1.0", "dev"));
+        assert!(!is_newer("nightly", "0.1"));
+        assert!(!is_newer("v0.5", "0.5.0"));
+    }
+
+    #[test]
+    fn notify_once_and_opt_out() {
+        let dir = std::env::temp_dir().join(format!("modforge-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("update-check.properties");
+        let fetcher = || {
+            Some(Release {
+                tag: "v9.9.9".into(),
+                url: "https://example.invalid".into(),
+            })
+        };
+        assert!(check(&state, "0.5.0", &fetcher).is_some());
+        assert!(check(&state, "0.5.0", &fetcher).is_none()); // once per version
+        std::fs::write(&state, "enabled=false\n").unwrap();
+        assert!(check(&state, "0.5.0", &fetcher).is_none());
+        assert!(parse_github_release("{}").is_none());
+        assert_eq!(
+            parse_github_release(r#"{"tag_name":"v1","html_url":"https:\/\/x"}"#)
+                .unwrap()
+                .url,
+            "https://x"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

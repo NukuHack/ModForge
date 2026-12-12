@@ -1,0 +1,457 @@
+//! Installing mods from archives (`ArchiveInstaller.java`): format sniffed
+//! by magic bytes — zip, tar, tar.gz/gz, 7z, rar — extracted to a staging
+//! folder inside Mods/, guarded against zip-slip and zip bombs, then every
+//! folder containing `mod.manifest` (depth ≤ 3) is placed into Mods/.
+
+use crate::error::{Error, Result};
+use crate::pak::{copy_tree, delete_tree_quiet, safe_join};
+use crate::util::random_string;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+const MAX_ENTRIES: usize = 200_000;
+const MAX_EXPANDED: u64 = 8 * 1024 * 1024 * 1024;
+
+struct Guard {
+    entries: usize,
+    bytes: u64,
+}
+
+impl Guard {
+    fn new() -> Self {
+        Guard {
+            entries: 0,
+            bytes: 0,
+        }
+    }
+    fn entry(&mut self, name: &str, staging: &Path) -> Result<Option<PathBuf>> {
+        self.entries += 1;
+        if self.entries > MAX_ENTRIES {
+            return Err(Error::msg("Archive has too many entries"));
+        }
+        let normalized = name.replace('\\', "/");
+        let trimmed = normalized.trim_start_matches('/');
+        if trimmed.is_empty() || trimmed == "." {
+            return Ok(None);
+        }
+        // `..` anywhere that escapes is blocked, aborting the whole install.
+        match safe_join(staging, trimmed) {
+            Some(p) if p != staging => Ok(Some(p)),
+            _ => Err(Error::msg(format!("Blocked unsafe archive entry: {name}"))),
+        }
+    }
+    fn write(&mut self, target: &Path, data: &[u8]) -> Result<()> {
+        self.bytes += data.len() as u64;
+        if self.bytes > MAX_EXPANDED {
+            return Err(Error::msg("Archive expands beyond the allowed size"));
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, data)?;
+        Ok(())
+    }
+    fn write_reader(&mut self, target: &Path, reader: &mut dyn Read) -> Result<()> {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = std::fs::File::create(target)?;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            self.bytes += n as u64;
+            if self.bytes > MAX_EXPANDED {
+                return Err(Error::msg("Archive expands beyond the allowed size"));
+            }
+            std::io::Write::write_all(&mut file, &buf[..n])?;
+        }
+        Ok(())
+    }
+}
+
+/// Install one archive into `mods_dir`; returns placed folder names.
+pub fn install_archive(archive: &Path, mods_dir: &Path) -> Result<Vec<String>> {
+    std::fs::create_dir_all(mods_dir)?;
+    let staging = mods_dir.join(format!(".install-{}", random_string(12)));
+    std::fs::create_dir_all(&staging)?;
+    let result = install_inner(archive, mods_dir, &staging);
+    delete_tree_quiet(&staging);
+    result
+}
+
+fn install_inner(archive: &Path, mods_dir: &Path, staging: &Path) -> Result<Vec<String>> {
+    extract(archive, staging)?;
+    let roots = find_mod_roots(staging);
+    if roots.is_empty() {
+        return Err(Error::msg(
+            "No mod.manifest found in the archive – this does not look like a KCD2 mod.",
+        ));
+    }
+    let mut placed = Vec::new();
+    for root in roots {
+        let folder = if root == staging {
+            let manifest = std::fs::read(root.join("mod.manifest"))
+                .ok()
+                .and_then(|b| crate::xml::parse(&b));
+            let modid = manifest
+                .as_ref()
+                .and_then(|m| m.find_deep("modid"))
+                .map(|n| n.text.trim().to_string())
+                .filter(|s| !s.is_empty());
+            safe_name(&modid.unwrap_or_else(|| archive_stem(archive)))
+        } else {
+            safe_name(
+                &root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "mod".to_string()),
+            )
+        };
+        let dest = mods_dir.join(&folder);
+        std::fs::create_dir_all(&dest)?;
+        copy_tree(&root, &dest)?;
+        placed.push(folder);
+    }
+    Ok(placed)
+}
+
+fn find_mod_roots(staging: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    collect_roots(staging, 0, &mut roots);
+    roots.sort_by_key(|p| p.components().count());
+    // drop roots nested inside an accepted root
+    let mut accepted: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if !accepted.iter().any(|a| root.starts_with(a) && &root != a) {
+            accepted.push(root);
+        }
+    }
+    accepted
+}
+
+fn collect_roots(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 3 {
+        return;
+    }
+    let has_manifest = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok()).any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("mod.manifest")
+                    && e.path().is_file()
+            })
+        })
+        .unwrap_or(false);
+    if has_manifest {
+        out.push(dir.to_path_buf());
+    }
+    if depth == 3 {
+        return;
+    }
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        let mut sub: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        sub.sort();
+        for s in sub {
+            collect_roots(&s, depth + 1, out);
+        }
+    }
+}
+
+pub fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if "\\/:*?\"<>|".contains(c) || (c as u32) < 0x20 {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    if cleaned.is_empty() {
+        "mod".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn archive_stem(archive: &Path) -> String {
+    let name = archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lo = name.to_lowercase();
+    for ext in [".tar.gz", ".tgz", ".tar", ".zip", ".7z", ".rar", ".gz"] {
+        if lo.ends_with(ext) {
+            return name[..name.len() - ext.len()].to_string();
+        }
+    }
+    name
+}
+
+fn extract(archive: &Path, staging: &Path) -> Result<()> {
+    let mut head = [0u8; 512];
+    let head_len = {
+        let mut f = std::fs::File::open(archive)?;
+        let mut n = 0;
+        while n < head.len() {
+            match f.read(&mut head[n..])? {
+                0 => break,
+                m => n += m,
+            }
+        }
+        n
+    };
+    let mut guard = Guard::new();
+    if head_len >= 2 && &head[..2] == b"PK" {
+        extract_zip(archive, staging, &mut guard)
+    } else if head_len >= 2 && head[..2] == [0x1F, 0x8B] {
+        extract_gzip(archive, staging, &mut guard)
+    } else if head_len >= 6 && head[..6] == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] {
+        extract_7z(archive, staging, &mut guard)
+    } else if head_len >= 4 && &head[..4] == b"Rar!" {
+        extract_rar(archive, staging, &mut guard)
+    } else if head_len > 262 && &head[257..262] == b"ustar" {
+        let file = std::fs::File::open(archive)?;
+        extract_tar(file, staging, &mut guard)
+    } else {
+        Err(Error::msg(format!(
+            "Unsupported or corrupt archive (not zip/tar/gz/7z/rar): {}",
+            archive
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        )))
+    }
+}
+
+fn extract_zip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
+    let file = std::fs::File::open(archive)?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| Error::msg(format!("Cannot read zip archive: {e}")))?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name()?.to_string();
+        if let Some(target) = guard.entry(&name, staging)? {
+            guard.write_reader(&target, &mut entry)?;
+        }
+    }
+    Ok(())
+}
+
+fn extract_tar<R: Read>(reader: R, staging: &Path, guard: &mut Guard) -> Result<()> {
+    let mut tar = tar::Archive::new(reader);
+    let entries = tar
+        .entries()
+        .map_err(|e| Error::msg(format!("Cannot read tar archive: {e}")))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|e| Error::msg(format!("truncated tar entry: {e}")))?;
+        let kind = entry.header().entry_type();
+        if kind != tar::EntryType::Regular && kind != tar::EntryType::Continuous {
+            continue; // dirs, links, devices skipped like Java
+        }
+        let name = entry
+            .path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Some(target) = guard.entry(&name, staging)? {
+            guard.write_reader(&target, &mut entry)?;
+        }
+    }
+    Ok(())
+}
+
+fn extract_gzip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
+    let file = std::fs::File::open(archive)?;
+    let mut decoder = flate2::read::GzDecoder::new(file);
+    let mut head = [0u8; 512];
+    let mut n = 0;
+    while n < head.len() {
+        match decoder.read(&mut head[n..])? {
+            0 => break,
+            m => n += m,
+        }
+    }
+    let is_tar = n > 262 && &head[257..262] == b"ustar";
+    let chained = std::io::Cursor::new(head[..n].to_vec()).chain(decoder);
+    if is_tar {
+        extract_tar(chained, staging, guard)
+    } else {
+        // single file named like the archive minus .gz
+        let name = archive_stem(archive);
+        if let Some(target) = guard.entry(&name, staging)? {
+            let mut reader = chained;
+            guard.write_reader(&target, &mut reader)?;
+        }
+        Ok(())
+    }
+}
+
+fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
+    let mut reader = sevenz_rust2::ArchiveReader::open(archive, sevenz_rust2::Password::empty())
+        .map_err(|e| Error::msg(format!("Cannot read 7z archive: {e}")))?;
+    let mut failure: Option<Error> = None;
+    let result = reader.for_each_entries(|entry, data| {
+        if entry.is_directory {
+            return Ok(true);
+        }
+        match guard.entry(&entry.name, staging) {
+            Ok(Some(target)) => {
+                if let Err(e) = guard.write_reader(&target, data) {
+                    failure = Some(e);
+                    return Ok(false);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                failure = Some(e);
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    });
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    result.map_err(|e| Error::msg(format!("Cannot read 7z archive: {e}")))
+}
+
+fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
+    let mut open = unrar::Archive::new(archive)
+        .open_for_processing()
+        .map_err(|e| Error::msg(format!("Cannot read RAR archive: {e}")))?;
+    loop {
+        let Some(header) = open
+            .read_header()
+            .map_err(|e| Error::msg(format!("Cannot read RAR archive: {e}")))?
+        else {
+            break;
+        };
+        let entry = header.entry();
+        let name = entry.filename.to_string_lossy().into_owned();
+        let is_dir = entry.is_directory();
+        if is_dir {
+            open = header
+                .skip()
+                .map_err(|e| Error::msg(format!("Cannot read RAR archive: {e}")))?;
+            continue;
+        }
+        let target = guard.entry(&name, staging)?;
+        let (data, rest) = header
+            .read()
+            .map_err(|e| Error::msg(format!("Cannot read RAR archive: {e}")))?;
+        open = rest;
+        if let Some(target) = target {
+            guard.write(&target, &data)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("modforge-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn make_zip(path: &Path, entries: &[(&str, &str)]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in entries {
+            zip.start_file(*name, opts).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    const MANIFEST: &str =
+        "<kcd_mod><info><modid>cool_mod</modid><name>Cool</name></info></kcd_mod>";
+
+    #[test]
+    fn install_zip_wrapper_and_root() {
+        let dir = temp("archive");
+        let mods = dir.join("Mods");
+        let zip = dir.join("cool.zip");
+        make_zip(
+            &zip,
+            &[
+                ("wrapper/mod.manifest", MANIFEST),
+                ("wrapper/Data/x.pak", "pak"),
+            ],
+        );
+        assert_eq!(install_archive(&zip, &mods).unwrap(), ["wrapper"]);
+        assert!(mods.join("wrapper/Data/x.pak").exists());
+        // root manifest -> folder from modid
+        let zip2 = dir.join("whatever.zip");
+        make_zip(&zip2, &[("mod.manifest", MANIFEST)]);
+        assert_eq!(install_archive(&zip2, &mods).unwrap(), ["cool_mod"]);
+        // staging cleaned
+        assert!(!std::fs::read_dir(&mods).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".install")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_rejects() {
+        let dir = temp("archive-reject");
+        let mods = dir.join("Mods");
+        let zip = dir.join("nomod.zip");
+        make_zip(&zip, &[("readme.txt", "hi")]);
+        assert!(install_archive(&zip, &mods)
+            .unwrap_err()
+            .to_string()
+            .contains("mod.manifest"));
+        let slip = dir.join("slip.zip");
+        make_zip(&slip, &[("../evil/mod.manifest", MANIFEST)]);
+        let err = install_archive(&slip, &mods).unwrap_err().to_string();
+        assert!(err.contains("unsafe"), "{err}");
+        assert!(!dir.join("evil").exists());
+        let garbage = dir.join("g.zip");
+        std::fs::write(&garbage, "not an archive").unwrap();
+        assert!(install_archive(&garbage, &mods).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_tar_gz() {
+        let dir = temp("archive-tar");
+        let mods = dir.join("Mods");
+        let path = dir.join("cool.tar.gz");
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut tar = tar::Builder::new(gz);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(MANIFEST.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, "cool_mod/mod.manifest", MANIFEST.as_bytes())
+                .unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        assert_eq!(install_archive(&path, &mods).unwrap(), ["cool_mod"]);
+        assert_eq!(archive_stem(Path::new("a.tar.gz")), "a");
+        assert_eq!(archive_stem(Path::new("a.TGZ")), "a");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

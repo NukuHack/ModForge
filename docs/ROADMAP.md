@@ -4,7 +4,6 @@ Ideas that are not implemented yet (pull requests welcome).
 
 **Editors**
 - Show icons in the item/perk lists and let the user replace them.
-- Use `FieldInfo` (labels, groups, help text, price scaling) in the item editor.
 - Parse more file types: `.adb` (animation database), `SurfaceTypes`, BehaviorTrees, `.gfx`, `.mtl`, `.bk2`.
 - Derive more editors from the game's `.xsd` schemas.
 - Make the checker look at more than `Libs/Tables`.

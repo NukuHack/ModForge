@@ -1,0 +1,570 @@
+//! Generic item model: every game table row is a [`ModItem`] whose kind is
+//! an [`ItemEntry`] from the registry table, with typed attributes.
+
+use crate::data_tables::{BUFF_PARAMS, ITEM_ENTRIES, VALUE_ENUMS};
+use crate::language::Language;
+use crate::util::{format_double, format_double_java, parse_double, stem_of};
+use crate::xml::XmlNode;
+use indexmap::IndexMap;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ItemEntry {
+    pub class: &'static str,
+    pub id_key: &'static str,
+    pub file_name: &'static str,
+    pub xml_obj_name: &'static str,
+    pub parent_name: &'static str,
+    pub show_in_display: bool,
+    pub is_tree: bool,
+}
+
+impl ItemEntry {
+    pub fn all() -> Vec<ItemEntry> {
+        ITEM_ENTRIES
+            .iter()
+            .map(
+                |&(class, id_key, file_name, xml_obj_name, parent_name, show, tree)| ItemEntry {
+                    class,
+                    id_key,
+                    file_name,
+                    xml_obj_name,
+                    parent_name,
+                    show_in_display: show,
+                    is_tree: tree,
+                },
+            )
+            .collect()
+    }
+    pub fn by_class(class: &str) -> Option<ItemEntry> {
+        Self::all().into_iter().find(|e| e.class == class)
+    }
+    pub fn by_xml_obj_name(name: &str) -> Option<ItemEntry> {
+        Self::all().into_iter().find(|e| e.xml_obj_name == name)
+    }
+    pub fn display_name(&self) -> String {
+        display_name(self.class)
+    }
+    pub fn version(&self) -> &'static str {
+        if self.parent_name == "ItemClasses" {
+            "8"
+        } else {
+            "1"
+        }
+    }
+    /// File-handler types keep their whole document (storm, weapon classes).
+    pub fn is_file_handler(&self) -> bool {
+        self.xml_obj_name == self.parent_name
+    }
+}
+
+pub fn display_name(class: &str) -> String {
+    let chars: Vec<char> = class.chars().collect();
+    let mut out = String::new();
+    for i in 0..chars.len() {
+        if i > 0 {
+            let (prev, cur) = (chars[i - 1], chars[i]);
+            let next_lower = chars.get(i + 1).is_some_and(|c| c.is_lowercase());
+            if (prev.is_lowercase() && cur.is_uppercase())
+                || (prev.is_uppercase() && cur.is_uppercase() && next_lower)
+            {
+                out.push(' ');
+            }
+        }
+        out.push(chars[i]);
+    }
+    out
+}
+
+/// Display names for the item-type dropdown, "All Types" first, rest sorted.
+pub fn all_type_display_names() -> Vec<String> {
+    let mut names: Vec<String> = ItemEntry::all()
+        .iter()
+        .filter(|e| e.show_in_display)
+        .map(|e| e.display_name())
+        .collect();
+    names.sort();
+    names.dedup();
+    let mut out = vec!["All Types".to_string()];
+    out.extend(names);
+    out
+}
+
+pub fn enum_values(enum_name: &str) -> Option<&'static [(&'static str, i64)]> {
+    VALUE_ENUMS
+        .iter()
+        .find(|(n, _)| *n == enum_name)
+        .map(|(_, v)| *v)
+}
+pub fn enum_constant(enum_name: &str, value: i64) -> Option<&'static str> {
+    enum_values(enum_name)?
+        .iter()
+        .find(|(_, v)| *v == value)
+        .map(|(n, _)| *n)
+}
+
+/// Attribute names whose values are localization keys.
+pub const LANG_ATTR_HINTS: &[&str] = &[
+    "UIName",
+    "Desc",
+    "UIInfo",
+    "perk_ui_lore_desc",
+    "perk_ui_desc",
+    "perk_ui_name",
+    "slot_buff_ui_name",
+    "buff_ui_name",
+    "buff_ui_desc",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuffParam {
+    pub key: String,
+    pub op: char,
+    pub value: f64,
+}
+
+impl BuffParam {
+    pub fn display_name(&self) -> Option<&'static str> {
+        BUFF_PARAMS
+            .iter()
+            .find(|(_, k, _, _)| *k == self.key)
+            .map(|(_, _, n, _)| *n)
+    }
+    pub fn serialize(&self) -> String {
+        format!("{}{}{}", self.key, self.op, format_double_java(self.value))
+    }
+    /// Parse a comma-separated buff_params value. Junk around a match is
+    /// tolerated (Java used regex `find()`); bare flags are dropped.
+    pub fn parse_list(value: &str) -> Vec<BuffParam> {
+        let mut out = Vec::new();
+        for part in value.split(',') {
+            if let Some(p) = Self::parse_one(part) {
+                out.push(p);
+            }
+        }
+        out
+    }
+    fn parse_one(part: &str) -> Option<BuffParam> {
+        let chars: Vec<char> = part.chars().collect();
+        // find (\w+)([+\-=*%<>!])([-+]?\d+(?:\.\d+)?)
+        for start in 0..chars.len() {
+            if !(chars[start].is_alphanumeric() || chars[start] == '_') {
+                continue;
+            }
+            let mut i = start;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            if i >= chars.len() || !"+-=*%<>!".contains(chars[i]) {
+                continue;
+            }
+            let op = chars[i];
+            let num_start = i + 1;
+            let mut j = num_start;
+            if j < chars.len() && (chars[j] == '-' || chars[j] == '+') {
+                j += 1;
+            }
+            let digits_start = j;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j == digits_start {
+                continue;
+            }
+            if j < chars.len() && chars[j] == '.' {
+                let mut k = j + 1;
+                while k < chars.len() && chars[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > j + 1 {
+                    j = k;
+                }
+            }
+            let key: String = chars[start..i].iter().collect();
+            let num: String = chars[num_start..j].iter().collect();
+            if let Ok(value) = num.parse::<f64>() {
+                return Some(BuffParam { key, op, value });
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AttrValue {
+    Bool(bool),
+    Double(f64),
+    /// enum type name, constant name, declared game value.
+    /// Serializes the declared value (Java serialized the ordinal — a bug
+    /// that corrupted sparse enums on round-trip; fixed here).
+    Enum(&'static str, &'static str, i64),
+    List(Vec<String>),
+    BuffParams(Vec<BuffParam>),
+    Str(String),
+    Uuid(String),
+    XmlNode(XmlNode),
+}
+
+impl AttrValue {
+    pub fn serialize(&self) -> String {
+        match self {
+            AttrValue::Bool(b) => b.to_string(),
+            AttrValue::Double(d) => format_double(*d),
+            AttrValue::Enum(_, _, v) => v.to_string(),
+            AttrValue::List(items) => items
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(","),
+            AttrValue::BuffParams(params) => params
+                .iter()
+                .map(|p| p.serialize())
+                .collect::<Vec<_>>()
+                .join(","),
+            AttrValue::Str(s) | AttrValue::Uuid(s) => s.clone(),
+            AttrValue::XmlNode(n) => n.render(1),
+        }
+    }
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            AttrValue::Bool(_) => "Boolean",
+            AttrValue::Double(_) => "Double",
+            AttrValue::Enum(..) => "Enum",
+            AttrValue::List(_) => "List",
+            AttrValue::BuffParams(_) => "BuffParams",
+            AttrValue::Str(_) => "String",
+            AttrValue::Uuid(_) => "UUID",
+            AttrValue::XmlNode(_) => "XmlNode",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attribute {
+    pub name: String,
+    pub value: AttrValue,
+}
+
+/// Seeded attribute-name -> enum type, from `Attributes.java`.
+fn seeded_enum(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "buff_ai_tag_id" => "BuffAiTag",
+        "buff_class_id" => "BuffClass",
+        "buff_exclusivity_id" => "BuffExclusivity",
+        "buff_family_id" => "BuffFamily",
+        "buff_lifetime_id" => "BuffLifetime",
+        "buff_ui_type_id" => "BuffUiType",
+        "buff_ui_visibility_id" => "BuffUiVisibility",
+        "stat_selector" => "StatSelector",
+        "exclude_in_game_mode" => "ExcludeInGameMode",
+        "skill_selector" => "SkillSelector",
+        "visibility" => "Visibility",
+        "ArmorArchetype" => "ArmorArchetype",
+        "AmmoClass" => "AmmoClass",
+        "ArmorSurface" => "ArmorSurface",
+        "BodyLayerType" => "BodyLayerType",
+        "Class" => "WeaponClass",
+        "CraftingMaterialSubtype" => "CraftingMaterialSubtype",
+        "CraftingMaterialType" => "CraftingMaterialType",
+        "DiceBadgeSubtype" => "DiceBadgeSubtype",
+        "DiceBadgeType" => "DiceBadgeType",
+        "DocumentClass" => "DocumentClass",
+        "FoodSubtype" => "FoodSubtype",
+        "FoodType" => "FoodType",
+        "ItemCategory" => "ItemCategory",
+        "ItemTag" => "ItemTag",
+        "ItemUiSound" => "ItemUiSound",
+        "KeySubtype" => "KeySubtype",
+        "KeyType" => "KeyType",
+        "MiscSubtype" => "MiscSubtype",
+        "MiscType" => "MiscType",
+        "NpcToolSubtype" => "NpcToolSubtype",
+        "OintmentItemSubtype" => "OintmentItemSubtype",
+        "OintmentItemType" => "OintmentItemType",
+        "SubClass" => "WeaponSubClass",
+        _ => return None,
+    })
+}
+
+impl Attribute {
+    pub fn new(name: impl Into<String>, value: AttrValue) -> Self {
+        Attribute {
+            name: name.into(),
+            value,
+        }
+    }
+    pub fn string(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::new(name, AttrValue::Str(value.into()))
+    }
+
+    /// Typed attribute from a raw XML name/value pair. Inference is
+    /// deterministic per value (Java's global first-seen type map made the
+    /// result load-order dependent).
+    pub fn create(name: &str, raw: &str) -> Attribute {
+        let value = raw.trim();
+        if value.is_empty() {
+            return Self::string(name, "");
+        }
+        if name == "buff_params" {
+            let list = BuffParam::parse_list(value);
+            if !list.is_empty() {
+                return Self::new(name, AttrValue::BuffParams(list));
+            }
+            return Self::string(name, value);
+        }
+        if let Some(enum_name) = seeded_enum(name) {
+            if let Ok(i) = value.parse::<i64>() {
+                if let Some(constant) = enum_constant(enum_name, i) {
+                    return Self::new(name, AttrValue::Enum(enum_name, constant, i));
+                }
+                return Self::new(name, AttrValue::Double(i as f64));
+            }
+            return Self::new(name, AttrValue::Double(1.0));
+        }
+        let lo = name.to_lowercase();
+        if lo.ends_with("class") {
+            return Self::string(name, value);
+        }
+        if value == "true" || value == "false" {
+            return Self::new(name, AttrValue::Bool(value == "true"));
+        }
+        if value.contains(' ')
+            && value
+                .chars()
+                .all(|c| c.is_ascii_digit() || c.is_whitespace())
+        {
+            return Self::new(
+                name,
+                AttrValue::List(value.split_whitespace().map(str::to_string).collect()),
+            );
+        }
+        if let Ok(uuid) = uuid::Uuid::parse_str(value) {
+            // Java UUID.fromString also accepts shortened forms; only treat
+            // canonical 36-char values as UUIDs so ids stay verbatim.
+            if value.len() == 36 {
+                return Self::new(name, AttrValue::Uuid(uuid.to_string()));
+            }
+        }
+        if let Some(d) = parse_double(value) {
+            // Only plain decimal notation becomes a number; "NaN"/"1d" etc.
+            // stay strings so they round-trip verbatim.
+            if value
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+            {
+                return Self::new(name, AttrValue::Double(d));
+            }
+        }
+        Self::string(name, value)
+    }
+
+    pub fn serialize(&self) -> String {
+        self.value.serialize()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ModItem {
+    pub entry: ItemEntry,
+    pub id: String,
+    pub path: String,
+    pub attributes: Vec<Attribute>,
+    pub storm: Option<crate::storm::Storm>,
+}
+
+impl PartialEq for ModItem {
+    /// Java equality: concrete class + id + path, attributes ignored.
+    fn eq(&self, other: &Self) -> bool {
+        self.entry.class == other.entry.class && self.id == other.id && self.path == other.path
+    }
+}
+
+impl ModItem {
+    pub fn new(entry: ItemEntry, id: impl Into<String>, path: impl Into<String>) -> Self {
+        ModItem {
+            entry,
+            id: id.into(),
+            path: path.into(),
+            attributes: Vec::new(),
+            storm: None,
+        }
+    }
+    pub fn path_prefix(&self) -> &str {
+        match self.path.find(':') {
+            Some(i) => &self.path[..i],
+            None => "",
+        }
+    }
+    pub fn path_without_prefix(&self) -> &str {
+        match self.path.find(':') {
+            Some(i) => &self.path[i + 1..],
+            None => &self.path,
+        }
+    }
+    pub fn set_path_prefix(&mut self, prefix: &str) {
+        self.path = format!("{prefix}:{}", self.path_without_prefix());
+    }
+    pub fn remove_path_prefix(&mut self) {
+        self.path = self.path_without_prefix().to_string();
+    }
+    /// First attribute whose name contains `candidate` (case-insensitive).
+    pub fn find_attr(&self, candidate: &str) -> Option<&Attribute> {
+        let lo = candidate.to_lowercase();
+        self.attributes
+            .iter()
+            .find(|a| a.name.to_lowercase().contains(&lo))
+    }
+    pub fn find_attr_exact(&self, name: &str) -> Option<&Attribute> {
+        self.attributes.iter().find(|a| a.name == name)
+    }
+    pub fn attr_string(&self, name: &str) -> Option<String> {
+        self.find_attr_exact(name).map(|a| a.serialize())
+    }
+    pub fn remove_attr_by_name(&mut self, name: &str) {
+        let lo = name.to_lowercase();
+        self.attributes.retain(|a| a.name.to_lowercase() != lo);
+    }
+    pub fn lang_attributes(&self) -> Vec<&Attribute> {
+        self.attributes
+            .iter()
+            .filter(|a| {
+                LANG_ATTR_HINTS.contains(&a.name.as_str()) && matches!(a.value, AttrValue::Str(_))
+            })
+            .collect()
+    }
+    pub fn details(&self) -> String {
+        let mut out = format!(
+            "ID:    {}\nClass: {}\nPath:  {}\n",
+            self.id, self.entry.class, self.path
+        );
+        if !self.attributes.is_empty() {
+            out.push_str("\nAttributes:\n");
+            for a in &self.attributes {
+                out.push_str(&format!("  • {}: {}\n", a.name, a.serialize()));
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Icon {
+    pub data: Vec<u8>,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModData {
+    pub items: Vec<ModItem>,
+    pub config: IndexMap<String, String>,
+    pub localizations: BTreeMap<Language, IndexMap<String, String>>,
+    pub icons: Vec<Icon>,
+    pub supports_game_versions: Vec<String>,
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub author: String,
+    pub mod_version: String,
+    pub created_on: String,
+    pub modifies_level: bool,
+}
+
+impl ModData {
+    pub fn new(
+        id: &str,
+        name: &str,
+        description: &str,
+        author: &str,
+        version: &str,
+        created: &str,
+    ) -> Self {
+        ModData {
+            id: id.into(),
+            name: name.into(),
+            description: description.into(),
+            author: author.into(),
+            mod_version: version.into(),
+            created_on: created.into(),
+            ..Default::default()
+        }
+    }
+    pub fn game() -> Self {
+        let mut m = ModData::new(
+            "kdc2",
+            "Kingdom Come Deliverance 2",
+            "The game itself : Kingdom Come Deliverance II",
+            "Warhorse Studios",
+            "1.*",
+            "2026",
+        );
+        m.modifies_level = true;
+        m.supports_game_versions = vec!["*".to_string()];
+        m
+    }
+    pub fn add_item(&mut self, item: ModItem) {
+        if !self.items.contains(&item) {
+            self.items.push(item);
+        }
+    }
+    pub fn get_item(&self, id: &str) -> Option<&ModItem> {
+        self.items.iter().find(|i| i.id == id)
+    }
+    pub fn add_local(&mut self, lang: Language, entries: IndexMap<String, String>) {
+        // Java lost the first add for a language; fixed.
+        self.localizations.entry(lang).or_default().extend(entries);
+    }
+    pub fn get_icon(&self, key: &str) -> Option<&Icon> {
+        self.icons
+            .iter()
+            .find(|i| i.path == key)
+            .or_else(|| self.icons.iter().find(|i| stem_of(&i.path) == key))
+            .or_else(|| {
+                let lo = key.to_lowercase();
+                self.icons.iter().find(|i| i.path.to_lowercase() == lo)
+            })
+            .or_else(|| {
+                let lo = key.to_lowercase();
+                self.icons
+                    .iter()
+                    .find(|i| stem_of(&i.path).to_lowercase() == lo)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attribute_create_and_serialize() {
+        assert_eq!(Attribute::create("x", "true").serialize(), "true");
+        assert_eq!(Attribute::create("x", "30.0").serialize(), "30");
+        assert_eq!(Attribute::create("x", "-500.0").serialize(), "-500");
+        assert_eq!(Attribute::create("Name", "sword").serialize(), "sword");
+        assert_eq!(Attribute::create("list", "1 2 3").serialize(), "1,2,3");
+        // sparse enum: declared value round-trips, not ordinal
+        let a = Attribute::create("ArmorArchetype", "106");
+        assert_eq!(a.serialize(), "106");
+        let a = Attribute::create("Class", "4");
+        assert!(matches!(a.value, AttrValue::Enum("WeaponClass", _, 4)));
+        assert_eq!(a.serialize(), "4");
+        // unknown enum value falls back to number
+        assert_eq!(Attribute::create("AmmoClass", "99").serialize(), "99");
+        let bp = Attribute::create("buff_params", "strength+25,agility*1.5,LimitSprint");
+        assert_eq!(bp.serialize(), "strength+25.0,agility*1.5");
+    }
+
+    #[test]
+    fn entries() {
+        assert_eq!(ItemEntry::all().len(), 72);
+        let perk = ItemEntry::by_class("Perk").unwrap();
+        assert_eq!(
+            (perk.id_key, perk.file_name, perk.parent_name),
+            ("perk_id", "perk", "perks")
+        );
+        assert_eq!(display_name("NPCTool"), "NPC Tool");
+        assert_eq!(display_name("MeleeWeapon"), "Melee Weapon");
+        assert_eq!(all_type_display_names()[0], "All Types");
+    }
+}

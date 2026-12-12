@@ -1,0 +1,637 @@
+//! Mod-folder logic: ids, validators, loadouts, trash, export backups,
+//! starting inventory. Ported from `backend/mods/*`.
+
+use crate::error::{Error, Result};
+use crate::pak::{copy_tree, delete_tree_quiet, move_tree};
+use crate::props::{replace_file, Properties};
+use crate::util::{escape_xml, random_letters, timestamp, XML_HEADER};
+use indexmap::IndexMap;
+use std::path::{Path, PathBuf};
+
+// ── ModIds ────────────────────────────────────────────────────────────────
+
+/// Game rule: `^[a-z][a-z_]{0,63}$` — lowercase letters + underscore, no digits.
+pub fn mod_id_valid(id: &str) -> bool {
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() => {}
+        _ => return false,
+    }
+    id.len() <= 64 && id.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+}
+
+pub fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_underscore = true; // strips leading underscores too
+    for c in name.trim().to_lowercase().chars() {
+        if c.is_ascii_lowercase() {
+            out.push(c);
+            last_underscore = false;
+        } else if !last_underscore {
+            out.push('_');
+            last_underscore = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out.truncate(64);
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "my_mod".to_string()
+    } else {
+        out
+    }
+}
+
+pub fn generate_mod_id(prefix: &str, letters: usize) -> String {
+    let base = slugify(prefix);
+    let suffix = random_letters(letters);
+    // Java could exceed 64 chars here; keep the result valid.
+    let keep = 64usize.saturating_sub(suffix.len() + 1);
+    let base = base[..base.len().min(keep)].trim_end_matches('_');
+    format!("{base}_{suffix}")
+}
+
+pub fn invalid_mod_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    ids.into_iter().filter(|id| !mod_id_valid(id)).collect()
+}
+
+// ── Validators (return localization keys) ─────────────────────────────────
+
+pub fn game_dir_problems(dir: &str) -> Vec<&'static str> {
+    let path = Path::new(dir);
+    if dir.trim().is_empty() || !path.is_dir() {
+        return vec!["ui_gamedir_missing"];
+    }
+    let mut problems = Vec::new();
+    if !path.join("Data").is_dir() {
+        problems.push("ui_gamedir_no_data");
+    }
+    if !path.join("Localization").is_dir() {
+        problems.push("ui_gamedir_no_localization");
+    }
+    if !path.join("Data").join("Tables.pak").is_file() {
+        problems.push("ui_gamedir_no_tables");
+    }
+    problems
+}
+
+pub fn author_name_problem(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Some("ui_name_empty".to_string());
+    }
+    let lo = trimmed.to_lowercase();
+    if ["henry", "hans", "hanush", "brabant", "divish"].contains(&lo.as_str()) {
+        return Some(format!("ui_name_{lo}"));
+    }
+    if lo.contains("radzig") {
+        return Some("ui_name_radzig".to_string());
+    }
+    None
+}
+
+pub fn is_user_mod(author: &str, user: &str) -> bool {
+    !author.is_empty() && author == user
+}
+
+// ── Loadouts ──────────────────────────────────────────────────────────────
+
+pub const LOADOUT_SLOTS: [&str; 5] = [
+    "Savefile 1",
+    "Savefile 2",
+    "Savefile 3",
+    "Savefile 4",
+    "Savefile 5",
+];
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Loadouts {
+    pub slots: IndexMap<String, Vec<String>>,
+}
+
+impl Loadouts {
+    pub fn new() -> Self {
+        let mut slots = IndexMap::new();
+        for s in LOADOUT_SLOTS {
+            slots.insert(s.to_string(), Vec::new());
+        }
+        Loadouts { slots }
+    }
+    fn slot_mut(&mut self, slot: &str) -> Result<&mut Vec<String>> {
+        self.slots
+            .get_mut(slot)
+            .ok_or_else(|| Error::msg(format!("Unknown slot: {slot}")))
+    }
+    pub fn get(&self, slot: &str) -> Result<&[String]> {
+        self.slots
+            .get(slot)
+            .map(Vec::as_slice)
+            .ok_or_else(|| Error::msg(format!("Unknown slot: {slot}")))
+    }
+    pub fn add(&mut self, slot: &str, id: &str) -> Result<bool> {
+        if id.trim().is_empty() {
+            return Ok(false);
+        }
+        let list = self.slot_mut(slot)?;
+        if list.iter().any(|x| x == id) {
+            return Ok(false);
+        }
+        list.push(id.to_string());
+        Ok(true)
+    }
+    pub fn remove(&mut self, slot: &str, id: &str) -> Result<bool> {
+        let list = self.slot_mut(slot)?;
+        let before = list.len();
+        list.retain(|x| x != id);
+        Ok(list.len() != before)
+    }
+    pub fn clear(&mut self, slot: &str) -> Result<()> {
+        self.slot_mut(slot)?.clear();
+        Ok(())
+    }
+    pub fn move_by(&mut self, slot: &str, id: &str, delta: isize) -> Result<bool> {
+        let list = self.slot_mut(slot)?;
+        let Some(i) = list.iter().position(|x| x == id) else {
+            return Ok(false);
+        };
+        let j = i as isize + delta;
+        if j < 0 || j as usize >= list.len() {
+            return Ok(false);
+        }
+        list.swap(i, j as usize);
+        Ok(true)
+    }
+    pub fn prune(&mut self, known: &[String]) -> usize {
+        let mut removed = 0;
+        for list in self.slots.values_mut() {
+            let before = list.len();
+            list.retain(|id| known.contains(id));
+            removed += before - list.len();
+        }
+        removed
+    }
+    pub fn load(path: &Path) -> Loadouts {
+        let mut out = Loadouts::new();
+        let props = Properties::load(path);
+        for slot in LOADOUT_SLOTS {
+            if let Some(value) = props.get(slot) {
+                for id in value.lines() {
+                    let _ = out.add(slot, id.trim());
+                }
+            }
+        }
+        out
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let mut props = Properties::default();
+        for slot in LOADOUT_SLOTS {
+            let ids = self.slots.get(slot).cloned().unwrap_or_default();
+            props.set(slot, ids.join("\n"));
+        }
+        props.save_atomic(path, "ModForge loadouts")
+    }
+}
+
+/// Write `<modsDir>/mod_order.txt` atomically; empty list -> 0-byte file.
+pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<PathBuf> {
+    std::fs::create_dir_all(mods_dir)?;
+    let target = mods_dir.join("mod_order.txt");
+    let tmp = mods_dir.join("mod_order.txt.tmp");
+    let content = if ids.is_empty() {
+        String::new()
+    } else {
+        ids.join("\n") + "\n"
+    };
+    std::fs::write(&tmp, content)?;
+    replace_file(&tmp, &target)?;
+    Ok(target)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuffParamSum {
+    pub key: String,
+    pub operation: char,
+    pub value: f64,
+}
+
+/// Sum buff params grouped by (key, operation), first-seen order.
+pub fn aggregate_buff_params(
+    params: impl IntoIterator<Item = (String, char, f64)>,
+) -> Vec<BuffParamSum> {
+    let mut out: Vec<BuffParamSum> = Vec::new();
+    for (key, operation, value) in params {
+        if let Some(slot) = out
+            .iter_mut()
+            .find(|s| s.key == key && s.operation == operation)
+        {
+            slot.value += value;
+        } else {
+            out.push(BuffParamSum {
+                key,
+                operation,
+                value,
+            });
+        }
+    }
+    out
+}
+
+// ── Trash ─────────────────────────────────────────────────────────────────
+
+pub fn trash_move(mods_root: &Path, mod_dir: &Path, trash_root: &Path) -> Result<PathBuf> {
+    let real_mods = mods_root.canonicalize().map_err(|_| {
+        Error::msg(format!(
+            "Refusing to delete: not a plain mod folder: {}",
+            mod_dir.display()
+        ))
+    })?;
+    let meta = std::fs::symlink_metadata(mod_dir).map_err(|_| {
+        Error::msg(format!(
+            "Refusing to delete: not a plain mod folder: {}",
+            mod_dir.display()
+        ))
+    })?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(Error::msg(format!(
+            "Refusing to delete: not a plain mod folder: {}",
+            mod_dir.display()
+        )));
+    }
+    let real_mod = mod_dir.canonicalize().map_err(Error::Io)?;
+    if real_mod.parent() != Some(real_mods.as_path()) {
+        return Err(Error::msg(format!(
+            "Refusing to delete: {} is not directly inside {}",
+            mod_dir.display(),
+            mods_root.display()
+        )));
+    }
+    std::fs::create_dir_all(trash_root)?;
+    let folder = mod_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "mod".to_string());
+    let stamp = timestamp(false);
+    let mut target = trash_root.join(format!("{folder}_{stamp}"));
+    let mut n = 2;
+    while target.exists() {
+        target = trash_root.join(format!("{folder}_{stamp}-{n}"));
+        n += 1;
+    }
+    move_tree(mod_dir, &target)?;
+    Ok(target)
+}
+
+pub fn trash_list(trash_root: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = match std::fs::read_dir(trash_root) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    dirs
+}
+
+pub fn trash_original_name(entry: &Path) -> String {
+    let name = entry
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // strip _yyyyMMdd-HHmmss(-n)?
+    let bytes = name.as_bytes();
+    if name.len() > 16 {
+        let tail = &name[name.len() - 16..];
+        let ok = tail.starts_with('_')
+            && tail[1..9].chars().all(|c| c.is_ascii_digit())
+            && tail.as_bytes()[9] == b'-'
+            && tail[10..].chars().all(|c| c.is_ascii_digit());
+        if ok {
+            return name[..name.len() - 16].to_string();
+        }
+    }
+    if let Some(dash) = name.rfind('-') {
+        if name[dash + 1..].chars().all(|c| c.is_ascii_digit()) && dash > 16 {
+            let stem = &name[..dash];
+            let tail = &stem[stem.len() - 16..];
+            if tail.starts_with('_') && tail[1..9].chars().all(|c| c.is_ascii_digit()) {
+                return stem[..stem.len() - 16].to_string();
+            }
+        }
+    }
+    let _ = bytes;
+    name
+}
+
+pub fn trash_restore(entry: &Path, mods_root: &Path) -> Result<PathBuf> {
+    let name = trash_original_name(entry);
+    let target = mods_root.join(&name);
+    if target.exists() {
+        return Err(Error::msg(format!(
+            "A mod folder named '{name}' already exists."
+        )));
+    }
+    std::fs::create_dir_all(mods_root)?;
+    move_tree(entry, &target)?;
+    Ok(target)
+}
+
+// ── Export backups ────────────────────────────────────────────────────────
+
+fn safe_backup_id(mod_id: &str) -> String {
+    let cleaned: String = mod_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    // Java let ".." through; keep the backup inside the root.
+    let cleaned = cleaned.trim_matches('.').to_string();
+    if cleaned.is_empty() {
+        "mod".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn backup_list(backup_root: &Path, mod_id: &str) -> Vec<PathBuf> {
+    let dir = backup_root.join(safe_backup_id(mod_id));
+    let mut dirs: Vec<PathBuf> = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    dirs
+}
+
+/// Copy the mod's paks + manifest + cfg (not `_stage`) into
+/// `<backupRoot>/<modId>/<timestamp>/`, prune to newest `keep`.
+pub fn export_backup(
+    mod_dir: &Path,
+    backup_root: &Path,
+    mod_id: &str,
+    keep: usize,
+) -> Result<Option<PathBuf>> {
+    if !mod_dir.is_dir() {
+        return Ok(None);
+    }
+    let mut files = Vec::new();
+    crate::pak::collect_files(mod_dir, mod_dir, &mut files)?;
+    let wanted: Vec<PathBuf> = files
+        .into_iter()
+        .filter(|f| {
+            let rel = f
+                .strip_prefix(mod_dir)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.contains("_stage") {
+                return false;
+            }
+            let name = f
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            name.ends_with(".pak") || name == "mod.manifest" || name == "mod.cfg"
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let root = backup_root.join(safe_backup_id(mod_id));
+    std::fs::create_dir_all(&root)?;
+    let newest = backup_list(backup_root, mod_id)
+        .first()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let mut stamp = timestamp(true);
+    // same-millisecond safety: bump until after the newest existing name
+    let mut tries = 0;
+    while newest.as_deref().is_some_and(|n| stamp.as_str() <= n) && tries < 1000 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        stamp = timestamp(true);
+        tries += 1;
+    }
+    let dest = root.join(&stamp);
+    for file in &wanted {
+        let rel = file.strip_prefix(mod_dir).unwrap_or(file);
+        let target = dest.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(file, &target)?;
+    }
+    for old in backup_list(backup_root, mod_id)
+        .into_iter()
+        .skip(keep.max(1))
+    {
+        delete_tree_quiet(&old);
+    }
+    Ok(Some(dest))
+}
+
+// ── Starting inventory ────────────────────────────────────────────────────
+
+pub fn starting_inventory_sidecar(mod_dir: &Path) -> PathBuf {
+    mod_dir.join("modforge-starting-items.txt")
+}
+
+pub fn starting_inventory_read(mod_dir: &Path) -> Vec<String> {
+    match std::fs::read_to_string(starting_inventory_sidecar(mod_dir)) {
+        Ok(text) => {
+            let mut names: Vec<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            names.sort();
+            names.dedup();
+            names
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn starting_inventory_write(mod_dir: &Path, names: &[String]) -> Result<()> {
+    let path = starting_inventory_sidecar(mod_dir);
+    let mut names: Vec<&str> = names
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return Ok(());
+    }
+    std::fs::create_dir_all(mod_dir)?;
+    std::fs::write(&path, names.join("\n") + "\n")?;
+    Ok(())
+}
+
+pub fn starting_inventory_xml(names: &[String]) -> Option<String> {
+    let mut names: Vec<&str> = names
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return None;
+    }
+    let mut out = format!(
+        "{XML_HEADER}\n<database xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" name=\"barbora\" xsi:noNamespaceSchemaLocation=\"InventoryPreset.xsd\">\n\t<InventoryPresets version=\"2\">\n\t\t<InventoryPreset Name=\"inventory_player_henry\">\n"
+    );
+    for name in names {
+        out.push_str(&format!(
+            "\t\t\t<PresetItem Name=\"{}\" Amount=\"1\"/>\n",
+            escape_xml(name).replace("&apos;", "'")
+        ));
+    }
+    out.push_str("\t\t</InventoryPreset>\n\t</InventoryPresets>\n</database>\n");
+    Some(out)
+}
+
+/// Write the patch table into a pak staging root. False when no names.
+pub fn starting_inventory_write_table(
+    pak_root: &Path,
+    mod_id: &str,
+    names: &[String],
+) -> Result<bool> {
+    let Some(xml) = starting_inventory_xml(names) else {
+        return Ok(false);
+    };
+    let path = pak_root
+        .join("Libs/Tables/item")
+        .join(format!("InventoryPreset__{mod_id}.xml"));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // US-ASCII like Java: non-ASCII becomes '?'
+    let ascii: String = xml
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { '?' })
+        .collect();
+    std::fs::write(&path, ascii)?;
+    Ok(true)
+}
+
+pub fn copy_mod_tree(src: &Path, dest: &Path) -> Result<()> {
+    copy_tree(src, dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("modforge-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn ids() {
+        assert!(mod_id_valid("my_mod"));
+        assert!(!mod_id_valid("my_mod2"));
+        assert!(!mod_id_valid("My_mod"));
+        assert!(!mod_id_valid("_mod"));
+        assert_eq!(slugify("My Cool Mod!"), "my_cool_mod");
+        assert_eq!(slugify("123"), "my_mod");
+        for _ in 0..200 {
+            assert!(mod_id_valid(&generate_mod_id("new_mod", 8)));
+        }
+    }
+
+    #[test]
+    fn loadouts_round_trip() {
+        let dir = temp("loadouts");
+        let path = dir.join("loadouts.properties");
+        let mut l = Loadouts::new();
+        assert!(l.add("Savefile 1", "mod one").unwrap());
+        assert!(!l.add("Savefile 1", "mod one").unwrap());
+        l.add("Savefile 1", "mod_two").unwrap();
+        assert!(l.move_by("Savefile 1", "mod_two", -1).unwrap());
+        l.save(&path).unwrap();
+        let back = Loadouts::load(&path);
+        assert_eq!(back.get("Savefile 1").unwrap(), ["mod_two", "mod one"]);
+        assert!(back.get("nope").is_err());
+        let order = write_mod_order(&dir, &["a".into(), "b".into()]).unwrap();
+        assert_eq!(std::fs::read_to_string(&order).unwrap(), "a\nb\n");
+        write_mod_order(&dir, &[]).unwrap();
+        assert_eq!(std::fs::read(&order).unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trash_and_backup_and_starting() {
+        let dir = temp("trash");
+        let mods = dir.join("Mods");
+        let mod_dir = mods.join("my_mod");
+        std::fs::create_dir_all(mod_dir.join("Data/_stage")).unwrap();
+        std::fs::write(mod_dir.join("mod.manifest"), "<kcd_mod/>").unwrap();
+        std::fs::write(mod_dir.join("Data/my_mod.pak"), "pak").unwrap();
+        std::fs::write(mod_dir.join("Data/_stage/x.pak"), "stage").unwrap();
+        let backups = dir.join("Backups");
+        let made = export_backup(&mod_dir, &backups, "../../evil", 5)
+            .unwrap()
+            .unwrap();
+        assert!(made.join("mod.manifest").exists());
+        assert!(made.join("Data/my_mod.pak").exists());
+        assert!(!made.join("Data/_stage/x.pak").exists());
+        assert!(made.starts_with(&backups));
+        starting_inventory_write(&mod_dir, &["sword".into(), "apple".into(), "sword".into()])
+            .unwrap();
+        assert_eq!(starting_inventory_read(&mod_dir), ["apple", "sword"]);
+        let xml = starting_inventory_xml(&["b".into(), "a".into()]).unwrap();
+        assert!(xml.contains("inventory_player_henry"));
+        let trash = dir.join("Trash");
+        let moved = trash_move(&mods, &mod_dir, &trash).unwrap();
+        assert!(!mod_dir.exists());
+        assert_eq!(trash_original_name(&moved), "my_mod");
+        trash_restore(&moved, &mods).unwrap();
+        assert!(mod_dir.exists());
+        // refuses nested / outside
+        assert!(trash_move(&mods, &mod_dir.join("Data"), &trash).is_err());
+        assert!(trash_move(&mods, &dir, &trash).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validators() {
+        let dir = temp("validators");
+        assert_eq!(game_dir_problems(dir.to_str().unwrap()).len(), 3);
+        std::fs::create_dir_all(dir.join("Data")).unwrap();
+        std::fs::create_dir_all(dir.join("Localization")).unwrap();
+        assert_eq!(
+            game_dir_problems(dir.to_str().unwrap()),
+            ["ui_gamedir_no_tables"]
+        );
+        std::fs::write(dir.join("Data/Tables.pak"), "x").unwrap();
+        assert!(game_dir_problems(dir.to_str().unwrap()).is_empty());
+        assert_eq!(
+            author_name_problem(" Henry ").as_deref(),
+            Some("ui_name_henry")
+        );
+        assert_eq!(
+            author_name_problem("xRadzigx").as_deref(),
+            Some("ui_name_radzig")
+        );
+        assert!(author_name_problem("nukuhack").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

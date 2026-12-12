@@ -1,0 +1,33 @@
+//! ModForge core library: everything except the GUI.
+//!
+//! A desktop toolkit for Kingdom Come: Deliverance II modders — edit game
+//! data and localisation, build mods into `.pak` files, manage load order,
+//! find mod conflicts, convert textures. Pure Rust, no OS-specific code
+//! outside [`paths::config_dir`], so the same crate builds and runs on
+//! Linux/Windows/macOS, x64 and ARM64.
+
+pub mod archive;
+pub mod catalog;
+pub mod cfg;
+pub mod conflicts;
+pub mod data_tables;
+pub mod error;
+pub mod image;
+pub mod language;
+pub mod localization;
+pub mod model;
+pub mod mods;
+pub mod pak;
+pub mod paths;
+pub mod props;
+pub mod services;
+pub mod storm;
+pub mod update;
+pub mod user_config;
+pub mod util;
+pub mod xml;
+
+pub use error::{Error, Result};
+pub use language::Language;
+pub use model::{Attribute, ItemEntry, ModData, ModItem};
+pub use services::Forge;

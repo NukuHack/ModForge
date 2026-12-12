@@ -1,7 +1,7 @@
 # Features and verification status
 
-**Tested** = covered by automated tests in CI (Rust: `native/tests`, Java: `src/test`).
-**Manual** = Swing UI behaviour that has to be tried by hand; the logic underneath is tested.
+**Tested** = covered by automated tests in CI (`crates/*/tests` + unit tests).
+**Manual** = GUI behaviour that has to be tried by hand; the logic underneath is tested.
 
 ## Mods
 | Feature | Status |
@@ -19,7 +19,7 @@
 |---|---|
 | Items, perks, buffs, buff parameters, localisation (16 languages), STORM rules/tasks | Tested (services), Manual (pages) |
 | Item check against `item.xsd` + vanilla value ranges, GUID/name rules, duplicates | Tested |
-| Friendly field labels, groups, help and price scaling (`FieldInfo`) | Tested (data), not yet used by the item editor |
+| Friendly field labels, groups, help and price scaling (`FieldInfo`) | Tested (data), used by the item editor |
 | "Henry's starting inventory" patch table | Tested (generator), Manual (menu) |
 | Path-prefix (separate `.pak`) per item | Manual |
 

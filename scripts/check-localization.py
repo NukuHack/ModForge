@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Checks src/main/localization/*.xml (the source of local.zip).
+"""Checks assets/localization/*.xml (embedded in the binary).
 
   * every file is well-formed UTF-8 XML in the Table/Row/Cell layout
   * no key appears twice in a file
-  * every "ui_..." key used in the Java code exists in English.xml (other languages fall back to English)
+  * every "ui_..." key used in the Rust code exists in English.xml (other languages fall back to English)
 
 Exit code 1 on any problem, so CI fails. Run locally:  python3 scripts/check-localization.py
 """
@@ -17,7 +17,7 @@ ROOT = __file__.rsplit("scripts", 1)[0] or "./"
 errors = []
 english_keys = set()
 
-for path in sorted(glob.glob(ROOT + "src/main/localization/*.xml")):
+for path in sorted(glob.glob(ROOT + "assets/localization/*.xml")):
     name = path.rsplit("/", 1)[-1]
     try:
         doc = minidom.parse(path)
@@ -43,10 +43,12 @@ if not english_keys:
 
 used = collections.defaultdict(set)
 key_re = re.compile(r'"(ui_[a-z0-9_]+)"')
-for java in glob.glob(ROOT + "src/main/java/**/*.java", recursive=True):
-    with open(java, encoding="utf-8") as f:
+for rs in glob.glob(ROOT + "crates/**/*.rs", recursive=True):
+    if "/tests/" in rs:
+        continue
+    with open(rs, encoding="utf-8") as f:
         for key in key_re.findall(f.read()):
-            used[key].add(java.rsplit("/", 1)[-1])
+            used[key].add(rs.rsplit("/", 1)[-1])
 for key, files in sorted(used.items()):
     if key not in english_keys:
         errors.append(f"key '{key}' is used in {', '.join(sorted(files))} but missing from English.xml")
@@ -54,4 +56,4 @@ for key, files in sorted(used.items()):
 if errors:
     print("\n".join("ERROR: " + e for e in errors))
     sys.exit(1)
-print(f"localization ok: {len(glob.glob(ROOT + 'src/main/localization/*.xml'))} files, {len(english_keys)} English keys, {len(used)} keys used in code")
+print(f"localization ok: {len(glob.glob(ROOT + 'assets/localization/*.xml'))} files, {len(english_keys)} English keys, {len(used)} keys used in code")

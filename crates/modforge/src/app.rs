@@ -1,0 +1,924 @@
+//! App shell: sidebar navigation, toasts, modals, background jobs.
+//! Palette and page set mirror the Swing version; window chrome is native
+//! (the Swing custom title bar broke Wayland/macOS conventions).
+
+use modforge_core::conflicts::{ConflictPrefs, ConflictReport, ScanResult};
+use modforge_core::image::KcdPrefs;
+use modforge_core::language::Language;
+use modforge_core::model::ModItem;
+use modforge_core::mods::Loadouts;
+use modforge_core::services::Forge;
+use modforge_core::update::Release;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::Instant;
+
+pub const BG: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1e, 0x2e);
+pub const SURFACE: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x25);
+pub const TITLEBAR: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x1b);
+pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x89, 0xb4, 0xfa);
+pub const TEXT: egui::Color32 = egui::Color32::from_rgb(0xcd, 0xd6, 0xf4);
+pub const MUTED: egui::Color32 = egui::Color32::from_rgb(0x6c, 0x6f, 0x85);
+pub const DANGER: egui::Color32 = egui::Color32::from_rgb(0xf3, 0x8b, 0xa8);
+pub const SUCCESS: egui::Color32 = egui::Color32::from_rgb(0xa6, 0xe3, 0xa1);
+pub const WARNING: egui::Color32 = egui::Color32::from_rgb(0xf9, 0xe2, 0xaf);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Mods,
+    ModEdit,
+    Items,
+    ItemEdit,
+    Storm,
+    Lang,
+    LangEdit,
+    Archive,
+    Convert,
+    KcdConverter,
+    Loadouts,
+    Conflicts,
+    Settings,
+}
+
+impl Page {
+    pub fn title_key(&self) -> &'static str {
+        match self {
+            Page::Home => "ui_home",
+            Page::Mods => "ui_mods",
+            Page::ModEdit => "ui_mod_edit",
+            Page::Items => "ui_items",
+            Page::ItemEdit => "ui_item_edit",
+            Page::Storm => "ui_storm",
+            Page::Lang => "ui_localization",
+            Page::LangEdit => "ui_localization_edit",
+            Page::Archive => "ui_archive_title",
+            Page::Convert => "ui_image_convert",
+            Page::KcdConverter => "ui_kcd_title",
+            Page::Loadouts => "ui_loadouts",
+            Page::Conflicts => "ui_conflicts",
+            Page::Settings => "ui_settings",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub kind: ToastKind,
+    pub born: Instant,
+}
+
+pub enum Modal {
+    Confirm {
+        title: String,
+        body: String,
+        action: ConfirmAction,
+    },
+    Message {
+        title: String,
+        body: String,
+    },
+    AddToMod {
+        item: Box<ModItem>,
+        selected: usize,
+    },
+    RestoreMod {
+        entries: Vec<PathBuf>,
+        selected: usize,
+    },
+    Whitelist {
+        labels: Vec<String>,
+        selected: Vec<bool>,
+    },
+    UpdateAvailable(Release),
+    ExportCheck {
+        mod_index: usize,
+        body: String,
+        errors: usize,
+        warnings: usize,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum ConfirmAction {
+    DeleteMod(usize),
+    DeleteItem {
+        mod_index: usize,
+        item: Box<ModItem>,
+    },
+    DeleteStormRule(usize),
+    DiscardAndGo(Page),
+}
+
+pub enum JobMsg {
+    ForgeReady(Box<Forge>),
+    UpdateAvailable(Release),
+    Installed(Vec<String>, Vec<String>), // placed, errors
+    Exported(String),
+    ConflictScan(Box<ScanResult>),
+    Converted(String, bool),
+    ArchiveDone(String, bool),
+    KcdDone(Vec<String>, bool),
+    Reloaded(Box<Forge>),
+}
+
+pub struct App {
+    pub forge: Option<Forge>,
+    pub page: Page,
+    pub source_page: Page,
+    pub toasts: Vec<Toast>,
+    pub modal: Option<Modal>,
+    pub tx: Sender<JobMsg>,
+    pub rx: Receiver<JobMsg>,
+    pub busy: Option<String>,
+
+    // mods / mod edit
+    pub edit_mod: Option<usize>,
+    pub mod_form: crate::pages::ModForm,
+    // items
+    pub item_source: Option<usize>, // None = base game
+    pub item_type_filter: String,
+    pub item_search: String,
+    pub selected_item: Option<ModItem>,
+    pub icon_cache: std::collections::HashMap<String, egui::TextureHandle>,
+    // editors
+    pub item_editor: Option<crate::editors::ItemEditor>,
+    pub lang_editor: Option<crate::editors::LangEditor>,
+    pub storm_editor: Option<crate::editors::StormEditor>,
+    // lang browser
+    pub lang_source: Option<usize>,
+    pub lang_choice: Language,
+    pub lang_type_filter: String,
+    pub lang_search: String,
+    pub lang_selected: Option<(String, String, Option<String>, Option<ModItem>)>,
+    // settings form
+    pub settings: crate::pages::SettingsForm,
+    // archive / convert / kcd
+    pub archive: crate::pages::ArchiveState,
+    pub convert: crate::pages::ConvertState,
+    pub kcd: KcdPrefs,
+    pub kcd_log: Vec<String>,
+    // loadouts / conflicts
+    pub loadouts: Loadouts,
+    pub loadout_slot: String,
+    pub loadout_available_sel: Option<String>,
+    pub loadout_active_sel: Option<String>,
+    pub conflict_prefs: ConflictPrefs,
+    pub conflict_scan: Option<ScanResult>,
+    pub conflict_report: Option<ConflictReport>,
+    pub conflict_text: String,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context) -> App {
+        apply_theme(ctx);
+        install_fonts(ctx);
+        let (tx, rx) = channel();
+        // boot services off the UI thread, splash meanwhile
+        let tx2 = tx.clone();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let mut forge = Forge::new(modforge_core::paths::config_dir());
+            forge.init();
+            let _ = tx2.send(JobMsg::ForgeReady(Box::new(forge)));
+            ctx2.request_repaint();
+        });
+        App {
+            forge: None,
+            page: Page::Home,
+            source_page: Page::Home,
+            toasts: Vec::new(),
+            modal: None,
+            tx,
+            rx,
+            busy: None,
+            edit_mod: None,
+            mod_form: Default::default(),
+            item_source: None,
+            item_type_filter: "All Types".to_string(),
+            item_search: String::new(),
+            selected_item: None,
+            icon_cache: Default::default(),
+            item_editor: None,
+            lang_editor: None,
+            storm_editor: None,
+            lang_source: None,
+            lang_choice: Language::ENGLISH,
+            lang_type_filter: "All Attributes".to_string(),
+            lang_search: String::new(),
+            lang_selected: None,
+            settings: Default::default(),
+            archive: Default::default(),
+            convert: Default::default(),
+            kcd: KcdPrefs::default(),
+            kcd_log: Vec::new(),
+            loadouts: Loadouts::new(),
+            loadout_slot: "Savefile 1".to_string(),
+            loadout_available_sel: None,
+            loadout_active_sel: None,
+            conflict_prefs: ConflictPrefs::default(),
+            conflict_scan: None,
+            conflict_report: None,
+            conflict_text: String::new(),
+        }
+    }
+
+    pub fn t(&self, key: &str) -> String {
+        match &self.forge {
+            Some(f) => f.text(key, &[]),
+            None => key.to_string(),
+        }
+    }
+    pub fn tf(&self, key: &str, args: &[&str]) -> String {
+        match &self.forge {
+            Some(f) => f.text(key, args),
+            None => key.to_string(),
+        }
+    }
+
+    pub fn toast(&mut self, kind: ToastKind, text: String) {
+        self.toasts.push(Toast {
+            text,
+            kind,
+            born: Instant::now(),
+        });
+    }
+    pub fn info(&mut self, text: String) {
+        self.toast(ToastKind::Info, text);
+    }
+    pub fn success(&mut self, text: String) {
+        self.toast(ToastKind::Success, text);
+    }
+    pub fn warn(&mut self, text: String) {
+        self.toast(ToastKind::Warning, text);
+    }
+    pub fn error(&mut self, text: String) {
+        self.toast(ToastKind::Error, text);
+    }
+
+    pub fn navigate(&mut self, page: Page) {
+        if page == self.page {
+            return;
+        }
+        self.source_page = self.page;
+        self.page = page;
+        let title = self.t(page.title_key());
+        let msg = self.tf("ui_navigate_page", &[&title]);
+        self.info(msg);
+    }
+
+    pub fn navigate_back(&mut self) {
+        let dirty = self.item_editor.as_ref().is_some_and(|e| e.dirty)
+            || self.lang_editor.as_ref().is_some_and(|e| e.dirty)
+            || self.storm_editor.as_ref().is_some_and(|e| e.dirty);
+        if dirty {
+            let title = self.t("ui_unsaved_changes_title");
+            let body = self.t("ui_discard_changes_confirm");
+            self.modal = Some(Modal::Confirm {
+                title,
+                body,
+                action: ConfirmAction::DiscardAndGo(self.source_page),
+            });
+        } else {
+            let target = self.source_page;
+            self.navigate(target);
+        }
+    }
+
+    fn on_forge_ready(&mut self, forge: Forge, ctx: &egui::Context) {
+        self.lang_choice = forge.user_config.language;
+        self.settings = crate::pages::SettingsForm::from_config(&forge.user_config);
+        self.kcd = KcdPrefs::load(&forge.config_dir.join("kcd-converter.properties"));
+        self.loadouts = Loadouts::load(&forge.config_dir.join("loadouts.properties"));
+        self.conflict_prefs =
+            ConflictPrefs::load(&forge.config_dir.join("conflict-checker.properties"));
+        self.conflict_text = forge.text("ui_conflicts_hint", &[]);
+        self.forge = Some(forge);
+        // update check in background
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let state = self
+            .forge
+            .as_ref()
+            .unwrap()
+            .config_dir
+            .join("update-check.properties");
+        std::thread::spawn(move || {
+            if let Some(release) = modforge_core::update::check(
+                &state,
+                modforge_core::update::app_version(),
+                &modforge_core::update::fetch_latest,
+            ) {
+                let _ = tx.send(JobMsg::UpdateAvailable(release));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn poll_jobs(&mut self, ctx: &egui::Context) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                JobMsg::ForgeReady(forge) => self.on_forge_ready(*forge, ctx),
+                JobMsg::Reloaded(forge) => {
+                    let msg = forge.text("ui_refresh_success", &[]);
+                    self.on_forge_ready(*forge, ctx);
+                    self.success(msg);
+                    self.busy = None;
+                }
+                JobMsg::UpdateAvailable(release) => {
+                    self.modal = Some(Modal::UpdateAvailable(release));
+                }
+                JobMsg::Installed(placed, errors) => {
+                    self.busy = None;
+                    for name in &placed {
+                        let msg = self.tf("ui_mod_installed", &[name]);
+                        self.success(msg);
+                    }
+                    for e in &errors {
+                        let msg = self.tf("ui_mod_install_failed", &[e]);
+                        self.error(msg);
+                    }
+                    if !placed.is_empty() {
+                        if let Some(forge) = &mut self.forge {
+                            forge.scan_mods();
+                        }
+                    }
+                }
+                JobMsg::Exported(name) => {
+                    self.busy = None;
+                    let msg = self.tf("ui_mod_exported", &[&name]);
+                    self.success(msg);
+                }
+                JobMsg::ConflictScan(scan) => {
+                    self.busy = None;
+                    let report = ConflictReport::from_scan(&scan, &self.conflict_prefs.whitelist);
+                    self.conflict_text = modforge_core::conflicts::report_now(&report);
+                    if !scan.warnings.is_empty() {
+                        self.conflict_text.push_str(&format!(
+                            "\n{}\n{}",
+                            self.t("ui_conflicts_warnings"),
+                            scan.warnings.join("\n")
+                        ));
+                    }
+                    self.conflict_report = Some(report);
+                    self.conflict_scan = Some(*scan);
+                }
+                JobMsg::Converted(text, ok) => {
+                    self.busy = None;
+                    if ok {
+                        self.success(text);
+                    } else {
+                        self.error(text);
+                    }
+                }
+                JobMsg::ArchiveDone(text, ok) => {
+                    self.busy = None;
+                    let title = if ok {
+                        self.t("ui_archive_done_title")
+                    } else {
+                        self.t("ui_archive_error_title")
+                    };
+                    self.modal = Some(Modal::Message { title, body: text });
+                }
+                JobMsg::KcdDone(lines, ok) => {
+                    self.busy = None;
+                    self.kcd_log = lines;
+                    if ok {
+                        let msg = self.t("ui_kcd_success_message");
+                        self.success(msg);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ));
+                    } else {
+                        let msg = self.tf("ui_kcd_failed_message", &[""]);
+                        self.error(msg);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_jobs(&ctx);
+        if self.forge.is_none() {
+            splash(ui);
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        egui::Panel::left("sidebar")
+            .exact_size(200.0)
+            .frame(egui::Frame::new().fill(SURFACE).inner_margin(8.0))
+            .show(ui, |ui| self.sidebar(ui));
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.page_ui(ui));
+            });
+        self.toasts_ui(&ctx);
+        self.modal_ui(&ctx);
+        if self.busy.is_some() || !self.toasts.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(forge) = &self.forge {
+            forge.save_user_config();
+        }
+    }
+}
+
+fn splash(ui: &mut egui::Ui) {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(BG))
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(220.0);
+                ui.label(
+                    egui::RichText::new("⚒ ModForge")
+                        .size(36.0)
+                        .strong()
+                        .color(ACCENT),
+                );
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new("Loading game data …").color(MUTED));
+                ui.add_space(16.0);
+                ui.spinner();
+            });
+        });
+}
+
+impl App {
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            egui::RichText::new("ModForge")
+                .size(20.0)
+                .strong()
+                .color(ACCENT),
+        );
+        ui.add_space(12.0);
+        let entries = [
+            Page::Home,
+            Page::Mods,
+            Page::Loadouts,
+            Page::Conflicts,
+            Page::Items,
+            Page::Lang,
+            Page::Archive,
+            Page::Convert,
+            Page::KcdConverter,
+        ];
+        for page in entries {
+            let label = self.t(page.title_key());
+            let selected = self.page == page;
+            let button = egui::Button::new(egui::RichText::new(label).size(15.0))
+                .fill(if selected { TITLEBAR } else { SURFACE })
+                .stroke(egui::Stroke::NONE)
+                .min_size(egui::vec2(ui.available_width(), 40.0));
+            if ui.add(button).clicked() {
+                self.navigate(page);
+            }
+        }
+        if let Some(busy) = &self.busy {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(egui::RichText::new(busy.clone()).color(MUTED).size(12.0));
+            });
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            let label = self.t("ui_settings");
+            let selected = self.page == Page::Settings;
+            let button = egui::Button::new(egui::RichText::new(label).size(15.0))
+                .fill(if selected { TITLEBAR } else { SURFACE })
+                .stroke(egui::Stroke::NONE)
+                .min_size(egui::vec2(ui.available_width(), 40.0));
+            if ui.add(button).clicked() {
+                self.settings = crate::pages::SettingsForm::from_config(
+                    &self.forge.as_ref().unwrap().user_config,
+                );
+                self.navigate(Page::Settings);
+            }
+            ui.label(
+                egui::RichText::new(format!("v{}", modforge_core::update::app_version()))
+                    .color(MUTED)
+                    .size(11.0),
+            );
+        });
+    }
+
+    fn toasts_ui(&mut self, ctx: &egui::Context) {
+        self.toasts.retain(|t| t.born.elapsed().as_secs_f32() < 3.5);
+        if self.toasts.is_empty() {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let mut y = screen.bottom() - 12.0;
+        for (i, toast) in self.toasts.iter().enumerate().rev() {
+            let color = match toast.kind {
+                ToastKind::Info => TEXT,
+                ToastKind::Success => SUCCESS,
+                ToastKind::Warning => WARNING,
+                ToastKind::Error => DANGER,
+            };
+            y -= 50.0;
+            egui::Area::new(egui::Id::unique(("toast", i)))
+                .fixed_pos(egui::pos2(screen.right() - 332.0, y))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(color)
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(296.0);
+                            ui.label(egui::RichText::new(&toast.text).color(TITLEBAR).size(13.0));
+                        });
+                });
+        }
+    }
+
+    fn modal_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut modal) = self.modal.take() else {
+            return;
+        };
+        let mut close = false;
+        let mut action: Option<ConfirmAction> = None;
+        let mut add_to_mod: Option<(ModItem, usize)> = None;
+        let mut restore: Option<PathBuf> = None;
+        let mut whitelist: Option<Vec<String>> = None;
+        let mut open_url: Option<String> = None;
+        let mut export_anyway: Option<usize> = None;
+
+        egui::Window::new("modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .corner_radius(10.0)
+                    .inner_margin(egui::Margin::same(18))
+                    .stroke(egui::Stroke::new(1.0, MUTED)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                match &mut modal {
+                    Modal::Confirm {
+                        title,
+                        body,
+                        action: a,
+                    } => {
+                        ui.heading(title.as_str());
+                        ui.add_space(8.0);
+                        ui.label(body.as_str());
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                action = Some(a.clone());
+                                close = true;
+                            }
+                            if ui.button(self.t("ui_cancel")).clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                    Modal::Message { title, body } => {
+                        ui.heading(title.as_str());
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(300.0)
+                            .show(ui, |ui| {
+                                ui.label(body.as_str());
+                            });
+                        ui.add_space(14.0);
+                        if ui.button("OK").clicked() {
+                            close = true;
+                        }
+                    }
+                    Modal::AddToMod { item, selected } => {
+                        ui.heading(self.t("ui_add_to_mod_title"));
+                        ui.label(self.t("ui_add_to_mod_prompt"));
+                        ui.add_space(8.0);
+                        let names: Vec<String> = self
+                            .forge
+                            .as_ref()
+                            .map(|f| f.mods.iter().map(|m| m.name.clone()).collect())
+                            .unwrap_or_default();
+                        let mut sel = *selected;
+                        egui::ComboBox::from_id_salt("add_to_mod")
+                            .selected_text(names.get(sel).cloned().unwrap_or_default())
+                            .show_ui(ui, |ui| {
+                                for (i, name) in names.iter().enumerate() {
+                                    ui.selectable_value(&mut sel, i, name);
+                                }
+                            });
+                        *selected = sel;
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button(self.t("ui_add")).clicked() {
+                                add_to_mod = Some(((**item).clone(), sel));
+                                close = true;
+                            }
+                            if ui.button(self.t("ui_cancel")).clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                    Modal::RestoreMod { entries, selected } => {
+                        ui.heading(self.t("ui_mod_restore"));
+                        ui.label(self.t("ui_mod_restore_pick"));
+                        ui.add_space(8.0);
+                        let mut sel = *selected;
+                        egui::ScrollArea::vertical()
+                            .max_height(240.0)
+                            .show(ui, |ui| {
+                                for (i, entry) in entries.iter().enumerate() {
+                                    let name = entry
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    ui.selectable_value(&mut sel, i, name);
+                                }
+                            });
+                        *selected = sel;
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                restore = entries.get(sel).cloned();
+                                close = true;
+                            }
+                            if ui.button(self.t("ui_cancel")).clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                    Modal::Whitelist { labels, selected } => {
+                        ui.heading(self.t("ui_conflicts_whitelist"));
+                        ui.label(self.t("ui_conflicts_whitelist_help"));
+                        ui.add_space(8.0);
+                        let mut sel = selected.clone();
+                        egui::ScrollArea::vertical()
+                            .max_height(280.0)
+                            .show(ui, |ui| {
+                                for (i, label) in labels.iter().enumerate() {
+                                    ui.checkbox(&mut sel[i], label);
+                                }
+                            });
+                        *selected = sel.clone();
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                whitelist = Some(
+                                    labels
+                                        .iter()
+                                        .zip(&sel)
+                                        .filter(|(_, s)| **s)
+                                        .map(|(l, _)| l.clone())
+                                        .collect(),
+                                );
+                                close = true;
+                            }
+                            if ui.button(self.t("ui_cancel")).clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                    Modal::UpdateAvailable(release) => {
+                        ui.heading(self.t("ui_update_title"));
+                        ui.add_space(8.0);
+                        ui.label(self.tf(
+                            "ui_update_available",
+                            &[&release.tag, modforge_core::update::app_version()],
+                        ));
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                open_url = Some(release.url.clone());
+                                close = true;
+                            }
+                            if ui.button(self.t("ui_cancel")).clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                    Modal::ExportCheck {
+                        mod_index,
+                        body,
+                        errors,
+                        warnings,
+                    } => {
+                        let title = if *errors > 0 {
+                            self.tf(
+                                "ui_export_check_errors",
+                                &[&errors.to_string(), &warnings.to_string()],
+                            )
+                        } else {
+                            self.tf(
+                                "ui_export_check_warnings",
+                                &[&errors.to_string(), &warnings.to_string()],
+                            )
+                        };
+                        ui.heading(title.as_str());
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(300.0)
+                            .show(ui, |ui| {
+                                ui.label(body.as_str());
+                            });
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                export_anyway = Some(*mod_index);
+                                close = true;
+                            }
+                            if ui.button(self.t("ui_cancel")).clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                }
+            });
+
+        if !close {
+            self.modal = Some(modal);
+        }
+        if let Some(action) = action {
+            self.run_confirm(action);
+        }
+        if let Some((item, mod_index)) = add_to_mod {
+            self.add_item_to_mod(item, mod_index);
+        }
+        if let Some(entry) = restore {
+            self.restore_mod(entry);
+        }
+        if let Some(labels) = whitelist {
+            self.conflict_prefs.whitelist = labels.into_iter().collect();
+            if let Some(forge) = &self.forge {
+                let _ = self
+                    .conflict_prefs
+                    .save(&forge.config_dir.join("conflict-checker.properties"));
+            }
+            if let Some(scan) = &self.conflict_scan {
+                let report = ConflictReport::from_scan(scan, &self.conflict_prefs.whitelist);
+                self.conflict_text = modforge_core::conflicts::report_now(&report);
+                self.conflict_report = Some(report);
+            }
+        }
+        if let Some(url) = open_url {
+            open_in_browser(&url);
+        }
+        if let Some(mod_index) = export_anyway {
+            self.start_export(mod_index);
+        }
+    }
+
+    fn run_confirm(&mut self, action: ConfirmAction) {
+        match action {
+            ConfirmAction::DeleteMod(index) => self.delete_mod(index),
+            ConfirmAction::DeleteItem { mod_index, item } => {
+                if let Some(forge) = &mut self.forge {
+                    if let Some(m) = forge.mods.get_mut(mod_index) {
+                        m.items.retain(|i| i != &*item);
+                    }
+                }
+                self.selected_item = None;
+                let msg = self.tf("ui_item_deleted", &[&item.id]);
+                self.success(msg);
+            }
+            ConfirmAction::DeleteStormRule(index) => {
+                if let Some(editor) = &mut self.storm_editor {
+                    if index < editor.storm.rules.len() {
+                        editor.storm.rules.remove(index);
+                        editor.dirty = true;
+                        editor.selected = None;
+                    }
+                }
+            }
+            ConfirmAction::DiscardAndGo(page) => {
+                if let Some(e) = &mut self.item_editor {
+                    e.dirty = false;
+                }
+                if let Some(e) = &mut self.lang_editor {
+                    e.dirty = false;
+                }
+                if let Some(e) = &mut self.storm_editor {
+                    e.dirty = false;
+                }
+                self.navigate(page);
+            }
+        }
+    }
+
+    pub fn add_item_to_mod(&mut self, item: ModItem, mod_index: usize) {
+        let Some(forge) = &mut self.forge else { return };
+        let Some(target) = forge.mods.get(mod_index) else {
+            let msg = self.t("ui_select_mod_first");
+            self.warn(msg);
+            return;
+        };
+        let copy = modforge_core::services::deep_copy_item(&item, target);
+        let name = target.name.clone();
+        forge.mods[mod_index].add_item(copy);
+        let msg = self.tf("ui_item_added_to_mod", &[&name]);
+        self.success(msg);
+    }
+}
+
+pub fn apply_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BG;
+    visuals.window_fill = SURFACE;
+    visuals.extreme_bg_color = TITLEBAR;
+    visuals.faint_bg_color = SURFACE;
+    visuals.override_text_color = Some(TEXT);
+    visuals.hyperlink_color = ACCENT;
+    visuals.selection.bg_fill = ACCENT;
+    visuals.selection.stroke.color = TITLEBAR;
+    visuals.widgets.noninteractive.bg_fill = SURFACE;
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x31, 0x32, 0x44);
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(0x45, 0x47, 0x5a);
+    visuals.widgets.active.bg_fill = ACCENT;
+    ctx.set_visuals(visuals);
+    let mut style = (*ctx.global_style()).clone();
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    ctx.set_global_style(style);
+}
+
+/// Add a system CJK font as fallback so Chinese/Japanese/Korean UI text and
+/// mod data render on every OS (egui's bundled fonts have no CJK).
+pub fn install_fonts(ctx: &egui::Context) {
+    let candidates: &[&str] = &[
+        // Windows
+        "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\malgun.ttf",
+        "C:\\Windows\\Fonts\\YuGothM.ttc",
+        // macOS
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        // Linux
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+    ];
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "cjk".to_string(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("cjk".to_string());
+            }
+            ctx.set_fonts(fonts);
+            return;
+        }
+    }
+}
+
+pub fn open_in_file_manager(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    let cmd = ("explorer", vec![path.to_string_lossy().into_owned()]);
+    #[cfg(target_os = "macos")]
+    let cmd = ("open", vec![path.to_string_lossy().into_owned()]);
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let cmd = ("xdg-open", vec![path.to_string_lossy().into_owned()]);
+    let _ = std::process::Command::new(cmd.0).args(&cmd.1).spawn();
+}
+
+pub fn open_in_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
