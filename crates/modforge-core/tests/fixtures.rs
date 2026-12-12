@@ -1,3 +1,11 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "tests may panic"
+)]
 //! Fixture tests carried over from the Java test resources: same files,
 //! same expectations where the Java behavior was correct.
 
@@ -123,4 +131,72 @@ fn dds_fixtures_decode() {
         let result = import_texture(name, &bytes, None);
         assert!(result.conversion_succeeded, "{name}: {}", result.summary());
     }
+}
+
+#[test]
+fn buff_params_preserve_flags_and_odd_numbers() {
+    use modforge_core::model::{Attribute, BuffParam};
+    let list =
+        BuffParam::parse_list("LimitSprint,strength+5e2,agility+.5, vitality +3 ,junk segment!");
+    let ser: Vec<String> = list.iter().map(BuffParam::serialize).collect();
+    assert_eq!(ser[0], "LimitSprint");
+    assert_eq!(ser[1], "strength+500.0");
+    assert_eq!(ser[2], "agility+0.5");
+    assert_eq!(ser[3], "vitality+3.0");
+    assert_eq!(ser[4], "junk segment!");
+    // attribute inference keeps lossy values verbatim
+    assert_eq!(Attribute::create("weight", "007").serialize(), "007");
+    assert_eq!(Attribute::create("weight", "1e999").serialize(), "1e999");
+    assert_eq!(Attribute::create("weight", "+5").serialize(), "+5");
+    assert_eq!(
+        Attribute::create("weight", "0.000000001").serialize(),
+        "0.000000001"
+    );
+    assert_eq!(
+        Attribute::create("id", "44C61B30-0000-4000-8000-000000000000").serialize(),
+        "44C61B30-0000-4000-8000-000000000000"
+    );
+}
+
+#[test]
+fn export_ignores_stale_stage_and_foreign_loc_folders() {
+    use modforge_core::language::Language;
+    use modforge_core::model::ModData;
+    use modforge_core::services::export_mod;
+    let base = std::env::temp_dir().join(format!("mf-export-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let game = base.join("game");
+    let config = base.join("config");
+    let stage = game.join("Mods/my_mod/Data/_stage/Stale/Libs/Tables");
+    std::fs::create_dir_all(&stage).unwrap();
+    std::fs::write(stage.join("old.xml"), "<old/>").unwrap();
+    let german = game.join("Mods/my_mod/Localization/German_xml");
+    std::fs::create_dir_all(&german).unwrap();
+    std::fs::write(german.join("keep.txt"), "mine").unwrap();
+
+    let mut m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+    let mut entries = indexmap::IndexMap::new();
+    entries.insert("key1".to_owned(), String::new()); // blanking a string
+    m.localizations.insert(Language::ENGLISH, entries);
+    export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+
+    assert!(
+        !game.join("Mods/my_mod/Data/Stale.pak").exists(),
+        "stale stage packed"
+    );
+    assert!(german.join("keep.txt").exists(), "foreign loc folder eaten");
+    assert!(!game
+        .join("Mods/my_mod/Localization/German_xml.pak")
+        .exists());
+    assert!(game
+        .join("Mods/my_mod/Localization/English_xml.pak")
+        .exists());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn localization_keeps_empty_values() {
+    let xml = b"<Table><Row><Cell>k</Cell><Cell>k</Cell><Cell/></Row></Table>";
+    let map = parse_table(xml);
+    assert_eq!(map.get("k").map(String::as_str), Some(""));
 }

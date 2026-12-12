@@ -1036,7 +1036,7 @@ pub static FIELD_INFO: &[(&str, &str, &str, &str, f64, &str)] = &[
     ("UiSound", "Inventory sound", "Model & Visuals", "", 1.0, ""),
 ];
 
-/// (class, id_key, file_name, xml_obj_name, parent_name, show_in_display, is_tree)
+/// (class, `id_key`, `file_name`, `xml_obj_name`, `parent_name`, `show_in_display`, `is_tree`)
 pub static ITEM_ENTRIES: &[(&str, &str, &str, &str, &str, bool, bool)] = &[
     (
         "MeleeWeaponClass",

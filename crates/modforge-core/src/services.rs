@@ -8,8 +8,10 @@ use crate::language::Language;
 use crate::localization::{load_game_localizations, write_table, LangMap};
 use crate::model::{AttrValue, Attribute, Icon, ItemEntry, ModData, ModItem};
 use crate::mods::{export_backup, starting_inventory_read, starting_inventory_write_table};
-use crate::pak::{delete_recursively, pack_folder, read_entries};
-use crate::paths::*;
+use crate::pak::{delete_recursively, pack_folder, read_entries_filtered, safe_join};
+use crate::paths::{
+    icons_pak, loc_export, mod_data_dir, mod_folder, mod_local_dir, mod_staging, mods_dir,
+};
 use crate::storm::Storm;
 use crate::user_config::UserConfig;
 use crate::util::{
@@ -33,8 +35,8 @@ const IGNORED_PAKS: &[&str] = &[
 fn item_from_element(element: &XmlNode, entry: ItemEntry, source_path: &str) -> ModItem {
     let mut item = ModItem::new(
         entry,
-        element.attr(entry.id_key).unwrap_or("").to_string(),
-        source_path.to_string(),
+        element.attr(entry.id_key).unwrap_or("").to_owned(),
+        source_path.to_owned(),
     );
     item.attributes = element
         .attrs
@@ -110,15 +112,62 @@ fn strip_index(tag: &str) -> &str {
 
 fn deindex_tree_node(node: &XmlNode) -> XmlNode {
     XmlNode {
-        tag: strip_index(&node.tag).to_string(),
+        tag: strip_index(&node.tag).to_owned(),
         attrs: node.attrs.clone(),
         children: node.children.iter().map(deindex_tree_node).collect(),
         text: node.text.clone(),
     }
 }
 
-/// Parse one XML table document into items.
+/// Generic entry for a table element type `ModForge` has no dedicated model
+/// for (roadmap "tables not yet covered"): attributes + child tree are
+/// preserved, so the row is viewable/editable and round-trips on export.
+/// Strings are leaked once per distinct (tag, parent, file, id key).
+fn generic_entry(tag: &str, parent: &str, file_stem: &str, element: &XmlNode) -> ItemEntry {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    let id_key = element
+        .attrs
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .find(|n| n.to_lowercase().ends_with("id"))
+        .or_else(|| element.attrs.first().map(|(n, _)| n.as_str()))
+        .unwrap_or("name")
+        .to_owned();
+    static CACHE: OnceLock<Mutex<HashMap<String, ItemEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = format!("{tag}|{parent}|{file_stem}|{id_key}");
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(e) = cache.get(&key) {
+        return *e;
+    }
+    let leak = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
+    let entry = ItemEntry {
+        class: leak(tag),
+        id_key: leak(&id_key),
+        file_name: leak(file_stem),
+        xml_obj_name: leak(tag),
+        parent_name: leak(parent),
+        show_in_display: true,
+        is_tree: true,
+    };
+    cache.insert(key, entry);
+    entry
+}
+
+/// Parse one XML table document into items. Unknown table element types
+/// become generic items when `include_generic` (mod data; base-game load
+/// skips them to keep startup/memory bounded).
 pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModItem>) {
+    read_items_from_xml_inner(bytes, source_path, sink, true);
+}
+
+fn read_items_from_xml_inner(
+    bytes: &[u8],
+    source_path: &str,
+    sink: &mut Vec<ModItem>,
+    include_generic: bool,
+) {
     let Some(root) = parse(bytes) else { return };
     if let Some(entry) = ItemEntry::by_xml_obj_name(&root.tag) {
         // whole file is one item
@@ -132,24 +181,36 @@ pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModIt
             let mut item = item_from_element(&root, entry, source_path);
             item.id = root
                 .attr(entry.id_key)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("storm_{}", random_string(8)));
+                .map_or_else(|| format!("storm_{}", random_string(8)), str::to_owned);
             // children become tree attributes so nothing is lost
             item.attributes.extend(tree_child_attributes(&root));
             item
         } else {
             item_from_element(&root, entry, source_path)
         };
-        item.path = source_path.to_string();
+        item.path = source_path.to_owned();
         if !sink.contains(&item) {
             sink.push(item);
         }
         return;
     }
+    let file_stem = source_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(source_path)
+        .trim_end_matches(".xml")
+        .split("__")
+        .next()
+        .unwrap_or("table")
+        .to_owned();
     for table in &root.children {
         for element in &table.children {
-            let Some(entry) = ItemEntry::by_xml_obj_name(&element.tag) else {
-                continue;
+            let entry = match ItemEntry::by_xml_obj_name(&element.tag) {
+                Some(e) => e,
+                None if include_generic => {
+                    generic_entry(&element.tag, &table.tag, &file_stem, element)
+                }
+                None => continue,
             };
             let item = item_from_element(element, entry, source_path);
             if !sink.contains(&item) {
@@ -160,7 +221,12 @@ pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModIt
 }
 
 /// Load items from every non-ignored `.pak` directly inside `data_dir`.
+#[must_use]
 pub fn load_items(data_dir: &Path) -> Vec<ModItem> {
+    load_items_inner(data_dir, true)
+}
+
+fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
     let mut items = Vec::new();
     let Ok(rd) = std::fs::read_dir(data_dir) else {
         return items;
@@ -181,15 +247,17 @@ pub fn load_items(data_dir: &Path) -> Vec<ModItem> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let Ok(entries) = read_entries(&pak) else {
+        let Ok(entries) = read_entries_filtered(&pak, |n| n.to_lowercase().ends_with(".xml"))
+        else {
             continue;
         };
         for entry in entries {
             if entry.name.to_lowercase().ends_with(".xml") {
-                read_items_from_xml(
+                read_items_from_xml_inner(
                     &entry.data,
                     &format!("{pak_name}:{}", entry.name),
                     &mut items,
+                    include_generic,
                 );
             }
         }
@@ -198,6 +266,7 @@ pub fn load_items(data_dir: &Path) -> Vec<ModItem> {
 }
 
 /// Deep-copy an item into another mod (path filename becomes base form).
+#[must_use]
 pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
     let (prefix, inner) = match src.path.find(':') {
         Some(i) if i + 1 < src.path.len() => (&src.path[..=i], &src.path[i + 1..]),
@@ -220,6 +289,7 @@ pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
 // ── Item writing / export staging ─────────────────────────────────────────
 
 /// Staging path for an item/icon path: `_stage/<pakStem>/<dir>/<file>`.
+#[must_use]
 pub fn output_file(game_dir: &str, item_path: &str, mod_id: &str) -> PathBuf {
     let (pak_stem, inner) = match item_path.find(':') {
         Some(i) if i > 0 => {
@@ -228,9 +298,9 @@ pub fn output_file(game_dir: &str, item_path: &str, mod_id: &str) -> PathBuf {
                 Some(d) if d > 0 => &pak[..d],
                 _ => pak,
             };
-            (stem.to_string(), &item_path[i + 1..])
+            (stem.to_owned(), &item_path[i + 1..])
         }
-        _ => (mod_id.to_string(), item_path),
+        _ => (mod_id.to_owned(), item_path),
     };
     let (dir_suffix, file_name) = match inner.rfind('/') {
         Some(i) => (&inner[..i], &inner[i + 1..]),
@@ -241,12 +311,18 @@ pub fn output_file(game_dir: &str, item_path: &str, mod_id: &str) -> PathBuf {
     } else {
         file_name
     };
-    let stage = mod_staging(game_dir, mod_id).join(pak_stem);
-    if dir_suffix.is_empty() {
-        stage.join(file_name)
+    // entry names come from pak files: never let them escape _stage
+    let safe_stem: String = pak_stem
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    let stage = mod_staging(game_dir, mod_id).join(safe_stem);
+    let inner = if dir_suffix.is_empty() {
+        file_name.to_owned()
     } else {
-        stage.join(capital_start(dir_suffix)).join(file_name)
-    }
+        format!("{}/{file_name}", capital_start(dir_suffix))
+    };
+    safe_join(&stage, &inner).unwrap_or_else(|| stage.join("apple.txt"))
 }
 
 fn item_element(item: &ModItem) -> XmlNode {
@@ -255,7 +331,7 @@ fn item_element(item: &ModItem) -> XmlNode {
         match &attr.value {
             AttrValue::XmlNode(node) => {
                 let mut child = deindex_tree_node(node);
-                child.tag = strip_index(&attr.name).to_string();
+                child.tag = strip_index(&attr.name).to_owned();
                 el.children.push(child);
             }
             _ => el.attrs.push((attr.name.clone(), attr.serialize())),
@@ -285,9 +361,16 @@ fn write_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> 
         let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
         let file_name = Path::new(item.path_without_prefix())
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("{}.xml", entry.file_name));
-        let out = parent.join(mod_xml_file(&file_name, &mod_data.id, true));
+            .map_or_else(
+                || format!("{}.xml", entry.file_name),
+                |n| n.to_string_lossy().into_owned(),
+            );
+        // roadmap: STORM file names stay untouched (no __modid stripping)
+        let out = if entry.class == "Storm" {
+            parent.join(&file_name)
+        } else {
+            parent.join(mod_xml_file(&file_name, &mod_data.id, true))
+        };
         let body = if entry.class == "Storm" {
             item.storm.clone().unwrap_or_default().serialize()
         } else {
@@ -308,24 +391,23 @@ fn write_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> 
     } else {
         new_database(entry)
     };
-    let group = match root
+    if !root.children.iter().any(|c| c.tag == entry.parent_name) {
+        let mut g = XmlNode::new(entry.parent_name);
+        g.set_attr("version", entry.version());
+        root.children.push(g);
+    }
+    let Some(group) = root
         .children
         .iter_mut()
         .find(|c| c.tag == entry.parent_name)
-    {
-        Some(g) => g,
-        None => {
-            let mut g = XmlNode::new(entry.parent_name);
-            g.set_attr("version", entry.version());
-            root.children.push(g);
-            root.children.last_mut().unwrap()
-        }
+    else {
+        return Ok(());
     };
     let new_el = item_element(item);
-    let id_val = new_el.attr(entry.id_key).unwrap_or("").to_string();
+    let id_val = new_el.attr(entry.id_key).unwrap_or("").to_owned();
     let mut replaced = false;
     if !id_val.trim().is_empty() {
-        for existing in group.children.iter_mut() {
+        for existing in &mut group.children {
             if existing.tag == new_el.tag && existing.attr(entry.id_key) == Some(id_val.as_str()) {
                 *existing = new_el.clone();
                 replaced = true;
@@ -338,14 +420,8 @@ fn write_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> 
     }
     // deterministic element order (Java: HashSet order)
     group.children.sort_by(|a, b| {
-        let ka = (
-            a.tag.clone(),
-            a.attr(entry.id_key).unwrap_or("").to_string(),
-        );
-        let kb = (
-            b.tag.clone(),
-            b.attr(entry.id_key).unwrap_or("").to_string(),
-        );
+        let ka = (a.tag.clone(), a.attr(entry.id_key).unwrap_or("").to_owned());
+        let kb = (b.tag.clone(), b.attr(entry.id_key).unwrap_or("").to_owned());
         ka.cmp(&kb)
     });
     write_xml(&to_us_ascii(&root.render(0)), &out)
@@ -378,17 +454,20 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) {
 
 // ── Icons ─────────────────────────────────────────────────────────────────
 
+#[must_use]
 pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
     let pak_name = pak_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let Ok(entries) = read_entries(pak_path) else {
+    let Ok(entries) = read_entries_filtered(pak_path, |n| {
+        let lo = n.to_lowercase();
+        lo.ends_with(".dds") && lo.starts_with("libs/ui/textures")
+    }) else {
         return Vec::new();
     };
     entries
         .into_iter()
-        .filter(|e| e.name.ends_with(".dds") && e.name.starts_with("Libs/UI/Textures"))
         .filter(|e| !stem_of(&e.name).is_empty())
         .map(|e| Icon {
             path: format!("{pak_name}:{}", e.name),
@@ -397,6 +476,7 @@ pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
         .collect()
 }
 
+#[must_use]
 pub fn load_mod_icons(data_dir: &Path) -> Vec<Icon> {
     let mut icons = Vec::new();
     if let Ok(rd) = std::fs::read_dir(data_dir) {
@@ -417,21 +497,23 @@ pub fn load_mod_icons(data_dir: &Path) -> Vec<Icon> {
 }
 
 /// Resolve an item's icon to RGBA pixels (mod first, then base game).
+#[must_use]
 pub fn item_icon_rgba(
     item: &ModItem,
     mod_data: &ModData,
     game: &ModData,
-) -> Option<modforge_tex::codec::Rgba> {
-    let raw = item.attr_string("icon_id")?;
+) -> Option<crate::tex::codec::Rgba> {
+    let raw = item.icon_id()?;
     let key = if raw == "0" || raw == "replaceme" {
-        "crime_investigation_icon".to_string()
+        "crime_investigation_icon".to_owned()
     } else {
         raw.to_lowercase()
     };
     let icon = mod_data.get_icon(&key).or_else(|| game.get_icon(&key))?;
-    modforge_tex::codec::decode_dds(&icon.data).ok()
+    crate::tex::codec::decode_dds(&icon.data).ok()
 }
 
+#[must_use]
 pub fn has_icon(icon_id: &str, mod_data: &ModData, game: &ModData) -> bool {
     if icon_id.trim().is_empty() {
         return false;
@@ -453,11 +535,12 @@ fn write_mod_icons(mod_data: &ModData, game_dir: &str) {
 
 // ── Manifest ──────────────────────────────────────────────────────────────
 
+#[must_use]
 pub fn parse_manifest(bytes: &[u8]) -> Option<ModData> {
     let root = parse(bytes)?;
     let text_of = |tag: &str| {
         root.find_deep(tag)
-            .map(|n| n.text.trim().to_string())
+            .map(|n| n.text.trim().to_owned())
             .unwrap_or_default()
     };
     let mut mod_data = ModData::new(
@@ -471,10 +554,11 @@ pub fn parse_manifest(bytes: &[u8]) -> Option<ModData> {
     mod_data.modifies_level = text_of("modifies_level").eq_ignore_ascii_case("true");
     let mut versions = Vec::new();
     root.find_all_deep("kcd_version", &mut versions);
-    mod_data.supports_game_versions = versions.iter().map(|n| n.text.trim().to_string()).collect();
+    mod_data.supports_game_versions = versions.iter().map(|n| n.text.trim().to_owned()).collect();
     Some(mod_data)
 }
 
+#[must_use]
 pub fn render_manifest(mod_data: &ModData) -> String {
     let mut info = XmlNode::new("info");
     for (tag, value) in [
@@ -516,6 +600,7 @@ pub fn render_manifest(mod_data: &ModData) -> String {
 }
 
 /// Write `mod.manifest` (and create Data/). Unchanged content is left alone.
+#[must_use]
 pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> bool {
     let folder = mod_folder(game_dir, &mod_data.id);
     if std::fs::create_dir_all(folder.join("Data")).is_err() {
@@ -544,7 +629,7 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> bool {
             return true;
         }
     }
-    std::fs::write(&manifest, content).is_ok()
+    crate::util::write_atomic(&manifest, content.as_bytes()).is_ok()
 }
 
 fn create_from_path(mod_path: &Path) -> ModData {
@@ -558,6 +643,7 @@ fn create_from_path(mod_path: &Path) -> ModData {
 }
 
 /// None when a manifest exists but its modid is blank.
+#[must_use]
 pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
     let manifest = mod_path.join("mod.manifest");
     if !manifest.exists() {
@@ -568,16 +654,19 @@ pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
         .and_then(|b| parse_manifest(&b))
     {
         Some(mod_data) => {
-            if mod_data.id.trim().is_empty() {
-                None
-            } else {
+            if crate::mods::mod_id_valid(&mod_data.id) {
                 Some(mod_data)
+            } else {
+                // invalid/hostile id (e.g. ../): fall back to folder name
+                // so save/export/delete stay inside Mods/
+                Some(create_from_path(mod_path))
             }
         }
         None => Some(create_from_path(mod_path)),
     }
 }
 
+#[must_use]
 pub fn load_mod(mod_path: &Path) -> Option<ModData> {
     let mut mod_data = load_mod_manifest(mod_path)?;
     mod_data.config = load_mod_config(mod_path);
@@ -589,8 +678,17 @@ pub fn load_mod(mod_path: &Path) -> Option<ModData> {
 
 // ── Export ────────────────────────────────────────────────────────────────
 
-pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) {
+pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Result<()> {
+    if !crate::mods::mod_id_valid(&mod_data.id) {
+        return Err(crate::error::Error::msg(format!(
+            "invalid mod id: {}",
+            mod_data.id
+        )));
+    }
     let folder = mod_folder(game_dir, &mod_data.id);
+    // fresh staging: leftovers from a crashed/older export must not be
+    // re-packed (deleted items would resurrect)
+    let _ = delete_recursively(&mod_staging(game_dir, &mod_data.id));
     let _ = export_backup(&folder, &config_dir.join("Backups"), &mod_data.id, 5);
     write_mod_items(mod_data, game_dir);
     let flagged = starting_inventory_read(&folder);
@@ -601,8 +699,45 @@ pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) {
     );
     write_mod_icons(mod_data, game_dir);
     write_mod_localization(mod_data, game_dir);
-    create_mod_paks(mod_data, game_dir);
-    pack_localization(mod_data, game_dir);
+    let mut exported = create_mod_paks(mod_data, game_dir)?;
+    exported.extend(pack_localization(mod_data, game_dir)?);
+    prune_stale_exported_paks(mod_data, game_dir, config_dir, &exported);
+    Ok(())
+}
+
+/// Paks `ModForge` itself exported last time but not this time are stale
+/// (their content was removed from the mod) and would keep loading in
+/// game. Only previously-recorded paks are pruned, never user-placed ones.
+fn prune_stale_exported_paks(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    exported: &[PathBuf],
+) {
+    let record = config_dir
+        .join("exported-paks")
+        .join(format!("{}.txt", mod_data.id));
+    let previous: Vec<String> = std::fs::read_to_string(&record)
+        .map(|t| t.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    let folder = mod_folder(game_dir, &mod_data.id);
+    let current: Vec<String> = exported
+        .iter()
+        .filter_map(|p| {
+            p.strip_prefix(&folder)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    for rel in &previous {
+        if !current.contains(rel) {
+            let _ = std::fs::remove_file(folder.join(rel));
+        }
+    }
+    if let Some(parent) = record.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&record, current.join("\n"));
 }
 
 fn write_mod_localization(mod_data: &ModData, game_dir: &str) {
@@ -615,15 +750,16 @@ fn write_mod_localization(mod_data: &ModData, game_dir: &str) {
     }
 }
 
-fn create_mod_paks(mod_data: &ModData, game_dir: &str) {
+fn create_mod_paks(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
+    let mut exported = Vec::new();
     if mod_data.items.is_empty() && mod_data.icons.is_empty() {
         // Java skipped packing entirely with no items (icon-only mods never
         // packed); packing staged icons too is the fix.
-        return;
+        return Ok(exported);
     }
     let stage_root = mod_staging(game_dir, &mod_data.id);
     let Ok(rd) = std::fs::read_dir(&stage_root) else {
-        return;
+        return Ok(exported);
     };
     let mut stage_dirs: Vec<PathBuf> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -636,24 +772,35 @@ fn create_mod_paks(mod_data: &ModData, game_dir: &str) {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let dest = mod_data_dir(game_dir, &mod_data.id).join(format!("{stem}.pak"));
-        let _ = pack_folder(&stage_dir, &dest, |_| true);
+        pack_folder(&stage_dir, &dest, |_| true)?;
+        exported.push(dest);
     }
     let _ = delete_recursively(&stage_root);
+    Ok(exported)
 }
 
-fn pack_localization(mod_data: &ModData, game_dir: &str) {
+fn pack_localization(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
+    let mut exported = Vec::new();
     if mod_data.localizations.is_empty() {
-        return;
+        return Ok(exported);
     }
-    for lang in Language::valid() {
-        let folder = mod_local_dir(game_dir, &mod_data.id).join(format!("{}_xml", lang.name()));
+    // only languages this mod actually has entries for; other
+    // Localization/<Lang>_xml folders may be the user's own sources
+    for lang in mod_data
+        .localizations
+        .iter()
+        .filter(|(_, e)| !e.is_empty())
+        .map(|(l, _)| *l)
+    {
+        let folder = mod_local_dir(game_dir, &mod_data.id).join(format!("{}_xml", lang.pak_stem()));
         if folder.is_dir() {
             let dest = PathBuf::from(format!("{}.pak", folder.display()));
-            if pack_folder(&folder, &dest, |_| true).is_ok() {
-                let _ = delete_recursively(&folder);
-            }
+            pack_folder(&folder, &dest, |_| true)?;
+            let _ = delete_recursively(&folder);
+            exported.push(dest);
         }
     }
+    Ok(exported)
 }
 
 // ── Item checks ───────────────────────────────────────────────────────────
@@ -664,6 +811,7 @@ pub struct Finding {
     pub issue: Issue,
 }
 
+#[must_use]
 pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
     let catalog = ItemCatalog::load(Path::new(game_dir));
     let catalog = match &catalog {
@@ -694,7 +842,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
             }
         }
         attrs
-            .entry(item.entry.id_key.to_string())
+            .entry(item.entry.id_key.to_owned())
             .or_insert_with(|| item.id.clone());
         for issue in validate_item(tag, &attrs, catalog) {
             findings.push(Finding {
@@ -702,7 +850,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
                 issue,
             });
         }
-        checked.push((tag.to_string(), attrs));
+        checked.push((tag.to_owned(), attrs));
     }
     for issue in validate_mod(&checked) {
         findings.push(Finding {
@@ -724,6 +872,7 @@ pub struct Forge {
 }
 
 impl Forge {
+    #[must_use]
     pub fn new(config_dir: PathBuf) -> Forge {
         let _ = std::fs::create_dir_all(&config_dir);
         let user_config = UserConfig::load(&UserConfig::path_in(&config_dir));
@@ -757,7 +906,7 @@ impl Forge {
         }
         self.game.config = load_game_config(&game_dir);
         self.game.localizations = load_game_localizations(&game_dir);
-        self.game.items = load_items(&Path::new(&game_dir).join("Data"));
+        self.game.items = load_items_inner(&Path::new(&game_dir).join("Data"), false);
         // Java passed the pak file to a directory scanner, so base icons
         // never loaded; index IPL_GameData.pak directly.
         self.game.icons = index_icons_from_pak(&icons_pak(&game_dir));
@@ -793,6 +942,7 @@ impl Forge {
             .save(&UserConfig::path_in(&self.config_dir))
     }
 
+    #[must_use]
     pub fn text(&self, key: &str, args: &[&str]) -> String {
         self.ui.get(self.user_config.language, key, args)
     }
@@ -807,10 +957,11 @@ impl Forge {
             .and_then(|i| self.mods.get(i))
             .map(|m| &m.localizations);
         crate::localization::resolve(key, lang, mod_map, &self.game.localizations)
-            .map(str::to_string)
+            .map(str::to_owned)
     }
 }
 
+#[must_use]
 pub fn escape_attr(s: &str) -> String {
     escape_xml(s)
 }
@@ -820,6 +971,7 @@ pub const XML_DECL: &str = XML_HEADER;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pak::read_entries;
 
     #[test]
     fn read_items_table_and_storm() {
@@ -850,6 +1002,54 @@ mod tests {
     }
 
     #[test]
+    fn storm_filename_untouched_on_write() {
+        let dir = std::env::temp_dir().join(format!("modforge-stormname-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+        let entry = ItemEntry::by_class("Storm").unwrap();
+        let mut item = ModItem::new(entry, "s1", "x.pak:Libs/Storm/my__custom_storm.xml");
+        item.storm = Some(Storm::default());
+        write_item(&game.to_string_lossy(), &m, &item).unwrap();
+        let staged = game.join("Mods/my_mod/Data/_stage/x/Libs/Storm/my__custom_storm.xml");
+        assert!(staged.exists(), "{}", staged.display());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generic_table_rows_round_trip() {
+        // roadmap: tables not yet covered (e.g. rpg/skill.xml) parse as
+        // generic items with children preserved, and write back merged.
+        let xml = r#"<database><skills version="1">
+          <skill skill_id="alchemy" name="Alchemy"><perk_ref id="p1"/></skill>
+          <skill skill_id="combat" name="Combat"/>
+        </skills></database>"#;
+        let mut items = Vec::new();
+        read_items_from_xml(
+            xml.as_bytes(),
+            "Tables.pak:Libs/Tables/rpg/skill.xml",
+            &mut items,
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].entry.class, "skill");
+        assert_eq!(items[0].id, "alchemy");
+        assert_eq!(items[0].entry.parent_name, "skills");
+        assert!(items[0].attributes.iter().any(|a| a.name == "perk_ref"));
+        let dir = std::env::temp_dir().join(format!("modforge-generic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+        write_item(&game.to_string_lossy(), &m, &items[0]).unwrap();
+        let staged = game.join("Mods/my_mod/Data/_stage/Tables/Libs/Tables/rpg/skill__my_mod.xml");
+        let text = std::fs::read_to_string(&staged).unwrap();
+        assert!(text.contains("skill_id=\"alchemy\""), "{text}");
+        assert!(text.contains("<perk_ref"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn manifest_round_trip() {
         let mut m = ModData::new("my_mod", "My <Mod>", "desc", "me", "1.0", "2026-01-01");
         m.supports_game_versions = vec!["1.0".into(), "1.1".into()];
@@ -875,6 +1075,18 @@ mod tests {
     }
 
     #[test]
+    fn output_file_cannot_escape_stage() {
+        let p = output_file(
+            "/game",
+            "x.pak:Libs/UI/Textures/../../../../pwn.dds",
+            "my_mod",
+        );
+        assert!(p.ends_with("_stage/x/apple.txt"), "{}", p.display());
+        let p = output_file("/game", "x.pak:/etc/passwd", "my_mod");
+        assert!(p.to_string_lossy().contains("_stage"), "{}", p.display());
+    }
+
+    #[test]
     fn export_end_to_end() {
         let dir = std::env::temp_dir().join(format!("modforge-export-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -895,10 +1107,10 @@ mod tests {
         item.attributes.push(Attribute::string("Name", "my_apple"));
         m.items.push(item);
         let mut lang = IndexMap::new();
-        lang.insert("xx_my_apple".to_string(), "My Apple".to_string());
+        lang.insert("xx_my_apple".to_owned(), "My Apple".to_owned());
         m.localizations.insert(Language::ENGLISH, lang);
         assert!(write_manifest(game.to_str().unwrap(), &m));
-        export_mod(&m, game.to_str().unwrap(), &config);
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
         let pak = game.join("Mods/my_mod/Data/Tables.pak");
         assert!(pak.exists(), "pak missing");
         let entries = read_entries(&pak).unwrap();

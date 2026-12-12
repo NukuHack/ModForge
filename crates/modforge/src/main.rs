@@ -1,15 +1,42 @@
-//! ModForge desktop app. `--version`/`-V` as first argument prints the
-//! version and exits (like the Java version); anything else starts the GUI.
+#![allow(
+    clippy::unwrap_used,
+    reason = "GUI pages only render with forge/editor state present"
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "tests may panic"
+    )
+)]
+//! `ModForge` desktop app. `--version`/`-V` as first argument prints the
+//! version and exits (like the Java version); `tex …` runs the texture
+//! converter CLI (formerly the separate modforge-tex binary, also used
+//! when invoked under that name); anything else starts the GUI.
 
 mod app;
 mod editors;
 mod pages;
+mod tex_cli;
 
-fn main() -> eframe::Result {
-    if let Some(arg) = std::env::args().nth(1) {
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let argv0 = args.first().map_or("", String::as_str);
+    if argv0.contains("modforge-tex") {
+        return tex_cli::main_entry(&args[1..]);
+    }
+    if let Some(arg) = args.get(1) {
         if arg == "--version" || arg == "-V" {
             println!("ModForge {}", modforge_core::update::app_version());
-            return Ok(());
+            return std::process::ExitCode::SUCCESS;
+        }
+        if arg == "tex" {
+            return tex_cli::main_entry(&args[2..]);
         }
     }
     let mut viewport = egui::ViewportBuilder::default()
@@ -23,11 +50,17 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    match eframe::run_native(
         "ModForge",
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx)))),
-    )
+    ) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 fn load_icon() -> Option<egui::IconData> {

@@ -18,6 +18,7 @@ pub fn home_dir() -> PathBuf {
     }
 }
 
+#[must_use]
 pub fn config_dir() -> PathBuf {
     config_dir_for(
         std::env::consts::OS,
@@ -27,6 +28,7 @@ pub fn config_dir() -> PathBuf {
     )
 }
 
+#[must_use]
 pub fn config_dir_for(
     os: &str,
     appdata: Option<&str>,
@@ -49,37 +51,46 @@ pub fn config_dir_for(
     }
 }
 
+#[must_use]
 pub fn data_dir(game: &str) -> PathBuf {
     PathBuf::from(game).join("Data")
 }
+#[must_use]
 pub fn mods_dir(game: &str) -> PathBuf {
     PathBuf::from(game).join("Mods")
 }
+#[must_use]
 pub fn mod_folder(game: &str, mod_id: &str) -> PathBuf {
     mods_dir(game).join(mod_id)
 }
+#[must_use]
 pub fn mod_data_dir(game: &str, mod_id: &str) -> PathBuf {
     mod_folder(game, mod_id).join("Data")
 }
+#[must_use]
 pub fn mod_local_dir(game: &str, mod_id: &str) -> PathBuf {
     mod_folder(game, mod_id).join("Localization")
 }
+#[must_use]
 pub fn mod_staging(game: &str, mod_id: &str) -> PathBuf {
     mod_data_dir(game, mod_id).join("_stage")
 }
+#[must_use]
 pub fn icons_pak(game: &str) -> PathBuf {
     data_dir(game).join("IPL_GameData.pak")
 }
 /// `<game>/Localization/<Language>_xml.pak`
+#[must_use]
 pub fn loc_import(game: &str, lang: Language) -> PathBuf {
     PathBuf::from(game)
         .join("Localization")
-        .join(format!("{}_xml.pak", lang.name()))
+        .join(format!("{}_xml.pak", lang.pak_stem()))
 }
 /// `<game>/Mods/<id>/Localization/<Language>_xml/text__<id>.xml`
+#[must_use]
 pub fn loc_export(game: &str, lang: Language, mod_id: &str) -> PathBuf {
     mod_local_dir(game, mod_id)
-        .join(format!("{}_xml", lang.name()))
+        .join(format!("{}_xml", lang.pak_stem()))
         .join(format!("text__{mod_id}.xml"))
 }
 

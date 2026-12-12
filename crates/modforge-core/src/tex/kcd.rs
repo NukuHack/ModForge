@@ -8,8 +8,8 @@
 //! * `foo.dds.1a..` - its larger mips
 //!
 //! The complete payload is therefore `[.N, ..., .2, .1, main]`.
-use crate::codec::MAX_DDS_BYTES;
-use crate::{Result, TexError};
+use crate::tex::codec::MAX_DDS_BYTES;
+use crate::tex::{Result, TexError};
 use rusty_dds::{Dds, SubresourceId};
 use std::path::{Path, PathBuf};
 
@@ -40,7 +40,14 @@ fn header_len(buf: &[u8]) -> Result<usize> {
         ));
     }
     let four_cc = &buf[84..88];
-    Ok(if four_cc == b"DX10" { 148 } else { 128 })
+    if four_cc == b"DX10" {
+        if buf.len() < 148 {
+            return Err(TexError::msg("truncated DX10 DDS header"));
+        }
+        Ok(148)
+    } else {
+        Ok(128)
+    }
 }
 
 fn collect_mips(base: &Path, alpha: bool) -> Result<(Vec<Vec<u8>>, Vec<PathBuf>)> {
@@ -58,7 +65,7 @@ fn collect_mips(base: &Path, alpha: bool) -> Result<(Vec<Vec<u8>>, Vec<PathBuf>)
     Ok((chunks, paths))
 }
 
-fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: Vec<Vec<u8>>, what: &str) -> Result<Dds> {
+fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: &[Vec<u8>], what: &str) -> Result<Dds> {
     let mut main = if trimmed_magic {
         let mut v = Vec::with_capacity(file.len() + 4);
         v.extend_from_slice(MAGIC);
@@ -76,7 +83,7 @@ fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: Vec<Vec<u8>>, what: &str
             MAX_DDS_BYTES >> 20
         )));
     }
-    for c in &chunks {
+    for c in chunks {
         main.extend_from_slice(c);
     }
     main.extend_from_slice(&tail);
@@ -99,12 +106,12 @@ fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: Vec<Vec<u8>>, what: &str
 pub fn load(base: &Path) -> Result<KcdTexture> {
     let main = std::fs::read(base)?;
     let (chunks, color_mips) = collect_mips(base, false)?;
-    let color = assemble(main, false, chunks, "colour texture")?;
+    let color = assemble(main, false, &chunks, "colour texture")?;
 
     let alpha_path = suffixed(base, ".a");
     let (alpha, alpha_mips, alpha_base) = if alpha_path.is_file() {
         let (chunks, paths) = collect_mips(base, true)?;
-        let dds = assemble(std::fs::read(&alpha_path)?, true, chunks, "alpha texture")?;
+        let dds = assemble(std::fs::read(&alpha_path)?, true, &chunks, "alpha texture")?;
         (Some(dds), paths, Some(alpha_path))
     } else {
         (None, Vec::new(), None)

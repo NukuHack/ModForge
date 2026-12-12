@@ -1,16 +1,15 @@
 //! KCD texture -> TIFF (+ optional raw DDS / separate gloss map).
 //!
-//! Behaviour follows KCDTextureExporter so existing modding workflows keep working:
+//! Behaviour follows `KCDTextureExporter` so existing modding workflows keep working:
 //!  * BC5 normal maps: Z is reconstructed and the result is written as a 32-bit float TIFF
 //!    (channel order / 2.2 packing identical to the reference tool).
 //!  * `*_id` textures: stay bit-exact (no float round trip).
 //!  * Everything else: 8-bit RGBA TIFF.
 //!  * Alpha companion (`.a`): merged into the alpha channel, or written to `<stem>_alpha.tif`.
-use crate::kcd::{self, KcdTexture};
-use crate::{Result, TexError};
+use crate::tex::kcd::{self, KcdTexture};
+use crate::tex::{Result, TexError};
 use rusty_dds::{Dds, DecodeContent, SubresourceId};
-use std::fs::File;
-use std::io::BufWriter;
+use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use tiff::encoder::{colortype, TiffEncoder};
 
@@ -27,36 +26,59 @@ pub struct Options {
 
 fn stem(p: &Path) -> String {
     p.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "texture".into())
+        .map_or_else(|| "texture".into(), |s| s.to_string_lossy().into_owned())
 }
 
 fn is_srgb(dds: &Dds) -> bool {
     dds.get_dxgi_format()
-        .map(|f| format!("{f:?}").to_ascii_lowercase().contains("srgb"))
-        .unwrap_or(false)
+        .is_some_and(|f| format!("{f:?}").to_ascii_lowercase().contains("srgb"))
 }
 
-fn write_all<F: FnOnce(&mut TiffEncoder<BufWriter<File>>) -> Result<()>>(
+#[derive(Clone, Default)]
+struct SharedBuf(std::rc::Rc<std::cell::RefCell<Cursor<Vec<u8>>>>);
+impl Write for SharedBuf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Seek for SharedBuf {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0.borrow_mut().seek(pos)
+    }
+}
+
+fn write_all<F: FnOnce(&mut TiffEncoder<SharedBuf>) -> Result<()>>(
     path: &Path,
     f: F,
 ) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    // encode in memory, then atomic write: a disk-full error is reported
+    // instead of leaving a truncated TIFF (BufWriter drop swallows it)
+    let buf = SharedBuf::default();
+    let mut enc = TiffEncoder::new(buf.clone())?;
+    f(&mut enc)?;
+    drop(enc);
+    let bytes = buf.0.borrow().get_ref().clone();
+    crate::util::write_atomic(path, &bytes).map_err(|e| TexError::msg(e.to_string()))?;
+    Ok(())
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
     }
-    let mut enc = TiffEncoder::new(BufWriter::new(File::create(path)?))?;
-    f(&mut enc)
 }
 
 /// Red channel of an alpha/gloss texture as 8-bit, resampled (nearest) to `w`x`h` if needed.
 fn alpha_plane(a: &Dds, w: u32, h: u32) -> Result<Vec<u8>> {
-    let img = a.decode_rgba8(SubresourceId::new(0, 0, 0))?;
+    let img = crate::tex::codec::decode_dds_obj(a)?;
     if img.width == w && img.height == h {
         return Ok(img.pixels.chunks_exact(4).map(|p| p[0]).collect());
     }
-    let mut out = Vec::with_capacity((w * h) as usize);
+    let mut out = Vec::with_capacity((w as u64 * h as u64) as usize);
     for y in 0..h {
         let sy = (y as u64 * img.height as u64 / h as u64) as usize;
         for x in 0..w {
@@ -100,9 +122,13 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     // raw DDS
     let mut raw_overwrote_base = false;
     if opts.save_raw_dds {
-        let target = single_file
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| dir.join(format!("{name}.dds")));
+        let mut target =
+            single_file.map_or_else(|| dir.join(format!("{name}.dds")), Path::to_path_buf);
+        if single_file.is_some() {
+            // raw DDS must not be overwritten by the TIFF written to the
+            // same single output file
+            target = target.with_extension("dds");
+        }
         if let Some(p) = target.parent() {
             if !p.as_os_str().is_empty() {
                 std::fs::create_dir_all(p)?;
@@ -114,13 +140,17 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         let tmp = target.with_extension("dds.tmp");
         std::fs::write(&tmp, &bytes)?;
         std::fs::rename(&tmp, &target)?;
-        raw_overwrote_base = target == input;
+        raw_overwrote_base = same_path(&target, input);
         written.push(target);
     }
 
     // decode colour
-    let content = tex.color.decode_content()?;
-    let is_normal = matches!(content, DecodeContent::Bc5UNorm | DecodeContent::Bc5SNorm);
+    // some formats (R8, float, BC6H…) have no DecodeContent but still
+    // decode through the 8-bit path; only normals need the distinction
+    let is_normal = matches!(
+        tex.color.decode_content(),
+        Ok(DecodeContent::Bc5UNorm | DecodeContent::Bc5SNorm)
+    );
     let srgb = is_srgb(&tex.color);
     let _ = srgb; // 8-bit decode keeps the stored (sRGB-encoded) bytes untouched, which is what we want
     let id0 = SubresourceId::new(0, 0, 0);
@@ -146,9 +176,12 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         alpha8.as_deref()
     };
 
-    let out_path = single_file
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| dir.join(format!("{name}.tif")));
+    let out_path = single_file.map_or_else(|| dir.join(format!("{name}.tif")), Path::to_path_buf);
+    if same_path(&out_path, input) {
+        return Err(TexError::msg(
+            "output file is the input texture; refusing to overwrite it",
+        ));
+    }
     if is_normal && !is_id {
         let f = tex.color.decode_rgba_f32(id0)?;
         let mut px = normal_to_float_rgba(&f.pixels);
@@ -161,7 +194,7 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             Ok(e.write_image::<colortype::RGBA32Float>(w, h, &px)?)
         })?;
     } else {
-        let mut img = tex.color.decode_rgba8(id0)?;
+        let mut img = crate::tex::codec::decode_dds_obj(&tex.color)?;
         if let Some(a) = merge_alpha {
             for (i, v) in a.iter().enumerate() {
                 img.pixels[i * 4 + 3] = *v;
@@ -175,13 +208,18 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
 
     // cleanup only after everything succeeded
     if opts.delete_sources {
+        let keep = |p: &Path| written.iter().any(|w| same_path(w, p));
         for p in tex.color_mips.iter().chain(tex.alpha_mips.iter()) {
-            let _ = std::fs::remove_file(p);
+            if !keep(p) {
+                let _ = std::fs::remove_file(p);
+            }
         }
         if let Some(a) = &tex.alpha_base {
-            let _ = std::fs::remove_file(a);
+            if !keep(a) {
+                let _ = std::fs::remove_file(a);
+            }
         }
-        if !raw_overwrote_base {
+        if !raw_overwrote_base && !keep(input) {
             let _ = std::fs::remove_file(input);
         }
     }
@@ -192,7 +230,12 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
 pub fn collect_inputs(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
     fn walk(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<()> {
         for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
+            let entry = entry?;
+            let path = entry.path();
+            // never follow symlinked dirs: cycles and outside files
+            if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                continue;
+            }
             if path.is_dir() {
                 if recursive {
                     walk(&path, recursive, out)?;
@@ -250,11 +293,14 @@ pub fn batch(
                 let r =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(file, &o)))
                         .unwrap_or_else(|_| Err(TexError::msg("internal error (panic)")));
-                results.lock().unwrap().push((file.clone(), r));
+                results
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((file.clone(), r));
             });
         }
     });
-    let mut v = results.into_inner().unwrap();
+    let mut v = results.into_inner().unwrap_or_else(|e| e.into_inner());
     v.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(v)
 }

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 // ── ModIds ────────────────────────────────────────────────────────────────
 
 /// Game rule: `^[a-z][a-z_]{0,63}$` — lowercase letters + underscore, no digits.
+#[must_use]
 pub fn mod_id_valid(id: &str) -> bool {
     let mut chars = id.chars();
     match chars.next() {
@@ -20,6 +21,7 @@ pub fn mod_id_valid(id: &str) -> bool {
     id.len() <= 64 && id.chars().all(|c| c.is_ascii_lowercase() || c == '_')
 }
 
+#[must_use]
 pub fn slugify(name: &str) -> String {
     let mut out = String::new();
     let mut last_underscore = true; // strips leading underscores too
@@ -40,12 +42,13 @@ pub fn slugify(name: &str) -> String {
         out.pop();
     }
     if out.is_empty() {
-        "my_mod".to_string()
+        "my_mod".to_owned()
     } else {
         out
     }
 }
 
+#[must_use]
 pub fn generate_mod_id(prefix: &str, letters: usize) -> String {
     let base = slugify(prefix);
     let suffix = random_letters(letters);
@@ -59,8 +62,110 @@ pub fn invalid_mod_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<&'a st
     ids.into_iter().filter(|id| !mod_id_valid(id)).collect()
 }
 
+/// Bump the last numeric component of a version string ("1.0" -> "1.1",
+/// "0.5.12" -> "0.5.13", "2" -> "3"). Non-numeric versions get ".1"
+/// appended ("beta" -> "beta.1"); blank becomes "1.0".
+#[must_use]
+pub fn bump_version(version: &str) -> String {
+    let v = version.trim();
+    if v.is_empty() {
+        return "1.0".to_owned();
+    }
+    // trailing digits of the last dot-separated component
+    let (head, tail) = match v.rfind('.') {
+        Some(i) => (&v[..=i], &v[i + 1..]),
+        None => ("", v),
+    };
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return format!("{v}.1");
+    }
+    let suffix = &tail[digits.len()..];
+    let n: u64 = digits.parse().unwrap_or(u64::MAX - 1);
+    format!("{head}{}{suffix}", n.saturating_add(1))
+}
+
+/// Cheap content fingerprint of a mod's exported paks (names + sizes +
+/// a sampled hash), to detect whether an export actually changed anything.
+#[must_use]
+pub fn pak_fingerprint(mod_dir: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut files = Vec::new();
+    let _ = crate::pak::collect_files(mod_dir, mod_dir, &mut files);
+    files.sort();
+    for f in files {
+        if !f
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("pak"))
+        {
+            continue;
+        }
+        f.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .hash(&mut hasher);
+        if let Ok(bytes) = std::fs::read(&f) {
+            bytes.len().hash(&mut hasher);
+            // sample head/middle/tail so huge paks stay cheap
+            for chunk in [
+                &bytes[..bytes.len().min(4096)],
+                &bytes[bytes.len() / 2..(bytes.len() / 2 + 4096).min(bytes.len())],
+                &bytes[bytes.len().saturating_sub(4096)..],
+            ] {
+                chunk.hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+// ── Recently opened mods ──────────────────────────────────────────────────
+
+/// Most-recent-first mod ids, persisted as Java properties for consistency
+/// with the other config files.
+#[derive(Debug, Default, Clone)]
+pub struct RecentMods {
+    pub ids: Vec<String>,
+}
+
+impl RecentMods {
+    pub const MAX: usize = 8;
+
+    #[must_use]
+    pub fn load(path: &Path) -> RecentMods {
+        let props = Properties::load(path);
+        let ids = props
+            .get("recent")
+            .map(|v| {
+                v.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        RecentMods { ids }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let mut props = Properties::default();
+        props.set("recent", self.ids.join("\n"));
+        props.save(path, "ModForge recently opened mods")
+    }
+
+    pub fn push(&mut self, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        self.ids.retain(|x| x != id);
+        self.ids.insert(0, id.to_owned());
+        self.ids.truncate(Self::MAX);
+    }
+}
+
 // ── Validators (return localization keys) ─────────────────────────────────
 
+#[must_use]
 pub fn game_dir_problems(dir: &str) -> Vec<&'static str> {
     let path = Path::new(dir);
     if dir.trim().is_empty() || !path.is_dir() {
@@ -79,21 +184,23 @@ pub fn game_dir_problems(dir: &str) -> Vec<&'static str> {
     problems
 }
 
+#[must_use]
 pub fn author_name_problem(name: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Some("ui_name_empty".to_string());
+        return Some("ui_name_empty".to_owned());
     }
     let lo = trimmed.to_lowercase();
     if ["henry", "hans", "hanush", "brabant", "divish"].contains(&lo.as_str()) {
         return Some(format!("ui_name_{lo}"));
     }
     if lo.contains("radzig") {
-        return Some("ui_name_radzig".to_string());
+        return Some("ui_name_radzig".to_owned());
     }
     None
 }
 
+#[must_use]
 pub fn is_user_mod(author: &str, user: &str) -> bool {
     !author.is_empty() && author == user
 }
@@ -108,16 +215,17 @@ pub const LOADOUT_SLOTS: [&str; 5] = [
     "Savefile 5",
 ];
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Loadouts {
     pub slots: IndexMap<String, Vec<String>>,
 }
 
 impl Loadouts {
+    #[must_use]
     pub fn new() -> Self {
         let mut slots = IndexMap::new();
         for s in LOADOUT_SLOTS {
-            slots.insert(s.to_string(), Vec::new());
+            slots.insert(s.to_owned(), Vec::new());
         }
         Loadouts { slots }
     }
@@ -140,7 +248,7 @@ impl Loadouts {
         if list.iter().any(|x| x == id) {
             return Ok(false);
         }
-        list.push(id.to_string());
+        list.push(id.to_owned());
         Ok(true)
     }
     pub fn remove(&mut self, slot: &str, id: &str) -> Result<bool> {
@@ -174,6 +282,7 @@ impl Loadouts {
         }
         removed
     }
+    #[must_use]
     pub fn load(path: &Path) -> Loadouts {
         let mut out = Loadouts::new();
         let props = Properties::load(path);
@@ -197,18 +306,71 @@ impl Loadouts {
 }
 
 /// Write `<modsDir>/mod_order.txt` atomically; empty list -> 0-byte file.
+/// Apply a loadout to `mod_order.txt` without destroying user state:
+/// existing comments and entries outside the loadout are preserved
+/// (loadout ids first, in order), and the previous file is kept as
+/// `mod_order.txt.bak`. An empty loadout deletes the file, which is how
+/// the game falls back to alphabetical order.
 pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<PathBuf> {
     std::fs::create_dir_all(mods_dir)?;
     let target = mods_dir.join("mod_order.txt");
+    if target.exists() {
+        let _ = std::fs::copy(&target, mods_dir.join("mod_order.txt.bak"));
+    }
+    if ids.is_empty() {
+        match std::fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        return Ok(target);
+    }
+    let existing = std::fs::read_to_string(&target).unwrap_or_default();
+    let mut lines: Vec<String> = Vec::new();
+    // comments first, then the loadout, then everything else that was there
+    for line in existing.lines() {
+        let t = line.trim();
+        if t.starts_with('#') && !lines.iter().any(|l| l == t) {
+            lines.push(t.to_owned());
+        }
+    }
+    for id in ids {
+        if !lines.contains(id) {
+            lines.push(id.clone());
+        }
+    }
+    for line in existing.lines() {
+        let t = line.trim().trim_start_matches('\u{feff}').trim();
+        if !t.is_empty() && !t.starts_with('#') && !lines.iter().any(|l| l == t) {
+            lines.push(t.to_owned());
+        }
+    }
     let tmp = mods_dir.join("mod_order.txt.tmp");
-    let content = if ids.is_empty() {
-        String::new()
-    } else {
-        ids.join("\n") + "\n"
-    };
-    std::fs::write(&tmp, content)?;
+    std::fs::write(&tmp, lines.join("\n") + "\n")?;
     replace_file(&tmp, &target)?;
     Ok(target)
+}
+
+/// Append a freshly installed mod to `mod_order.txt` when the file exists
+/// (otherwise the game loads alphabetically and needs no entry).
+pub fn enable_in_mod_order(mods_dir: &Path, id: &str) -> Result<()> {
+    let target = mods_dir.join("mod_order.txt");
+    if !target.exists() {
+        return Ok(());
+    }
+    let existing = std::fs::read_to_string(&target).unwrap_or_default();
+    if existing.lines().any(|l| l.trim() == id) {
+        return Ok(());
+    }
+    let mut content = existing;
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str(id);
+    content.push('\n');
+    let tmp = mods_dir.join("mod_order.txt.tmp");
+    std::fs::write(&tmp, content)?;
+    replace_file(&tmp, &target)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -272,8 +434,7 @@ pub fn trash_move(mods_root: &Path, mod_dir: &Path, trash_root: &Path) -> Result
     std::fs::create_dir_all(trash_root)?;
     let folder = mod_dir
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "mod".to_string());
+        .map_or_else(|| "mod".to_owned(), |n| n.to_string_lossy().into_owned());
     let stamp = timestamp(false);
     let mut target = trash_root.join(format!("{folder}_{stamp}"));
     let mut n = 2;
@@ -285,6 +446,7 @@ pub fn trash_move(mods_root: &Path, mod_dir: &Path, trash_root: &Path) -> Result
     Ok(target)
 }
 
+#[must_use]
 pub fn trash_list(trash_root: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = match std::fs::read_dir(trash_root) {
         Ok(rd) => rd
@@ -297,6 +459,7 @@ pub fn trash_list(trash_root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+#[must_use]
 pub fn trash_original_name(entry: &Path) -> String {
     let name = entry
         .file_name()
@@ -304,7 +467,7 @@ pub fn trash_original_name(entry: &Path) -> String {
         .unwrap_or_default();
     // strip _yyyyMMdd-HHmmss(-n)?
     let bytes = name.as_bytes();
-    if name.len() > 16 {
+    if name.len() > 16 && name.is_char_boundary(name.len() - 16) {
         let tail = &name[name.len() - 16..];
         let ok = tail.starts_with('_')
             && tail[1..9].chars().all(|c| c.is_ascii_digit())
@@ -354,14 +517,15 @@ fn safe_backup_id(mod_id: &str) -> String {
         })
         .collect();
     // Java let ".." through; keep the backup inside the root.
-    let cleaned = cleaned.trim_matches('.').to_string();
+    let cleaned = cleaned.trim_matches('.').to_owned();
     if cleaned.is_empty() {
-        "mod".to_string()
+        "mod".to_owned()
     } else {
         cleaned
     }
 }
 
+#[must_use]
 pub fn backup_list(backup_root: &Path, mod_id: &str) -> Vec<PathBuf> {
     let dir = backup_root.join(safe_backup_id(mod_id));
     let mut dirs: Vec<PathBuf> = match std::fs::read_dir(&dir) {
@@ -442,6 +606,7 @@ pub fn export_backup(
 
 // ── Starting inventory ────────────────────────────────────────────────────
 
+#[must_use]
 pub fn starting_inventory_sidecar(mod_dir: &Path) -> PathBuf {
     mod_dir.join("modforge-starting-items.txt")
 }
@@ -453,7 +618,7 @@ pub fn starting_inventory_read(mod_dir: &Path) -> Vec<String> {
                 .lines()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_string)
+                .map(str::to_owned)
                 .collect();
             names.sort();
             names.dedup();
@@ -481,6 +646,7 @@ pub fn starting_inventory_write(mod_dir: &Path, names: &[String]) -> Result<()> 
     Ok(())
 }
 
+#[must_use]
 pub fn starting_inventory_xml(names: &[String]) -> Option<String> {
     let mut names: Vec<&str> = names
         .iter()
@@ -569,11 +735,27 @@ mod tests {
         l.save(&path).unwrap();
         let back = Loadouts::load(&path);
         assert_eq!(back.get("Savefile 1").unwrap(), ["mod_two", "mod one"]);
-        assert!(back.get("nope").is_err());
+        back.get("nope").unwrap_err();
         let order = write_mod_order(&dir, &["a".into(), "b".into()]).unwrap();
         assert_eq!(std::fs::read_to_string(&order).unwrap(), "a\nb\n");
+        // comments and non-loadout entries survive an apply
+        std::fs::write(&order, "# my order\nworkshop_mod\na\n").unwrap();
+        write_mod_order(&dir, &["b".into(), "a".into()]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&order).unwrap(),
+            "# my order\nb\na\nworkshop_mod\n"
+        );
+        assert!(dir.join("mod_order.txt.bak").exists());
+        // install enables only when the file exists
+        enable_in_mod_order(&dir, "new_mod").unwrap();
+        assert!(std::fs::read_to_string(&order)
+            .unwrap()
+            .ends_with("new_mod\n"));
+        // empty loadout = alphabetical = no file
         write_mod_order(&dir, &[]).unwrap();
-        assert_eq!(std::fs::read(&order).unwrap().len(), 0);
+        assert!(!order.exists());
+        enable_in_mod_order(&dir, "x").unwrap();
+        assert!(!order.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -606,8 +788,8 @@ mod tests {
         trash_restore(&moved, &mods).unwrap();
         assert!(mod_dir.exists());
         // refuses nested / outside
-        assert!(trash_move(&mods, &mod_dir.join("Data"), &trash).is_err());
-        assert!(trash_move(&mods, &dir, &trash).is_err());
+        trash_move(&mods, &mod_dir.join("Data"), &trash).unwrap_err();
+        trash_move(&mods, &dir, &trash).unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

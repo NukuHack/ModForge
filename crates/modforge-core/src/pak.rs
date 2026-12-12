@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+#[must_use]
 pub fn is_zip_like(path: &Path) -> bool {
     let name = path.to_string_lossy().to_lowercase();
     if name.ends_with(".zip") || name.ends_with(".pak") {
@@ -24,22 +25,53 @@ pub struct PakEntry {
     pub data: Vec<u8>,
 }
 
-/// Read all file entries of a pak/zip. Entry names normalized to `/`.
-pub fn read_entries(path: &Path) -> Result<Vec<PakEntry>> {
+const MAX_PAK_ENTRIES: usize = 200_000;
+const MAX_PAK_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PAK_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Read file entries of a pak/zip whose normalized name passes `keep`
+/// (filtering happens before decompression). Sizes are capped so a crafted
+/// pak in Mods/ cannot OOM the app during a scan.
+pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
     let file = std::fs::File::open(path)?;
     let mut zip = zip::ZipArchive::new(file)?;
+    if zip.len() > MAX_PAK_ENTRIES {
+        return Err(Error::msg("pak has too many entries"));
+    }
     let mut out = Vec::new();
+    let mut total: u64 = 0;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i)?;
         if entry.is_dir() {
             continue;
         }
         let name = entry.name()?.replace('\\', "/");
-        let mut data = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut data)?;
+        if !keep(&name) {
+            continue;
+        }
+        if entry.size() > MAX_PAK_ENTRY_BYTES {
+            return Err(Error::msg(format!("pak entry too large: {name}")));
+        }
+        let mut data = Vec::new();
+        let read = entry
+            .by_ref()
+            .take(MAX_PAK_ENTRY_BYTES + 1)
+            .read_to_end(&mut data)?;
+        if read as u64 > MAX_PAK_ENTRY_BYTES {
+            return Err(Error::msg(format!("pak entry too large: {name}")));
+        }
+        total += read as u64;
+        if total > MAX_PAK_TOTAL_BYTES {
+            return Err(Error::msg("pak expands beyond the allowed size"));
+        }
         out.push(PakEntry { name, data });
     }
     Ok(out)
+}
+
+/// Read all file entries of a pak/zip. Entry names normalized to `/`.
+pub fn read_entries(path: &Path) -> Result<Vec<PakEntry>> {
+    read_entries_filtered(path, |_| true)
 }
 
 /// Entry names only (conflict scanning).
@@ -64,21 +96,49 @@ fn zip_options() -> zip::write::SimpleFileOptions {
 }
 
 pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
+    // validate + dedupe (case-insensitive: the game FS is too)
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, _) in entries {
+        let normalized = name.replace('\\', "/");
+        if normalized.starts_with('/')
+            || normalized.split('/').any(|c| c == ".." || c.contains(':'))
+            || normalized.is_empty()
+        {
+            return Err(Error::msg(format!("unsafe pak entry name: {name}")));
+        }
+        if !seen.insert(normalized.to_lowercase()) {
+            return Err(Error::msg(format!("duplicate pak entry: {name}")));
+        }
+    }
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
-    let file = std::fs::File::create(dest)?;
-    let mut zip = zip::ZipWriter::new(file);
-    let mut sorted: Vec<&(String, Vec<u8>)> = entries.iter().collect();
-    sorted.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, data) in sorted {
-        zip.start_file(name.replace('\\', "/"), zip_options())?;
-        zip.write_all(data)?;
+    // atomic: a failed pack must not destroy the previous pak
+    let tmp = dest.with_extension("pak.tmp");
+    let result = (|| -> Result<()> {
+        let file = std::fs::File::create(&tmp)?;
+        let mut zip = zip::ZipWriter::new(file);
+        let mut sorted: Vec<&(String, Vec<u8>)> = entries.iter().collect();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, data) in sorted {
+            zip.start_file(name.replace('\\', "/"), zip_options())?;
+            zip.write_all(data)?;
+        }
+        zip.finish()?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            std::fs::rename(&tmp, dest)?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    zip.finish()?;
-    Ok(())
 }
 
 /// Pack a folder into a pak. `filter` receives the path relative to `src`
@@ -103,7 +163,6 @@ pub fn pack_folder(src: &Path, dest: &Path, filter: impl Fn(&str) -> bool) -> Re
         }
         entries.push((rel, std::fs::read(&file)?));
     }
-    let _ = std::fs::remove_file(dest);
     write_pak(dest, &entries)
 }
 
@@ -120,9 +179,8 @@ pub fn unpack_archive(
         return Ok(false);
     }
     std::fs::create_dir_all(dest)?;
-    let entries = match read_entries(src) {
-        Ok(e) => e,
-        Err(_) => return Ok(false),
+    let Ok(entries) = read_entries(src) else {
+        return Ok(false);
     };
     for entry in entries {
         let Some(target) = safe_join(dest, &entry.name) else {
@@ -131,28 +189,61 @@ pub fn unpack_archive(
         if !filter(&target) {
             continue;
         }
-        if !overwrite && target.exists() {
-            continue;
+        if overwrite || !target.exists() {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&target, &entry.data)?;
         }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&target, &entry.data)?;
     }
     Ok(true)
 }
 
 /// Join an archive entry name under `base`, rejecting absolute paths and
 /// `..` escapes. Returns None for unsafe or empty names.
+#[must_use]
 pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
     let normalized = entry.replace('\\', "/");
     let mut out = base.to_path_buf();
     let mut any = false;
     for part in normalized.split('/') {
         match part {
-            "" | "." => continue,
+            "" | "." => {}
             ".." => return None,
             _ => {
+                // Windows drive-relative (C:evil), ADS (file:stream),
+                // reserved device names, trailing dot/space aliasing
+                if part.contains(':') || part.ends_with('.') || part.ends_with(' ') {
+                    return None;
+                }
+                let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+                if matches!(
+                    stem.as_str(),
+                    "CON"
+                        | "PRN"
+                        | "AUX"
+                        | "NUL"
+                        | "COM1"
+                        | "COM2"
+                        | "COM3"
+                        | "COM4"
+                        | "COM5"
+                        | "COM6"
+                        | "COM7"
+                        | "COM8"
+                        | "COM9"
+                        | "LPT1"
+                        | "LPT2"
+                        | "LPT3"
+                        | "LPT4"
+                        | "LPT5"
+                        | "LPT6"
+                        | "LPT7"
+                        | "LPT8"
+                        | "LPT9"
+                ) {
+                    return None;
+                }
                 out.push(part);
                 any = true;
             }
@@ -182,6 +273,7 @@ pub fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<
     Ok(())
 }
 
+#[must_use]
 pub fn absolute(path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
@@ -191,9 +283,8 @@ pub fn absolute(path: &Path) -> PathBuf {
 }
 
 pub fn delete_recursively(path: &Path) -> Result<()> {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(_) => return Ok(()),
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(());
     };
     if meta.is_dir() && !meta.file_type().is_symlink() {
         std::fs::remove_dir_all(path)?;

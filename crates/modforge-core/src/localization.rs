@@ -11,6 +11,7 @@ use std::path::Path;
 
 pub type LangMap = BTreeMap<Language, IndexMap<String, String>>;
 
+#[must_use]
 pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
     let mut out = IndexMap::new();
     let Some(root) = parse(bytes) else { return out };
@@ -24,15 +25,16 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
             continue;
         }
         let key = cells[0].text.trim();
-        let value = cells[2].text.trim();
-        if key.is_empty() || value.is_empty() {
+        if key.is_empty() {
             continue;
         }
-        out.insert(key.to_string(), value.to_string());
+        // empty values are kept: a mod may blank a game string
+        out.insert(key.to_owned(), cells[2].text.clone());
     }
     out
 }
 
+#[must_use]
 pub fn render_table(entries: &IndexMap<String, String>) -> String {
     let mut sorted: Vec<(&String, &String)> = entries
         .iter()
@@ -57,6 +59,7 @@ pub fn write_table(entries: &IndexMap<String, String>, path: &Path) -> crate::er
 }
 
 /// Load every `<game>/Localization/<Language>_xml.pak` that exists.
+#[must_use]
 pub fn load_game_localizations(game_dir: &str) -> LangMap {
     let mut out = LangMap::new();
     if game_dir.trim().is_empty() {
@@ -92,10 +95,22 @@ pub fn resolve<'a>(
             return Some(v);
         }
     }
-    game_map
-        .get(&lang)
-        .and_then(|m| m.get(key))
-        .map(String::as_str)
+    if let Some(v) = game_map.get(&lang).and_then(|m| m.get(key)) {
+        return Some(v);
+    }
+    // English fallback
+    if lang != Language::ENGLISH {
+        if let Some(map) = mod_map.and_then(|m| m.get(&Language::ENGLISH)) {
+            if let Some(v) = map.get(key) {
+                return Some(v);
+            }
+        }
+        return game_map
+            .get(&Language::ENGLISH)
+            .and_then(|m| m.get(key))
+            .map(String::as_str);
+    }
+    None
 }
 
 // ── Bundled UI translations ───────────────────────────────────────────────
@@ -138,6 +153,7 @@ pub struct UiStrings {
 }
 
 impl UiStrings {
+    #[must_use]
     pub fn load() -> UiStrings {
         let mut map = LangMap::new();
         for (lang, text) in ui_sources() {
@@ -147,7 +163,7 @@ impl UiStrings {
     }
 
     /// Configured language -> English -> raw key. `{0}`/`{1}` substitution
-    /// like Java MessageFormat (without its whitespace collapsing).
+    /// like Java `MessageFormat` (without its whitespace collapsing).
     pub fn get(&self, lang: Language, key: &str, args: &[&str]) -> String {
         if key.trim().is_empty() {
             return args.join(" ");
@@ -158,8 +174,7 @@ impl UiStrings {
             .and_then(|m| m.get(key))
             .filter(|s| !s.trim().is_empty())
             .or_else(|| self.map.get(&Language::ENGLISH).and_then(|m| m.get(key)))
-            .map(String::as_str)
-            .unwrap_or(key);
+            .map_or(key, String::as_str);
         let mut out = raw.replace("''", "'");
         for (i, arg) in args.iter().enumerate() {
             out = out.replace(&format!("{{{i}}}"), arg);
@@ -168,7 +183,7 @@ impl UiStrings {
     }
 
     pub fn keys(&self, lang: Language) -> usize {
-        self.map.get(&lang).map(IndexMap::len).unwrap_or(0)
+        self.map.get(&lang).map_or(0, IndexMap::len)
     }
 }
 
@@ -182,7 +197,7 @@ mod tests {
                    <Row><Cell></Cell><Cell/><Cell>blank key</Cell></Row>\
                    <Row><Cell>k2</Cell><Cell/><Cell></Cell></Row></Table>";
         let map = parse_table(xml.as_bytes());
-        assert_eq!(map.len(), 1);
+        assert_eq!(map.len(), 2); // empty value kept (blanking)
         assert_eq!(map["k1"], "v <1>");
         let rendered = render_table(&map);
         assert_eq!(parse_table(rendered.as_bytes()), map);

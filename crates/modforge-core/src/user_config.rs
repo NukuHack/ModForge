@@ -4,7 +4,7 @@
 use crate::language::Language;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserConfig {
     pub game_dir: String,
     pub user_name: String,
@@ -26,11 +26,13 @@ impl Default for UserConfig {
 }
 
 impl UserConfig {
+    #[must_use]
     pub fn path_in(config_dir: &Path) -> PathBuf {
         config_dir.join("userconfig.json")
     }
 
     /// Any failure (missing/corrupt/wrong types) keeps defaults per-field.
+    #[must_use]
     pub fn load(path: &Path) -> UserConfig {
         let mut cfg = UserConfig::default();
         let Ok(text) = std::fs::read_to_string(path) else {
@@ -66,6 +68,7 @@ impl UserConfig {
         cfg
     }
 
+    #[must_use]
     pub fn to_json(&self) -> String {
         // Insertion-ordered keys, compact, like the Java JsonIO writer.
         let mut obj = serde_json::Map::new();
@@ -77,13 +80,14 @@ impl UserConfig {
         serde_json::Value::Object(obj).to_string()
     }
 
+    #[must_use]
     pub fn save(&self, path: &Path) -> bool {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() && std::fs::create_dir_all(parent).is_err() {
                 return false;
             }
         }
-        std::fs::write(path, self.to_json()).is_ok()
+        crate::util::write_atomic(path, self.to_json().as_bytes()).is_ok()
     }
 }
 

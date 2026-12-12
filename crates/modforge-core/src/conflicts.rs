@@ -16,6 +16,7 @@ pub enum Source {
 }
 
 impl Source {
+    #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
             Source::Local => "Local",
@@ -24,7 +25,7 @@ impl Source {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModRef {
     pub source: Source,
     pub folder: String,
@@ -32,6 +33,7 @@ pub struct ModRef {
 }
 
 impl ModRef {
+    #[must_use]
     pub fn label(&self) -> String {
         format!("[{}] {}", self.source.label(), self.name)
     }
@@ -49,6 +51,7 @@ pub struct ScanResult {
     pub mods: Vec<ModRef>,
 }
 
+#[must_use]
 pub fn workshop_dir(game_dir: &Path) -> Option<PathBuf> {
     let parent = game_dir.parent()?;
     if !parent
@@ -64,9 +67,12 @@ pub fn workshop_dir(game_dir: &Path) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+#[must_use]
 pub fn manifest_name(mod_dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(mod_dir.join("mod.manifest")).ok()?;
-    let lo = text.to_lowercase();
+    let bytes = std::fs::read(mod_dir.join("mod.manifest")).ok()?;
+    let text = crate::xml::decode_bytes(&bytes)?;
+    // ascii-only: unicode lowercase can change byte lengths and break slicing
+    let lo = text.to_ascii_lowercase();
     let start = lo.find("<name>")? + "<name>".len();
     let end = lo[start..].find("</name>")? + start;
     let name = unescape_xml(text[start..end].trim());
@@ -75,9 +81,29 @@ pub fn manifest_name(mod_dir: &Path) -> Option<String> {
 
 /// Scan roots; `resolve_name(source, folder, dir)` supplies display names
 /// (manifest name / workshop title / fallback handled by caller).
+/// Pak entries and loose files (under `Data/` / `Localization/`, outside
+/// paks) both count; a loose `Data/Libs/Tables/x.xml` conflicts with a pak
+/// entry `libs/tables/x.xml`.
 pub fn scan(
     roots: &[(PathBuf, Source)],
     resolve_name: &dyn Fn(Source, &str, &Path) -> String,
+) -> ScanResult {
+    scan_inner(roots, resolve_name, None)
+}
+
+/// Scan only the named mod folders (loadout conflict check).
+pub fn scan_only(
+    roots: &[(PathBuf, Source)],
+    only_folders: &BTreeSet<String>,
+    resolve_name: &dyn Fn(Source, &str, &Path) -> String,
+) -> ScanResult {
+    scan_inner(roots, resolve_name, Some(only_folders))
+}
+
+fn scan_inner(
+    roots: &[(PathBuf, Source)],
+    resolve_name: &dyn Fn(Source, &str, &Path) -> String,
+    only_folders: Option<&BTreeSet<String>>,
 ) -> ScanResult {
     let mut result = ScanResult::default();
     // file -> set of mod indices
@@ -104,8 +130,14 @@ pub fn scan(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if folder.to_lowercase().contains("ptf") {
+            let folder_lo = folder.to_lowercase();
+            if folder_lo == "ptf" || folder_lo.starts_with("ptf_") || folder_lo.ends_with("_ptf") {
                 continue;
+            }
+            if let Some(only) = only_folders {
+                if !only.contains(&folder) {
+                    continue;
+                }
             }
             let mut files = Vec::new();
             if collect_files(&mod_dir, &mod_dir, &mut files).is_err() {
@@ -114,11 +146,25 @@ pub fn scan(
                     .push(format!("Cannot read {}: unreadable", mod_dir.display()));
                 continue;
             }
+            // only paks the game actually mounts: Mods/<mod>/Data/*.pak and
+            // Mods/<mod>/Localization/*.pak (not _stage, backups, nested)
             let mut paks: Vec<PathBuf> = files
                 .into_iter()
                 .filter(|f| {
-                    f.extension()
+                    if !f
+                        .extension()
                         .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("pak"))
+                    {
+                        return false;
+                    }
+                    let Ok(rel) = f.strip_prefix(&mod_dir) else {
+                        return false;
+                    };
+                    let parts: Vec<String> = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+                        .collect();
+                    parts.len() == 2 && (parts[0] == "data" || parts[0] == "localization")
                 })
                 .collect();
             paks.sort();
@@ -136,8 +182,36 @@ pub fn scan(
                         continue;
                     }
                 };
-                let normalized: Vec<String> = entries.iter().map(|n| n.to_lowercase()).collect();
-                if normalized.is_empty() || normalized.iter().all(|n| is_patch_table(n)) {
+                let mount = pak
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let pak_stem_lo = pak
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                // key by mount point so Data and Localization entries (and
+                // different languages) never conflate; patch tables merge
+                // in game, so they never conflict
+                let normalized: Vec<String> = entries
+                    .iter()
+                    .map(|n| {
+                        n.replace('\\', "/")
+                            .trim_start_matches("./")
+                            .trim_start_matches('/')
+                            .to_lowercase()
+                    })
+                    .filter(|n| !n.is_empty() && !is_patch_table(n))
+                    .map(|n| {
+                        if mount == "localization" {
+                            format!("localization/{pak_stem_lo}/{n}")
+                        } else {
+                            format!("data/{n}")
+                        }
+                    })
+                    .collect();
+                if normalized.is_empty() {
                     continue;
                 }
                 let idx = *mod_index.get_or_insert_with(|| {
@@ -156,6 +230,27 @@ pub fn scan(
                 for entry in normalized {
                     by_file.entry(entry).or_default().insert(idx);
                 }
+            }
+            // loose files outside paks (roadmap: loose-file conflicts)
+            let mut loose: Vec<PathBuf> = Vec::new();
+            let _ = collect_files(&mod_dir, &mod_dir, &mut loose);
+            for file in loose {
+                let Ok(rel) = file.strip_prefix(&mod_dir) else {
+                    continue;
+                };
+                let rel = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+                let Some(entry) = loose_entry(&rel) else {
+                    continue;
+                };
+                let idx = *mod_index.get_or_insert_with(|| {
+                    mods.push(ModRef {
+                        source: *source,
+                        folder: folder.clone(),
+                        name: resolve_name(*source, &folder, &mod_dir),
+                    });
+                    mods.len() - 1
+                });
+                by_file.entry(entry).or_default().insert(idx);
             }
         }
     }
@@ -208,6 +303,24 @@ pub fn scan(
     };
     result.mods = mods;
     result
+}
+
+/// Normalize a loose mod file to the pak-entry namespace, or `None` when
+/// the game would not load it loose (root files, staging, patch tables
+/// which merge instead of conflicting, the paks themselves).
+fn loose_entry(rel_lower: &str) -> Option<String> {
+    if rel_lower.ends_with(".pak") || rel_lower.contains("/_stage/") {
+        return None;
+    }
+    let entry = if rel_lower.starts_with("data/") || rel_lower.starts_with("localization/") {
+        rel_lower.to_owned()
+    } else {
+        return None;
+    };
+    if entry.is_empty() || is_patch_table(&entry) {
+        return None;
+    }
+    Some(entry)
 }
 
 fn is_patch_table(normalized_entry: &str) -> bool {
@@ -265,6 +378,7 @@ impl ConflictReport {
         }
     }
 
+    #[must_use]
     pub fn to_text(&self, generated_at: &str) -> String {
         let dashes = "-".repeat(60);
         let mut out = format!(
@@ -334,7 +448,7 @@ impl ConflictPrefs {
                 .lines()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_string)
+                .map(str::to_owned)
                 .collect();
         }
         if let Some(v) = props.get("lookupWorkshopNames") {
@@ -371,6 +485,7 @@ pub struct WorkshopTitles {
 }
 
 impl WorkshopTitles {
+    #[must_use]
     pub fn load(path: PathBuf) -> Self {
         WorkshopTitles {
             cache: Properties::load(&path),
@@ -389,7 +504,7 @@ impl WorkshopTitles {
             return None;
         }
         if let Some(cached) = self.cache.get(id) {
-            return Some(cached.to_string());
+            return Some(cached.to_owned());
         }
         let title = self.fetcher.as_ref().and_then(|f| f(id))?;
         self.cache.set(id, title.clone());
@@ -404,8 +519,9 @@ impl WorkshopTitles {
     }
 }
 
+#[must_use]
 pub fn parse_workshop_title(html: &str) -> Option<String> {
-    let lo = html.to_lowercase();
+    let lo = html.to_ascii_lowercase();
     let marker = "steam workshop::";
     let title_start = lo.find("<title>")?;
     let start = lo[title_start..].find(marker)? + title_start + marker.len();
@@ -431,6 +547,7 @@ fn fetch_workshop_title(id: &str) -> Option<String> {
     parse_workshop_title(&body)
 }
 
+#[must_use]
 pub fn report_now(report: &ConflictReport) -> String {
     report.to_text(&datetime_string())
 }
@@ -474,11 +591,11 @@ mod tests {
             .unwrap();
         }
         let resolver = |_: Source, folder: &str, dir: &Path| {
-            manifest_name(dir).unwrap_or_else(|| folder.to_string())
+            manifest_name(dir).unwrap_or_else(|| folder.to_owned())
         };
-        let result = scan(&[(mods.clone(), Source::Local)], &resolver);
+        let result = scan(&[(mods, Source::Local)], &resolver);
         assert_eq!(result.conflicts.len(), 1);
-        let mods_in_conflict = &result.conflicts["libs/tables/item.xml"];
+        let mods_in_conflict = &result.conflicts["data/libs/tables/item.xml"];
         assert_eq!(mods_in_conflict.len(), 2);
         let report = ConflictReport::from_scan(&result, &BTreeSet::new());
         assert_eq!(report.conflicting_files, 1);
@@ -487,6 +604,38 @@ mod tests {
         let hidden = ConflictReport::from_scan(&result, &whitelist);
         assert_eq!(hidden.hidden_files, 1);
         assert!(hidden.to_text("now").contains("No conflicts detected."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loose_files_conflict_with_paks_and_scan_only_filters() {
+        let dir = temp("conflicts-loose");
+        let mods = dir.join("Mods");
+        // mod_a ships it in a pak, mod_b loose under Data/, mod_c loose patch table (merges)
+        let a = mods.join("mod_a/Data");
+        std::fs::create_dir_all(&a).unwrap();
+        write_pak(
+            &a.join("mod_a.pak"),
+            &[("Libs/Tables/item.xml".into(), b"a".to_vec())],
+        )
+        .unwrap();
+        for (folder, rel) in [
+            ("mod_b", "Data/Libs/Tables/item.xml"),
+            ("mod_c", "Data/Libs/Tables/item__mod_c.xml"),
+            ("mod_d", "readme.txt"),
+        ] {
+            let f = mods.join(folder).join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        }
+        let resolver = |_: Source, folder: &str, _: &Path| folder.to_owned();
+        let result = scan(&[(mods.clone(), Source::Local)], &resolver);
+        assert_eq!(result.conflicts.len(), 1, "{:?}", result.conflicts);
+        assert_eq!(result.conflicts["data/libs/tables/item.xml"].len(), 2);
+        // loadout check: only mod_b active -> no conflict
+        let only: BTreeSet<String> = ["mod_b".to_owned()].into_iter().collect();
+        let filtered = scan_only(&[(mods, Source::Local)], &only, &resolver);
+        assert!(filtered.conflicts.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

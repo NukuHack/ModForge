@@ -13,6 +13,9 @@
 | Delete → Trash, restore from Trash | Tested (logic), Manual (pages) |
 | Rollback copy of `.pak` files before every export (newest 5) | Tested |
 | Mod-id rule (lowercase letters + `_`), generated ids are valid | Tested |
+| Install folder always equals manifest `modid` (stage + swap, no stale merge) | Tested |
+| Recently opened mods, mod search, copy-id, Ctrl+F / Esc | Manual |
+| Unsaved/unexported changes guard on close; rescan remaps state by mod id | Manual |
 
 ## Data editing
 | Feature | Status |
@@ -29,6 +32,8 @@
 | Loadouts for 5 save files, `mod_order.txt` (atomic write) | Tested (logic), Manual (page) |
 | Summed buff parameters of a loadout | Tested (logic) |
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
+| Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
+| `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |
 
 ## Textures
@@ -38,13 +43,16 @@
 | Normal-map Z reconstruction, float TIFF | Tested – verify against a real normal map |
 | ID maps stay bit-exact, raw DDS output, delete sources | Tested |
 | Batch / recursive conversion with per-file error reporting | Tested |
-| Icon PNG ⇄ DDS, import with automatic format profile | Tested |
-| Command-line tool `modforge-tex` | Tested |
+| Icon PNG ⇄ DDS, import with automatic format profile (sRGB-tagged diffuse/emissive) | Tested |
+| Item icons in the item list, replace icon from the item detail | Manual |
+| Command-line tool `ModForge tex` (built into the app binary) | Tested |
 | Drag & drop, remembered paths, taskbar flash | Manual |
 
 ## Settings, safety, updates
 | Feature | Status |
 |---|---|
 | Game-folder validation, author-name rules, downloads folder | Tested (logic), Manual (page) |
+| Steam auto-detection of the game folder, launch game via Steam | Tested (parsing), Manual (page) |
+| Automatic mod version bump when an export changes the paks | Tested (logic), Manual (page) |
 | Update notification once per version, opt-out | Tested |
 | Archives cannot write outside the target folder; size/entry limits | Tested |

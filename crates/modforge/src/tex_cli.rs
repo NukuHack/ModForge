@@ -1,21 +1,22 @@
-//! Command-line front end of the ModForge texture library.
+//! `ModForge tex …` — command-line front end of the texture backend,
+//! merged into the main binary (formerly the separate modforge-tex tool).
 //!
 //! ```text
-//! modforge-tex convert <file.dds | folder> [-o <out file|folder>] [-r] [--raw] [--gloss] [--delete]
-//! modforge-tex info <file.dds>
+//! ModForge tex convert <file.dds | folder> [-o <out file|folder>] [-r] [--raw] [--gloss] [--delete]
+//! ModForge tex info <file.dds>
 //! ```
-use modforge_tex::convert::{self, Options};
-use modforge_tex::kcd;
+use modforge_core::tex::convert::{self, Options};
+use modforge_core::tex::kcd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const HELP: &str = "\
-modforge-tex - Kingdom Come: Deliverance texture converter
+ModForge tex - Kingdom Come: Deliverance texture converter
 
 USAGE:
-  modforge-tex convert <input> [options]   convert a KCD texture (split .dds + .1..N + .a) to TIFF
-  modforge-tex info <file.dds>             show format, size, mip count and companion files
-  modforge-tex --version | --help
+  ModForge tex convert <input> [options]   convert a KCD texture (split .dds + .1..N + .a) to TIFF
+  ModForge tex info <file.dds>             show format, size, mip count and companion files
+  ModForge tex --version | --help
 
 OPTIONS (convert):
   <input>          a .dds file, or a folder (all .dds inside are converted)
@@ -26,9 +27,8 @@ OPTIONS (convert):
       --delete     delete the source files after a successful conversion
 ";
 
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+pub fn main_entry(args: &[String]) -> ExitCode {
+    match run(args) {
         Ok(code) => code,
         Err(msg) => {
             eprintln!("error: {msg}");
@@ -39,15 +39,12 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     match args.first().map(String::as_str) {
-        None | Some("-h") | Some("--help") | Some("help") => {
+        None | Some("-h" | "--help" | "help") => {
             print!("{HELP}");
             Ok(ExitCode::SUCCESS)
         }
-        Some("-V") | Some("--version") => {
-            println!(
-                "modforge-tex {}",
-                option_env!("MODFORGE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-            );
+        Some("-V" | "--version") => {
+            println!("ModForge {}", modforge_core::update::app_version());
             Ok(ExitCode::SUCCESS)
         }
         Some("info") => info(args.get(1).ok_or("info needs a file")?),
@@ -131,7 +128,7 @@ fn convert_cmd(args: &[String]) -> Result<ExitCode, String> {
                 e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff")
             }) =>
         {
-            opts.output_file = Some(o)
+            opts.output_file = Some(o);
         }
         Some(o) => opts.output_dir = Some(o),
         None => {}

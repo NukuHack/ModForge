@@ -1,4 +1,4 @@
-//! CryEngine `key = value ; comment` config files (`ConfigService.java`).
+//! `CryEngine` `key = value ; comment` config files (`ConfigService.java`).
 
 use indexmap::IndexMap;
 use std::path::Path;
@@ -28,9 +28,10 @@ fn parse_line(line: &str) -> Option<(String, String)> {
         return None;
     }
     let value = rest.split(';').next().unwrap_or("").trim();
-    Some((key.to_string(), value.to_string()))
+    Some((key.to_owned(), value.to_owned()))
 }
 
+#[must_use]
 pub fn parse_config(text: &str) -> Config {
     let mut map = Config::new();
     for line in text.lines() {
@@ -42,6 +43,7 @@ pub fn parse_config(text: &str) -> Config {
     map
 }
 
+#[must_use]
 pub fn load_config_file(path: &Path) -> Config {
     match std::fs::read_to_string(path) {
         Ok(text) => parse_config(&text),
@@ -50,6 +52,7 @@ pub fn load_config_file(path: &Path) -> Config {
 }
 
 /// `<game>/autoexec.cfg` then `<game>/user.cfg` (user wins).
+#[must_use]
 pub fn load_game_config(game_dir: &str) -> Config {
     if game_dir.trim().is_empty() {
         return Config::new();
@@ -59,16 +62,19 @@ pub fn load_game_config(game_dir: &str) -> Config {
     map
 }
 
+#[must_use]
 pub fn load_mod_config(mod_path: &Path) -> Config {
     load_config_file(&mod_path.join("mod.cfg"))
 }
 
+#[must_use]
 pub fn config_to_string(config: &Config) -> String {
     config.iter().map(|(k, v)| format!("{k} = {v}\n")).collect()
 }
 
 /// Save `<dir>/mod.cfg`, preserving comment blocks that preceded each key.
 /// Empty config writes nothing (existing file untouched), returns true.
+#[must_use]
 pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> bool {
     if mod_id.trim().is_empty() {
         return false;
@@ -100,7 +106,7 @@ pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> bool {
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
-    std::fs::write(&path, out).is_ok()
+    crate::util::write_atomic(&path, out.as_bytes()).is_ok()
 }
 
 fn parse_comments(path: &Path) -> IndexMap<String, Vec<String>> {
@@ -112,7 +118,7 @@ fn parse_comments(path: &Path) -> IndexMap<String, Vec<String>> {
     for line in text.lines() {
         let s = line.trim();
         if s.starts_with(';') || s.starts_with('#') {
-            pending.push(s.to_string());
+            pending.push(s.to_owned());
         } else if let Some((k, _)) = parse_line(line) {
             if !pending.is_empty() {
                 out.insert(k, std::mem::take(&mut pending));

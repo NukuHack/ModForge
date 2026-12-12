@@ -42,7 +42,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub fn title_key(&self) -> &'static str {
+    pub fn title_key(self) -> &'static str {
         match self {
             Page::Home => "ui_home",
             Page::Mods => "ui_mods",
@@ -62,7 +62,7 @@ impl Page {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
     Info,
     Success,
@@ -116,13 +116,14 @@ pub enum ConfirmAction {
     },
     DeleteStormRule(usize),
     DiscardAndGo(Page),
+    QuitAnyway,
 }
 
 pub enum JobMsg {
     ForgeReady(Box<Forge>),
     UpdateAvailable(Release),
     Installed(Vec<String>, Vec<String>), // placed, errors
-    Exported(String),
+    Exported(String, Option<String>, Option<String>),
     ConflictScan(Box<ScanResult>),
     Converted(String, bool),
     ArchiveDone(String, bool),
@@ -142,6 +143,12 @@ pub struct App {
 
     // mods / mod edit
     pub edit_mod: Option<usize>,
+    /// Mod ids with in-memory edits not yet exported to disk.
+    pub unexported: std::collections::HashSet<String>,
+    pub quit_confirmed: bool,
+    pub close_requested: bool,
+    pub recent: modforge_core::mods::RecentMods,
+    pub mod_search: String,
     pub mod_form: crate::pages::ModForm,
     // items
     pub item_source: Option<usize>, // None = base game
@@ -201,9 +208,14 @@ impl App {
             rx,
             busy: None,
             edit_mod: None,
+            unexported: Default::default(),
+            quit_confirmed: false,
+            close_requested: false,
+            recent: Default::default(),
+            mod_search: String::new(),
             mod_form: Default::default(),
             item_source: None,
-            item_type_filter: "All Types".to_string(),
+            item_type_filter: "All Types".to_owned(),
             item_search: String::new(),
             selected_item: None,
             icon_cache: Default::default(),
@@ -212,7 +224,7 @@ impl App {
             storm_editor: None,
             lang_source: None,
             lang_choice: Language::ENGLISH,
-            lang_type_filter: "All Attributes".to_string(),
+            lang_type_filter: "All Attributes".to_owned(),
             lang_search: String::new(),
             lang_selected: None,
             settings: Default::default(),
@@ -221,7 +233,7 @@ impl App {
             kcd: KcdPrefs::default(),
             kcd_log: Vec::new(),
             loadouts: Loadouts::new(),
-            loadout_slot: "Savefile 1".to_string(),
+            loadout_slot: "Savefile 1".to_owned(),
             loadout_available_sel: None,
             loadout_active_sel: None,
             conflict_prefs: ConflictPrefs::default(),
@@ -234,13 +246,13 @@ impl App {
     pub fn t(&self, key: &str) -> String {
         match &self.forge {
             Some(f) => f.text(key, &[]),
-            None => key.to_string(),
+            None => key.to_owned(),
         }
     }
     pub fn tf(&self, key: &str, args: &[&str]) -> String {
         match &self.forge {
             Some(f) => f.text(key, args),
-            None => key.to_string(),
+            None => key.to_owned(),
         }
     }
 
@@ -293,6 +305,79 @@ impl App {
         }
     }
 
+    pub fn has_unsaved(&self) -> bool {
+        !self.unexported.is_empty()
+            || self.item_editor.as_ref().is_some_and(|e| e.dirty)
+            || self.lang_editor.as_ref().is_some_and(|e| e.dirty)
+            || self.storm_editor.as_ref().is_some_and(|e| e.dirty)
+    }
+
+    pub fn mark_unexported(&mut self, mod_index: usize) {
+        if let Some(id) = self
+            .forge
+            .as_ref()
+            .and_then(|f| f.mods.get(mod_index))
+            .map(|m| m.id.clone())
+        {
+            self.unexported.insert(id);
+        }
+    }
+
+    fn mod_ids(&self) -> Vec<String> {
+        self.forge
+            .as_ref()
+            .map(|f| f.mods.iter().map(|m| m.id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// After the mod list is rebuilt (scan/reload), remap every stored
+    /// index by mod id so state can't silently point at a different mod.
+    pub fn remap_after_rescan(&mut self, old_ids: &[String]) {
+        let new_ids = self.mod_ids();
+        let remap = |idx: Option<usize>| -> Option<usize> {
+            let id = old_ids.get(idx?)?;
+            new_ids.iter().position(|n| n == id)
+        };
+        self.edit_mod = remap(self.edit_mod);
+        self.item_source = remap(self.item_source);
+        self.lang_source = remap(self.lang_source);
+        if let Some(e) = &mut self.item_editor {
+            e.source = remap(e.source);
+            e.target_mod = remap(e.target_mod);
+        }
+        if let Some(e) = &mut self.lang_editor {
+            e.target_mod = remap(e.target_mod);
+        }
+        if let Some(e) = &mut self.storm_editor {
+            e.source = remap(e.source);
+            e.target_mod = remap(e.target_mod);
+        }
+        if let Some(Modal::Confirm { action, .. }) = &mut self.modal {
+            match action {
+                ConfirmAction::DeleteMod(i) => match remap(Some(*i)) {
+                    Some(n) => *i = n,
+                    None => self.modal = None,
+                },
+                ConfirmAction::DeleteItem { mod_index, .. } => match remap(Some(*mod_index)) {
+                    Some(n) => *mod_index = n,
+                    None => self.modal = None,
+                },
+                _ => {}
+            }
+        }
+        if self.item_source.is_none() {
+            self.selected_item = None;
+        }
+    }
+
+    pub fn rescan_mods(&mut self) {
+        let old = self.mod_ids();
+        if let Some(forge) = &mut self.forge {
+            forge.scan_mods();
+        }
+        self.remap_after_rescan(&old);
+    }
+
     fn on_forge_ready(&mut self, forge: Forge, ctx: &egui::Context) {
         self.lang_choice = forge.user_config.language;
         self.settings = crate::pages::SettingsForm::from_config(&forge.user_config);
@@ -301,6 +386,8 @@ impl App {
         self.conflict_prefs =
             ConflictPrefs::load(&forge.config_dir.join("conflict-checker.properties"));
         self.conflict_text = forge.text("ui_conflicts_hint", &[]);
+        self.recent =
+            modforge_core::mods::RecentMods::load(&forge.config_dir.join("recent-mods.properties"));
         self.forge = Some(forge);
         // update check in background
         let tx = self.tx.clone();
@@ -329,12 +416,17 @@ impl App {
                 JobMsg::ForgeReady(forge) => self.on_forge_ready(*forge, ctx),
                 JobMsg::Reloaded(forge) => {
                     let msg = forge.text("ui_refresh_success", &[]);
+                    let old = self.mod_ids();
                     self.on_forge_ready(*forge, ctx);
+                    self.remap_after_rescan(&old);
                     self.success(msg);
                     self.busy = None;
                 }
                 JobMsg::UpdateAvailable(release) => {
-                    self.modal = Some(Modal::UpdateAvailable(release));
+                    // don't clobber a pending confirmation
+                    if self.modal.is_none() {
+                        self.modal = Some(Modal::UpdateAvailable(release));
+                    }
                 }
                 JobMsg::Installed(placed, errors) => {
                     self.busy = None;
@@ -347,15 +439,30 @@ impl App {
                         self.error(msg);
                     }
                     if !placed.is_empty() {
-                        if let Some(forge) = &mut self.forge {
-                            forge.scan_mods();
-                        }
+                        self.rescan_mods();
                     }
                 }
-                JobMsg::Exported(name) => {
+                JobMsg::Exported(name, bumped, error) => {
                     self.busy = None;
-                    let msg = self.tf("ui_mod_exported", &[&name]);
-                    self.success(msg);
+                    if let Some(error) = error {
+                        self.error(error);
+                    } else {
+                        self.unexported.remove(&name);
+                        let msg = self.tf("ui_mod_exported", &[&name]);
+                        self.success(msg);
+                    }
+                    if let Some(version) = bumped {
+                        if let Some(forge) = &mut self.forge {
+                            if let Some(m) = forge.mods.iter_mut().find(|m| m.id == name) {
+                                m.mod_version = version.clone();
+                            }
+                        }
+                        if self.edit_mod.is_some() {
+                            self.mod_form.version = version.clone();
+                        }
+                        let msg = self.tf("ui_version_bumped", &[&version]);
+                        self.info(msg);
+                    }
                 }
                 JobMsg::ConflictScan(scan) => {
                     self.busy = None;
@@ -411,6 +518,46 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_jobs(&ctx);
+        if !self.quit_confirmed
+            && self.has_unsaved()
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.modal.is_none() {
+                let title = self.t("ui_unsaved_changes_title");
+                let body = self.t("ui_discard_changes_confirm");
+                self.modal = Some(Modal::Confirm {
+                    title,
+                    body,
+                    action: ConfirmAction::QuitAnyway,
+                });
+            }
+        }
+        // QOL shortcuts: Ctrl/Cmd+F focuses the page search, Esc goes back
+        let (find, esc) = ctx.input(|i| {
+            (
+                i.modifiers.command && i.key_pressed(egui::Key::F),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if find {
+            let id = match self.page {
+                Page::Mods => Some("mod_search"),
+                Page::Items => Some("item_search"),
+                Page::Lang => Some("lang_search"),
+                _ => None,
+            };
+            if let Some(id) = id {
+                #[allow(deprecated, reason = "must match TextEdit::id_source")]
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new(id)));
+            }
+        }
+        if self.close_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if esc && self.modal.is_none() && self.page != Page::Home {
+            self.navigate_back();
+        }
         if self.forge.is_none() {
             splash(ui);
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -765,10 +912,10 @@ impl App {
             self.run_confirm(action);
         }
         if let Some((item, mod_index)) = add_to_mod {
-            self.add_item_to_mod(item, mod_index);
+            self.add_item_to_mod(&item, mod_index);
         }
         if let Some(entry) = restore {
-            self.restore_mod(entry);
+            self.restore_mod(&entry);
         }
         if let Some(labels) = whitelist {
             self.conflict_prefs.whitelist = labels.into_iter().collect();
@@ -814,30 +961,34 @@ impl App {
                 }
             }
             ConfirmAction::DiscardAndGo(page) => {
-                if let Some(e) = &mut self.item_editor {
-                    e.dirty = false;
-                }
-                if let Some(e) = &mut self.lang_editor {
-                    e.dirty = false;
-                }
-                if let Some(e) = &mut self.storm_editor {
-                    e.dirty = false;
-                }
+                self.item_editor = None;
+                self.lang_editor = None;
+                self.storm_editor = None;
                 self.navigate(page);
+            }
+            ConfirmAction::QuitAnyway => {
+                self.quit_confirmed = true;
+                // ctx not available here; flag checked next frame via
+                // close_requested no longer being cancelled, and we ask
+                // egui to close through a stored request below.
+                self.close_requested = true;
             }
         }
     }
 
-    pub fn add_item_to_mod(&mut self, item: ModItem, mod_index: usize) {
+    pub fn add_item_to_mod(&mut self, item: &ModItem, mod_index: usize) {
         let Some(forge) = &mut self.forge else { return };
         let Some(target) = forge.mods.get(mod_index) else {
             let msg = self.t("ui_select_mod_first");
             self.warn(msg);
             return;
         };
-        let copy = modforge_core::services::deep_copy_item(&item, target);
+        let copy = modforge_core::services::deep_copy_item(item, target);
         let name = target.name.clone();
-        forge.mods[mod_index].add_item(copy);
+        if let Some(m) = forge.mods.get_mut(mod_index) {
+            m.add_item(copy);
+        }
+        self.mark_unexported(mod_index);
         let msg = self.tf("ui_item_added_to_mod", &[&name]);
         self.success(msg);
     }
@@ -886,7 +1037,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         if let Ok(bytes) = std::fs::read(path) {
             let mut fonts = egui::FontDefinitions::default();
             fonts.font_data.insert(
-                "cjk".to_string(),
+                "cjk".to_owned(),
                 std::sync::Arc::new(egui::FontData::from_owned(bytes)),
             );
             for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
@@ -894,7 +1045,7 @@ pub fn install_fonts(ctx: &egui::Context) {
                     .families
                     .entry(family)
                     .or_default()
-                    .push("cjk".to_string());
+                    .push("cjk".to_owned());
             }
             ctx.set_fonts(fonts);
             return;

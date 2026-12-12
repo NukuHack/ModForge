@@ -1799,7 +1799,6 @@ dependencies = [
  "image",
  "indexmap",
  "modforge-core",
- "modforge-tex",
  "rfd",
  "winresource",
 ]
@@ -1811,24 +1810,17 @@ dependencies = [
  "flate2",
  "image",
  "indexmap",
- "modforge-tex",
  "quick-xml 0.42.0",
  "rustls",
+ "rusty_dds",
  "serde_json",
  "sevenz-rust2",
  "tar",
+ "tiff 0.9.1",
  "unrar",
  "ureq",
  "uuid",
  "zip",
-]
-
-[[package]]
-name = "modforge-tex"
-version = "0.5.0"
-dependencies = [
- "rusty_dds",
- "tiff 0.9.1",
 ]
 
 [[package]]

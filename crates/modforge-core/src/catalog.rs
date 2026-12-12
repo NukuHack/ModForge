@@ -103,12 +103,12 @@ impl ItemCatalog {
                     continue;
                 };
                 specs.push(AttrSpec {
-                    name: attr_name.to_string(),
+                    name: attr_name.to_owned(),
                     xsd_type: attr
                         .attr("type")
                         .unwrap_or("")
                         .trim_start_matches("xs:")
-                        .to_string(),
+                        .to_owned(),
                     required: attr.attr("use") == Some("required"),
                     numeric: None,
                     lo: None,
@@ -116,7 +116,7 @@ impl ItemCatalog {
                 });
             }
             if !specs.is_empty() {
-                self.schemas.insert(name.to_string(), specs);
+                self.schemas.insert(name.to_owned(), specs);
             }
         }
         Ok(())
@@ -134,7 +134,7 @@ impl ItemCatalog {
             .rsplit('/')
             .next()
             .unwrap_or(&table.name)
-            .to_string();
+            .to_owned();
         for row in &classes.children {
             let Some(id) = row.attr("Id") else { continue };
             let guid = id.to_lowercase();
@@ -142,7 +142,7 @@ impl ItemCatalog {
             for (n, v) in &row.attrs {
                 attrs.insert(n.clone(), v.clone());
             }
-            let name = row.attr("Name").unwrap_or("").to_string();
+            let name = row.attr("Name").unwrap_or("").to_owned();
             // extend schema with attributes vanilla uses but XSD omits
             let specs = self.schemas.entry(row.tag.clone()).or_default();
             for attr_name in attrs.keys() {
@@ -174,8 +174,11 @@ impl ItemCatalog {
 
     fn infer_numeric(&mut self) {
         // collect observed values per (tag, attr)
-        let mut observed: HashMap<(String, String), Vec<String>> = HashMap::new();
-        for item in self.by_guid.values() {
+        let mut observed: std::collections::BTreeMap<(String, String), Vec<String>> =
+            std::collections::BTreeMap::new();
+        let mut items: Vec<&VanillaItem> = self.by_guid.values().collect();
+        items.sort_by(|a, b| a.guid.cmp(&b.guid));
+        for item in items {
             for (n, v) in &item.attrs {
                 observed
                     .entry((item.tag.clone(), n.clone()))
@@ -219,9 +222,11 @@ impl ItemCatalog {
         }
     }
 
+    #[must_use]
     pub fn item(&self, guid: &str) -> Option<&VanillaItem> {
         self.by_guid.get(&guid.to_lowercase())
     }
+    #[must_use]
     pub fn by_name(&self, name: &str) -> Option<&VanillaItem> {
         self.by_name
             .get(&name.to_lowercase())
@@ -230,6 +235,7 @@ impl ItemCatalog {
     pub fn schema(&self, tag: &str) -> Option<&[AttrSpec]> {
         self.schemas.get(tag).map(Vec::as_slice)
     }
+    #[must_use]
     pub fn size(&self) -> usize {
         self.by_guid.len()
     }
@@ -261,6 +267,7 @@ pub const GROUP_ORDER: &[&str] = &[
     "Other",
 ];
 
+#[must_use]
 pub fn field_info(attribute: &str) -> FieldInfo {
     for &(name, label, group, help, scale, unit) in FIELD_INFO {
         if name == attribute {
@@ -285,6 +292,7 @@ pub fn field_info(attribute: &str) -> FieldInfo {
 }
 
 impl FieldInfo {
+    #[must_use]
     pub fn label_or<'a>(&self, attribute: &'a str) -> &'a str
     where
         'static: 'a,
@@ -295,22 +303,24 @@ impl FieldInfo {
             self.label
         }
     }
+    #[must_use]
     pub fn to_display(&self, stored: &str) -> String {
         if self.scale == 1.0 {
-            return stored.to_string();
+            return stored.to_owned();
         }
         match parse_double(stored) {
             Some(d) => trim_scaled(d / self.scale),
-            None => stored.to_string(),
+            None => stored.to_owned(),
         }
     }
+    #[must_use]
     pub fn to_stored(&self, shown: &str) -> String {
         if self.scale == 1.0 {
-            return shown.to_string();
+            return shown.to_owned();
         }
         match parse_double(shown) {
             Some(d) => trim_scaled(d * self.scale),
-            None => shown.to_string(),
+            None => shown.to_owned(),
         }
     }
 }
@@ -339,7 +349,7 @@ pub enum Severity {
     Warning,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
     pub severity: Severity,
     pub check: String,
@@ -351,17 +361,17 @@ impl Issue {
     fn error(check: &str, message: String, attribute: Option<&str>) -> Self {
         Issue {
             severity: Severity::Error,
-            check: check.to_string(),
+            check: check.to_owned(),
             message,
-            attribute: attribute.map(str::to_string),
+            attribute: attribute.map(str::to_owned),
         }
     }
     fn warning(check: &str, message: String, attribute: Option<&str>) -> Self {
         Issue {
             severity: Severity::Warning,
-            check: check.to_string(),
+            check: check.to_owned(),
             message,
-            attribute: attribute.map(str::to_string),
+            attribute: attribute.map(str::to_owned),
         }
     }
 }
@@ -400,6 +410,7 @@ fn fmt_bound(d: f64) -> String {
     }
 }
 
+#[must_use]
 pub fn validate_item(
     tag: &str,
     attrs: &IndexMap<String, String>,
@@ -474,7 +485,7 @@ pub fn validate_item(
     }
     for spec in schema {
         if spec.required {
-            let value = attrs.get(&spec.name).map(|s| s.trim()).unwrap_or("");
+            let value = attrs.get(&spec.name).map_or("", |s| s.trim());
             if value.is_empty() {
                 issues.push(Issue::error(
                     "Required",
@@ -556,6 +567,7 @@ pub fn validate_item(
 }
 
 /// Duplicate GUID/name within a mod. Items are (tag, attrs).
+#[must_use]
 pub fn validate_mod(items: &[(String, IndexMap<String, String>)]) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut guids: HashMap<String, String> = HashMap::new();

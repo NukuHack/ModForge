@@ -56,7 +56,7 @@ impl Guard {
             std::fs::create_dir_all(parent)?;
         }
         let mut file = std::fs::File::create(target)?;
-        let mut buf = [0u8; 64 * 1024];
+        let mut buf = vec![0u8; 64 * 1024];
         loop {
             let n = reader.read(&mut buf)?;
             if n == 0 {
@@ -92,27 +92,78 @@ fn install_inner(archive: &Path, mods_dir: &Path, staging: &Path) -> Result<Vec<
     }
     let mut placed = Vec::new();
     for root in roots {
-        let folder = if root == staging {
-            let manifest = std::fs::read(root.join("mod.manifest"))
-                .ok()
-                .and_then(|b| crate::xml::parse(&b));
-            let modid = manifest
-                .as_ref()
-                .and_then(|m| m.find_deep("modid"))
-                .map(|n| n.text.trim().to_string())
-                .filter(|s| !s.is_empty());
-            safe_name(&modid.unwrap_or_else(|| archive_stem(archive)))
-        } else {
-            safe_name(
+        // Folder must equal modid: scan/edit/export address Mods/<modid>.
+        let manifest_path = std::fs::read_dir(&root).ok().and_then(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path())).find(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("mod.manifest"))
+            })
+        });
+        let modid = manifest_path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| crate::xml::parse(&b))
+            .and_then(|m| m.find_deep("modid").map(|n| n.text.trim().to_owned()))
+            .filter(|id| crate::mods::mod_id_valid(id));
+        let folder = match modid {
+            Some(id) => id,
+            None if root == staging => safe_name(&archive_stem(archive)),
+            None => safe_name(
                 &root
                     .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "mod".to_string()),
-            )
+                    .map_or_else(|| "mod".to_owned(), |n| n.to_string_lossy().into_owned()),
+            ),
         };
         let dest = mods_dir.join(&folder);
-        std::fs::create_dir_all(&dest)?;
-        copy_tree(&root, &dest)?;
+        if dest
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(Error::msg(format!(
+                "Refusing to install over symlink {}",
+                dest.display()
+            )));
+        }
+        // stage + swap so a reinstall never merges stale files and a
+        // failed install leaves the previous version intact
+        let fresh = mods_dir.join(format!(".install-new-{}", random_string(12)));
+        let copy_result = (|| -> Result<()> {
+            std::fs::create_dir_all(&fresh)?;
+            copy_tree(&root, &fresh)?;
+            // normalize manifest casing for case-sensitive filesystems
+            if let Some(mp) = &manifest_path {
+                let name = mp
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                if name != "mod.manifest" {
+                    let _ = std::fs::rename(fresh.join(&name), fresh.join("mod.manifest"));
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = copy_result {
+            delete_tree_quiet(&fresh);
+            return Err(e);
+        }
+        let backup = mods_dir.join(format!(".install-old-{}", random_string(12)));
+        let had_dest = dest.exists();
+        if had_dest {
+            std::fs::rename(&dest, &backup)?;
+        }
+        match std::fs::rename(&fresh, &dest) {
+            Ok(()) => {
+                if had_dest {
+                    delete_tree_quiet(&backup);
+                }
+            }
+            Err(e) => {
+                if had_dest {
+                    let _ = std::fs::rename(&backup, &dest);
+                }
+                delete_tree_quiet(&fresh);
+                return Err(e.into());
+            }
+        }
         placed.push(folder);
     }
     Ok(placed)
@@ -136,16 +187,14 @@ fn collect_roots(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > 3 {
         return;
     }
-    let has_manifest = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok()).any(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("mod.manifest")
-                    && e.path().is_file()
-            })
+    let has_manifest = std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.filter_map(|e| e.ok()).any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("mod.manifest")
+                && e.path().is_file()
         })
-        .unwrap_or(false);
+    });
     if has_manifest {
         out.push(dir.to_path_buf());
     }
@@ -164,6 +213,7 @@ fn collect_roots(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+#[must_use]
 pub fn safe_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -175,14 +225,15 @@ pub fn safe_name(name: &str) -> String {
             }
         })
         .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_owned();
     if cleaned.is_empty() {
-        "mod".to_string()
+        "mod".to_owned()
     } else {
         cleaned
     }
 }
 
+#[must_use]
 pub fn archive_stem(archive: &Path) -> String {
     let name = archive
         .file_name()
@@ -397,12 +448,15 @@ mod tests {
                 ("wrapper/Data/x.pak", "pak"),
             ],
         );
-        assert_eq!(install_archive(&zip, &mods).unwrap(), ["wrapper"]);
-        assert!(mods.join("wrapper/Data/x.pak").exists());
-        // root manifest -> folder from modid
+        // folder is the modid, not the wrapper folder name
+        assert_eq!(install_archive(&zip, &mods).unwrap(), ["cool_mod"]);
+        assert!(mods.join("cool_mod/Data/x.pak").exists());
+        // reinstall replaces instead of merging: stale files disappear
         let zip2 = dir.join("whatever.zip");
-        make_zip(&zip2, &[("mod.manifest", MANIFEST)]);
+        make_zip(&zip2, &[("Mod.manifest", MANIFEST)]);
         assert_eq!(install_archive(&zip2, &mods).unwrap(), ["cool_mod"]);
+        assert!(!mods.join("cool_mod/Data/x.pak").exists());
+        assert!(mods.join("cool_mod/mod.manifest").exists());
         // staging cleaned
         assert!(!std::fs::read_dir(&mods).unwrap().any(|e| e
             .unwrap()
@@ -429,7 +483,7 @@ mod tests {
         assert!(!dir.join("evil").exists());
         let garbage = dir.join("g.zip");
         std::fs::write(&garbage, "not an archive").unwrap();
-        assert!(install_archive(&garbage, &mods).is_err());
+        install_archive(&garbage, &mods).unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -447,8 +501,8 @@ mod tests {
             header.set_mode(0o644);
             tar.append_data(&mut header, "cool_mod/mod.manifest", MANIFEST.as_bytes())
                 .unwrap();
-            tar.into_inner().unwrap().finish().unwrap();
-        }
+            tar.into_inner().unwrap().finish().unwrap()
+        };
         assert_eq!(install_archive(&path, &mods).unwrap(), ["cool_mod"]);
         assert_eq!(archive_stem(Path::new("a.tar.gz")), "a");
         assert_eq!(archive_stem(Path::new("a.TGZ")), "a");

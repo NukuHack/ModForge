@@ -8,7 +8,7 @@ use crate::xml::XmlNode;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemEntry {
     pub class: &'static str,
     pub id_key: &'static str,
@@ -20,6 +20,7 @@ pub struct ItemEntry {
 }
 
 impl ItemEntry {
+    #[must_use]
     pub fn all() -> Vec<ItemEntry> {
         ITEM_ENTRIES
             .iter()
@@ -36,15 +37,19 @@ impl ItemEntry {
             )
             .collect()
     }
+    #[must_use]
     pub fn by_class(class: &str) -> Option<ItemEntry> {
         Self::all().into_iter().find(|e| e.class == class)
     }
+    #[must_use]
     pub fn by_xml_obj_name(name: &str) -> Option<ItemEntry> {
         Self::all().into_iter().find(|e| e.xml_obj_name == name)
     }
+    #[must_use]
     pub fn display_name(&self) -> String {
         display_name(self.class)
     }
+    #[must_use]
     pub fn version(&self) -> &'static str {
         if self.parent_name == "ItemClasses" {
             "8"
@@ -53,11 +58,13 @@ impl ItemEntry {
         }
     }
     /// File-handler types keep their whole document (storm, weapon classes).
+    #[must_use]
     pub fn is_file_handler(&self) -> bool {
         self.xml_obj_name == self.parent_name
     }
 }
 
+#[must_use]
 pub fn display_name(class: &str) -> String {
     let chars: Vec<char> = class.chars().collect();
     let mut out = String::new();
@@ -77,6 +84,7 @@ pub fn display_name(class: &str) -> String {
 }
 
 /// Display names for the item-type dropdown, "All Types" first, rest sorted.
+#[must_use]
 pub fn all_type_display_names() -> Vec<String> {
     let mut names: Vec<String> = ItemEntry::all()
         .iter()
@@ -85,17 +93,19 @@ pub fn all_type_display_names() -> Vec<String> {
         .collect();
     names.sort();
     names.dedup();
-    let mut out = vec!["All Types".to_string()];
+    let mut out = vec!["All Types".to_owned()];
     out.extend(names);
     out
 }
 
+#[must_use]
 pub fn enum_values(enum_name: &str) -> Option<&'static [(&'static str, i64)]> {
     VALUE_ENUMS
         .iter()
         .find(|(n, _)| *n == enum_name)
         .map(|(_, v)| *v)
 }
+#[must_use]
 pub fn enum_constant(enum_name: &str, value: i64) -> Option<&'static str> {
     enum_values(enum_name)?
         .iter()
@@ -124,22 +134,39 @@ pub struct BuffParam {
 }
 
 impl BuffParam {
+    #[must_use]
     pub fn display_name(&self) -> Option<&'static str> {
         BUFF_PARAMS
             .iter()
             .find(|(_, k, _, _)| *k == self.key)
             .map(|(_, _, n, _)| *n)
     }
+    #[must_use]
     pub fn serialize(&self) -> String {
+        if self.op == '\0' {
+            // Bare flag / unparseable segment, preserved verbatim.
+            return self.key.clone();
+        }
         format!("{}{}{}", self.key, self.op, format_double_java(self.value))
     }
-    /// Parse a comma-separated buff_params value. Junk around a match is
-    /// tolerated (Java used regex `find()`); bare flags are dropped.
+    /// Parse a comma-separated `buff_params` value. Junk around a match is
+    /// tolerated (Java used regex `find()`); bare flags and unparseable
+    /// segments are preserved verbatim instead of dropped.
+    #[must_use]
     pub fn parse_list(value: &str) -> Vec<BuffParam> {
         let mut out = Vec::new();
         for part in value.split(',') {
-            if let Some(p) = Self::parse_one(part) {
-                out.push(p);
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match Self::parse_one(trimmed) {
+                Some(p) => out.push(p),
+                None => out.push(BuffParam {
+                    key: trimmed.to_owned(),
+                    op: '\0',
+                    value: 0.0,
+                }),
             }
         }
         out
@@ -155,11 +182,18 @@ impl BuffParam {
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            if i >= chars.len() || !"+-=*%<>!".contains(chars[i]) {
+            let mut oi = i;
+            while oi < chars.len() && chars[oi] == ' ' {
+                oi += 1;
+            }
+            if oi >= chars.len() || !"+-=*%<>!".contains(chars[oi]) {
                 continue;
             }
-            let op = chars[i];
-            let num_start = i + 1;
+            let op = chars[oi];
+            let mut num_start = oi + 1;
+            while num_start < chars.len() && chars[num_start] == ' ' {
+                num_start += 1;
+            }
             let mut j = num_start;
             if j < chars.len() && (chars[j] == '-' || chars[j] == '+') {
                 j += 1;
@@ -168,15 +202,29 @@ impl BuffParam {
             while j < chars.len() && chars[j].is_ascii_digit() {
                 j += 1;
             }
-            if j == digits_start {
-                continue;
-            }
             if j < chars.len() && chars[j] == '.' {
                 let mut k = j + 1;
                 while k < chars.len() && chars[k].is_ascii_digit() {
                     k += 1;
                 }
                 if k > j + 1 {
+                    j = k;
+                }
+            }
+            if j == digits_start {
+                continue;
+            }
+            // exponent, e.g. 5e2 / 1.5e-3
+            if j < chars.len() && (chars[j] == 'e' || chars[j] == 'E') {
+                let mut k = j + 1;
+                if k < chars.len() && (chars[k] == '-' || chars[k] == '+') {
+                    k += 1;
+                }
+                let exp_start = k;
+                while k < chars.len() && chars[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > exp_start {
                     j = k;
                 }
             }
@@ -206,6 +254,7 @@ pub enum AttrValue {
 }
 
 impl AttrValue {
+    #[must_use]
     pub fn serialize(&self) -> String {
         match self {
             AttrValue::Bool(b) => b.to_string(),
@@ -226,6 +275,7 @@ impl AttrValue {
             AttrValue::XmlNode(n) => n.render(1),
         }
     }
+    #[must_use]
     pub fn kind_name(&self) -> &'static str {
         match self {
             AttrValue::Bool(_) => "Boolean",
@@ -318,9 +368,13 @@ impl Attribute {
                 if let Some(constant) = enum_constant(enum_name, i) {
                     return Self::new(name, AttrValue::Enum(enum_name, constant, i));
                 }
-                return Self::new(name, AttrValue::Double(i as f64));
+                if i.unsigned_abs() <= 9_007_199_254_740_992 {
+                    return Self::new(name, AttrValue::Double(i as f64));
+                }
+                return Self::string(name, value);
             }
-            return Self::new(name, AttrValue::Double(1.0));
+            // Non-integer enum value: keep verbatim rather than rewriting.
+            return Self::string(name, value);
         }
         let lo = name.to_lowercase();
         if lo.ends_with("class") {
@@ -336,22 +390,33 @@ impl Attribute {
         {
             return Self::new(
                 name,
-                AttrValue::List(value.split_whitespace().map(str::to_string).collect()),
+                AttrValue::List(value.split_whitespace().map(str::to_owned).collect()),
             );
         }
         if let Ok(uuid) = uuid::Uuid::parse_str(value) {
             // Java UUID.fromString also accepts shortened forms; only treat
             // canonical 36-char values as UUIDs so ids stay verbatim.
             if value.len() == 36 {
-                return Self::new(name, AttrValue::Uuid(uuid.to_string()));
+                let _ = uuid;
+                return Self::new(name, AttrValue::Uuid(value.to_owned()));
             }
         }
         if let Some(d) = parse_double(value) {
             // Only plain decimal notation becomes a number; "NaN"/"1d" etc.
             // stay strings so they round-trip verbatim.
-            if value
+            let plain = value
                 .chars()
-                .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'));
+            // Keep verbatim when numeric form would lose information:
+            // non-finite, leading +/zeros, or format doesn't parse back.
+            let weird = value.starts_with('+')
+                || (value.len() > 1
+                    && value.starts_with('0')
+                    && value.as_bytes().get(1).is_some_and(u8::is_ascii_digit));
+            if plain
+                && !weird
+                && d.is_finite()
+                && format_double(d).parse::<f64>().is_ok_and(|back| back == d)
             {
                 return Self::new(name, AttrValue::Double(d));
             }
@@ -359,6 +424,7 @@ impl Attribute {
         Self::string(name, value)
     }
 
+    #[must_use]
     pub fn serialize(&self) -> String {
         self.value.serialize()
     }
@@ -390,12 +456,14 @@ impl ModItem {
             storm: None,
         }
     }
+    #[must_use]
     pub fn path_prefix(&self) -> &str {
         match self.path.find(':') {
             Some(i) => &self.path[..i],
             None => "",
         }
     }
+    #[must_use]
     pub fn path_without_prefix(&self) -> &str {
         match self.path.find(':') {
             Some(i) => &self.path[i + 1..],
@@ -406,25 +474,36 @@ impl ModItem {
         self.path = format!("{prefix}:{}", self.path_without_prefix());
     }
     pub fn remove_path_prefix(&mut self) {
-        self.path = self.path_without_prefix().to_string();
+        self.path = self.path_without_prefix().to_owned();
     }
     /// First attribute whose name contains `candidate` (case-insensitive).
+    #[must_use]
     pub fn find_attr(&self, candidate: &str) -> Option<&Attribute> {
         let lo = candidate.to_lowercase();
         self.attributes
             .iter()
             .find(|a| a.name.to_lowercase().contains(&lo))
     }
+    #[must_use]
     pub fn find_attr_exact(&self, name: &str) -> Option<&Attribute> {
         self.attributes.iter().find(|a| a.name == name)
     }
+    #[must_use]
     pub fn attr_string(&self, name: &str) -> Option<String> {
         self.find_attr_exact(name).map(|a| a.serialize())
+    }
+    /// Icon reference: perks/buffs use `icon_id`, items use `IconId`.
+    #[must_use]
+    pub fn icon_id(&self) -> Option<String> {
+        self.attr_string("icon_id")
+            .or_else(|| self.attr_string("IconId"))
+            .filter(|v| !v.trim().is_empty())
     }
     pub fn remove_attr_by_name(&mut self, name: &str) {
         let lo = name.to_lowercase();
         self.attributes.retain(|a| a.name.to_lowercase() != lo);
     }
+    #[must_use]
     pub fn lang_attributes(&self) -> Vec<&Attribute> {
         self.attributes
             .iter()
@@ -433,6 +512,7 @@ impl ModItem {
             })
             .collect()
     }
+    #[must_use]
     pub fn details(&self) -> String {
         let mut out = format!(
             "ID:    {}\nClass: {}\nPath:  {}\n",
@@ -471,6 +551,7 @@ pub struct ModData {
 }
 
 impl ModData {
+    #[must_use]
     pub fn new(
         id: &str,
         name: &str,
@@ -489,6 +570,7 @@ impl ModData {
             ..Default::default()
         }
     }
+    #[must_use]
     pub fn game() -> Self {
         let mut m = ModData::new(
             "kdc2",
@@ -499,14 +581,23 @@ impl ModData {
             "2026",
         );
         m.modifies_level = true;
-        m.supports_game_versions = vec!["*".to_string()];
+        m.supports_game_versions = vec!["*".to_owned()];
         m
     }
     pub fn add_item(&mut self, item: ModItem) {
-        if !self.items.contains(&item) {
+        // Same class+id already present: update it (re-adding an edited
+        // item must not duplicate it or silently drop the edits).
+        if let Some(slot) = self
+            .items
+            .iter_mut()
+            .find(|i| i.entry.class == item.entry.class && i.id == item.id)
+        {
+            *slot = item;
+        } else {
             self.items.push(item);
         }
     }
+    #[must_use]
     pub fn get_item(&self, id: &str) -> Option<&ModItem> {
         self.items.iter().find(|i| i.id == id)
     }
@@ -514,6 +605,7 @@ impl ModData {
         // Java lost the first add for a language; fixed.
         self.localizations.entry(lang).or_default().extend(entries);
     }
+    #[must_use]
     pub fn get_icon(&self, key: &str) -> Option<&Icon> {
         self.icons
             .iter()
@@ -552,7 +644,7 @@ mod tests {
         // unknown enum value falls back to number
         assert_eq!(Attribute::create("AmmoClass", "99").serialize(), "99");
         let bp = Attribute::create("buff_params", "strength+25,agility*1.5,LimitSprint");
-        assert_eq!(bp.serialize(), "strength+25.0,agility*1.5");
+        assert_eq!(bp.serialize(), "strength+25.0,agility*1.5,LimitSprint");
     }
 
     #[test]

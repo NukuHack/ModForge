@@ -13,7 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 modforge-core.workspace = true
-modforge-tex.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "accesskit", "default_fonts"] }
 egui = "0.38"
 rfd = "0.18"
@@ -22,3 +21,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[lints]
+workspace = true
+

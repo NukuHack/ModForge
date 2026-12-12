@@ -10,27 +10,30 @@ pub struct StormRule {
 }
 
 impl StormRule {
+    #[must_use]
     pub fn attr(&self, key: &str) -> &str {
         self.attrs
             .iter()
             .find(|(n, _)| n == key)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("")
+            .map_or("", |(_, v)| v.as_str())
     }
+    #[must_use]
     pub fn name(&self) -> &str {
         self.attr("name")
     }
+    #[must_use]
     pub fn mode(&self) -> &str {
         self.attr("mode")
     }
+    #[must_use]
     pub fn comment(&self) -> &str {
         self.attr("comment")
     }
     pub fn set_attr(&mut self, key: &str, value: &str) {
         if let Some(slot) = self.attrs.iter_mut().find(|(n, _)| n == key) {
-            slot.1 = value.to_string();
+            slot.1 = value.to_owned();
         } else {
-            self.attrs.push((key.to_string(), value.to_string()));
+            self.attrs.push((key.to_owned(), value.to_owned()));
         }
     }
 }
@@ -46,6 +49,7 @@ pub struct Storm {
 }
 
 impl Storm {
+    #[must_use]
     pub fn is_loaded(&self) -> bool {
         !self.rules.is_empty()
             || !self.tasks.is_empty()
@@ -55,6 +59,7 @@ impl Storm {
     }
 
     /// Malformed input -> empty Storm (never an error, like Java).
+    #[must_use]
     pub fn parse_bytes(bytes: &[u8]) -> Storm {
         match parse(bytes) {
             Some(root) => Self::from_root(&root),
@@ -68,7 +73,7 @@ impl Storm {
                 .attr("category")
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_string),
+                .map(str::to_owned),
             ..Default::default()
         };
         for section in &root.children {
@@ -78,8 +83,7 @@ impl Storm {
                         if src.tag.eq_ignore_ascii_case("source") {
                             let path = src
                                 .attr("path")
-                                .map(str::to_string)
-                                .unwrap_or_else(|| src.text.trim().to_string());
+                                .map_or_else(|| src.text.trim().to_owned(), str::to_owned);
                             if !path.is_empty() {
                                 storm.common_sources.push(path);
                             }
@@ -102,9 +106,9 @@ impl Storm {
                             .iter()
                             .filter(|c| c.tag.eq_ignore_ascii_case("source"))
                             .filter_map(|c| {
-                                c.attr("path").map(str::to_string).or_else(|| {
+                                c.attr("path").map(str::to_owned).or_else(|| {
                                     let t = c.text.trim();
-                                    (!t.is_empty()).then(|| t.to_string())
+                                    (!t.is_empty()).then(|| t.to_owned())
                                 })
                             })
                             .collect();
@@ -132,7 +136,7 @@ impl Storm {
                         for part in &rule.children {
                             match part.tag.to_lowercase().as_str() {
                                 "selectors" | "conditions" => {
-                                    r.selectors.extend(part.children.iter().cloned())
+                                    r.selectors.extend(part.children.iter().cloned());
                                 }
                                 "operations" => r.operations.extend(part.children.iter().cloned()),
                                 _ => {}
@@ -147,6 +151,7 @@ impl Storm {
         storm
     }
 
+    #[must_use]
     pub fn to_node(&self) -> XmlNode {
         let mut root = XmlNode::new("storm");
         if let Some(cat) = &self.category {
@@ -182,7 +187,7 @@ impl Storm {
             let mut rules = XmlNode::new("rules");
             for rule in &self.rules {
                 let mut node = XmlNode {
-                    tag: "rule".to_string(),
+                    tag: "rule".to_owned(),
                     attrs: rule.attrs.clone(),
                     children: Vec::new(),
                     text: String::new(),
@@ -201,6 +206,7 @@ impl Storm {
     }
 
     /// Document body without XML header/DOCTYPE (export adds those).
+    #[must_use]
     pub fn serialize(&self) -> String {
         self.to_node().render(0)
     }
@@ -239,7 +245,7 @@ fn expand_task(task: &XmlNode) -> XmlNode {
         if name == "sources" {
             for src in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 let mut n = XmlNode::new("source");
-                n.set_attr("path", src.to_string());
+                n.set_attr("path", src.to_owned());
                 node.children.push(n);
             }
         } else if !name.starts_with('_') {

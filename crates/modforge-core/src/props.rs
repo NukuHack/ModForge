@@ -9,7 +9,7 @@ use crate::error::Result;
 use indexmap::IndexMap;
 use std::path::Path;
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Properties {
     pub map: IndexMap<String, String>,
 }
@@ -23,6 +23,7 @@ impl Properties {
     }
 
     /// Missing/corrupt file -> empty (every Java loader behaved this way).
+    #[must_use]
     pub fn load(path: &Path) -> Properties {
         match std::fs::read_to_string(path) {
             Ok(text) => Properties::parse(&text).unwrap_or_default(),
@@ -30,6 +31,7 @@ impl Properties {
         }
     }
 
+    #[must_use]
     pub fn parse(text: &str) -> Option<Properties> {
         let mut map = IndexMap::new();
         let mut logical = String::new();
@@ -59,6 +61,7 @@ impl Properties {
         Some(Properties { map })
     }
 
+    #[must_use]
     pub fn store(&self, comment: &str) -> String {
         let mut out = String::new();
         if !comment.is_empty() {
@@ -84,8 +87,7 @@ impl Properties {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        std::fs::write(path, self.store(comment))?;
-        Ok(())
+        crate::util::write_atomic(path, self.store(comment).as_bytes())
     }
 
     /// Write via `<file>.tmp` + replace (loadouts/conflict prefs did this).
@@ -107,15 +109,22 @@ impl Properties {
 }
 
 pub fn replace_file(tmp: &Path, target: &Path) -> Result<()> {
-    match std::fs::rename(tmp, target) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            // Windows rename cannot overwrite in some cases.
-            let _ = std::fs::remove_file(target);
-            std::fs::rename(tmp, target)?;
-            Ok(())
+    if std::fs::rename(tmp, target).is_err() {
+        // Windows rename cannot overwrite in some cases; move the old
+        // file aside first so a failed retry does not lose it.
+        let aside = target.with_extension("bak.tmp");
+        let _ = std::fs::rename(target, &aside);
+        match std::fs::rename(tmp, target) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&aside);
+            }
+            Err(e) => {
+                let _ = std::fs::rename(&aside, target);
+                return Err(e.into());
+            }
         }
     }
+    Ok(())
 }
 
 fn parse_line(line: &str, map: &mut IndexMap<String, String>) -> Option<()> {

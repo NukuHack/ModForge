@@ -104,16 +104,13 @@ jobs:
         shell: bash
         run: |
           ./target/release/ModForge${{ matrix.exe }} --version
-          ./target/release/modforge-tex${{ matrix.exe }} --version
-      - name: archive app + command line tool
+          ./target/release/ModForge${{ matrix.exe }} tex --version
+      - name: archive app
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p out build/app build/cli
+          mkdir -p out build/app
           APP="ModForge-${VERSION}-${{ matrix.plat }}"
-          CLI="modforge-tex-${VERSION}-${{ matrix.plat }}"
-          cp "target/release/modforge-tex${{ matrix.exe }}" build/cli/
-          cp LICENSE THIRD_PARTY_NOTICES.md README.md build/cli/
           case "${{ matrix.archive }}" in
             mac)
               APPVER=$(echo "$VERSION" | awk -F. '{ if ($1 == 0) $1 = 1; print $1"."$2"."$3 }' OFS=.)
@@ -124,7 +121,7 @@ jobs:
               done
               iconutil -c icns build/icon.iconset -o build/modforge.icns
               mkdir -p "build/app/ModForge.app/Contents/MacOS" "build/app/ModForge.app/Contents/Resources"
-              cp target/release/ModForge target/release/modforge-tex "build/app/ModForge.app/Contents/MacOS/"
+              cp target/release/ModForge "build/app/ModForge.app/Contents/MacOS/"
               cp build/modforge.icns "build/app/ModForge.app/Contents/Resources/"
               cp LICENSE THIRD_PARTY_NOTICES.md README.md "build/app/ModForge.app/Contents/Resources/"
               cat > "build/app/ModForge.app/Contents/Info.plist" <<PLIST
@@ -144,18 +141,15 @@ jobs:
           </dict>
           </plist>
           PLIST
-              ditto -c -k --keepParent build/app/ModForge.app "out/${APP}.zip"
-              ditto -c -k build/cli "out/${CLI}.zip" ;;
+              ditto -c -k --keepParent build/app/ModForge.app "out/${APP}.zip" ;;
             zip)
-              cp "target/release/ModForge.exe" "target/release/modforge-tex.exe" build/app/
+              cp "target/release/ModForge.exe" build/app/
               cp LICENSE THIRD_PARTY_NOTICES.md README.md build/app/
-              pwsh -NoProfile -Command "Compress-Archive -Path 'build/app/*' -DestinationPath 'out/${APP}.zip'"
-              pwsh -NoProfile -Command "Compress-Archive -Path 'build/cli/*' -DestinationPath 'out/${CLI}.zip'" ;;
+              pwsh -NoProfile -Command "Compress-Archive -Path 'build/app/*' -DestinationPath 'out/${APP}.zip'" ;;
             tgz)
-              cp target/release/ModForge target/release/modforge-tex build/app/
+              cp target/release/ModForge build/app/
               cp LICENSE THIRD_PARTY_NOTICES.md README.md assets/icons/modforge.png build/app/
-              tar -C build/app -czf "out/${APP}.tar.gz" .
-              tar -C build/cli -czf "out/${CLI}.tar.gz" . ;;
+              tar -C build/app -czf "out/${APP}.tar.gz" . ;;
           esac
           ls -lh out
       - uses: actions/upload-artifact@v4
@@ -185,7 +179,7 @@ jobs:
         working-directory: release
         run: |
           find . -maxdepth 1 -type f -printf '%f  %s bytes\n' | sort
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 12
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
           sha256sum ./* | sed 's#\./##' > SHA256SUMS.txt
       - name: create tag and release
         run: |

@@ -8,9 +8,9 @@ use crate::app::{
 use modforge_core::language::Language;
 use modforge_core::model::{all_type_display_names, ModData, ModItem, LANG_ATTR_HINTS};
 use modforge_core::mods::{
-    author_name_problem, game_dir_problems, generate_mod_id, invalid_mod_ids, is_user_mod,
-    mod_id_valid, starting_inventory_read, starting_inventory_write, trash_list, trash_move,
-    trash_restore, write_mod_order, LOADOUT_SLOTS,
+    author_name_problem, bump_version, game_dir_problems, generate_mod_id, invalid_mod_ids,
+    is_user_mod, mod_id_valid, pak_fingerprint, starting_inventory_read, starting_inventory_write,
+    trash_list, trash_move, trash_restore, write_mod_order, LOADOUT_SLOTS,
 };
 use modforge_core::paths::{mod_folder, mods_dir};
 use modforge_core::services::{
@@ -54,7 +54,7 @@ impl ModForm {
         m.supports_game_versions = self
             .supported
             .iter()
-            .map(|s| s.trim().to_string())
+            .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .collect();
     }
@@ -174,7 +174,50 @@ impl App {
                     SettingsForm::from_config(&self.forge.as_ref().unwrap().user_config);
                 self.navigate(Page::Settings);
             }
+            // recently opened mods (roadmap)
+            let recent: Vec<(usize, String)> = self
+                .recent
+                .ids
+                .iter()
+                .filter_map(|id| {
+                    self.forge
+                        .as_ref()?
+                        .mods
+                        .iter()
+                        .position(|m| &m.id == id)
+                        .map(|i| {
+                            let m = &self.forge.as_ref().unwrap().mods[i];
+                            (
+                                i,
+                                if m.name.is_empty() {
+                                    m.id.clone()
+                                } else {
+                                    m.name.clone()
+                                },
+                            )
+                        })
+                })
+                .collect();
+            if !recent.is_empty() {
+                ui.add_space(16.0);
+                ui.label(egui::RichText::new(self.t("ui_recent_mods")).color(MUTED));
+                let mut open = None;
+                for (i, name) in &recent {
+                    if ui.button(name).clicked() {
+                        open = Some(*i);
+                    }
+                }
+                if let Some(i) = open {
+                    self.open_mod_edit(i);
+                    return;
+                }
+            }
             ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button("▶ Launch game (Steam)").clicked() {
+                    crate::app::open_in_browser("steam://rungameid/1771300");
+                }
+            });
             if ui.button(self.t("ui_open_game_dir")).clicked() {
                 let dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
                 if dir.trim().is_empty() {
@@ -207,9 +250,9 @@ impl App {
                 self.new_mod();
             }
             if ui.button(self.t("ui_refresh")).clicked() {
-                if let Some(forge) = &mut self.forge {
-                    forge.scan_mods();
-                    let n = forge.mods.len();
+                {
+                    self.rescan_mods();
+                    let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
                     let msg = self.tf("ui_mods_loaded_count", &[&n.to_string()]);
                     self.info(msg);
                 }
@@ -224,16 +267,34 @@ impl App {
                 self.restore_pick();
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(8.0);
+        let hint = self.t("ui_search_all");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.mod_search)
+                .id_source("mod_search")
+                .hint_text(hint)
+                .desired_width(280.0),
+        );
+        ui.add_space(8.0);
         let user = self.forge.as_ref().unwrap().user_config.user_name.clone();
-        let mods: Vec<(String, String, String, String)> = self
+        let mods: Vec<(usize, String, String, String, String)> = self
             .forge
             .as_ref()
             .unwrap()
             .mods
             .iter()
-            .map(|m| {
+            .enumerate()
+            .filter(|(_, m)| {
+                let q = self.mod_search.trim().to_lowercase();
+                q.is_empty()
+                    || m.name.to_lowercase().contains(&q)
+                    || m.id.to_lowercase().contains(&q)
+                    || m.author.to_lowercase().contains(&q)
+            })
+            .map(|(idx, m)| {
+                let _ = idx;
                 (
+                    idx,
                     if m.name.is_empty() {
                         m.id.clone()
                     } else {
@@ -254,7 +315,7 @@ impl App {
             if mods.is_empty() {
                 ui.label(egui::RichText::new(self.t("ui_mods_not_Found")).color(MUTED));
             }
-            for (i, (name, version, author, _id)) in mods.iter().enumerate() {
+            for (i, name, version, author, id) in &mods {
                 let editable = is_user_mod(author, &user);
                 let resp = egui::Frame::new()
                     .fill(TITLEBAR)
@@ -279,13 +340,16 @@ impl App {
                                         (self.t("ui_external"), WARNING)
                                     };
                                     ui.label(egui::RichText::new(text).color(color));
+                                    if ui.small_button(self.t("ui_copy_id")).clicked() {
+                                        ui.ctx().copy_text(id.clone());
+                                    }
                                 },
                             );
                         });
                     })
                     .response;
                 if resp.interact(egui::Sense::click()).double_clicked() {
-                    open = Some(i);
+                    open = Some(*i);
                 }
                 ui.add_space(6.0);
             }
@@ -309,6 +373,7 @@ impl App {
         m.supports_game_versions = vec!["1.0".into(), "1.1".into(), "1.2".into()];
         forge.mods.push(m);
         let index = forge.mods.len() - 1;
+        self.mark_unexported(index);
         self.open_mod_edit(index);
     }
 
@@ -319,23 +384,22 @@ impl App {
         else {
             return;
         };
-        match load_mod(&folder) {
-            Some(m) => {
-                let forge = self.forge.as_mut().unwrap();
-                if forge.mods.iter().any(|x| x.id == m.id) {
-                    let msg = self.tf("ui_mod_already_exists", &[&m.id]);
-                    self.warn(msg);
-                } else {
-                    let name = m.name.clone();
-                    forge.mods.push(m);
-                    let msg = self.tf("ui_mod_imported", &[&name]);
-                    self.success(msg);
-                }
-            }
-            None => {
-                let msg = self.t("ui_import_failed_mod_null");
+        if let Some(m) = load_mod(&folder) {
+            let forge = self.forge.as_mut().unwrap();
+            if forge.mods.iter().any(|x| x.id == m.id) {
+                let msg = self.tf("ui_mod_already_exists", &[&m.id]);
                 self.warn(msg);
+            } else {
+                let name = m.name.clone();
+                forge.mods.push(m);
+                let idx = forge.mods.len() - 1;
+                self.mark_unexported(idx);
+                let msg = self.tf("ui_mod_imported", &[&name]);
+                self.success(msg);
             }
+        } else {
+            let msg = self.t("ui_import_failed_mod_null");
+            self.warn(msg);
         }
     }
 
@@ -359,6 +423,9 @@ impl App {
     }
 
     fn install_archives(&mut self, files: Vec<PathBuf>) {
+        if self.busy.is_some() {
+            return;
+        }
         let game_dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
             let msg = self.t("ui_loadout_no_gamedir");
@@ -373,7 +440,12 @@ impl App {
             let mut errors = Vec::new();
             for file in files {
                 match modforge_core::archive::install_archive(&file, &mods) {
-                    Ok(names) => placed.extend(names),
+                    Ok(names) => {
+                        for name in &names {
+                            let _ = modforge_core::mods::enable_in_mod_order(&mods, name);
+                        }
+                        placed.extend(names);
+                    }
                     Err(e) => errors.push(e.to_string()),
                 }
             }
@@ -395,9 +467,9 @@ impl App {
         }
     }
 
-    pub fn restore_mod(&mut self, entry: PathBuf) {
+    pub fn restore_mod(&mut self, entry: &std::path::Path) {
         let game_dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
-        match trash_restore(&entry, &mods_dir(&game_dir)) {
+        match trash_restore(entry, &mods_dir(&game_dir)) {
             Ok(target) => {
                 let name = target
                     .file_name()
@@ -405,9 +477,7 @@ impl App {
                     .unwrap_or_default();
                 let msg = self.tf("ui_mod_restored", &[&name]);
                 self.success(msg);
-                if let Some(forge) = &mut self.forge {
-                    forge.scan_mods();
-                }
+                self.rescan_mods();
             }
             Err(e) => {
                 let msg = self.tf("ui_mod_restore_failed", &[&e.to_string()]);
@@ -420,6 +490,13 @@ impl App {
         if let Some(m) = self.forge.as_ref().and_then(|f| f.mods.get(index)) {
             self.mod_form = ModForm::from_mod(m);
             self.edit_mod = Some(index);
+            let id = m.id.clone();
+            self.recent.push(&id);
+            if let Some(forge) = &self.forge {
+                let _ = self
+                    .recent
+                    .save(&forge.config_dir.join("recent-mods.properties"));
+            }
             self.navigate(Page::ModEdit);
         }
     }
@@ -508,7 +585,10 @@ impl App {
             }
             if ui.button(self.t("ui_open_folder")).clicked() {
                 let forge = self.forge.as_ref().unwrap();
-                let folder = mod_folder(&forge.user_config.game_dir, &forge.mods[index].id);
+                let folder = mod_folder(
+                    &forge.user_config.game_dir,
+                    forge.mods.get(index).map_or("", |m| &m.id),
+                );
                 open_in_file_manager(&folder);
             }
             if ui.button(self.t("ui_back")).clicked() {
@@ -533,6 +613,27 @@ impl App {
             self.error(msg);
             return false;
         }
+        for v in &self.mod_form.supported {
+            let v = v.trim();
+            if v.is_empty() {
+                continue;
+            }
+            // game expects ^\d+\.\d+(\.\d+|\*)?$
+            let parts: Vec<&str> = v.split('.').collect();
+            let ok = (2..=3).contains(&parts.len())
+                && parts[..2]
+                    .iter()
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                && parts.get(2).is_none_or(|p| {
+                    *p == "*" || (!p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                });
+            if !ok {
+                self.error(format!(
+                    "Invalid game version: {v} (expected e.g. 1.2 or 1.2.*)"
+                ));
+                return false;
+            }
+        }
         true
     }
 
@@ -540,14 +641,33 @@ impl App {
         if !self.validate_mod_form() {
             return false;
         }
+        // renaming onto another mod's id would overwrite it
+        if self.forge.as_ref().is_some_and(|f| {
+            f.mods
+                .iter()
+                .enumerate()
+                .any(|(i, m)| i != index && m.id == self.mod_form.id)
+        }) {
+            let msg = self.tf("ui_mod_already_exists", &[&self.mod_form.id.clone()]);
+            self.error(msg);
+            return false;
+        }
         let form = self.mod_form.clone();
         let forge = self.forge.as_mut().unwrap();
-        form.apply(&mut forge.mods[index]);
+        let Some(slot) = forge.mods.get_mut(index) else {
+            return false;
+        };
+        form.apply(slot);
         let game_dir = forge.user_config.game_dir.clone();
+        if game_dir.trim().is_empty() {
+            let msg = self.t("ui_loadout_no_gamedir");
+            self.warn(msg);
+            return false;
+        }
         let m = forge.mods[index].clone();
         let ok = write_manifest(&game_dir, &m);
         let folder = mod_folder(&game_dir, &m.id);
-        modforge_core::cfg::save_mod_config(&folder, &m.id, &m.config);
+        let _ = modforge_core::cfg::save_mod_config(&folder, &m.id, &m.config);
         if ok {
             let msg = self.tf("ui_manifest_saved", &[&m.name]);
             self.success(msg);
@@ -568,7 +688,10 @@ impl App {
         // (Java checked the pre-edit state)
         let form = self.mod_form.clone();
         let forge = self.forge.as_mut().unwrap();
-        form.apply(&mut forge.mods[index]);
+        let Some(slot) = forge.mods.get_mut(index) else {
+            return;
+        };
+        form.apply(slot);
         let game_dir = forge.user_config.game_dir.clone();
         let findings = check_mod_items(&forge.mods[index], &game_dir);
         if findings.is_empty() {
@@ -602,18 +725,43 @@ impl App {
     }
 
     pub fn start_export(&mut self, index: usize) {
+        if self.busy.is_some() {
+            return;
+        }
         let forge = self.forge.as_ref().unwrap();
-        let m = forge.mods[index].clone();
+        let Some(m) = forge.mods.get(index).cloned() else {
+            return;
+        };
+        if forge.user_config.game_dir.trim().is_empty() {
+            let msg = self.t("ui_loadout_no_gamedir");
+            self.warn(msg);
+            return;
+        }
         let game_dir = forge.user_config.game_dir.clone();
         let config_dir = forge.config_dir.clone();
         // manifest first, like Java
-        write_manifest(&game_dir, &m);
-        modforge_core::cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config);
+        let _ = write_manifest(&game_dir, &m);
+        let _ =
+            modforge_core::cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config);
         self.busy = Some(self.t("ui_loading"));
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            export_mod(&m, &game_dir, &config_dir);
-            let _ = tx.send(JobMsg::Exported(m.id.clone()));
+            // roadmap: automatic version bump when the build changes
+            let folder = mod_folder(&game_dir, &m.id);
+            let before = pak_fingerprint(&folder);
+            let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
+            let export_error = export_mod(&m, &game_dir, &config_dir)
+                .err()
+                .map(|e| e.to_string());
+            let after = pak_fingerprint(&folder);
+            let bumped = (had_paks && after != before).then(|| {
+                let mut m2 = m.clone();
+                m2.mod_version = bump_version(&m.mod_version);
+                let _ = write_manifest(&game_dir, &m2);
+                m2.mod_version
+            });
+            let bumped = if export_error.is_some() { None } else { bumped };
+            let _ = tx.send(JobMsg::Exported(m.id.clone(), bumped, export_error));
         });
     }
 
@@ -621,7 +769,9 @@ impl App {
         let forge = self.forge.as_ref().unwrap();
         let game_dir = forge.user_config.game_dir.clone();
         let config_dir = forge.config_dir.clone();
-        let id = forge.mods[index].id.clone();
+        let Some(id) = forge.mods.get(index).map(|m| m.id.clone()) else {
+            return;
+        };
         let folder = mod_folder(&game_dir, &id);
         if folder.exists() {
             match trash_move(&mods_dir(&game_dir), &folder, &config_dir.join("Trash")) {
@@ -636,7 +786,11 @@ impl App {
                 }
             }
         }
-        self.forge.as_mut().unwrap().mods.remove(index);
+        let forge = self.forge.as_mut().unwrap();
+        if index < forge.mods.len() {
+            forge.mods.remove(index);
+        }
+        self.unexported.remove(&id);
         self.edit_mod = None;
         self.navigate(Page::Mods);
     }
@@ -644,7 +798,7 @@ impl App {
     // ── Items ─────────────────────────────────────────────────────────────
 
     pub fn mod_selector(
-        &mut self,
+        &self,
         ui: &mut egui::Ui,
         id: &str,
         value: &mut Option<usize>,
@@ -721,6 +875,7 @@ impl App {
             let hint = self.t("ui_search_all");
             ui.add(
                 egui::TextEdit::singleline(&mut self.item_search)
+                    .id_source("item_search")
                     .hint_text(hint)
                     .desired_width(260.0),
             );
@@ -731,32 +886,44 @@ impl App {
             let list_width = (ui.available_width() * 0.42).max(280.0);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
-                egui::ScrollArea::vertical()
-                    .max_height(560.0)
-                    .show(ui, |ui| {
-                        if items.is_empty() {
-                            ui.label(
-                                egui::RichText::new(self.t("ui_no_items_to_display")).color(MUTED),
-                            );
-                        }
-                        for item in items.iter().take(2000) {
-                            let selected = self.selected_item.as_ref().is_some_and(|s| s == item);
-                            let label = if item.id.chars().count() > 45 {
-                                format!("{}…", item.id.chars().take(45).collect::<String>())
-                            } else {
-                                item.id.clone()
-                            };
-                            if ui.selectable_label(selected, label).clicked() {
-                                self.selected_item = Some(item.clone());
+                {
+                    if items.is_empty() {
+                        ui.label(
+                            egui::RichText::new(self.t("ui_no_items_to_display")).color(MUTED),
+                        );
+                    }
+                    let row_count = items.len();
+                    let mut clicked: Option<ModItem> = None;
+                    egui::ScrollArea::vertical().max_height(560.0).show_rows(
+                        ui,
+                        24.0,
+                        row_count,
+                        |ui, range| {
+                            for item in &items[range] {
+                                let selected =
+                                    self.selected_item.as_ref().is_some_and(|s| s == item);
+                                let label = if item.id.chars().count() > 45 {
+                                    format!("{}…", item.id.chars().take(45).collect::<String>())
+                                } else {
+                                    item.id.clone()
+                                };
+                                ui.horizontal(|ui| {
+                                    if let Some(tex) = self.icon_texture(ui.ctx(), item) {
+                                        ui.image((tex.id(), egui::vec2(20.0, 20.0)));
+                                    } else {
+                                        ui.add_space(24.0);
+                                    }
+                                    if ui.selectable_label(selected, label).clicked() {
+                                        clicked = Some(item.clone());
+                                    }
+                                });
                             }
-                        }
-                        if items.len() > 2000 {
-                            ui.label(
-                                egui::RichText::new(format!("… {} more", items.len() - 2000))
-                                    .color(MUTED),
-                            );
-                        }
-                    });
+                        },
+                    );
+                    if let Some(item) = clicked {
+                        self.selected_item = Some(item);
+                    }
+                }
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -821,10 +988,16 @@ impl App {
                 });
             }
             if ui.button(self.t("ui_edit_lang")).clicked() {
-                self.open_lang_editor_item(item.clone());
+                self.open_lang_editor_item(&item);
             }
             if ui.button(self.t("ui_starting_inventory_toggle")).clicked() {
                 self.toggle_starting_inventory(&item);
+            }
+            if self.item_source.is_some()
+                && item.icon_id().is_some()
+                && ui.button(self.t("ui_replace_icon")).clicked()
+            {
+                self.replace_icon(&item);
             }
             if let Some(mod_index) = self.item_source {
                 if danger_button(ui, "🗑").clicked() {
@@ -863,7 +1036,7 @@ impl App {
     }
 
     fn icon_texture(&mut self, ctx: &egui::Context, item: &ModItem) -> Option<egui::TextureHandle> {
-        let key = item.attr_string("icon_id")?;
+        let key = item.icon_id()?;
         if let Some(tex) = self.icon_cache.get(&key) {
             return Some(tex.clone());
         }
@@ -880,6 +1053,59 @@ impl App {
         let tex = ctx.load_texture(format!("icon-{key}"), image, egui::TextureOptions::LINEAR);
         self.icon_cache.insert(key, tex.clone());
         Some(tex)
+    }
+
+    fn replace_icon(&mut self, item: &ModItem) {
+        let Some(mod_index) = self.item_source else {
+            return;
+        };
+        let Some(icon_id) = item.icon_id() else {
+            return;
+        };
+        let Some(file) = rfd::FileDialog::new()
+            .set_title(self.t("ui_replace_icon"))
+            .add_filter(
+                "Images",
+                &["png", "dds", "jpg", "jpeg", "tga", "bmp", "webp"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        let bytes = match std::fs::read(&file) {
+            Ok(b) => b,
+            Err(e) => {
+                self.error(e.to_string());
+                return;
+            }
+        };
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // icons are UI textures: BC7 via the Unknown profile
+        let result = modforge_core::image::import_texture(
+            &name,
+            &bytes,
+            Some(modforge_core::image::FormatProfile::Unknown),
+        );
+        let Some(dds) = result.converted_dds else {
+            self.error(result.summary());
+            return;
+        };
+        let forge = self.forge.as_mut().unwrap();
+        let m = &mut forge.mods[mod_index];
+        let path = format!(
+            "{}.pak:Libs/UI/Textures/Icons/{}.dds",
+            m.id,
+            icon_id.to_lowercase()
+        );
+        m.icons.retain(|i| i.path != path);
+        m.icons.push(modforge_core::model::Icon { data: dds, path });
+        self.icon_cache.remove(&icon_id);
+        self.icon_cache.remove(&icon_id.to_lowercase());
+        let msg = self.tf("ui_icon_replaced", &[&icon_id]);
+        self.success(msg);
     }
 
     fn toggle_starting_inventory(&mut self, item: &ModItem) {
@@ -942,12 +1168,12 @@ impl App {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut self.lang_type_filter,
-                        "All Attributes".to_string(),
+                        "All Attributes".to_owned(),
                         "All Attributes",
                     );
                     ui.selectable_value(
                         &mut self.lang_type_filter,
-                        "Only with Item".to_string(),
+                        "Only with Item".to_owned(),
                         "Only with Item",
                     );
                     for hint in LANG_ATTR_HINTS {
@@ -957,6 +1183,7 @@ impl App {
             let hint = self.t("ui_search_keys_or_values");
             ui.add(
                 egui::TextEdit::singleline(&mut self.lang_search)
+                    .id_source("lang_search")
                     .hint_text(hint)
                     .desired_width(240.0),
             );
@@ -971,7 +1198,7 @@ impl App {
                     .max_height(560.0)
                     .show(ui, |ui| {
                         if entries.is_empty() {
-                            let lang = self.lang_choice.display_name().to_string();
+                            let lang = self.lang_choice.display_name().to_owned();
                             ui.label(
                                 egui::RichText::new(self.tf("ui_no_localization_data", &[&lang]))
                                     .color(MUTED),
@@ -1025,9 +1252,9 @@ impl App {
                         }
                         if ui.button(self.t("ui_edit_lang")).clicked() {
                             match &item {
-                                Some(it) => self.open_lang_editor_item(it.clone()),
+                                Some(it) => self.open_lang_editor_item(it),
                                 None => {
-                                    self.open_lang_editor_standalone(key.clone(), value.clone())
+                                    self.open_lang_editor_standalone(key.clone(), value.clone());
                                 }
                             }
                         }
@@ -1434,7 +1661,7 @@ impl App {
             let mut log = vec![texts.0, texts.1, texts.2];
             let input = PathBuf::from(&prefs.input);
             let output = PathBuf::from(&prefs.output);
-            let mut opts = modforge_tex::convert::Options {
+            let mut opts = modforge_core::tex::convert::Options {
                 save_raw_dds: prefs.save_raw,
                 separate_gloss: prefs.separate_gloss,
                 delete_sources: prefs.delete_source,
@@ -1442,9 +1669,13 @@ impl App {
             };
             let result: Result<Vec<String>, String> = (|| {
                 if input.is_dir() {
-                    let results =
-                        modforge_tex::convert::batch(&input, Some(&output), &opts, prefs.recursive)
-                            .map_err(|e| e.to_string())?;
+                    let results = modforge_core::tex::convert::batch(
+                        &input,
+                        Some(&output),
+                        &opts,
+                        prefs.recursive,
+                    )
+                    .map_err(|e| e.to_string())?;
                     let mut lines = Vec::new();
                     let mut failed = 0;
                     for (file, r) in &results {
@@ -1472,8 +1703,8 @@ impl App {
                     } else {
                         opts.output_dir = Some(output.clone());
                     }
-                    let written =
-                        modforge_tex::convert::convert(&input, &opts).map_err(|e| e.to_string())?;
+                    let written = modforge_core::tex::convert::convert(&input, &opts)
+                        .map_err(|e| e.to_string())?;
                     Ok(written
                         .iter()
                         .map(|p| format!("wrote {}", p.display()))
@@ -1506,7 +1737,7 @@ impl App {
                 .selected_text(self.loadout_slot.clone())
                 .show_ui(ui, |ui| {
                     for slot in LOADOUT_SLOTS {
-                        ui.selectable_value(&mut self.loadout_slot, slot.to_string(), slot);
+                        ui.selectable_value(&mut self.loadout_slot, slot.to_owned(), slot);
                     }
                 });
             if ui.button(self.t("ui_loadout_save")).clicked() {
@@ -1618,8 +1849,7 @@ impl App {
                             let name = all_mods
                                 .iter()
                                 .find(|(mid, _)| mid == id)
-                                .map(|(_, n)| n.clone())
-                                .unwrap_or_else(|| id.clone());
+                                .map_or_else(|| id.clone(), |(_, n)| n.clone());
                             let selected = self.loadout_active_sel.as_deref() == Some(id.as_str());
                             let resp = ui.selectable_label(selected, format!("{name} ({id})"));
                             if resp.clicked() {
@@ -1685,15 +1915,28 @@ impl App {
             .get(&slot)
             .map(|s| s.to_vec())
             .unwrap_or_default();
-        if ids.is_empty() {
-            let msg = self.tf("ui_loadout_empty", &[&slot]);
-            self.warn(msg);
-            return;
-        }
+        // empty loadout applies as "delete mod_order.txt" (alphabetical)
         let invalid = invalid_mod_ids(ids.iter().map(String::as_str));
         if !invalid.is_empty() {
             let msg = self.tf("ui_loadout_invalid_ids", &[&invalid.join(", ")]);
-            self.warn(msg);
+            self.error(msg);
+            return;
+        }
+        // roadmap: conflict-check the active loadout when writing mod_order.txt
+        {
+            let only: std::collections::BTreeSet<String> = ids.iter().cloned().collect();
+            let roots = vec![(mods_dir(&game_dir), modforge_core::conflicts::Source::Local)];
+            let resolver = |_: modforge_core::conflicts::Source,
+                            folder: &str,
+                            dir: &std::path::Path| {
+                modforge_core::conflicts::manifest_name(dir).unwrap_or_else(|| folder.to_owned())
+            };
+            let scan = modforge_core::conflicts::scan_only(&roots, &only, &resolver);
+            if !scan.conflicts.is_empty() {
+                let n = scan.conflicts.len();
+                let msg = self.tf("ui_loadout_conflicts", &[&n.to_string()]);
+                self.warn(msg);
+            }
         }
         match write_mod_order(&mods_dir(&game_dir), &ids) {
             Ok(_) => {
@@ -1822,7 +2065,7 @@ impl App {
                         }
                         return format!("Workshop {folder}");
                     }
-                    folder.to_string()
+                    folder.to_owned()
                 };
             let scan = modforge_core::conflicts::scan(&roots, &resolver);
             if let Ok(mut t) = titles.lock() {
@@ -1893,6 +2136,21 @@ impl App {
                         }
                     }
                     ui.end_row();
+                    ui.label("");
+                    if ui.button("Detect via Steam").clicked() {
+                        match modforge_core::steam::detect_game_dir() {
+                            Some(dir) => {
+                                self.settings.game_dir = dir.display().to_string();
+                                let msg = self.t("ui_gamedir_set");
+                                self.success(msg);
+                            }
+                            None => {
+                                self.warn("KCD2 not found in any Steam library".to_owned());
+                            }
+                        }
+                    }
+                    ui.label("");
+                    ui.end_row();
                     ui.label(self.t("ui_author_name"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.user_name)
@@ -1958,16 +2216,24 @@ impl App {
                 return;
             }
         }
+        let game_dir_changed = self
+            .forge
+            .as_ref()
+            .is_some_and(|f| f.user_config.game_dir != self.settings.game_dir.trim());
         let forge = self.forge.as_mut().unwrap();
-        forge.user_config.game_dir = self.settings.game_dir.trim().to_string();
-        forge.user_config.user_name = self.settings.user_name.trim().to_string();
-        forge.user_config.nexus_mods_dir = self.settings.nexus_dir.trim().to_string();
+        forge.user_config.game_dir = self.settings.game_dir.trim().to_owned();
+        forge.user_config.user_name = self.settings.user_name.trim().to_owned();
+        forge.user_config.nexus_mods_dir = self.settings.nexus_dir.trim().to_owned();
         forge.user_config.language = self.settings.language;
         forge.user_config.auto_load_game_data = self.settings.auto_load;
         forge.save_user_config();
         self.lang_choice = self.settings.language;
         let msg = self.t("ui_settings_saved");
         self.success(msg);
+        if game_dir_changed {
+            // loaded mods belong to the old install; reload everything
+            self.reload_all();
+        }
     }
 
     fn reload_all(&mut self) {

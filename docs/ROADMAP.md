@@ -3,19 +3,13 @@
 Ideas that are not implemented yet (pull requests welcome).
 
 **Editors**
-- Show icons in the item/perk lists and let the user replace them.
 - Parse more file types: `.adb` (animation database), `SurfaceTypes`, BehaviorTrees, `.gfx`, `.mtl`, `.bk2`.
 - Derive more editors from the game's `.xsd` schemas.
 - Make the checker look at more than `Libs/Tables`.
 - More item models beyond the current ones.
 - Files page: for files inside paks, allow overriding base-game data with a 0-byte `.tbl`.
-- Only rename `.xml` files on save; keep STORM file names untouched.
 
 **Mods**
-- Recently opened mods list.
-- Automatic mod version bump when a build changes.
-- Run the conflict checker for the files of the active loadout when writing `mod_order.txt`.
-- Loose-file conflict detection (files outside `.pak` archives).
 
 **Distribution**
 - Code signing / notarisation of the Windows and macOS packages.

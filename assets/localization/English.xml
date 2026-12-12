@@ -1051,4 +1051,34 @@
 		<Cell/>
 		<Cell>Standalone entry</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recent_mods</Cell>
+		<Cell/>
+		<Cell>Recently opened</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_bumped</Cell>
+		<Cell/>
+		<Cell>Version bumped to {0} (export changed)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_conflicts</Cell>
+		<Cell/>
+		<Cell>Warning: {0} conflicting file(s) in this loadout</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open</Cell>
+		<Cell/>
+		<Cell>Open</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_replace_icon</Cell>
+		<Cell/>
+		<Cell>Replace icon…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_icon_replaced</Cell>
+		<Cell/>
+		<Cell>Icon replaced for {0}</Cell>
+	</Row>
 </Table>

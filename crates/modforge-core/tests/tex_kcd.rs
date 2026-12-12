@@ -1,5 +1,13 @@
-use modforge_tex::codec::{decode_dds, encode_dds, Target};
-use modforge_tex::convert::{convert, Options};
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "tests may panic"
+)]
+use modforge_core::tex::codec::{decode_dds, encode_dds, Target};
+use modforge_core::tex::convert::{convert, Options};
 use rusty_dds::Dds;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -248,13 +256,13 @@ fn encode_decode_icon_roundtrip_is_close() {
 fn garbage_and_bad_args_do_not_panic() {
     assert!(decode_dds(b"definitely not a dds").is_err());
     assert!(decode_dds(&[]).is_err());
-    assert!(encode_dds(&[0; 12], 4, 4, Target::Bc7, false).is_err());
-    assert!(encode_dds(&[], 0, 0, Target::Bc7, false).is_err());
+    encode_dds(&[0; 12], 4, 4, Target::Bc7, false).unwrap_err();
+    encode_dds(&[], 0, 0, Target::Bc7, false).unwrap_err();
 }
 
 #[test]
 fn batch_mirrors_folders_and_reports_each_failure() {
-    use modforge_tex::convert::batch;
+    use modforge_core::tex::convert::batch;
     let dir = tmp("batch");
     let rgba = gradient(32, 32, |x, y| [(x * 8) as u8, (y * 8) as u8, 9, 255]);
     let full = encode_dds(&rgba, 32, 32, Target::Bc7, true).unwrap();
@@ -278,47 +286,5 @@ fn batch_mirrors_folders_and_reports_each_failure() {
     let flat = batch(&dir.join("in"), None, &Options::default(), false).unwrap();
     assert_eq!(flat.len(), 2);
     fs::create_dir_all(dir.join("empty")).unwrap();
-    assert!(batch(&dir.join("empty"), None, &Options::default(), true).is_err());
-}
-
-#[test]
-fn cli_converts_reports_and_sets_exit_codes() {
-    let exe = env!("CARGO_BIN_EXE_modforge-tex");
-    let dir = tmp("cli");
-    let rgba = gradient(16, 16, |x, _| [(x * 16) as u8, 1, 2, 255]);
-    fs::write(
-        dir.join("a_dif.dds"),
-        encode_dds(&rgba, 16, 16, Target::Bc1, true).unwrap(),
-    )
-    .unwrap();
-    let ok = std::process::Command::new(exe)
-        .args([
-            "convert",
-            dir.join("a_dif.dds").to_str().unwrap(),
-            "-o",
-            dir.join("x.tif").to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        ok.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ok.stderr)
-    );
-    assert!(dir.join("x.tif").exists());
-    let info = std::process::Command::new(exe)
-        .args(["info", dir.join("a_dif.dds").to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&info.stdout).contains("size:     16x16"));
-    let bad = std::process::Command::new(exe)
-        .args(["convert", dir.join("missing.dds").to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert_eq!(bad.status.code(), Some(2));
-    let ver = std::process::Command::new(exe)
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&ver.stdout).starts_with("modforge-tex "));
+    batch(&dir.join("empty"), None, &Options::default(), true).unwrap_err();
 }

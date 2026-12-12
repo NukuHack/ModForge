@@ -10,36 +10,55 @@ impl Language {
     pub fn all() -> impl Iterator<Item = Language> {
         (0..LANGUAGES.len()).map(Language)
     }
-    /// Game languages + Hungarian/Slovak extras, without NOT_VALID.
+    /// Game languages + Hungarian/Slovak extras, without `NOT_VALID`.
     pub fn valid() -> impl Iterator<Item = Language> {
         Self::all().skip(1)
     }
+    #[must_use]
     pub fn constant(&self) -> &'static str {
         LANGUAGES[self.0].0
     }
     /// English name, used in `<Name>_xml.pak` file names.
+    #[must_use]
     pub fn name(&self) -> &'static str {
         LANGUAGES[self.0].1
     }
+    #[must_use]
     pub fn display_name(&self) -> &'static str {
         LANGUAGES[self.0].2
     }
+    #[must_use]
     pub fn iso_code(&self) -> &'static str {
         LANGUAGES[self.0].3
     }
+    #[must_use]
     pub fn value(&self) -> i64 {
         LANGUAGES[self.0].4
     }
+    #[must_use]
     pub fn from_name(name: &str) -> Option<Language> {
         Self::all().find(|l| l.constant() == name || l.name() == name)
     }
+    #[must_use]
     pub fn from_display_name(name: &str) -> Option<Language> {
         Self::all().find(|l| l.display_name() == name)
     }
+    #[must_use]
     pub fn from_iso_code(code: &str) -> Option<Language> {
         Self::all().find(|l| l.iso_code().eq_ignore_ascii_case(code))
     }
+    /// Stem of the game's `<stem>_xml.pak` localization pak. `CryEngine`
+    /// uses `Chineses`/`Chineset`, not the display names.
+    #[must_use]
+    pub fn pak_stem(&self) -> &'static str {
+        match self.constant() {
+            "CHINESE_SIMPLIFIED" => "Chineses",
+            "CHINESE_TRADITIONAL" => "Chineset",
+            _ => self.name(),
+        }
+    }
     /// UI localization file stem, e.g. `Chinese_Simplified`.
+    #[must_use]
     pub fn ui_file_stem(&self) -> String {
         self.name()
             .replace([' ', '(', ')'], "_")
@@ -74,5 +93,14 @@ mod tests {
             Language::from_iso_code("zh-CN").unwrap().ui_file_stem(),
             "Chinese_Simplified"
         );
+        assert_eq!(
+            Language::from_iso_code("zh-CN").unwrap().pak_stem(),
+            "Chineses"
+        );
+        assert_eq!(
+            Language::from_iso_code("zh-TW").unwrap().pak_stem(),
+            "Chineset"
+        );
+        assert_eq!(Language::ENGLISH.pak_stem(), "English");
     }
 }

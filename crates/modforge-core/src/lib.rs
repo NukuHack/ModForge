@@ -1,4 +1,15 @@
-//! ModForge core library: everything except the GUI.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "tests may panic"
+    )
+)]
+//! `ModForge` core library: everything except the GUI.
 //!
 //! A desktop toolkit for Kingdom Come: Deliverance II modders — edit game
 //! data and localisation, build mods into `.pak` files, manage load order,
@@ -21,7 +32,9 @@ pub mod pak;
 pub mod paths;
 pub mod props;
 pub mod services;
+pub mod steam;
 pub mod storm;
+pub mod tex;
 pub mod update;
 pub mod user_config;
 pub mod util;

@@ -18,6 +18,7 @@ impl XmlNode {
             ..Default::default()
         }
     }
+    #[must_use]
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
             .iter()
@@ -28,12 +29,14 @@ impl XmlNode {
         if let Some(slot) = self.attrs.iter_mut().find(|(n, _)| n == name) {
             slot.1 = value.into();
         } else {
-            self.attrs.push((name.to_string(), value.into()));
+            self.attrs.push((name.to_owned(), value.into()));
         }
     }
+    #[must_use]
     pub fn child(&self, tag: &str) -> Option<&XmlNode> {
         self.children.iter().find(|c| c.tag == tag)
     }
+    #[must_use]
     pub fn find_deep(&self, tag: &str) -> Option<&XmlNode> {
         if self.tag == tag {
             return Some(self);
@@ -50,8 +53,9 @@ impl XmlNode {
     }
 
     /// Indented rendering, 2 spaces, leaf `<tag attrs />`.
-    /// Attribute values and text are escaped (Java's XmlNode did not escape
+    /// Attribute values and text are escaped (Java's `XmlNode` did not escape
     /// attributes; that produced broken XML, fixed here).
+    #[must_use]
     pub fn render(&self, depth: usize) -> String {
         let indent = "  ".repeat(depth);
         let mut attrs = String::new();
@@ -86,6 +90,7 @@ impl XmlNode {
     }
 }
 
+#[must_use]
 pub fn decode_bytes(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8(rest.to_vec()).ok();
@@ -111,11 +116,13 @@ pub fn decode_bytes(bytes: &[u8]) -> Option<String> {
 /// exactly like the Java loaders). DOCTYPE is tolerated but never fetched;
 /// entity declarations are not expanded beyond the five XML entities and
 /// numeric character references.
+#[must_use]
 pub fn parse(bytes: &[u8]) -> Option<XmlNode> {
     let text = decode_bytes(bytes)?;
     parse_str(&text)
 }
 
+#[must_use]
 pub fn parse_str(text: &str) -> Option<XmlNode> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(text);
@@ -124,7 +131,12 @@ pub fn parse_str(text: &str) -> Option<XmlNode> {
     let mut root: Option<XmlNode> = None;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) => stack.push(node_from(&e)?),
+            Ok(Event::Start(e)) => {
+                if stack.len() > 256 {
+                    return None; // render/clone/drop are recursive
+                }
+                stack.push(node_from(&e)?);
+            }
             Ok(Event::Empty(e)) => {
                 let node = node_from(&e)?;
                 attach(&mut stack, &mut root, node);
@@ -183,10 +195,10 @@ fn attach(stack: &mut [XmlNode], root: &mut Option<XmlNode>, node: XmlNode) {
 }
 
 fn node_from(e: &quick_xml::events::BytesStart) -> Option<XmlNode> {
-    let mut node = XmlNode::new(e.name().as_ref().to_string());
+    let mut node = XmlNode::new(e.name().as_ref().to_owned());
     for attr in e.attributes() {
         let attr = attr.ok()?;
-        let name = attr.key.as_ref().to_string();
+        let name = attr.key.as_ref().to_owned();
         let value = attr
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .ok()?

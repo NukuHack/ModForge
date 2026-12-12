@@ -1,10 +1,10 @@
-//! ModForge texture backend.
+//! Texture backend (formerly the separate modforge-tex crate).
 //!
 //! * [`kcd`]     – Kingdom Come split-DDS loader (`x.dds`, `x.dds.1..N`, `x.dds.a`, `x.dds.1a..`)
-//! * [`convert`] – KCD texture -> TIFF / raw DDS pipeline (port of KCDTextureExporter)
+//! * [`convert`] – KCD texture -> TIFF / raw DDS pipeline (port of `KCDTextureExporter`)
 //! * [`codec`]   – plain DDS decode / encode helpers (icons, imports)
 //!
-//! All BCn work is delegated to `rusty_dds`; nothing in here implements a codec.
+//! All `BCn` work is delegated to `rusty_dds`; nothing in here implements a codec.
 
 pub mod codec;
 pub mod convert;

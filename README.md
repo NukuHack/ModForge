@@ -21,14 +21,14 @@ Get the one for your system from the [latest release](https://github.com/NukuHac
 | macOS (Apple Silicon) | `ModForge-<version>-macos-arm64.zip` |
 | macOS (Intel) | `ModForge-<version>-macos-x64.zip` |
 
-Unzip anywhere and start `ModForge` (`ModForge.exe` on Windows, `./ModForge` on Linux, `ModForge.app` on macOS). The `modforge-tex` command-line tool is in the same package.
+Unzip anywhere and start `ModForge` (`ModForge.exe` on Windows, `./ModForge` on Linux, `ModForge.app` on macOS). The texture converter CLI is built into the same binary (`ModForge tex …`).
 
 > The packages are not code-signed, so the first start may show a warning.
 > **Windows:** *More info → Run anyway*. **macOS:** right-click → *Open*, or run
 > `xattr -dr com.apple.quarantine ModForge.app`.
 
 On first start open **Settings** and select your Kingdom Come: Deliverance II folder (the one that contains `Data`,
-`Localization` and `Mods`). ModForge tells you if the folder is not valid.
+`Localization` and `Mods`) — or use **Detect via Steam**. ModForge tells you if the folder is not valid.
 
 ## What it does
 
@@ -51,12 +51,12 @@ The full list with what is covered by automated tests is in [docs/FEATURES.md](d
 
 ## Texture converter on the command line
 
-Each release also contains `modforge-tex` (no GUI) for scripts and batch jobs:
+The same binary doubles as a texture converter CLI for scripts and batch jobs:
 
 ```sh
-modforge-tex convert path/to/Textures -r -o out/         # whole tree, keeps the folder layout
-modforge-tex convert rock_dif.dds -o rock.tif --raw --gloss
-modforge-tex info rock_dif.dds
+ModForge tex convert path/to/Textures -r -o out/         # whole tree, keeps the folder layout
+ModForge tex convert rock_dif.dds -o rock.tif --raw --gloss
+ModForge tex info rock_dif.dds
 ```
 
 ## Where ModForge keeps its files
@@ -84,8 +84,8 @@ ModForge is a Rust workspace; there is no Java/Maven/JNI anymore.
 git clone https://github.com/NukuHack/ModForge.git && cd ModForge
 cargo test --workspace                 # all tests
 cargo run --release -p modforge        # the GUI (binary name: ModForge)
-cargo run --release -p modforge-tex -- --help
-cargo build --workspace --release      # → target/release/ModForge + modforge-tex
+cargo run --release -p modforge -- tex --help
+cargo build --workspace --release      # → target/release/ModForge (GUI + `tex` CLI)
 ```
 
 Useful commands:
@@ -108,9 +108,8 @@ The UI texts live as plain XML in `assets/localization/<Language>.xml` (one `Row
 ```
 crates/modforge-core/   everything except the GUI: data model, XML/PAK services,
                         archive install, loadouts, item schema check, conflicts,
-                        trash, backups, update check, texture import
-crates/modforge-tex/    split-DDS loader, TIFF export, modforge-tex CLI
-crates/modforge/        egui GUI (pages + editors)
+                        trash, backups, update check, textures (split-DDS/TIFF)
+crates/modforge/        egui GUI (pages + editors) + `tex` CLI
 assets/localization/    UI translations (plain XML)
 assets/icons/           app icon (.png/.ico)
 scripts/                repository checks
@@ -131,8 +130,8 @@ version ┘   (tests + app)   (main branch only)
 |---|---|
 | `lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `scripts/check-localization.py` |
 | `version` | Reads `VERSION` (`MAJOR.MINOR`, edit it by hand for a new minor) and picks the next free `v<MAJOR.MINOR>.<n>` tag |
-| `package` | On each of Windows x64/ARM64, Linux x64/ARM64, macOS Intel/Apple Silicon: `cargo test --workspace --release`, build the GUI + `modforge-tex`, zip/tar them (macOS as `ModForge.app`) |
-| `release` | Only on pushes to `master`: creates the tag and the GitHub release with all 12 files and `SHA256SUMS.txt` |
+| `package` | On each of Windows x64/ARM64, Linux x64/ARM64, macOS Intel/Apple Silicon: `cargo test --workspace --release`, build the single binary, zip/tar it (macOS as `ModForge.app`) |
+| `release` | Only on pushes to `master`: creates the tag and the GitHub release with all 6 platform packages and `SHA256SUMS.txt` |
 
 - **Every push to `master` is a release.** Keep `master` green; put `[skip release]` in a commit message for docs-only changes.
 - Pull requests run everything except `release`.

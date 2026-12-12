@@ -30,7 +30,7 @@ pub struct LangEditor {
     pub language: Language,
     pub target_mod: Option<usize>,
     pub dirty: bool,
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "kept for parity / future use")]
     pub standalone: bool,
 }
 
@@ -44,7 +44,7 @@ pub struct LangEntry {
 pub struct StormEditor {
     pub item: ModItem,
     pub storm: Storm,
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "kept for parity / future use")]
     pub source: Option<usize>,
     pub target_mod: Option<usize>,
     pub selected: Option<usize>,
@@ -76,7 +76,7 @@ impl App {
         self.navigate(Page::ItemEdit);
     }
 
-    pub fn open_lang_editor_item(&mut self, item: ModItem) {
+    pub fn open_lang_editor_item(&mut self, item: &ModItem) {
         let language = self.lang_choice;
         let entries = item
             .lang_attributes()
@@ -174,7 +174,7 @@ impl App {
         card(ui, "", |ui| {
             ui.horizontal(|ui| {
                 ui.label(&labels[0]);
-                let mut prefix = editor.item.path_prefix().to_string();
+                let mut prefix = editor.item.path_prefix().to_owned();
                 if ui.text_edit_singleline(&mut prefix).changed() {
                     if prefix.trim().is_empty() {
                         editor.item.remove_path_prefix();
@@ -188,7 +188,7 @@ impl App {
                     changed = true;
                 }
                 if ui.button(&labels[2]).clicked() {
-                    ui.ctx().copy_text(editor.item.path_prefix().to_string());
+                    ui.ctx().copy_text(editor.item.path_prefix().to_owned());
                 }
             });
             ui.horizontal(|ui| {
@@ -325,6 +325,7 @@ impl App {
                     e.original = item;
                     e.dirty = false;
                 }
+                self.mark_unexported(mod_index);
                 let msg = self.t("ui_item_changes_saved");
                 self.success(msg);
             }
@@ -348,9 +349,11 @@ impl App {
         if !self.validate_editor_item(&item) {
             return;
         }
-        self.add_item_to_mod(item, target);
+        self.add_item_to_mod(&item, target);
         if let Some(e) = &mut self.item_editor {
             e.dirty = false;
+            e.source = Some(target);
+            e.original = e.item.clone();
         }
     }
 
@@ -420,7 +423,7 @@ impl App {
         }
         let mut changed = false;
         let editor = self.lang_editor.as_mut().unwrap();
-        for entry in editor.entries.iter_mut() {
+        for entry in &mut editor.entries {
             card(ui, "", |ui| {
                 if let Some(attr) = &entry.attr {
                     ui.label(egui::RichText::new(attr).color(ACCENT).strong());
@@ -470,12 +473,21 @@ impl App {
             .map(|e| (e.key.clone(), e.value.clone()))
             .collect();
         let count = entries.len();
-        if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(target)) {
+        let saved = if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(target)) {
             m.add_local(language, entries);
+            true
+        } else {
+            false
+        };
+        if !saved {
+            let msg = self.t("ui_select_mod_first");
+            self.warn(msg);
+            return;
         }
         if let Some(e) = &mut self.lang_editor {
             e.dirty = false;
         }
+        self.mark_unexported(target);
         let msg = self.tf("ui_entries_added", &[&count.to_string()]);
         self.success(msg);
     }
@@ -580,9 +592,9 @@ impl App {
                         for i in 0..editor.storm.rules.len() {
                             let rule = &editor.storm.rules[i];
                             let name = if rule.name().is_empty() {
-                                "(unnamed)".to_string()
+                                "(unnamed)".to_owned()
                             } else {
-                                rule.name().to_string()
+                                rule.name().to_owned()
                             };
                             let label = format!(
                                 "{name}\n{}s · {}o{}",
@@ -650,7 +662,7 @@ impl App {
             for key in ["name", "comment", "mode"] {
                 ui.horizontal(|ui| {
                     ui.label(format!("{key}:"));
-                    let mut value = rule.attr(key).to_string();
+                    let mut value = rule.attr(key).to_owned();
                     if ui.text_edit_singleline(&mut value).changed() {
                         rule.set_attr(key, &value);
                         changed = true;
@@ -678,7 +690,7 @@ impl App {
                 changed = true;
             }
             if ui.small_button("＋ attribute").clicked() {
-                rule.attrs.push(("new_attr".to_string(), String::new()));
+                rule.attrs.push(("new_attr".to_owned(), String::new()));
                 changed = true;
             }
             ui.add_space(6.0);
@@ -699,7 +711,7 @@ impl App {
         if delete {
             let name = self.storm_editor.as_ref().unwrap().storm.rules[selected]
                 .name()
-                .to_string();
+                .to_owned();
             self.modal = Some(Modal::Confirm {
                 title: self.t("ui_confirm_delete"),
                 body: name,
@@ -715,8 +727,8 @@ impl App {
         };
         // validate + normalize rule names like the Java wizard
         let mut storm = editor.storm.clone();
-        for rule in storm.rules.iter_mut() {
-            let raw = rule.name().trim().to_string();
+        for rule in &mut storm.rules {
+            let raw = rule.name().trim().to_owned();
             if raw.is_empty() || !valid_rule_name(&raw) {
                 self.error(format!("Invalid rule name: '{raw}'"));
                 return;
@@ -748,6 +760,7 @@ impl App {
             e.storm = storm;
             e.dirty = false;
         }
+        self.mark_unexported(target);
         let msg = self.t("ui_item_changes_saved");
         self.success(msg);
     }
@@ -791,7 +804,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
     let mut changed = false;
     let info = field_info(&attr.name);
     ui.horizontal_wrapped(|ui| {
-        let label = info.label_or(&attr.name).to_string();
+        let label = info.label_or(&attr.name).to_owned();
         ui.label(egui::RichText::new(label).strong())
             .on_hover_text(if info.help.is_empty() {
                 attr.name.clone()
@@ -849,7 +862,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                 {
                     *items = text
                         .split([',', ' ', '\n'])
-                        .map(|s| s.trim().to_string())
+                        .map(|s| s.trim().to_owned())
                         .filter(|s| !s.is_empty())
                         .collect();
                     changed = true;
@@ -872,7 +885,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                     }
                     if ui.button("＋ Add param").clicked() {
                         params.push(BuffParam {
-                            key: "strength".to_string(),
+                            key: "strength".to_owned(),
                             op: '+',
                             value: 0.0,
                         });
@@ -938,7 +951,11 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
             ui.label(egui::RichText::new(name).color(MUTED).size(12.0));
         }
         egui::ComboBox::from_id_salt(("buffop", &param.key))
-            .selected_text(param.op.to_string())
+            .selected_text(if param.op == '\0' {
+                "flag".to_owned()
+            } else {
+                param.op.to_string()
+            })
             .width(52.0)
             .show_ui(ui, |ui| {
                 for op in ['+', '-', '=', '*', '%', '<', '>', '!'] {
@@ -950,9 +967,10 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
                     }
                 }
             });
-        if ui
-            .add(egui::DragValue::new(&mut param.value).speed(0.5))
-            .changed()
+        if param.op != '\0'
+            && ui
+                .add(egui::DragValue::new(&mut param.value).speed(0.5))
+                .changed()
         {
             changed = true;
         }
@@ -995,7 +1013,7 @@ fn xml_node_editor(ui: &mut egui::Ui, node: &mut XmlNode) -> bool {
             changed = true;
         }
         if ui.small_button("＋ attr").clicked() {
-            node.attrs.push(("new_attr".to_string(), String::new()));
+            node.attrs.push(("new_attr".to_owned(), String::new()));
             changed = true;
         }
         ui.label(egui::RichText::new(">").color(MUTED));
@@ -1063,7 +1081,7 @@ fn node_list_editor(ui: &mut egui::Ui, nodes: &mut Vec<XmlNode>, default_tag: &s
 }
 
 // keep DANGER referenced for delete buttons in this module's palette
-#[allow(dead_code)]
+#[allow(dead_code, reason = "kept for parity / future use")]
 fn _palette() -> egui::Color32 {
     DANGER
 }

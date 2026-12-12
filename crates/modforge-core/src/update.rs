@@ -9,6 +9,7 @@ pub const REPO: &str = "NukuHack/ModForge";
 
 /// Release builds get the version from CI (`MODFORGE_VERSION`); local/dev
 /// builds report `dev`, which never triggers an update notice.
+#[must_use]
 pub fn app_version() -> &'static str {
     match option_env!("MODFORGE_VERSION") {
         Some(v) if !v.trim().is_empty() => v,
@@ -16,14 +17,15 @@ pub fn app_version() -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub tag: String,
     pub url: String,
 }
 
+#[must_use]
 pub fn parse_version(s: &str) -> Option<Vec<u64>> {
-    let s = s.trim().strip_prefix('v').unwrap_or(s.trim());
+    let s = s.trim().strip_prefix('v').unwrap_or_else(|| s.trim());
     let mut parts = Vec::new();
     for part in s.split('.').take(4) {
         let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -42,6 +44,7 @@ pub fn parse_version(s: &str) -> Option<Vec<u64>> {
     }
 }
 
+#[must_use]
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     let (Some(a), Some(b)) = (parse_version(candidate), parse_version(current)) else {
         return false;
@@ -60,12 +63,11 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 pub fn parse_github_release(json: &str) -> Option<Release> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let tag = value.get("tag_name")?.as_str()?.to_string();
-    let url = value
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("https://github.com/{REPO}/releases/latest"));
+    let tag = value.get("tag_name")?.as_str()?.to_owned();
+    let url = value.get("html_url").and_then(|v| v.as_str()).map_or_else(
+        || format!("https://github.com/{REPO}/releases/latest"),
+        str::to_owned,
+    );
     Some(Release { tag, url })
 }
 
@@ -74,11 +76,15 @@ pub fn parse_github_release(json: &str) -> Option<Release> {
 pub fn ensure_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        #[allow(deprecated)] // ring provider: no post-quantum, fine for two GETs
+        #[allow(
+            deprecated,
+            reason = "ring provider: no post-quantum, fine for two GETs"
+        )]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
 
+#[must_use]
 pub fn fetch_latest() -> Option<Release> {
     ensure_crypto_provider();
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
@@ -112,8 +118,7 @@ pub fn check(
     let mut state = Properties::load(state_file);
     let enabled = state
         .get("enabled")
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(true);
+        .is_none_or(|v| v.eq_ignore_ascii_case("true"));
     if !enabled {
         return None;
     }

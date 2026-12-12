@@ -5,7 +5,7 @@ pub enum Error {
     Io(std::io::Error),
     Msg(String),
     Zip(zip::result::ZipError),
-    Tex(modforge_tex::TexError),
+    Tex(crate::tex::TexError),
     Image(image::ImageError),
 }
 
@@ -39,8 +39,8 @@ impl From<zip::result::ZipError> for Error {
         Error::Zip(e)
     }
 }
-impl From<modforge_tex::TexError> for Error {
-    fn from(e: modforge_tex::TexError) -> Self {
+impl From<crate::tex::TexError> for Error {
+    fn from(e: crate::tex::TexError) -> Self {
         Error::Tex(e)
     }
 }
@@ -56,6 +56,6 @@ impl From<String> for Error {
 }
 impl From<&str> for Error {
     fn from(s: &str) -> Self {
-        Error::Msg(s.to_string())
+        Error::Msg(s.to_owned())
     }
 }

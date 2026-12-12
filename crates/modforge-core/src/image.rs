@@ -4,8 +4,8 @@
 use crate::error::{Error, Result};
 use crate::pak::{collect_files, is_zip_like, read_entries, safe_join};
 use crate::props::Properties;
+use crate::tex::codec::{decode_dds, decode_dds_file, encode_dds, encode_dds_srgb, Target};
 use crate::util::random_string;
-use modforge_tex::codec::{decode_dds, encode_dds, Target};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,6 +23,7 @@ pub enum FormatProfile {
 }
 
 impl FormatProfile {
+    #[must_use]
     pub fn display_name(&self) -> &'static str {
         match self {
             FormatProfile::Diffuse => "Diffuse",
@@ -36,15 +37,25 @@ impl FormatProfile {
             FormatProfile::Unknown => "Unknown",
         }
     }
+    #[must_use]
     pub fn target(&self) -> Target {
         match self {
-            FormatProfile::Diffuse | FormatProfile::Gloss | FormatProfile::Mask => Target::Bc3,
+            FormatProfile::Diffuse | FormatProfile::Unknown => Target::Bc7,
+            FormatProfile::Gloss | FormatProfile::Mask => Target::Bc3,
             FormatProfile::Normal | FormatProfile::Specular => Target::Bc5,
             FormatProfile::AmbientOcclusion | FormatProfile::Emissive => Target::Bc1,
             FormatProfile::Id => Target::Rgba8,
-            FormatProfile::Unknown => Target::Bc7,
         }
     }
+    /// Colour data the game samples as sRGB.
+    #[must_use]
+    pub fn is_srgb(&self) -> bool {
+        matches!(
+            self,
+            FormatProfile::Diffuse | FormatProfile::Emissive | FormatProfile::Unknown
+        )
+    }
+    #[must_use]
     pub fn target_name(&self) -> &'static str {
         match self.target() {
             Target::Bc1 => "BC1",
@@ -55,12 +66,13 @@ impl FormatProfile {
         }
     }
     /// Suffix detection, in the Java order.
+    #[must_use]
     pub fn detect(file_name: &str) -> FormatProfile {
         let stem = crate::util::stem_of(file_name).to_lowercase();
         let has = |suffixes: &[&str]| suffixes.iter().any(|s| stem.ends_with(s));
         if has(&["_dif", "_d", "_diffuse", "_albedo", "_color", "_colour"]) {
             FormatProfile::Diffuse
-        } else if has(&["_nrm", "_n", "_normal", "_nor"]) {
+        } else if has(&["_ddna", "_ddn", "_nrm", "_n", "_normal", "_nor"]) {
             FormatProfile::Normal
         } else if has(&["_spec", "_s", "_specular", "_rough", "_roughness"]) {
             FormatProfile::Specular
@@ -97,6 +109,7 @@ pub struct TextureImportResult {
 }
 
 impl TextureImportResult {
+    #[must_use]
     pub fn summary(&self) -> String {
         let mut out = format!(
             "Source: {} ({}×{})\nProfile: {} [{}]\n",
@@ -116,8 +129,7 @@ impl TextureImportResult {
                 self.output_format_description,
                 self.converted_dds
                     .as_ref()
-                    .map(|b| format!("{} bytes", b.len()))
-                    .unwrap_or_else(|| "n/a".into())
+                    .map_or_else(|| "n/a".into(), |b| format!("{} bytes", b.len()))
             ));
         }
         if !self.warnings.is_empty() {
@@ -129,25 +141,26 @@ impl TextureImportResult {
         if let Some(action) = &self.action_required {
             out.push_str(&format!("Action needed: {action}\n"));
         }
-        out.trim().to_string()
+        out.trim().to_owned()
     }
 }
 
 /// Import any supported image (DDS or raster) and re-encode as KCD DDS with
 /// a full mip chain. Unreadable input -> failed result, not an error.
+#[must_use]
 pub fn import_texture(
     file_name: &str,
     bytes: &[u8],
     manual_profile: Option<FormatProfile>,
 ) -> TextureImportResult {
     let mut result = TextureImportResult {
-        source_file_name: file_name.to_string(),
-        detected_source_format: "Unknown".to_string(),
+        source_file_name: file_name.to_owned(),
+        detected_source_format: "Unknown".to_owned(),
         ..Default::default()
     };
     let (width, height, pixels, format) = if bytes.starts_with(b"DDS ") {
         match decode_dds(bytes) {
-            Ok(rgba) => (rgba.width, rgba.height, rgba.pixels, "DDS".to_string()),
+            Ok(rgba) => (rgba.width, rgba.height, rgba.pixels, "DDS".to_owned()),
             Err(e) => {
                 result.warnings.push(format!("Cannot read DDS: {e}"));
                 result.action_required = Some("select a readable texture file".into());
@@ -160,8 +173,7 @@ pub fn import_texture(
                 let rgba = img.to_rgba8();
                 let (w, h) = rgba.dimensions();
                 let format = image::guess_format(bytes)
-                    .map(|f| format!("{f:?}"))
-                    .unwrap_or_else(|_| "Raster".into());
+                    .map_or_else(|_| "Raster".into(), |f| format!("{f:?}"));
                 (w, h, rgba.into_raw(), format)
             }
             Err(e) => {
@@ -197,10 +209,15 @@ pub fn import_texture(
     } else {
         result.profile.target()
     };
-    match encode_dds(&pixels, width, height, target, true) {
+    let encoded = if result.profile.is_srgb() {
+        encode_dds_srgb(&pixels, width, height, target, true)
+    } else {
+        encode_dds(&pixels, width, height, target, true)
+    };
+    match encoded {
         Ok(dds) => {
             result.conversion_succeeded = true;
-            result.output_format_description = result.profile.target_name().to_string();
+            result.output_format_description = result.profile.target_name().to_owned();
             result.converted_dds = Some(dds);
         }
         Err(e) => {
@@ -217,7 +234,7 @@ fn backup_if_exists(path: &Path) {
     if !path.exists() {
         return;
     }
-    let parent = path.parent().unwrap_or(Path::new("."));
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let backup_dir = parent.join("image_backup");
     let _ = std::fs::create_dir_all(&backup_dir);
     let stem = path
@@ -240,7 +257,8 @@ fn convert_single(src: &Path, output_dir: &Path, to_png: bool) -> Result<PathBuf
         .unwrap_or_default();
     let bytes = std::fs::read(src)?;
     if to_png {
-        let rgba = decode_dds(&bytes)?;
+        // assemble KCD split sets instead of failing on the base file alone
+        let rgba = decode_dds_file(src)?;
         let out = output_dir.join(format!("{stem}.png"));
         backup_if_exists(&out);
         let img = image::RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels)
@@ -250,7 +268,7 @@ fn convert_single(src: &Path, output_dir: &Path, to_png: bool) -> Result<PathBuf
     } else {
         let img = image::load_from_memory(&bytes)?.to_rgba8();
         let (w, h) = img.dimensions();
-        let dds = encode_dds(&img.into_raw(), w, h, Target::Bc7, true)?;
+        let dds = encode_dds_srgb(&img.into_raw(), w, h, Target::Bc7, true)?;
         let out = output_dir.join(format!("{stem}.dds"));
         backup_if_exists(&out);
         std::fs::write(&out, dds)?;
@@ -272,7 +290,8 @@ pub fn convert_images(input: &Path, to_png: bool) -> Result<Vec<PathBuf>> {
                 .unwrap_or_default();
             if (to_png && ext == "dds") || (!to_png && ext == "png") {
                 if let Some(parent) = file.parent() {
-                    if let Ok(out) = convert_single(&file, parent, to_png) {
+                    {
+                        let out = convert_single(&file, parent, to_png)?;
                         outputs.push(out);
                     }
                 }
@@ -285,7 +304,7 @@ pub fn convert_images(input: &Path, to_png: bool) -> Result<Vec<PathBuf>> {
             .unwrap_or_default();
         let base = input
             .parent()
-            .unwrap_or(Path::new("."))
+            .unwrap_or_else(|| Path::new("."))
             .join(format!("{stem}_converted"));
         for entry in read_entries(input)? {
             let ext = Path::new(&entry.name)
@@ -302,13 +321,11 @@ pub fn convert_images(input: &Path, to_png: bool) -> Result<Vec<PathBuf>> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
                 std::fs::write(&target, &entry.data)?;
-                if let Ok(out) = convert_single(&target, parent, to_png) {
-                    outputs.push(out);
-                }
+                outputs.push(convert_single(&target, parent, to_png)?);
             }
         }
     } else if input.is_file() {
-        let parent = input.parent().unwrap_or(Path::new("."));
+        let parent = input.parent().unwrap_or_else(|| Path::new("."));
         outputs.push(convert_single(input, parent, to_png)?);
     }
     Ok(outputs)
@@ -316,7 +333,7 @@ pub fn convert_images(input: &Path, to_png: bool) -> Result<Vec<PathBuf>> {
 
 // ── KCD converter prefs ───────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KcdPrefs {
     pub input: String,
     pub output: String,
@@ -342,19 +359,19 @@ impl Default for KcdPrefs {
 }
 
 impl KcdPrefs {
+    #[must_use]
     pub fn load(path: &Path) -> KcdPrefs {
         let props = Properties::load(path);
         let mut prefs = KcdPrefs::default();
         let get_bool = |key: &str, default: bool| {
             props
                 .get(key)
-                .map(|v| v.eq_ignore_ascii_case("true"))
-                .unwrap_or(default)
+                .map_or(default, |v| v.eq_ignore_ascii_case("true"))
         };
         prefs.remember_paths = get_bool("rememberPaths", true);
         if prefs.remember_paths {
-            prefs.input = props.get("input").unwrap_or("").to_string();
-            prefs.output = props.get("output").unwrap_or("").to_string();
+            prefs.input = props.get("input").unwrap_or("").to_owned();
+            prefs.output = props.get("output").unwrap_or("").to_owned();
         }
         prefs.save_raw = get_bool("saveRaw", false);
         prefs.separate_gloss = get_bool("separateGloss", false);
@@ -405,7 +422,21 @@ mod tests {
         let result = import_texture("rock_dif.png", &png, None);
         assert!(result.conversion_succeeded, "{}", result.summary());
         assert!(result.converted_dds.as_ref().unwrap().starts_with(b"DDS "));
-        assert_eq!(result.output_format_description, "BC3");
+        assert_eq!(result.output_format_description, "BC7");
+        // diffuse imports are sRGB-tagged like the game's own textures
+        let dds = rusty_dds::Dds::read_limited(
+            result.converted_dds.as_ref().unwrap().as_slice(),
+            crate::tex::codec::MAX_DDS_BYTES,
+        )
+        .unwrap();
+        assert_eq!(
+            dds.get_dxgi_format(),
+            Some(rusty_dds::DxgiFormat::BC7_UNorm_sRGB)
+        );
+        assert_eq!(
+            FormatProfile::detect("rock_ddna.png"),
+            FormatProfile::Normal
+        );
         let bad = import_texture("rock_dif.png", b"garbage", None);
         assert!(!bad.conversion_succeeded);
         assert!(bad.action_required.is_some());
