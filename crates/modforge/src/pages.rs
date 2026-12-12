@@ -919,10 +919,14 @@ impl App {
                             for item in &items[range] {
                                 let selected =
                                     self.selected_item.as_ref().is_some_and(|s| s == item);
-                                let label = if item.id.chars().count() > 45 {
-                                    format!("{}…", item.id.chars().take(45).collect::<String>())
-                                } else {
-                                    item.id.clone()
+                                let label = {
+                                    let text =
+                                        format!("{} · {}", item.entry.class, item.display_label());
+                                    if text.chars().count() > 52 {
+                                        format!("{}…", text.chars().take(52).collect::<String>())
+                                    } else {
+                                        text
+                                    }
                                 };
                                 ui.horizontal(|ui| {
                                     if let Some(tex) = self.icon_texture(ui.ctx(), item) {
@@ -956,10 +960,38 @@ impl App {
         }
         if !self.item_search.trim().is_empty() {
             let needle = self.item_search.to_lowercase();
-            items.retain(|i| i.id.to_lowercase().contains(&needle));
+            items.retain(|i| {
+                i.id.to_lowercase().contains(&needle)
+                    || i.display_label().to_lowercase().contains(&needle)
+            });
         }
         items.sort_by(|a, b| a.id.cmp(&b.id));
         items
+    }
+
+    fn related_bundle(&self, item: &ModItem) -> Vec<ModItem> {
+        let Some(forge) = &self.forge else {
+            return vec![item.clone()];
+        };
+        // pool: current source first, then base game (mod rows often
+        // reference vanilla partners)
+        let mut pool: Vec<ModItem> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let sources: Vec<&Vec<ModItem>> = match self.item_source {
+            Some(i) => vec![
+                &forge.mods.get(i).unwrap_or(&forge.game).items,
+                &forge.game.items,
+            ],
+            None => vec![&forge.game.items],
+        };
+        for src in sources {
+            for it in src {
+                if seen.insert((it.entry.class, it.id.clone())) {
+                    pool.push(it.clone());
+                }
+            }
+        }
+        modforge_core::relations::bundle(item, &pool)
     }
 
     fn item_detail(&mut self, ui: &mut egui::Ui) {
@@ -969,7 +1001,11 @@ impl App {
             return;
         };
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&item.id).strong().size(16.0));
+            ui.label(
+                egui::RichText::new(item.display_label())
+                    .strong()
+                    .size(16.0),
+            );
             ui.label(
                 egui::RichText::new(item.entry.class)
                     .color(ACCENT)
@@ -1029,6 +1065,50 @@ impl App {
                 }
             }
         });
+        // related items (Perk <-> PerkBuff <-> Buff etc.)
+        let bundle = self.related_bundle(&item);
+        if bundle.len() > 1 {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(format!("Related ({}):", bundle.len()))
+                    .strong()
+                    .color(ACCENT),
+            );
+            let mut jump: Option<ModItem> = None;
+            for rel in &bundle {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(rel.entry.class).color(MUTED).size(12.0));
+                    let current = rel.entry.class == item.entry.class && rel.id == item.id;
+                    if ui.selectable_label(current, rel.display_label()).clicked() && !current {
+                        jump = Some(rel.clone());
+                    }
+                    ui.label(
+                        egui::RichText::new(&rel.id)
+                            .color(MUTED)
+                            .size(11.0)
+                            .monospace(),
+                    );
+                });
+            }
+            if let Some(target) = jump {
+                self.selected_item = Some(target);
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Copy bundle to mod…").clicked() {
+                    self.modal = Some(Modal::AddBundleToMod {
+                        items: bundle.clone(),
+                        selected: self.item_source.unwrap_or(0),
+                        new_ids: true,
+                    });
+                }
+                if let Some(mod_index) = self.item_source {
+                    if ui.button("Duplicate bundle here (new ids)").clicked() {
+                        self.add_bundle_to_mod(&bundle, mod_index, true);
+                    }
+                }
+            });
+        }
         ui.add_space(8.0);
         egui::ScrollArea::vertical()
             .max_height(460.0)

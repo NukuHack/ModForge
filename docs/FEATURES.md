@@ -25,6 +25,8 @@
 | Friendly field labels, groups, help and price scaling (`FieldInfo`) | Tested (data), used by the item editor |
 | "Henry's starting inventory" patch table | Tested (generator), Manual (menu) |
 | Path-prefix (separate `.pak`) per item | Manual |
+| Related items bundle (Perk ↔ PerkBuff ↔ Buff): copy/duplicate together with fresh random ids, references rewritten | Tested (logic), Manual (page) |
+| Item list shows class + human name (`perk_name`/`buff_name`), search matches name | Manual |
 
 ## Load order and conflicts
 | Feature | Status |

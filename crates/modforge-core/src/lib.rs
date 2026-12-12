@@ -31,6 +31,7 @@ pub mod mods;
 pub mod pak;
 pub mod paths;
 pub mod props;
+pub mod relations;
 pub mod services;
 pub mod steam;
 pub mod storm;

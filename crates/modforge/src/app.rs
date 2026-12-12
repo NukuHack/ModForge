@@ -90,6 +90,11 @@ pub enum Modal {
         item: Box<ModItem>,
         selected: usize,
     },
+    AddBundleToMod {
+        items: Vec<ModItem>,
+        selected: usize,
+        new_ids: bool,
+    },
     RestoreMod {
         entries: Vec<PathBuf>,
         selected: usize,
@@ -709,6 +714,7 @@ impl App {
         let mut close = false;
         let mut action: Option<ConfirmAction> = None;
         let mut add_to_mod: Option<(ModItem, usize)> = None;
+        let mut add_bundle: Option<(Vec<ModItem>, usize, bool)> = None;
         let mut restore: Option<PathBuf> = None;
         let mut whitelist: Option<Vec<String>> = None;
         let mut open_url: Option<String> = None;
@@ -783,6 +789,42 @@ impl App {
                         ui.horizontal(|ui| {
                             if ui.button(self.t("ui_add")).clicked() {
                                 add_to_mod = Some(((**item).clone(), sel));
+                                close = true;
+                            }
+                            if ui.button(self.t("ui_cancel")).clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                    Modal::AddBundleToMod {
+                        items,
+                        selected,
+                        new_ids,
+                    } => {
+                        ui.heading("Copy related items to mod");
+                        for it in items.iter() {
+                            ui.label(format!("{} · {}", it.entry.class, it.display_label()));
+                        }
+                        ui.add_space(8.0);
+                        let names: Vec<String> = self
+                            .forge
+                            .as_ref()
+                            .map(|f| f.mods.iter().map(|m| m.name.clone()).collect())
+                            .unwrap_or_default();
+                        let mut sel = *selected;
+                        egui::ComboBox::from_id_salt("add_bundle_to_mod")
+                            .selected_text(names.get(sel).cloned().unwrap_or_default())
+                            .show_ui(ui, |ui| {
+                                for (i, name) in names.iter().enumerate() {
+                                    ui.selectable_value(&mut sel, i, name);
+                                }
+                            });
+                        *selected = sel;
+                        ui.checkbox(new_ids, "Assign new random ids (recommended)");
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button(self.t("ui_add")).clicked() {
+                                add_bundle = Some((items.clone(), sel, *new_ids));
                                 close = true;
                             }
                             if ui.button(self.t("ui_cancel")).clicked() {
@@ -914,6 +956,9 @@ impl App {
         if let Some((item, mod_index)) = add_to_mod {
             self.add_item_to_mod(&item, mod_index);
         }
+        if let Some((items, mod_index, new_ids)) = add_bundle {
+            self.add_bundle_to_mod(&items, mod_index, new_ids);
+        }
         if let Some(entry) = restore {
             self.restore_mod(&entry);
         }
@@ -974,6 +1019,38 @@ impl App {
                 self.close_requested = true;
             }
         }
+    }
+
+    pub fn add_bundle_to_mod(&mut self, items: &[ModItem], mod_index: usize, new_ids: bool) {
+        let Some(forge) = &self.forge else { return };
+        let Some(target) = forge.mods.get(mod_index) else {
+            let msg = self.t("ui_select_mod_first");
+            self.warn(msg);
+            return;
+        };
+        let target = target.clone();
+        let to_add: Vec<ModItem> = if new_ids {
+            let mut taken: std::collections::HashSet<String> = forge
+                .game
+                .items
+                .iter()
+                .chain(forge.mods.iter().flat_map(|m| m.items.iter()))
+                .map(|i| i.id.clone())
+                .collect();
+            taken.extend(items.iter().map(|i| i.id.clone()));
+            modforge_core::relations::clone_bundle(items, &taken)
+        } else {
+            items.to_vec()
+        };
+        let count = to_add.len();
+        for item in &to_add {
+            let copy = modforge_core::services::deep_copy_item(item, &target);
+            if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
+                m.add_item(copy);
+            }
+        }
+        self.mark_unexported(mod_index);
+        self.success(format!("Added {count} related item(s) to {}", target.name));
     }
 
     pub fn add_item_to_mod(&mut self, item: &ModItem, mod_index: usize) {

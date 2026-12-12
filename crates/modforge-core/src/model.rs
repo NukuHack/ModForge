@@ -492,6 +492,18 @@ impl ModItem {
     pub fn attr_string(&self, name: &str) -> Option<String> {
         self.find_attr_exact(name).map(|a| a.serialize())
     }
+    /// Human label: `perk_name`/`buff_name`/`Name`/… when present, else id.
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        for name in ["perk_name", "buff_name", "Name", "name", "item_name"] {
+            if let Some(v) = self.attr_string(name) {
+                if !v.trim().is_empty() {
+                    return v;
+                }
+            }
+        }
+        self.id.clone()
+    }
     /// Icon reference: perks/buffs use `icon_id`, items use `IconId`.
     #[must_use]
     pub fn icon_id(&self) -> Option<String> {
