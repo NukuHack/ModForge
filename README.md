@@ -23,6 +23,12 @@ Get the one for your system from the [latest release](https://github.com/NukuHac
 
 Unzip anywhere and start `ModForge` (`ModForge.exe` on Windows, `./ModForge` on Linux, `ModForge.app` on macOS). The texture converter CLI is built into the same binary (`ModForge tex …`).
 
+**Linux requirement: glibc 2.35 or newer** (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch, …).
+Check yours with `ldd --version`. If you get ``version `GLIBC_x.xx' not found``, your distro is
+older than that — do **not** try to install a newer glibc by hand (it is the core system library;
+replacing it breaks the system). Either upgrade the distro, or build from source (below), which
+links against your own glibc.
+
 > The packages are not code-signed, so the first start may show a warning.
 > **Windows:** *More info → Run anyway*. **macOS:** right-click → *Open*, or run
 > `xattr -dr com.apple.quarantine ModForge.app`.

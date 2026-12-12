@@ -72,8 +72,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest,    plat: linux-x64,     exe: "",     archive: tgz }
-          - { os: ubuntu-24.04-arm, plat: linux-arm64,   exe: "",     archive: tgz }
+          - { os: ubuntu-22.04,     plat: linux-x64,     exe: "",     archive: tgz } # pinned: glibc 2.35 floor, ubuntu-latest needs 2.43
+          - { os: ubuntu-22.04-arm, plat: linux-arm64,   exe: "",     archive: tgz } # pinned: glibc 2.35 floor
           - { os: windows-latest,   plat: windows-x64,   exe: ".exe", archive: zip }
           - { os: windows-11-arm,   plat: windows-arm64, exe: ".exe", archive: zip }
           - { os: macos-15-intel,   plat: macos-x64,     exe: "",     archive: mac }
@@ -100,6 +100,12 @@ jobs:
         run: cargo test --workspace --release
       - name: build
         run: cargo build --workspace --release
+      - name: check glibc floor (linux)
+        if: runner.os == 'Linux'
+        run: |
+          MAX=$(objdump -T target/release/ModForge | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)
+          echo "max required: $MAX"
+          [ "$(printf '%s\nGLIBC_2.35\n' "$MAX" | sort -V | tail -1)" = "GLIBC_2.35" ] || { echo "glibc floor too new: $MAX"; exit 1; }
       - name: smoke test version flag
         shell: bash
         run: |
