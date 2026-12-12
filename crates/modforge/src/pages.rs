@@ -1113,7 +1113,7 @@ impl App {
         egui::ScrollArea::vertical()
             .max_height(460.0)
             .show(ui, |ui| {
-                for attr in &item.attributes {
+                for attr in item.attributes() {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             egui::RichText::new(format!("{}:", attr.name))
@@ -1985,7 +1985,7 @@ impl App {
         for id in active {
             if let Some(m) = forge.mods.iter().find(|m| &m.id == id) {
                 for item in &m.items {
-                    for attr in &item.attributes {
+                    for attr in item.attributes() {
                         if let modforge_core::model::AttrValue::BuffParams(list) = &attr.value {
                             for p in list {
                                 params.push((p.key.clone(), p.op, p.value));

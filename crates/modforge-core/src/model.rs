@@ -19,31 +19,47 @@ pub struct ItemEntry {
     pub is_tree: bool,
 }
 
+/// The registry, built once at compile time. Items hold a
+/// `&'static ItemEntry` pointer into this table instead of a clone.
+static ENTRIES: [ItemEntry; ITEM_ENTRIES.len()] = {
+    let mut out = [ItemEntry {
+        class: "",
+        id_key: "",
+        file_name: "",
+        xml_obj_name: "",
+        parent_name: "",
+        show_in_display: false,
+        is_tree: false,
+    }; ITEM_ENTRIES.len()];
+    let mut i = 0;
+    while i < ITEM_ENTRIES.len() {
+        let (class, id_key, file_name, xml_obj_name, parent_name, show, tree) = ITEM_ENTRIES[i];
+        out[i] = ItemEntry {
+            class,
+            id_key,
+            file_name,
+            xml_obj_name,
+            parent_name,
+            show_in_display: show,
+            is_tree: tree,
+        };
+        i += 1;
+    }
+    out
+};
+
 impl ItemEntry {
     #[must_use]
-    pub fn all() -> Vec<ItemEntry> {
-        ITEM_ENTRIES
-            .iter()
-            .map(
-                |&(class, id_key, file_name, xml_obj_name, parent_name, show, tree)| ItemEntry {
-                    class,
-                    id_key,
-                    file_name,
-                    xml_obj_name,
-                    parent_name,
-                    show_in_display: show,
-                    is_tree: tree,
-                },
-            )
-            .collect()
+    pub fn all() -> &'static [ItemEntry] {
+        &ENTRIES
     }
     #[must_use]
-    pub fn by_class(class: &str) -> Option<ItemEntry> {
-        Self::all().into_iter().find(|e| e.class == class)
+    pub fn by_class(class: &str) -> Option<&'static ItemEntry> {
+        ENTRIES.iter().find(|e| e.class == class)
     }
     #[must_use]
-    pub fn by_xml_obj_name(name: &str) -> Option<ItemEntry> {
-        Self::all().into_iter().find(|e| e.xml_obj_name == name)
+    pub fn by_xml_obj_name(name: &str) -> Option<&'static ItemEntry> {
+        ENTRIES.iter().find(|e| e.xml_obj_name == name)
     }
     #[must_use]
     pub fn display_name(&self) -> String {
@@ -430,13 +446,22 @@ impl Attribute {
     }
 }
 
+/// What an item *is*: a table row with attributes, or a STORM document.
+/// A storm item has no attributes and a table row has no storm — the
+/// enum makes the invalid combinations unrepresentable.
+#[derive(Debug, Clone)]
+pub enum ItemBody {
+    Attributes(Vec<Attribute>),
+    Storm(crate::storm::Storm),
+}
+
 #[derive(Debug, Clone)]
 pub struct ModItem {
-    pub entry: ItemEntry,
+    /// Pointer into the static registry (or a leaked generic entry).
+    pub entry: &'static ItemEntry,
     pub id: String,
     pub path: String,
-    pub attributes: Vec<Attribute>,
-    pub storm: Option<crate::storm::Storm>,
+    pub body: ItemBody,
 }
 
 impl PartialEq for ModItem {
@@ -447,14 +472,64 @@ impl PartialEq for ModItem {
 }
 
 impl ModItem {
-    pub fn new(entry: ItemEntry, id: impl Into<String>, path: impl Into<String>) -> Self {
+    pub fn new(entry: &'static ItemEntry, id: impl Into<String>, path: impl Into<String>) -> Self {
         ModItem {
             entry,
             id: id.into(),
             path: path.into(),
-            attributes: Vec::new(),
-            storm: None,
+            body: ItemBody::Attributes(Vec::new()),
         }
+    }
+    pub fn with_attributes(
+        entry: &'static ItemEntry,
+        id: impl Into<String>,
+        path: impl Into<String>,
+        attributes: Vec<Attribute>,
+    ) -> Self {
+        ModItem {
+            entry,
+            id: id.into(),
+            path: path.into(),
+            body: ItemBody::Attributes(attributes),
+        }
+    }
+    pub fn new_storm(
+        entry: &'static ItemEntry,
+        id: impl Into<String>,
+        path: impl Into<String>,
+        storm: crate::storm::Storm,
+    ) -> Self {
+        ModItem {
+            entry,
+            id: id.into(),
+            path: path.into(),
+            body: ItemBody::Storm(storm),
+        }
+    }
+    /// Attributes of a table row; empty for storm items.
+    #[must_use]
+    pub fn attributes(&self) -> &[Attribute] {
+        match &self.body {
+            ItemBody::Attributes(attrs) => attrs,
+            ItemBody::Storm(_) => &[],
+        }
+    }
+    pub fn attributes_mut(&mut self) -> Option<&mut Vec<Attribute>> {
+        match &mut self.body {
+            ItemBody::Attributes(attrs) => Some(attrs),
+            ItemBody::Storm(_) => None,
+        }
+    }
+    #[must_use]
+    pub fn storm(&self) -> Option<&crate::storm::Storm> {
+        match &self.body {
+            ItemBody::Storm(storm) => Some(storm),
+            ItemBody::Attributes(_) => None,
+        }
+    }
+    #[must_use]
+    pub fn is_storm(&self) -> bool {
+        matches!(self.body, ItemBody::Storm(_))
     }
     #[must_use]
     pub fn path_prefix(&self) -> &str {
@@ -480,13 +555,13 @@ impl ModItem {
     #[must_use]
     pub fn find_attr(&self, candidate: &str) -> Option<&Attribute> {
         let lo = candidate.to_lowercase();
-        self.attributes
+        self.attributes()
             .iter()
             .find(|a| a.name.to_lowercase().contains(&lo))
     }
     #[must_use]
     pub fn find_attr_exact(&self, name: &str) -> Option<&Attribute> {
-        self.attributes.iter().find(|a| a.name == name)
+        self.attributes().iter().find(|a| a.name == name)
     }
     #[must_use]
     pub fn attr_string(&self, name: &str) -> Option<String> {
@@ -513,11 +588,13 @@ impl ModItem {
     }
     pub fn remove_attr_by_name(&mut self, name: &str) {
         let lo = name.to_lowercase();
-        self.attributes.retain(|a| a.name.to_lowercase() != lo);
+        if let Some(attrs) = self.attributes_mut() {
+            attrs.retain(|a| a.name.to_lowercase() != lo);
+        }
     }
     #[must_use]
     pub fn lang_attributes(&self) -> Vec<&Attribute> {
-        self.attributes
+        self.attributes()
             .iter()
             .filter(|a| {
                 LANG_ATTR_HINTS.contains(&a.name.as_str()) && matches!(a.value, AttrValue::Str(_))
@@ -530,9 +607,9 @@ impl ModItem {
             "ID:    {}\nClass: {}\nPath:  {}\n",
             self.id, self.entry.class, self.path
         );
-        if !self.attributes.is_empty() {
+        if !self.attributes().is_empty() {
             out.push_str("\nAttributes:\n");
-            for a in &self.attributes {
+            for a in self.attributes() {
                 out.push_str(&format!("  • {}: {}\n", a.name, a.serialize()));
             }
         }

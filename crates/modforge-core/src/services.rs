@@ -32,21 +32,21 @@ const IGNORED_PAKS: &[&str] = &[
 
 // ── Item loading ──────────────────────────────────────────────────────────
 
-fn item_from_element(element: &XmlNode, entry: ItemEntry, source_path: &str) -> ModItem {
-    let mut item = ModItem::new(
-        entry,
-        element.attr(entry.id_key).unwrap_or("").to_owned(),
-        source_path.to_owned(),
-    );
-    item.attributes = element
+fn item_from_element(element: &XmlNode, entry: &'static ItemEntry, source_path: &str) -> ModItem {
+    let mut attributes: Vec<Attribute> = element
         .attrs
         .iter()
         .map(|(n, v)| Attribute::create(n, v))
         .collect();
     if entry.is_tree {
-        item.attributes.extend(tree_child_attributes(element));
+        attributes.extend(tree_child_attributes(element));
     }
-    item
+    ModItem::with_attributes(
+        entry,
+        element.attr(entry.id_key).unwrap_or("").to_owned(),
+        source_path.to_owned(),
+        attributes,
+    )
 }
 
 fn tree_child_attributes(element: &XmlNode) -> Vec<Attribute> {
@@ -123,7 +123,12 @@ fn deindex_tree_node(node: &XmlNode) -> XmlNode {
 /// for (roadmap "tables not yet covered"): attributes + child tree are
 /// preserved, so the row is viewable/editable and round-trips on export.
 /// Strings are leaked once per distinct (tag, parent, file, id key).
-fn generic_entry(tag: &str, parent: &str, file_stem: &str, element: &XmlNode) -> ItemEntry {
+fn generic_entry(
+    tag: &str,
+    parent: &str,
+    file_stem: &str,
+    element: &XmlNode,
+) -> &'static ItemEntry {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     let id_key = element
@@ -134,15 +139,15 @@ fn generic_entry(tag: &str, parent: &str, file_stem: &str, element: &XmlNode) ->
         .or_else(|| element.attrs.first().map(|(n, _)| n.as_str()))
         .unwrap_or("name")
         .to_owned();
-    static CACHE: OnceLock<Mutex<HashMap<String, ItemEntry>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<String, &'static ItemEntry>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = format!("{tag}|{parent}|{file_stem}|{id_key}");
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(e) = cache.get(&key) {
-        return *e;
+        return e;
     }
     let leak = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
-    let entry = ItemEntry {
+    let entry: &'static ItemEntry = Box::leak(Box::new(ItemEntry {
         class: leak(tag),
         id_key: leak(&id_key),
         file_name: leak(file_stem),
@@ -150,7 +155,7 @@ fn generic_entry(tag: &str, parent: &str, file_stem: &str, element: &XmlNode) ->
         parent_name: leak(parent),
         show_in_display: true,
         is_tree: true,
-    };
+    }));
     cache.insert(key, entry);
     entry
 }
@@ -172,9 +177,12 @@ fn read_items_from_xml_inner(
     if let Some(entry) = ItemEntry::by_xml_obj_name(&root.tag) {
         // whole file is one item
         let mut item = if entry.class == "Storm" {
-            let mut item = ModItem::new(entry, format!("storm_{}", random_string(8)), source_path);
-            item.storm = Some(Storm::from_root(&root));
-            item
+            ModItem::new_storm(
+                entry,
+                format!("storm_{}", random_string(8)),
+                source_path,
+                Storm::from_root(&root),
+            )
         } else if entry.is_file_handler() {
             // weapon classes: Java dropped attributes and could not write
             // them back; keep the attributes so they round-trip.
@@ -183,7 +191,9 @@ fn read_items_from_xml_inner(
                 .attr(entry.id_key)
                 .map_or_else(|| format!("storm_{}", random_string(8)), str::to_owned);
             // children become tree attributes so nothing is lost
-            item.attributes.extend(tree_child_attributes(&root));
+            if let Some(attrs) = item.attributes_mut() {
+                attrs.extend(tree_child_attributes(&root));
+            }
             item
         } else {
             item_from_element(&root, entry, source_path)
@@ -327,7 +337,7 @@ pub fn output_file(game_dir: &str, item_path: &str, mod_id: &str) -> PathBuf {
 
 fn item_element(item: &ModItem) -> XmlNode {
     let mut el = XmlNode::new(item.entry.xml_obj_name);
-    for attr in &item.attributes {
+    for attr in item.attributes() {
         match &attr.value {
             AttrValue::XmlNode(node) => {
                 let mut child = deindex_tree_node(node);
@@ -372,7 +382,7 @@ fn write_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> 
             parent.join(mod_xml_file(&file_name, &mod_data.id, true))
         };
         let body = if entry.class == "Storm" {
-            item.storm.clone().unwrap_or_default().serialize()
+            item.storm().cloned().unwrap_or_default().serialize()
         } else {
             item_element(item).render(0)
         };
@@ -427,7 +437,7 @@ fn write_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> 
     write_xml(&to_us_ascii(&root.render(0)), &out)
 }
 
-fn new_database(entry: ItemEntry) -> XmlNode {
+fn new_database(entry: &ItemEntry) -> XmlNode {
     let mut root = XmlNode::new("database");
     root.attrs.push((
         "xmlns:xsi".into(),
@@ -836,7 +846,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
             continue;
         }
         let mut attrs: IndexMap<String, String> = IndexMap::new();
-        for attr in &item.attributes {
+        for attr in item.attributes() {
             if !matches!(attr.value, AttrValue::XmlNode(_)) {
                 attrs.insert(attr.name.clone(), attr.serialize());
             }
@@ -998,7 +1008,7 @@ mod tests {
         let mut items = Vec::new();
         read_items_from_xml(storm.as_bytes(), "x.pak:storm.xml", &mut items);
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].storm.as_ref().unwrap().rules.len(), 1);
+        assert_eq!(items[0].storm().unwrap().rules.len(), 1);
     }
 
     #[test]
@@ -1010,7 +1020,7 @@ mod tests {
         let m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
         let entry = ItemEntry::by_class("Storm").unwrap();
         let mut item = ModItem::new(entry, "s1", "x.pak:Libs/Storm/my__custom_storm.xml");
-        item.storm = Some(Storm::default());
+        item.body = crate::model::ItemBody::Storm(Storm::default());
         write_item(&game.to_string_lossy(), &m, &item).unwrap();
         let staged = game.join("Mods/my_mod/Data/_stage/x/Libs/Storm/my__custom_storm.xml");
         assert!(staged.exists(), "{}", staged.display());
@@ -1035,7 +1045,7 @@ mod tests {
         assert_eq!(items[0].entry.class, "skill");
         assert_eq!(items[0].id, "alchemy");
         assert_eq!(items[0].entry.parent_name, "skills");
-        assert!(items[0].attributes.iter().any(|a| a.name == "perk_ref"));
+        assert!(items[0].attributes().iter().any(|a| a.name == "perk_ref"));
         let dir = std::env::temp_dir().join(format!("modforge-generic-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let game = dir.join("game");
@@ -1100,11 +1110,13 @@ mod tests {
             "aaaaaaaa-1111-2222-3333-444444444444",
             "Tables.pak:Libs/Tables/item/item.xml",
         );
-        item.attributes.push(Attribute::string(
+        item.attributes_mut().unwrap().push(Attribute::string(
             "Id",
             "aaaaaaaa-1111-2222-3333-444444444444",
         ));
-        item.attributes.push(Attribute::string("Name", "my_apple"));
+        item.attributes_mut()
+            .unwrap()
+            .push(Attribute::string("Name", "my_apple"));
         m.items.push(item);
         let mut lang = IndexMap::new();
         lang.insert("xx_my_apple".to_owned(), "My Apple".to_owned());

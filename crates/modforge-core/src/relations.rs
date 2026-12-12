@@ -38,7 +38,7 @@ fn references(item: &ModItem, target_id: &str) -> bool {
     // id_key attributes count too: PerkBuff's id_key is perk_id, which is
     // exactly the reference to the Perk. Self-matches are filtered by the
     // caller's seen-set.
-    item.attributes.iter().any(|a| {
+    item.attributes().iter().any(|a| {
         (REF_ATTRS.contains(&a.name.as_str()) || is_uuid(target_id))
             && tokens(&a.serialize()).contains(&target_id)
     })
@@ -109,7 +109,7 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> 
             if let Some(new_id) = remap.get(&item.id) {
                 copy.id.clone_from(new_id);
             }
-            for attr in &mut copy.attributes {
+            for attr in copy.attributes_mut().into_iter().flatten() {
                 let value = attr.serialize();
                 // rewrite id references (exact token match)
                 let mut changed = false;
@@ -152,7 +152,8 @@ mod tests {
     fn item(class: &str, id: &str, attrs: &[(&str, &str)]) -> ModItem {
         let entry = ItemEntry::by_class(class).unwrap();
         let mut it = ModItem::new(entry, id, format!("x:{}.xml", entry.file_name));
-        it.attributes = attrs.iter().map(|(n, v)| Attribute::create(n, v)).collect();
+        *it.attributes_mut().unwrap() =
+            attrs.iter().map(|(n, v)| Attribute::create(n, v)).collect();
         it
     }
 

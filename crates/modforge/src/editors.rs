@@ -53,8 +53,8 @@ pub struct StormEditor {
 
 impl App {
     pub fn open_item_editor(&mut self, item: ModItem, source: Option<usize>) {
-        if item.entry.class == "Storm" || item.storm.is_some() {
-            let storm = item.storm.clone().unwrap_or_default();
+        if item.is_storm() {
+            let storm = item.storm().cloned().unwrap_or_default();
             self.storm_editor = Some(StormEditor {
                 item,
                 storm,
@@ -216,7 +216,13 @@ impl App {
 
         card(ui, &labels[6], |ui| {
             let mut remove_attr: Option<usize> = None;
-            for (i, attr) in editor.item.attributes.iter_mut().enumerate() {
+            for (i, attr) in editor
+                .item
+                .attributes_mut()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
                 if attribute_editor(ui, attr) {
                     changed = true;
                 }
@@ -228,15 +234,16 @@ impl App {
                 ui.separator();
             }
             if let Some(i) = remove_attr {
-                editor.item.attributes.remove(i);
+                if let Some(attrs) = editor.item.attributes_mut() {
+                    attrs.remove(i);
+                }
                 changed = true;
             }
             ui.horizontal(|ui| {
                 if ui.button(format!("＋ {}", labels[7])).clicked() {
-                    editor
-                        .item
-                        .attributes
-                        .push(Attribute::string("new_attribute", ""));
+                    if let Some(attrs) = editor.item.attributes_mut() {
+                        attrs.push(Attribute::string("new_attribute", ""));
+                    }
                     changed = true;
                 }
             });
@@ -291,7 +298,7 @@ impl App {
             self.error(msg);
             return false;
         }
-        for attr in &item.attributes {
+        for attr in item.attributes() {
             if let AttrValue::Uuid(v) = &attr.value {
                 if !v.is_empty() && !is_uuid(v) {
                     self.error(format!("{}: '{v}' is not a valid UUID", attr.name));
@@ -748,7 +755,7 @@ impl App {
             return;
         };
         let mut item = editor.item.clone();
-        item.storm = Some(storm.clone());
+        item.body = modforge_core::model::ItemBody::Storm(storm.clone());
         if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(target)) {
             if let Some(slot) = m.items.iter_mut().find(|i| **i == item) {
                 *slot = item;
