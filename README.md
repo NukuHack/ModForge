@@ -135,7 +135,7 @@ version ┘   (tests + app)   (main branch only)
 | Job | What it does |
 |---|---|
 | `lint` | `cargo fmt --check`, `cargo clippy -D warnings`, `scripts/check-localization.py` |
-| `version` | Reads `VERSION` (`MAJOR.MINOR`, edit it by hand for a new minor) and picks the next free `v<MAJOR.MINOR>.<n>` tag |
+| `version` | Reads `MAJOR.MINOR` from `Cargo.toml` (`[workspace.package] version`; bump it there for a new minor) and picks the next free `v<MAJOR.MINOR>.<n>` tag |
 | `package` | On each of Windows x64/ARM64, Linux x64/ARM64, macOS Intel/Apple Silicon: `cargo test --workspace --release`, build the single binary, zip/tar it (macOS as `ModForge.app`) |
 | `release` | Only on pushes to `master`: creates the tag and the GitHub release with all 6 platform packages and `SHA256SUMS.txt` |
 

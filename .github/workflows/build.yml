@@ -54,7 +54,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BASE=$(tr -d '[:space:]' < VERSION)
+          # base version (MAJOR.MINOR) comes from Cargo.toml [workspace.package];
+          # patch auto-increments from existing tags. Bump minor in Cargo.toml.
+          BASE=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+)\.[0-9]+.*"/\1/')
           git fetch --tags --force
           LAST=$(git tag -l "v${BASE}.*" | sed "s/^v${BASE}\.//" | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
           N=$(( ${LAST:--1} + 1 ))
