@@ -430,7 +430,7 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&entry.key).monospace());
-                    if ui.small_button("⎘").clicked() {
+                    if ui.small_button("❐").clicked() {
                         ui.ctx().copy_text(entry.key.clone());
                     }
                 });
@@ -535,7 +535,7 @@ impl App {
             let mut target = self.storm_editor.as_ref().unwrap().target_mod;
             self.mod_selector(ui, "storm_target_mod", &mut target, false);
             self.storm_editor.as_mut().unwrap().target_mod = target;
-            if primary_button(ui, &format!("💾 {}", self.t("ui_save_to_mod"))).clicked() {
+            if primary_button(ui, &format!("✎ {}", self.t("ui_save_to_mod"))).clicked() {
                 save = true;
             }
             if danger_button(ui, &self.t("ui_back")).clicked() {
@@ -1036,7 +1036,7 @@ fn xml_node_editor(ui: &mut egui::Ui, node: &mut XmlNode) -> bool {
                 if xml_node_editor(ui, child) {
                     changed = true;
                 }
-                if ui.small_button("🗑").clicked() {
+                if ui.small_button("✕").clicked() {
                     remove_child = Some(i);
                 }
             });
@@ -1063,7 +1063,7 @@ fn node_list_editor(ui: &mut egui::Ui, nodes: &mut Vec<XmlNode>, default_tag: &s
                     changed = true;
                 }
             });
-            if ui.small_button("🗑").clicked() {
+            if ui.small_button("✕").clicked() {
                 remove = Some(i);
             }
         });

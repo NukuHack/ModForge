@@ -124,6 +124,15 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     )
 }
 
+pub fn primary_button_sized(ui: &mut egui::Ui, text: &str, size: egui::Vec2) -> egui::Response {
+    ui.add_sized(
+        size,
+        egui::Button::new(egui::RichText::new(text).strong().color(TITLEBAR))
+            .fill(ACCENT)
+            .corner_radius(6.0),
+    )
+}
+
 pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(egui::RichText::new(text).strong().color(TITLEBAR))
@@ -163,13 +172,17 @@ impl App {
             );
             ui.label(egui::RichText::new(self.t("ui_app_subtitle")).color(MUTED));
             ui.add_space(24.0);
-            if primary_button(ui, &self.t("ui_open_mods")).clicked() {
+            let btn = egui::vec2(320.0, 38.0);
+            if primary_button_sized(ui, &self.t("ui_open_mods"), btn).clicked() {
                 self.navigate(Page::Mods);
             }
-            if primary_button(ui, &self.t("ui_open_items")).clicked() {
+            if primary_button_sized(ui, &self.t("ui_open_items"), btn).clicked() {
                 self.navigate(Page::Items);
             }
-            if ui.button(self.t("ui_settings")).clicked() {
+            if ui
+                .add_sized(btn, egui::Button::new(self.t("ui_settings")))
+                .clicked()
+            {
                 self.settings =
                     SettingsForm::from_config(&self.forge.as_ref().unwrap().user_config);
                 self.navigate(Page::Settings);
@@ -203,7 +216,7 @@ impl App {
                 ui.label(egui::RichText::new(self.t("ui_recent_mods")).color(MUTED));
                 let mut open = None;
                 for (i, name) in &recent {
-                    if ui.button(name).clicked() {
+                    if ui.add_sized(btn, egui::Button::new(name)).clicked() {
                         open = Some(*i);
                     }
                 }
@@ -213,12 +226,16 @@ impl App {
                 }
             }
             ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if ui.button("▶ Launch game (Steam)").clicked() {
-                    crate::app::open_in_browser("steam://rungameid/1771300");
-                }
-            });
-            if ui.button(self.t("ui_open_game_dir")).clicked() {
+            if ui
+                .add_sized(btn, egui::Button::new("▶ Launch game (Steam)"))
+                .clicked()
+            {
+                crate::app::open_in_browser("steam://rungameid/1771300");
+            }
+            if ui
+                .add_sized(btn, egui::Button::new(self.t("ui_open_game_dir")))
+                .clicked()
+            {
                 let dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
                 if dir.trim().is_empty() {
                     let msg = self.t("ui_loadout_no_gamedir");
@@ -1000,7 +1017,7 @@ impl App {
                 self.replace_icon(&item);
             }
             if let Some(mod_index) = self.item_source {
-                if danger_button(ui, "🗑").clicked() {
+                if danger_button(ui, "✕").clicked() {
                     self.modal = Some(Modal::Confirm {
                         title: self.t("ui_delete_item_title"),
                         body: self.tf("ui_delete_item_confirm", &[&item.id]),

@@ -398,7 +398,7 @@
 	<Row>
 		<Cell>ui_external</Cell>
 		<Cell/>
-		<Cell>📥 Externí</Cell>
+		<Cell>⬇ Externí</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_editable</Cell>

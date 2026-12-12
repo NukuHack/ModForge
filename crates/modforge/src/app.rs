@@ -1018,16 +1018,30 @@ pub fn apply_theme(ctx: &egui::Context) {
 /// Add a system CJK font as fallback so Chinese/Japanese/Korean UI text and
 /// mod data render on every OS (egui's bundled fonts have no CJK).
 pub fn install_fonts(ctx: &egui::Context) {
+    // Embedded fallback subsets (assets/fonts/, scripts/subset-fonts.py):
+    // egui's bundled font has no CJK/Cyrillic-ext/arrows, which rendered
+    // as boxes on systems without a CJK font installed.
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "symbols".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../assets/fonts/ModForgeSymbols.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "cjk-subset".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../assets/fonts/ModForgeCJK.otf"
+        ))),
+    );
+    // A system CJK font, when present, covers user text beyond the subset.
     let candidates: &[&str] = &[
-        // Windows
         "C:\\Windows\\Fonts\\msyh.ttc",
         "C:\\Windows\\Fonts\\malgun.ttf",
         "C:\\Windows\\Fonts\\YuGothM.ttc",
-        // macOS
         "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/AppleSDGothicNeo.ttc",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        // Linux
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -1035,22 +1049,22 @@ pub fn install_fonts(ctx: &egui::Context) {
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            let mut fonts = egui::FontDefinitions::default();
             fonts.font_data.insert(
-                "cjk".to_owned(),
+                "cjk-system".to_owned(),
                 std::sync::Arc::new(egui::FontData::from_owned(bytes)),
             );
-            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                fonts
-                    .families
-                    .entry(family)
-                    .or_default()
-                    .push("cjk".to_owned());
-            }
-            ctx.set_fonts(fonts);
-            return;
+            break;
         }
     }
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        let list = fonts.families.entry(family).or_default();
+        list.push("symbols".to_owned());
+        list.push("cjk-subset".to_owned());
+        if fonts.font_data.contains_key("cjk-system") {
+            list.push("cjk-system".to_owned());
+        }
+    }
+    ctx.set_fonts(fonts);
 }
 
 pub fn open_in_file_manager(path: &std::path::Path) {
