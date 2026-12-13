@@ -78,6 +78,14 @@ pub struct SkinState {
     pub current: Option<String>,
 }
 
+#[derive(Default)]
+pub struct MergeState {
+    pub sources: Vec<PathBuf>,
+    pub plan: Option<modforge_core::pak::MergePlan>,
+    pub choices: std::collections::HashMap<String, usize>,
+    pub output: String,
+}
+
 #[derive(Default, Clone)]
 pub struct SettingsForm {
     pub game_dir: String,
@@ -177,6 +185,7 @@ impl App {
             Page::Conflicts => self.conflicts_page(ui),
             Page::Audio => self.audio_page(ui),
             Page::Skin => self.skin_page(ui),
+            Page::Merge => self.merge_page(ui),
             Page::Config => self.config_page(ui),
             Page::Settings => self.settings_page(ui),
         }
@@ -2876,6 +2885,162 @@ impl App {
                 Ok(()) => self.success(format!("Patched {}", dest.display())),
                 Err(e) => self.error(e),
             }
+        }
+    }
+
+    fn merge_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_merge"));
+        ui.label(
+            egui::RichText::new(
+                "Merge several .pak files into one. Identical duplicates merge automatically; entries with different content are conflicts you resolve by picking the winning source.",
+            )
+            .color(MUTED),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Add paks…").clicked() {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter("Pak", &["pak", "zip"])
+                    .pick_files()
+                {
+                    for f in files {
+                        if !self.merge.sources.contains(&f) {
+                            self.merge.sources.push(f);
+                        }
+                    }
+                    self.merge.plan = None;
+                    self.merge.choices.clear();
+                }
+            }
+            if ui.button("Add folder…").clicked() {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    let mut files = Vec::new();
+                    let _ = modforge_core::pak::collect_files(&dir, &dir, &mut files);
+                    files.retain(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")));
+                    files.sort();
+                    for f in files {
+                        if !self.merge.sources.contains(&f) {
+                            self.merge.sources.push(f);
+                        }
+                    }
+                    self.merge.plan = None;
+                    self.merge.choices.clear();
+                }
+            }
+            if ui.button("Clear").clicked() {
+                self.merge = MergeState::default();
+            }
+        });
+        let mut remove: Option<usize> = None;
+        for (i, source) in self.merge.sources.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{}. {}", i + 1, source.display()));
+                if ui.small_button("✕").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.merge.sources.remove(i);
+            self.merge.plan = None;
+            self.merge.choices.clear();
+        }
+        if self.merge.sources.len() >= 2 && ui.button("Analyze").clicked() {
+            match modforge_core::pak::plan_merge(&self.merge.sources) {
+                Ok(plan) => {
+                    self.merge.choices.clear();
+                    self.merge.plan = Some(plan);
+                }
+                Err(e) => self.error(e.to_string()),
+            }
+        }
+        let Some(plan) = &self.merge.plan else {
+            return;
+        };
+        let conflicts = plan.conflicts();
+        ui.add_space(8.0);
+        ui.label(format!(
+            "{} entries, {} identical duplicate(s) auto-merged, {} conflict(s)",
+            plan.entries.len(),
+            plan.identical_duplicates(),
+            conflicts.len()
+        ));
+        if !conflicts.is_empty() {
+            ui.label(
+                egui::RichText::new("Resolve conflicts — pick the winning source:")
+                    .strong()
+                    .color(WARNING),
+            );
+            let conflict_keys: Vec<String> = conflicts.iter().map(|k| (*k).clone()).collect();
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for key in &conflict_keys {
+                        let display = plan
+                            .display_names
+                            .get(key)
+                            .cloned()
+                            .unwrap_or_else(|| key.clone());
+                        ui.label(egui::RichText::new(display).monospace());
+                        ui.horizontal_wrapped(|ui| {
+                            for candidate in &plan.entries[key] {
+                                let source_name =
+                                    plan.sources[candidate.source].file_name().map_or_else(
+                                        || format!("source {}", candidate.source + 1),
+                                        |n| n.to_string_lossy().into_owned(),
+                                    );
+                                let selected =
+                                    self.merge.choices.get(key) == Some(&candidate.source);
+                                if ui
+                                    .selectable_label(
+                                        selected,
+                                        format!("{} ({} bytes)", source_name, candidate.size),
+                                    )
+                                    .clicked()
+                                {
+                                    self.merge.choices.insert(key.clone(), candidate.source);
+                                }
+                            }
+                        });
+                    }
+                });
+        }
+        let unresolved = conflicts
+            .iter()
+            .filter(|k| !self.merge.choices.contains_key(k.as_str()))
+            .count();
+        ui.horizontal(|ui| {
+            ui.label("Output:");
+            ui.add(egui::TextEdit::singleline(&mut self.merge.output).desired_width(380.0));
+            if ui.button("Save as…").clicked() {
+                if let Some(f) = rfd::FileDialog::new()
+                    .add_filter("Pak", &["pak"])
+                    .set_file_name("merged.pak")
+                    .save_file()
+                {
+                    self.merge.output = f.display().to_string();
+                }
+            }
+        });
+        let can_merge = unresolved == 0 && !self.merge.output.trim().is_empty();
+        if ui
+            .add_enabled(can_merge, egui::Button::new("Merge"))
+            .clicked()
+        {
+            let dest = PathBuf::from(self.merge.output.trim());
+            match modforge_core::pak::execute_merge(plan, &self.merge.choices, &dest) {
+                Ok(report) => self.success(format!(
+                    "Merged {} entries ({} conflicts resolved) into {}",
+                    report.entries,
+                    report.conflicts_resolved,
+                    dest.display()
+                )),
+                Err(e) => self.error(e.to_string()),
+            }
+        } else if unresolved > 0 {
+            ui.label(
+                egui::RichText::new(format!("{unresolved} conflict(s) still unresolved"))
+                    .color(WARNING),
+            );
         }
     }
 }

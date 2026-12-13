@@ -383,3 +383,201 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// ── Pak merging with conflict resolution ─────────────────────────────────
+
+/// One source's version of a merged entry.
+#[derive(Debug, Clone)]
+pub struct MergeCandidate {
+    pub source: usize,
+    pub size: usize,
+    hash: u64,
+}
+
+/// Analysis of merging several paks: entries present in multiple sources
+/// with identical content merge cleanly; differing content is a conflict
+/// the user must resolve (pick a winning source), git-style.
+#[derive(Debug, Clone)]
+pub struct MergePlan {
+    pub sources: Vec<PathBuf>,
+    /// entry name (lowercased key) -> candidates
+    pub entries: std::collections::BTreeMap<String, Vec<MergeCandidate>>,
+    /// original casing per lowercased key
+    pub display_names: std::collections::BTreeMap<String, String>,
+}
+
+fn fnv1a(data: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in data {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
+    let mut entries: std::collections::BTreeMap<String, Vec<MergeCandidate>> =
+        std::collections::BTreeMap::new();
+    let mut display_names = std::collections::BTreeMap::new();
+    for (source, path) in sources.iter().enumerate() {
+        for entry in read_entries(path)? {
+            let key = entry.name.to_lowercase();
+            display_names.entry(key.clone()).or_insert(entry.name);
+            entries.entry(key).or_default().push(MergeCandidate {
+                source,
+                size: entry.data.len(),
+                hash: fnv1a(&entry.data),
+            });
+        }
+    }
+    Ok(MergePlan {
+        sources: sources.to_vec(),
+        entries,
+        display_names,
+    })
+}
+
+impl MergePlan {
+    /// Entries whose candidates differ in content.
+    #[must_use]
+    pub fn conflicts(&self) -> Vec<&String> {
+        self.entries
+            .iter()
+            .filter(|(_, candidates)| {
+                candidates
+                    .first()
+                    .is_some_and(|first| candidates.iter().any(|c| c.hash != first.hash))
+            })
+            .map(|(name, _)| name)
+            .collect()
+    }
+    /// Entries duplicated identically across sources (auto-merged).
+    #[must_use]
+    pub fn identical_duplicates(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|candidates| {
+                candidates.len() > 1
+                    && candidates
+                        .first()
+                        .is_some_and(|first| candidates.iter().all(|c| c.hash == first.hash))
+            })
+            .count()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MergeReport {
+    pub entries: usize,
+    pub conflicts_resolved: usize,
+    pub identical_duplicates: usize,
+}
+
+/// Merge `plan` into `dest`. `choices` maps a conflicted entry key to the
+/// winning source index; unresolved conflicts are an error, never a
+/// silent pick.
+pub fn execute_merge(
+    plan: &MergePlan,
+    choices: &std::collections::HashMap<String, usize>,
+    dest: &Path,
+) -> Result<MergeReport> {
+    let conflicts = plan.conflicts();
+    let unresolved: Vec<&String> = conflicts
+        .iter()
+        .filter(|name| !choices.contains_key(name.as_str()))
+        .copied()
+        .collect();
+    if !unresolved.is_empty() {
+        return Err(Error::msg(format!(
+            "{} unresolved merge conflict(s): {}",
+            unresolved.len(),
+            unresolved
+                .iter()
+                .take(5)
+                .map(|n| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    // winner source per entry
+    let mut wanted: std::collections::BTreeMap<usize, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for (key, candidates) in &plan.entries {
+        let winner = choices
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| candidates.first().map_or(0, |c| c.source));
+        wanted.entry(winner).or_default().push(key.clone());
+    }
+    let mut merged: Vec<(String, Vec<u8>)> = Vec::new();
+    for (source, keys) in wanted {
+        let key_set: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
+        for entry in read_entries(&plan.sources[source])? {
+            let key = entry.name.to_lowercase();
+            if key_set.contains(key.as_str()) {
+                let display = plan.display_names.get(&key).cloned().unwrap_or(entry.name);
+                merged.push((display, entry.data));
+            }
+        }
+    }
+    merged.sort_by_key(|a| a.0.to_lowercase());
+    merged.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    let report = MergeReport {
+        entries: merged.len(),
+        conflicts_resolved: conflicts.len(),
+        identical_duplicates: plan.identical_duplicates(),
+    };
+    write_pak(dest, &merged)?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn merge_conflicts_need_resolution() {
+        let dir = std::env::temp_dir().join(format!("modforge-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.pak");
+        let b = dir.join("b.pak");
+        write_pak(
+            &a,
+            &[
+                ("Libs/Tables/perk.xml".into(), b"from-a".to_vec()),
+                ("shared.txt".into(), b"same".to_vec()),
+                ("only-a.txt".into(), b"a".to_vec()),
+            ],
+        )
+        .unwrap();
+        write_pak(
+            &b,
+            &[
+                ("libs/tables/PERK.xml".into(), b"from-b".to_vec()),
+                ("shared.txt".into(), b"same".to_vec()),
+                ("only-b.txt".into(), b"b".to_vec()),
+            ],
+        )
+        .unwrap();
+        let plan = plan_merge(&[a, b]).unwrap();
+        assert_eq!(plan.conflicts().len(), 1);
+        assert_eq!(plan.identical_duplicates(), 1);
+        let dest = dir.join("merged.pak");
+        // unresolved -> error, no silent pick
+        let _ = execute_merge(&plan, &std::collections::HashMap::new(), &dest).unwrap_err();
+        assert!(!dest.exists());
+        let mut choices = std::collections::HashMap::new();
+        choices.insert("libs/tables/perk.xml".to_owned(), 1usize);
+        let report = execute_merge(&plan, &choices, &dest).unwrap();
+        assert_eq!(report.entries, 4);
+        assert_eq!(report.conflicts_resolved, 1);
+        let entries = read_entries(&dest).unwrap();
+        let perk = entries
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case("libs/tables/perk.xml"))
+            .unwrap();
+        assert_eq!(perk.data, b"from-b");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

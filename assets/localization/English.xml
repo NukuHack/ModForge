@@ -1096,4 +1096,9 @@
 		<Cell/>
 		<Cell>Skin / Hiding Groups</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge</Cell>
+		<Cell/>
+		<Cell>Merge Paks</Cell>
+	</Row>
 </Table>

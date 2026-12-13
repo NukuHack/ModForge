@@ -62,3 +62,4 @@
 | Audio | Browse/play .ogg/.wav/.mp3 (rodio) |
 | Config (.cfg) | Comment-preserving cfg editor, known cvars incl. wh_sys_PreferredDB, sys_pakpriority |
 | Skin / Hiding Groups | Patch .skin vertex-color alpha hiding groups, batch folders, generate missing color chunk |
+| Merge Paks | Merge many paks into one; identical duplicates auto-merge, differing entries are conflicts resolved by picking the winning source |
