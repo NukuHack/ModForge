@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 const MAGIC: &[u8; 4] = b"DDS ";
 const MAX_SPLIT: u32 = 63;
 
+#[derive(Debug)]
 pub struct KcdTexture {
     pub color: Dds,
     pub alpha: Option<Dds>,

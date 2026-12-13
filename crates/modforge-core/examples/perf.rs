@@ -2,6 +2,7 @@
 //! Synthetic scale benchmark: base-game-sized item set (30k rows).
 //! Run: cargo run --release -p modforge-core --example perf
 use modforge_core::model::{Attribute, ItemEntry, ModData, ModItem};
+use std::fmt::Write as _;
 use std::time::Instant;
 
 fn main() {
@@ -96,9 +97,9 @@ fn main() {
     // XML table parse: 10k rows
     let mut xml = String::from("<database><perks version=\"1\">");
     for i in 0..10_000 {
-        xml.push_str(&format!(
+        let _ = write!(xml,
             "<perk perk_id=\"p{i}\" perk_name=\"Perk {i}\" buff_params=\"strength+5\" level=\"3\"/>"
-        ));
+        );
     }
     xml.push_str("</perks></database>");
     let t = Instant::now();

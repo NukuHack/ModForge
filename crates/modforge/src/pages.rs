@@ -16,6 +16,7 @@ use modforge_core::paths::{mod_folder, mods_dir};
 use modforge_core::services::{
     check_mod_items, export_mod, item_icon_rgba, load_mod, write_manifest,
 };
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 #[derive(Default, Clone)]
@@ -1428,10 +1429,10 @@ impl App {
                                 .is_some_and(|(k, _, _, _)| k == key);
                             let mut label = key.clone();
                             if let Some(a) = attr {
-                                label.push_str(&format!("  [{a}]"));
+                                let _ = write!(label, "  [{a}]");
                             }
                             if let Some(it) = item {
-                                label.push_str(&format!("  · {}", it.id));
+                                let _ = write!(label, "  · {}", it.id);
                             }
                             if ui
                                 .selectable_label(
@@ -1602,7 +1603,9 @@ impl App {
                         {
                             let mut path = p.display().to_string();
                             let lo = path.to_lowercase();
-                            if !lo.ends_with(".pak") && !lo.ends_with(".zip") {
+                            if !modforge_core::util::ends_with_ignore_case(&lo, ".pak")
+                                && !modforge_core::util::ends_with_ignore_case(&lo, ".zip")
+                            {
                                 path.push_str(".pak");
                             }
                             self.archive.output = path;
@@ -2440,7 +2443,7 @@ impl App {
         forge.user_config.nexus_mods_dir = self.settings.nexus_dir.trim().to_owned();
         forge.user_config.language = self.settings.language;
         forge.user_config.auto_load_game_data = self.settings.auto_load;
-        forge.save_user_config();
+        let _ = forge.save_user_config();
         self.lang_choice = self.settings.language;
         let msg = self.t("ui_settings_saved");
         self.success(msg);

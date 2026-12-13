@@ -99,7 +99,9 @@ fn icon_pak_indexes_dds() {
     // way indexing must not panic and paths must be pak-prefixed
     for icon in &icons {
         assert!(
-            icon.path.pak().is_some_and(|p| p.ends_with(".pak")),
+            icon.path
+                .pak()
+                .is_some_and(|p| modforge_core::util::ends_with_ignore_case(p, ".pak")),
             "{}",
             icon.path
         );

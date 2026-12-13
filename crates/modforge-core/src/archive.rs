@@ -18,7 +18,7 @@ struct Guard {
 }
 
 impl Guard {
-    fn new() -> Self {
+    const fn new() -> Self {
         Guard {
             entries: 0,
             bytes: 0,
@@ -413,7 +413,7 @@ fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::Write as _;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("modforge-{name}-{}", std::process::id()));

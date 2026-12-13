@@ -4,13 +4,15 @@
 //! and the game does not care).
 
 use crate::error::{Error, Result};
-use std::io::{Read, Write};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 #[must_use]
 pub fn is_zip_like(path: &Path) -> bool {
-    let name = path.to_string_lossy().to_lowercase();
-    if name.ends_with(".zip") || name.ends_with(".pak") {
+    let name = path.to_string_lossy();
+    if crate::util::ends_with_ignore_case(&name, ".zip")
+        || crate::util::ends_with_ignore_case(&name, ".pak")
+    {
         return true;
     }
     let mut buf = [0u8; 4];
@@ -23,6 +25,15 @@ pub fn is_zip_like(path: &Path) -> bool {
 pub struct PakEntry {
     pub name: String,
     pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for PakEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PakEntry")
+            .field("name", &self.name)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
 }
 
 const MAX_PAK_ENTRIES: usize = 200_000;

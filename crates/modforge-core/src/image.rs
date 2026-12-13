@@ -6,6 +6,7 @@ use crate::pak::{collect_files, is_zip_like, read_entries, safe_join};
 use crate::props::Properties;
 use crate::tex::codec::{decode_dds, decode_dds_file, encode_dds, encode_dds_srgb, Target};
 use crate::util::random_string;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -24,7 +25,7 @@ pub enum FormatProfile {
 
 impl FormatProfile {
     #[must_use]
-    pub fn display_name(&self) -> &'static str {
+    pub const fn display_name(&self) -> &'static str {
         match self {
             FormatProfile::Diffuse => "Diffuse",
             FormatProfile::Normal => "Normal",
@@ -38,7 +39,7 @@ impl FormatProfile {
         }
     }
     #[must_use]
-    pub fn target(&self) -> Target {
+    pub const fn target(&self) -> Target {
         match self {
             FormatProfile::Diffuse | FormatProfile::Unknown => Target::Bc7,
             FormatProfile::Gloss | FormatProfile::Mask => Target::Bc3,
@@ -49,14 +50,14 @@ impl FormatProfile {
     }
     /// Colour data the game samples as sRGB.
     #[must_use]
-    pub fn is_srgb(&self) -> bool {
+    pub const fn is_srgb(&self) -> bool {
         matches!(
             self,
             FormatProfile::Diffuse | FormatProfile::Emissive | FormatProfile::Unknown
         )
     }
     #[must_use]
-    pub fn target_name(&self) -> &'static str {
+    pub const fn target_name(&self) -> &'static str {
         match self.target() {
             Target::Bc1 => "BC1",
             Target::Bc3 => "BC3",
@@ -124,22 +125,23 @@ impl TextureImportResult {
             }
         );
         if self.conversion_succeeded {
-            out.push_str(&format!(
-                "Output: {} — {}\n",
+            let _ = writeln!(
+                out,
+                "Output: {} — {}",
                 self.output_format_description,
                 self.converted_dds
                     .as_ref()
                     .map_or_else(|| "n/a".into(), |b| format!("{} bytes", b.len()))
-            ));
+            );
         }
         if !self.warnings.is_empty() {
             out.push_str("Warnings:\n");
             for w in &self.warnings {
-                out.push_str(&format!("  ⚠ {w}\n"));
+                let _ = writeln!(out, "  ⚠ {w}");
             }
         }
         if let Some(action) = &self.action_required {
-            out.push_str(&format!("Action needed: {action}\n"));
+            let _ = writeln!(out, "Action needed: {action}");
         }
         out.trim().to_owned()
     }

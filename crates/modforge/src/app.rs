@@ -9,6 +9,7 @@ use modforge_core::model::ModItem;
 use modforge_core::mods::Loadouts;
 use modforge_core::services::Forge;
 use modforge_core::update::Release;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
@@ -47,7 +48,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub fn title_key(self) -> &'static str {
+    pub const fn title_key(self) -> &'static str {
         match self {
             Page::Home => "ui_home",
             Page::Mods => "ui_mods",
@@ -543,11 +544,12 @@ impl App {
                     let report = ConflictReport::from_scan(&scan, &self.conflict_prefs.whitelist);
                     self.conflict_text = modforge_core::conflicts::report_now(&report);
                     if !scan.warnings.is_empty() {
-                        self.conflict_text.push_str(&format!(
+                        let _ = write!(
+                            self.conflict_text,
                             "\n{}\n{}",
                             self.t("ui_conflicts_warnings"),
                             scan.warnings.join("\n")
-                        ));
+                        );
                     }
                     self.conflict_report = Some(report);
                     self.conflict_scan = Some(*scan);
@@ -661,7 +663,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(forge) = &self.forge {
-            forge.save_user_config();
+            let _ = forge.save_user_config();
         }
     }
 }

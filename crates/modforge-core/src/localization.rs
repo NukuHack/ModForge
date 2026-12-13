@@ -7,6 +7,7 @@ use crate::util::{escape_xml, write_xml};
 use crate::xml::parse;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
 pub type LangMap = BTreeMap<Language, IndexMap<String, String>>;
@@ -43,12 +44,13 @@ pub fn render_table(entries: &IndexMap<String, String>) -> String {
     sorted.sort_by(|a, b| a.0.cmp(b.0));
     let mut out = String::from("<Table>\n");
     for (key, value) in sorted {
-        out.push_str(&format!(
+        let _ =
+            write!(out,
             "  <Row>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n  </Row>\n",
             escape_xml(key),
             escape_xml(key),
             escape_xml(value)
-        ));
+        );
     }
     out.push_str("</Table>");
     out

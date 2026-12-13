@@ -7,6 +7,7 @@
 
 use crate::error::Result;
 use indexmap::IndexMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -215,7 +216,9 @@ fn escape_common(s: &str, is_key: bool) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }

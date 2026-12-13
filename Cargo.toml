@@ -22,6 +22,7 @@ unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 unused_lifetimes = "warn"
 unused_qualifications = "warn"
+missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 # leftovers of debugging
@@ -156,3 +157,10 @@ vec_init_then_push = "warn"
 volatile_composites = "warn"
 wildcard_imports = "warn"
 zero_sized_map_values = "warn"
+# added 2026-12-13 after auditing pedantic/nursery/restriction for signal
+clone_into = "warn"
+case_sensitive_file_extension_comparisons = "warn"
+format_push_string = "warn"
+must_use_candidate = "warn"
+missing_const_for_fn = "warn"
+unused_trait_names = "warn"

@@ -39,28 +39,28 @@ impl Language {
         Self::all().skip(1)
     }
     #[must_use]
-    pub fn info(&self) -> &'static LanguageInfo {
+    pub const fn info(&self) -> &'static LanguageInfo {
         self.0
     }
     #[must_use]
-    pub fn constant(&self) -> &'static str {
+    pub const fn constant(&self) -> &'static str {
         self.0.constant
     }
     /// English name, used in `<Name>_xml.pak` file names.
     #[must_use]
-    pub fn name(&self) -> &'static str {
+    pub const fn name(&self) -> &'static str {
         self.0.name
     }
     #[must_use]
-    pub fn display_name(&self) -> &'static str {
+    pub const fn display_name(&self) -> &'static str {
         self.0.display_name
     }
     #[must_use]
-    pub fn iso_code(&self) -> &'static str {
+    pub const fn iso_code(&self) -> &'static str {
         self.0.iso_code
     }
     #[must_use]
-    pub fn value(&self) -> i64 {
+    pub const fn value(&self) -> i64 {
         self.0.value
     }
     #[must_use]

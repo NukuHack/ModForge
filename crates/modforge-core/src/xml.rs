@@ -2,6 +2,7 @@
 //! never resolved, BOM sniffing like the Java loaders (UTF-8/16LE/16BE).
 
 use crate::util::escape_xml;
+use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct XmlNode {
@@ -63,7 +64,7 @@ impl XmlNode {
             if n.starts_with('_') {
                 continue;
             }
-            attrs.push_str(&format!(" {n}=\"{}\"", escape_xml(v)));
+            let _ = write!(attrs, " {n}=\"{}\"", escape_xml(v));
         }
         let text = self.text.trim();
         if self.children.is_empty() && text.is_empty() {
@@ -79,13 +80,13 @@ impl XmlNode {
         }
         let mut out = format!("{indent}<{}{attrs}>\n", self.tag);
         if !text.is_empty() {
-            out.push_str(&format!("{}  {}\n", indent, escape_xml(text)));
+            let _ = writeln!(out, "{}  {}", indent, escape_xml(text));
         }
         for c in &self.children {
             out.push_str(&c.render(depth + 1));
             out.push('\n');
         }
-        out.push_str(&format!("{indent}</{}>", self.tag));
+        let _ = write!(out, "{indent}</{}>", self.tag);
         out
     }
 }
@@ -164,7 +165,9 @@ pub fn parse_str(text: &str) -> Option<XmlNode> {
                         "nbsp" => top.text.push(' '),
                         _ => match e.resolve_char_ref() {
                             Ok(Some(ch)) => top.text.push(ch),
-                            _ => top.text.push_str(&format!("&{name};")),
+                            _ => {
+                                let _ = write!(top.text, "&{name};");
+                            }
                         },
                     }
                 }

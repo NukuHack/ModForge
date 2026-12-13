@@ -5,6 +5,7 @@ use crate::pak::{collect_files, entry_names};
 use crate::props::Properties;
 use crate::util::{datetime_string, unescape_xml};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub const KCD2_WORKSHOP_ID: &str = "1771300";
@@ -17,7 +18,7 @@ pub enum Source {
 
 impl Source {
     #[must_use]
-    pub fn label(&self) -> &'static str {
+    pub const fn label(&self) -> &'static str {
         match self {
             Source::Local => "Local",
             Source::Workshop => "Workshop",
@@ -309,7 +310,7 @@ fn scan_inner(
 /// the game would not load it loose (root files, staging, patch tables
 /// which merge instead of conflicting, the paks themselves).
 fn loose_entry(rel_lower: &str) -> Option<String> {
-    if rel_lower.ends_with(".pak") || rel_lower.contains("/_stage/") {
+    if crate::util::ends_with_ignore_case(rel_lower, ".pak") || rel_lower.contains("/_stage/") {
         return None;
     }
     let entry = if rel_lower.starts_with("data/") || rel_lower.starts_with("localization/") {
@@ -328,7 +329,7 @@ fn is_patch_table(normalized_entry: &str) -> bool {
         .rsplit('/')
         .next()
         .unwrap_or(normalized_entry);
-    base.contains("__") && base.ends_with(".xml")
+    base.contains("__") && crate::util::ends_with_ignore_case(base, ".xml")
 }
 
 #[derive(Debug, Clone)]
@@ -386,17 +387,14 @@ impl ConflictReport {
             self.mods_scanned, self.conflicting_files
         );
         if self.hidden_files > 0 {
-            out.push_str(&format!(
-                "Hidden by whitelist: {} files\n",
-                self.hidden_files
-            ));
+            let _ = writeln!(out, "Hidden by whitelist: {} files", self.hidden_files);
         }
         out.push_str(&dashes);
         out.push('\n');
         if self.groups.is_empty() {
             out.push_str("No conflicts detected.\n\nScanned mods:\n");
             for m in &self.all_mods {
-                out.push_str(&format!("  - {m}"));
+                let _ = write!(out, "  - {m}");
                 if self.whitelist.contains(m) {
                     out.push_str("  (whitelisted)");
                 }
@@ -404,20 +402,21 @@ impl ConflictReport {
             }
             return out;
         }
-        out.push_str(&format!(
-            "{} conflicting mods, {} overlapping files\n",
+        let _ = writeln!(
+            out,
+            "{} conflicting mods, {} overlapping files",
             self.conflicting_mods, self.conflicting_files
-        ));
+        );
         for (i, (mods, files)) in self.groups.iter().enumerate() {
             out.push_str(&dashes);
             out.push('\n');
-            out.push_str(&format!("Conflict group #{}\n", i + 1));
+            let _ = writeln!(out, "Conflict group #{}", i + 1);
             for m in mods {
-                out.push_str(&format!("  > {m}\n"));
+                let _ = writeln!(out, "  > {m}");
             }
-            out.push_str(&format!("\n  Overlapping files ({}):\n", files.len()));
+            let _ = write!(out, "\n  Overlapping files ({}):\n", files.len());
             for f in files {
-                out.push_str(&format!("    {f}\n"));
+                let _ = writeln!(out, "    {f}");
             }
         }
         out
@@ -482,6 +481,16 @@ pub struct WorkshopTitles {
     path: PathBuf,
     dirty: bool,
     pub fetcher: Option<TitleFetcher>,
+}
+
+impl std::fmt::Debug for WorkshopTitles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkshopTitles")
+            .field("path", &self.path)
+            .field("dirty", &self.dirty)
+            .field("has_fetcher", &self.fetcher.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl WorkshopTitles {

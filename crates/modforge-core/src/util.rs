@@ -1,6 +1,7 @@
 //! String/number helpers ported from `Util.java` (bugs fixed where noted).
 
 use crate::error::Result;
+use std::fmt::Write as _;
 use std::path::Path;
 
 pub const XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>";
@@ -22,6 +23,14 @@ pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
         return h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
     }
     haystack.to_lowercase().contains(&needle.to_lowercase())
+}
+
+/// ASCII case-insensitive suffix check, for file extensions: game files
+/// are not consistent about `.XML` vs `.xml`, and lowercasing the whole
+/// path just to check the end allocates.
+#[must_use]
+pub fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len() && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
 #[must_use]
@@ -265,7 +274,7 @@ pub fn random_string(n: usize) -> String {
     let bytes = random_bytes(n.div_ceil(2));
     let mut s = String::with_capacity(n);
     for b in bytes {
-        s.push_str(&format!("{b:02x}"));
+        let _ = write!(s, "{b:02x}");
     }
     s.truncate(n);
     s
@@ -321,7 +330,7 @@ pub fn timestamp(millis: bool) -> String {
 }
 
 #[must_use]
-pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
+pub const fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097) as u64;

@@ -8,6 +8,7 @@ use crate::util::{format_double, format_double_java, parse_double, stem_of};
 use crate::xml::XmlNode;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 impl ItemEntry {
     #[must_use]
@@ -145,7 +146,7 @@ impl BuffParam {
             BuffParam::Flag(text) => text,
         }
     }
-    pub fn key_mut(&mut self) -> &mut String {
+    pub const fn key_mut(&mut self) -> &mut String {
         match self {
             BuffParam::Op { key, .. } => key,
             BuffParam::Flag(text) => text,
@@ -301,7 +302,7 @@ impl AttrValue {
         }
     }
     #[must_use]
-    pub fn kind_name(&self) -> &'static str {
+    pub const fn kind_name(&self) -> &'static str {
         match self {
             AttrValue::Bool(_) => "Boolean",
             AttrValue::Double(_) => "Double",
@@ -398,6 +399,7 @@ fn seeded_enum(name: &str) -> Option<&'static str> {
 }
 
 impl Attribute {
+    #[must_use]
     pub fn new(name: &str, value: AttrValue) -> Self {
         Attribute {
             name: intern_name(name),
@@ -534,11 +536,11 @@ impl ItemPath {
         ItemPath::new(None, text)
     }
     #[must_use]
-    pub fn pak(&self) -> Option<&'static str> {
+    pub const fn pak(&self) -> Option<&'static str> {
         self.pak
     }
     #[must_use]
-    pub fn inner(&self) -> &'static str {
+    pub const fn inner(&self) -> &'static str {
         self.inner
     }
     /// Pak name without extension, for the staging folder.
@@ -657,27 +659,27 @@ impl ModItem {
             ItemBody::Storm(_) => &[],
         }
     }
-    pub fn attributes_mut(&mut self) -> Option<&mut Vec<Attribute>> {
+    pub const fn attributes_mut(&mut self) -> Option<&mut Vec<Attribute>> {
         match &mut self.body {
             ItemBody::Attributes(attrs) => Some(attrs),
             ItemBody::Storm(_) => None,
         }
     }
     #[must_use]
-    pub fn storm(&self) -> Option<&crate::storm::Storm> {
+    pub const fn storm(&self) -> Option<&crate::storm::Storm> {
         match &self.body {
             ItemBody::Storm(storm) => Some(storm),
             ItemBody::Attributes(_) => None,
         }
     }
-    pub fn storm_mut(&mut self) -> Option<&mut crate::storm::Storm> {
+    pub const fn storm_mut(&mut self) -> Option<&mut crate::storm::Storm> {
         match &mut self.body {
             ItemBody::Storm(storm) => Some(storm),
             ItemBody::Attributes(_) => None,
         }
     }
     #[must_use]
-    pub fn is_storm(&self) -> bool {
+    pub const fn is_storm(&self) -> bool {
         matches!(self.body, ItemBody::Storm(_))
     }
     #[must_use]
@@ -685,7 +687,7 @@ impl ModItem {
         self.path.pak().unwrap_or("")
     }
     #[must_use]
-    pub fn path_without_prefix(&self) -> &str {
+    pub const fn path_without_prefix(&self) -> &str {
         self.path.inner()
     }
     pub fn set_path_prefix(&mut self, prefix: &str) {
@@ -769,7 +771,7 @@ impl ModItem {
         if !self.attributes().is_empty() {
             out.push_str("\nAttributes:\n");
             for a in self.attributes() {
-                out.push_str(&format!("  • {}: {}\n", a.name, a.serialize()));
+                let _ = writeln!(out, "  • {}: {}", a.name, a.serialize());
             }
         }
         out

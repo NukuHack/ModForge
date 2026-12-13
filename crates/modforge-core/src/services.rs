@@ -20,6 +20,7 @@ use crate::util::{
 };
 use crate::xml::{parse, XmlNode};
 use indexmap::IndexMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 const IGNORED_PAKS: &[&str] = &[
@@ -263,7 +264,9 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            p.is_file() && name.ends_with(".pak") && !IGNORED_PAKS.contains(&name.as_str())
+            p.is_file()
+                && crate::util::ends_with_ignore_case(&name, ".pak")
+                && !IGNORED_PAKS.contains(&name.as_str())
         })
         .collect();
     paks.sort();
@@ -415,7 +418,7 @@ fn to_us_ascii(xml: &str) -> String {
         if c.is_ascii() {
             out.push(c);
         } else {
-            out.push_str(&format!("&#{};", c as u32));
+            let _ = write!(out, "&#{};", c as u32);
         }
     }
     out
@@ -562,7 +565,7 @@ pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
         .unwrap_or_default();
     let Ok(entries) = read_entries_filtered(pak_path, |n| {
         let lo = n.to_lowercase();
-        lo.ends_with(".dds") && lo.starts_with("libs/ui/textures")
+        crate::util::ends_with_ignore_case(&lo, ".dds") && lo.starts_with("libs/ui/textures")
     }) else {
         return Vec::new();
     };
@@ -966,7 +969,7 @@ fn pack_voiceovers(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
         let parent = dialog.parent().unwrap_or(&local).to_path_buf();
         pack_folder(&parent, &dest, |rel| {
             let lo = rel.to_lowercase();
-            lo.starts_with("dialog/") && lo.ends_with(".ogg")
+            lo.starts_with("dialog/") && crate::util::ends_with_ignore_case(&lo, ".ogg")
         })?;
         exported.push(dest);
     }
@@ -983,7 +986,9 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     }
     let loose = |rel: &str| {
         let lo = rel.to_lowercase();
-        !lo.starts_with("_stage/") && !lo.ends_with(".pak") && !lo.starts_with("libs/tables/")
+        !lo.starts_with("_stage/")
+            && !crate::util::ends_with_ignore_case(&lo, ".pak")
+            && !lo.starts_with("libs/tables/")
     };
     let mut files = Vec::new();
     let _ = crate::pak::collect_files(&data, &data, &mut files);
@@ -1133,6 +1138,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
 
 // ── Forge state ───────────────────────────────────────────────────────────
 
+#[derive(Debug)]
 pub struct Forge {
     pub config_dir: PathBuf,
     pub user_config: UserConfig,
@@ -1164,7 +1170,7 @@ impl Forge {
     }
 
     pub fn reload(&mut self) {
-        self.save_user_config();
+        let _ = self.save_user_config();
         self.load_game_data();
         self.scan_mods();
     }
@@ -1207,6 +1213,7 @@ impl Forge {
         }
     }
 
+    #[must_use]
     pub fn save_user_config(&self) -> bool {
         self.user_config
             .save(&UserConfig::path_in(&self.config_dir))

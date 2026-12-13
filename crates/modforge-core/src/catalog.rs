@@ -59,7 +59,9 @@ impl ItemCatalog {
             .iter()
             .filter(|e| {
                 let n = normalized(&e.name);
-                if !n.starts_with("libs/tables/item/") || !n.ends_with(".xml") {
+                if !n.starts_with("libs/tables/item/")
+                    || !crate::util::ends_with_ignore_case(&n, ".xml")
+                {
                     return false;
                 }
                 let stem = n.rsplit('/').next().unwrap_or("").trim_end_matches(".xml");
@@ -293,7 +295,7 @@ pub fn field_info(attribute: &str) -> FieldInfo {
 
 impl FieldInfo {
     #[must_use]
-    pub fn label_or<'a>(&self, attribute: &'a str) -> &'a str
+    pub const fn label_or<'a>(&self, attribute: &'a str) -> &'a str
     where
         'static: 'a,
     {

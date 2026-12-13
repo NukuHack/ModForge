@@ -11,6 +11,16 @@ pub struct Rgba {
     pub pixels: Vec<u8>,
 }
 
+impl std::fmt::Debug for Rgba {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rgba")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("pixels_len", &self.pixels.len())
+            .finish()
+    }
+}
+
 /// Decode mip 0 (layer 0, face 0) of any supported DDS to RGBA8.
 pub fn decode_dds(bytes: &[u8]) -> Result<Rgba> {
     let dds = Dds::read_limited(bytes, MAX_DDS_BYTES)?;
@@ -72,7 +82,7 @@ pub enum Target {
 impl Target {
     /// Stable numbering shared with `NativeTex.java`.
     #[must_use]
-    pub fn from_id(id: i32) -> Option<Self> {
+    pub const fn from_id(id: i32) -> Option<Self> {
         Some(match id {
             0 => Target::Bc1,
             1 => Target::Bc3,
@@ -82,7 +92,7 @@ impl Target {
             _ => return None,
         })
     }
-    fn content(self) -> DecodeContent {
+    const fn content(self) -> DecodeContent {
         match self {
             Target::Bc1 => DecodeContent::Bc1,
             Target::Bc3 => DecodeContent::Bc3,

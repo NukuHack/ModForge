@@ -1,6 +1,7 @@
 //! `CryEngine` `key = value ; comment` config files (`ConfigService.java`).
 
 use indexmap::IndexMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
 pub type Config = IndexMap<String, String>;
@@ -101,7 +102,7 @@ pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> bool {
                 out.push('\n');
             }
         }
-        out.push_str(&format!("{k}={v}\n"));
+        let _ = writeln!(out, "{k}={v}");
     }
     if std::fs::create_dir_all(dir).is_err() {
         return false;

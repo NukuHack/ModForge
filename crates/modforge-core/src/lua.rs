@@ -75,7 +75,9 @@ pub fn collect_scripts(mod_folder: &Path) -> Vec<LuaScript> {
         {
             if let Ok(names) = crate::pak::entry_names(file) {
                 for name in names {
-                    if name.to_lowercase().ends_with(".lua") && seen.insert(name.to_lowercase()) {
+                    if crate::util::ends_with_ignore_case(&name, ".lua")
+                        && seen.insert(name.to_lowercase())
+                    {
                         scripts.push(LuaScript {
                             inner: name,
                             loose: None,

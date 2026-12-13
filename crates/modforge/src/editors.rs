@@ -51,10 +51,10 @@ pub struct StormEditor {
 }
 
 impl StormEditor {
-    pub fn storm(&self) -> &Storm {
+    pub const fn storm(&self) -> &Storm {
         self.item.storm().unwrap()
     }
-    pub fn storm_mut(&mut self) -> &mut Storm {
+    pub const fn storm_mut(&mut self) -> &mut Storm {
         self.item.storm_mut().unwrap()
     }
 }
@@ -1122,6 +1122,6 @@ fn node_list_editor(ui: &mut egui::Ui, nodes: &mut Vec<XmlNode>, default_tag: &s
 }
 
 // keep DANGER referenced for delete buttons in this module's palette
-fn _palette() -> egui::Color32 {
+const fn _palette() -> egui::Color32 {
     DANGER
 }

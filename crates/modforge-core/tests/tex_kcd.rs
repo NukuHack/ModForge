@@ -30,7 +30,7 @@ fn gradient(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     v
 }
 
-fn block_bytes(t: Target) -> usize {
+const fn block_bytes(t: Target) -> usize {
     match t {
         Target::Bc1 => 8,
         Target::Rgba8 => 0,
@@ -254,8 +254,8 @@ fn encode_decode_icon_roundtrip_is_close() {
 
 #[test]
 fn garbage_and_bad_args_do_not_panic() {
-    assert!(decode_dds(b"definitely not a dds").is_err());
-    assert!(decode_dds(&[]).is_err());
+    decode_dds(b"definitely not a dds").unwrap_err();
+    decode_dds(&[]).unwrap_err();
     encode_dds(&[0; 12], 4, 4, Target::Bc7, false).unwrap_err();
     encode_dds(&[], 0, 0, Target::Bc7, false).unwrap_err();
 }

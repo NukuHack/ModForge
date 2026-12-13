@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::pak::{copy_tree, delete_tree_quiet, move_tree};
 use crate::props::{replace_file, Properties};
 use crate::util::{escape_xml, random_letters, timestamp, XML_HEADER};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 // ── ModIds ────────────────────────────────────────────────────────────────
@@ -88,7 +89,7 @@ pub fn bump_version(version: &str) -> String {
 /// a sampled hash), to detect whether an export actually changed anything.
 #[must_use]
 pub fn pak_fingerprint(mod_dir: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
+    use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut files = Vec::new();
     let _ = crate::pak::collect_files(mod_dir, mod_dir, &mut files);
@@ -226,7 +227,7 @@ impl LoadoutSlot {
         LoadoutSlot::Save5,
     ];
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             LoadoutSlot::Save1 => "Savefile 1",
             LoadoutSlot::Save2 => "Savefile 2",
@@ -235,7 +236,7 @@ impl LoadoutSlot {
             LoadoutSlot::Save5 => "Savefile 5",
         }
     }
-    fn index(self) -> usize {
+    const fn index(self) -> usize {
         self as usize
     }
 }
@@ -579,7 +580,9 @@ pub fn export_backup(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            name.ends_with(".pak") || name == "mod.manifest" || name == "mod.cfg"
+            crate::util::ends_with_ignore_case(&name, ".pak")
+                || name == "mod.manifest"
+                || name == "mod.cfg"
         })
         .collect();
     if wanted.is_empty() {
@@ -674,10 +677,11 @@ pub fn starting_inventory_xml(names: &[String]) -> Option<String> {
         "{XML_HEADER}\n<database xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" name=\"barbora\" xsi:noNamespaceSchemaLocation=\"InventoryPreset.xsd\">\n\t<InventoryPresets version=\"2\">\n\t\t<InventoryPreset Name=\"inventory_player_henry\">\n"
     );
     for name in names {
-        out.push_str(&format!(
-            "\t\t\t<PresetItem Name=\"{}\" Amount=\"1\"/>\n",
+        let _ = writeln!(
+            out,
+            "\t\t\t<PresetItem Name=\"{}\" Amount=\"1\"/>",
             escape_xml(name).replace("&apos;", "'")
-        ));
+        );
     }
     out.push_str("\t\t</InventoryPreset>\n\t</InventoryPresets>\n</database>\n");
     Some(out)
