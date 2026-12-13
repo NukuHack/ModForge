@@ -181,17 +181,22 @@ impl App {
                 let resp = ui.text_edit_singleline(&mut editor.prefix_draft);
                 if resp.lost_focus() {
                     let prefix = editor.prefix_draft.trim().to_owned();
-                    if prefix.is_empty() {
-                        editor.item.remove_path_prefix();
-                    } else {
-                        editor.item.set_path_prefix(&prefix);
+                    if prefix != editor.item.path_prefix() {
+                        if prefix.is_empty() {
+                            editor.item.remove_path_prefix();
+                        } else {
+                            editor.item.set_path_prefix(&prefix);
+                        }
+                        changed = true;
                     }
-                    changed = true;
+                    editor.prefix_draft = prefix;
                 }
                 if ui.button(&labels[1]).clicked() {
                     editor.prefix_draft.clear();
-                    editor.item.remove_path_prefix();
-                    changed = true;
+                    if !editor.item.path_prefix().is_empty() {
+                        editor.item.remove_path_prefix();
+                        changed = true;
+                    }
                 }
                 if ui.button(&labels[2]).clicked() {
                     ui.ctx().copy_text(editor.item.path_prefix().to_owned());
