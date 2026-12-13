@@ -26,3 +26,6 @@ uuid = { version = "1", features = ["v4"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }

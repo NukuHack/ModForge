@@ -242,3 +242,170 @@ fn diff_and_export_parity() {
     assert_eq!(names, ["Dialog/line.ogg"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cfg_document_edge_cases() {
+    use modforge_core::cfg::{CfgDocument, CfgLine, KNOWN_CVARS};
+    // empty / comments only / no trailing newline / CRLF-ish
+    assert_eq!(CfgDocument::parse("").to_string(), "");
+    assert_eq!(CfgDocument::parse("; only\n").to_string(), "; only\n");
+    let doc = CfgDocument::parse("a = 1");
+    assert_eq!(doc.get("a"), Some("1"));
+    assert_eq!(doc.to_string(), "a = 1\n");
+    // duplicate keys: get returns first, set updates first only
+    let mut doc = CfgDocument::parse("a = 1\na = 2\n");
+    doc.set("a", "9", None);
+    assert_eq!(doc.to_string(), "a = 9\na = 2\n");
+    doc.remove("a");
+    assert_eq!(doc.get("a"), None);
+    // value containing '=' and ';' in comment
+    let doc = CfgDocument::parse("path = C:\\a=b ; note; more\n");
+    assert_eq!(doc.get("path"), Some("C:\\a=b"));
+    // invalid keys stay raw, preserved verbatim
+    let doc = CfgDocument::parse("123 = x\nbad-key = y\n");
+    assert!(doc.lines.iter().all(|l| matches!(l, CfgLine::Raw(_))));
+    assert_eq!(doc.to_string(), "123 = x\nbad-key = y\n");
+    // known cvars sane
+    assert!(KNOWN_CVARS
+        .iter()
+        .any(|(k, _, v)| *k == "wh_sys_PreferredDB" && v.contains(&"XML")));
+    for (k, desc, values) in KNOWN_CVARS {
+        assert!(!desc.is_empty() && !values.is_empty(), "{k}");
+    }
+    // save/load round trip
+    let dir = std::env::temp_dir().join(format!("modforge-cfgdoc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("sub/user.cfg");
+    let mut doc = CfgDocument::parse("; hi\nr_VSync = 1\n");
+    doc.set("wh_sys_PreferredDB", "XML", Some("editor tables"));
+    doc.save(&path).unwrap();
+    assert_eq!(CfgDocument::load(&path), doc);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diff_table_rows_semantics() {
+    use modforge_core::services::{diff_table_rows, read_items_from_xml};
+    let load = |xml: &[u8]| {
+        let mut items = Vec::new();
+        read_items_from_xml(xml, "Tables.pak:Libs/Tables/rpg/perk.xml", &mut items);
+        items
+    };
+    let reference =
+        load(br#"<database><perks><perk perk_id="p1" level="2" name="A"/></perks></database>"#);
+    // identical, attribute order shuffled -> no diff
+    let same =
+        load(br#"<database><perks><perk name="A" level="2" perk_id="p1"/></perks></database>"#);
+    assert!(diff_table_rows(&same, &reference).is_empty());
+    // empty modified / empty reference
+    assert!(diff_table_rows(&[], &reference).is_empty());
+    assert_eq!(diff_table_rows(&same, &[]).len(), 1);
+    // changed value -> diff; removed row not expressible -> absent
+    let changed =
+        load(br#"<database><perks><perk perk_id="p1" level="3" name="A"/></perks></database>"#);
+    assert_eq!(diff_table_rows(&changed, &reference).len(), 1);
+}
+
+#[test]
+fn load_modified_tables_folder() {
+    use modforge_core::services::load_modified_tables;
+    let dir = std::env::temp_dir().join(format!("modforge-modtables-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("rpg")).unwrap();
+    std::fs::write(
+        dir.join("rpg/perk.xml"),
+        r#"<database><perks><perk perk_id="p1" level="2"/></perks></database>"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("notes.txt"), "ignore me").unwrap();
+    let items = load_modified_tables(&dir);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "p1");
+    assert_eq!(items[0].path.inner(), "Libs/Tables/rpg/perk.xml");
+    assert!(load_modified_tables(&dir.join("missing")).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_parity_exclusions_and_languages() {
+    use modforge_core::model::ModData;
+    use modforge_core::pak::entry_names;
+    use modforge_core::services::export_mod;
+    let dir = std::env::temp_dir().join(format!("modforge-parity2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let game = dir.join("game");
+    let mod_dir = game.join("Mods/my_mod");
+    // German voiceover + non-ogg ignored
+    std::fs::create_dir_all(mod_dir.join("Localization/German/Dialog/sub")).unwrap();
+    std::fs::write(
+        mod_dir.join("Localization/German/Dialog/sub/a.ogg"),
+        b"OggS",
+    )
+    .unwrap();
+    std::fs::write(mod_dir.join("Localization/German/Dialog/readme.txt"), b"x").unwrap();
+    // loose data: tables + paks + staging excluded, other files in
+    std::fs::create_dir_all(mod_dir.join("Data/Libs/Tables/rpg")).unwrap();
+    std::fs::write(mod_dir.join("Data/Libs/Tables/rpg/perk.xml"), b"<x/>").unwrap();
+    std::fs::create_dir_all(mod_dir.join("Data/_stage")).unwrap();
+    std::fs::write(mod_dir.join("Data/_stage/junk.txt"), b"x").unwrap();
+    std::fs::create_dir_all(mod_dir.join("Data/Objects")).unwrap();
+    std::fs::write(mod_dir.join("Data/Objects/a.dds"), b"DDS ").unwrap();
+    std::fs::write(mod_dir.join("Data/existing.pak"), b"PK").unwrap();
+    let m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+    export_mod(&m, &game.to_string_lossy(), &dir.join("config")).unwrap();
+    assert_eq!(
+        entry_names(&mod_dir.join("Localization/German.pak")).unwrap(),
+        ["Dialog/sub/a.ogg"]
+    );
+    assert_eq!(
+        entry_names(&mod_dir.join("Data/data.pak")).unwrap(),
+        ["Objects/a.dds"]
+    );
+    // second export after removing sources prunes stale paks
+    std::fs::remove_dir_all(mod_dir.join("Localization/German")).unwrap();
+    std::fs::remove_file(mod_dir.join("Data/Objects/a.dds")).unwrap();
+    export_mod(&m, &game.to_string_lossy(), &dir.join("config")).unwrap();
+    assert!(!mod_dir.join("Localization/German.pak").exists());
+    assert!(!mod_dir.join("Data/data.pak").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stored_media_not_deflated() {
+    use modforge_core::pak::{stored_uncompressed, write_pak};
+    assert!(stored_uncompressed("Dialog/a.OGG"));
+    assert!(stored_uncompressed("video/intro.bk2"));
+    assert!(!stored_uncompressed("Libs/Tables/perk.xml"));
+    assert!(!stored_uncompressed("tex.dds"));
+    let dir = std::env::temp_dir().join(format!("modforge-stored-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pak = dir.join("a.pak");
+    write_pak(
+        &pak,
+        &[
+            ("Dialog/a.ogg".into(), vec![0u8; 4096]),
+            ("data.xml".into(), vec![0u8; 4096]),
+        ],
+    )
+    .unwrap();
+    let file = std::fs::File::open(&pak).unwrap();
+    let mut zip = zip::ZipArchive::new(file).unwrap();
+    assert_eq!(
+        zip.by_name("Dialog/a.ogg").unwrap().compression(),
+        zip::CompressionMethod::Stored
+    );
+    assert_eq!(
+        zip.by_name("data.xml").unwrap().compression(),
+        zip::CompressionMethod::Deflated
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slugify_normalized_name() {
+    use modforge_core::mods::{mod_id_valid, slugify};
+    assert_eq!(slugify("My Cool Mod!"), "my_cool_mod");
+    assert!(mod_id_valid(&slugify("My Cool Mod!")));
+    assert_eq!(slugify("  spaces  "), "spaces");
+}
