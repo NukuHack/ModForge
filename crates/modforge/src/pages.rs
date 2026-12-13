@@ -86,6 +86,16 @@ pub struct MergeState {
     pub output: String,
 }
 
+#[derive(Default)]
+pub struct ScriptsState {
+    pub mod_index: Option<usize>,
+    pub scripts: Vec<modforge_core::lua::LuaScript>,
+    pub selected: Option<usize>,
+    pub text: String,
+    pub dirty: bool,
+    pub search: String,
+}
+
 #[derive(Default, Clone)]
 pub struct SettingsForm {
     pub game_dir: String,
@@ -186,6 +196,7 @@ impl App {
             Page::Audio => self.audio_page(ui),
             Page::Skin => self.skin_page(ui),
             Page::Merge => self.merge_page(ui),
+            Page::Scripts => self.scripts_page(ui),
             Page::Config => self.config_page(ui),
             Page::Settings => self.settings_page(ui),
         }
@@ -3043,4 +3054,303 @@ impl App {
             );
         }
     }
+
+    fn scripts_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_scripts"));
+        let forge = self.forge.as_ref().unwrap();
+        if forge.mods.is_empty() {
+            ui.label("No mods loaded".to_owned());
+            return;
+        }
+        if self.scripts.mod_index.is_none() {
+            self.scripts.mod_index = self.edit_mod.or(Some(0));
+            self.scripts_reload();
+        }
+        let mut selector = self.scripts.mod_index;
+        ui.horizontal(|ui| {
+            self.mod_selector(ui, "scripts_mod", &mut selector, false);
+            if ui.button("Reload").clicked() {
+                self.scripts_reload();
+            }
+            if ui.button("New entry point").clicked() {
+                self.scripts_new_entry();
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.scripts.search)
+                    .hint_text("filter scripts")
+                    .desired_width(200.0),
+            );
+        });
+        if selector != self.scripts.mod_index {
+            self.scripts.mod_index = selector;
+            self.scripts_reload();
+        }
+        let Some(index) = self.scripts.mod_index else {
+            return;
+        };
+        let (mod_id, mod_name) = {
+            let forge = self.forge.as_ref().unwrap();
+            match forge.mods.get(index) {
+                Some(m) => (m.id.clone(), m.name.clone()),
+                None => return,
+            }
+        };
+        // checks
+        let has_entry = self
+            .scripts
+            .scripts
+            .iter()
+            .any(|s| s.is_entry_point(&mod_id));
+        if !has_entry {
+            ui.label(
+                egui::RichText::new(format!(
+                    "No entry point Scripts/Mods/{mod_id}.lua — Lua code will not run"
+                ))
+                .color(WARNING),
+            );
+        }
+        let known: std::collections::HashSet<String> = self
+            .scripts
+            .scripts
+            .iter()
+            .map(|s| s.inner.to_lowercase())
+            .collect();
+        let mut missing: Vec<String> = Vec::new();
+        for script in &self.scripts.scripts {
+            if let Ok(text) = script.read() {
+                for r in modforge_core::lua::load_script_refs(&text) {
+                    if !known.contains(&r.to_lowercase()) && !missing.contains(&r) {
+                        missing.push(r);
+                    }
+                }
+            }
+        }
+        if !missing.is_empty() {
+            ui.label(
+                egui::RichText::new(format!(
+                    "LoadScript targets not in this mod: {}",
+                    missing.join(", ")
+                ))
+                .color(WARNING),
+            );
+        }
+        ui.add_space(6.0);
+        let needle = self.scripts.search.to_lowercase();
+        let mut open: Option<usize> = None;
+        ui.horizontal_top(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("scripts_list")
+                .max_width(340.0)
+                .max_height(560.0)
+                .show(ui, |ui| {
+                    for (i, script) in self.scripts.scripts.iter().enumerate() {
+                        if !needle.is_empty() && !script.inner.to_lowercase().contains(&needle) {
+                            continue;
+                        }
+                        let tag = if script.is_entry_point(&mod_id) {
+                            " ★"
+                        } else if script.loose.is_none() {
+                            " (pak)"
+                        } else {
+                            ""
+                        };
+                        let selected = self.scripts.selected == Some(i);
+                        if ui
+                            .selectable_label(selected, format!("{}{tag}", script.inner))
+                            .clicked()
+                        {
+                            open = Some(i);
+                        }
+                    }
+                    if self.scripts.scripts.is_empty() {
+                        ui.label(egui::RichText::new("No .lua scripts in this mod").color(MUTED));
+                    }
+                });
+            ui.vertical(|ui| {
+                if let Some(selected) = self.scripts.selected {
+                    if let Some(script) = self.scripts.scripts.get(selected) {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}{}",
+                                script.inner,
+                                if self.scripts.dirty {
+                                    "  (unsaved)"
+                                } else {
+                                    ""
+                                }
+                            ))
+                            .monospace()
+                            .color(MUTED),
+                        );
+                    }
+                }
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+                    let mut job = lua_highlight(text.as_str());
+                    job.wrap.max_width = wrap_width;
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
+                let resp = ui.add(
+                    egui::TextEdit::multiline(&mut self.scripts.text)
+                        .code_editor()
+                        .desired_width(760.0)
+                        .desired_rows(28)
+                        .layouter(&mut layouter),
+                );
+                if resp.changed() {
+                    self.scripts.dirty = true;
+                }
+                for problem in modforge_core::lua::syntax_problems(&self.scripts.text) {
+                    ui.label(egui::RichText::new(problem).color(DANGER));
+                }
+                ui.horizontal(|ui| {
+                    if primary_button(ui, "Save").clicked() {
+                        self.scripts_save(&mod_id);
+                    }
+                    let _ = &mod_name;
+                });
+            });
+        });
+        if let Some(i) = open {
+            self.scripts.selected = Some(i);
+            match self.scripts.scripts[i].read() {
+                Ok(text) => {
+                    self.scripts.text = text;
+                    self.scripts.dirty = false;
+                }
+                Err(e) => self.error(e.to_string()),
+            }
+        }
+    }
+
+    fn scripts_reload(&mut self) {
+        let Some(index) = self.scripts.mod_index else {
+            return;
+        };
+        let forge = self.forge.as_ref().unwrap();
+        let Some(m) = forge.mods.get(index) else {
+            return;
+        };
+        let folder = mod_folder(&forge.user_config.game_dir, &m.id);
+        self.scripts.scripts = modforge_core::lua::collect_scripts(&folder);
+        self.scripts.selected = None;
+        self.scripts.text.clear();
+        self.scripts.dirty = false;
+    }
+
+    fn scripts_new_entry(&mut self) {
+        let Some(index) = self.scripts.mod_index else {
+            return;
+        };
+        let forge = self.forge.as_ref().unwrap();
+        let Some(m) = forge.mods.get(index) else {
+            return;
+        };
+        let (id, name) = (m.id.clone(), m.name.clone());
+        let path = mod_folder(&forge.user_config.game_dir, &id)
+            .join("Data/Scripts/Mods")
+            .join(format!("{id}.lua"));
+        if path.exists() {
+            self.warn("Entry point already exists".to_owned());
+            return;
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&path, modforge_core::lua::entry_point_template(&id, &name)) {
+            Ok(()) => {
+                self.success(format!("Created {}", path.display()));
+                self.scripts_reload();
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    fn scripts_save(&mut self, mod_id: &str) {
+        let Some(selected) = self.scripts.selected else {
+            return;
+        };
+        let Some(script) = self.scripts.scripts.get(selected).cloned() else {
+            return;
+        };
+        let forge = self.forge.as_ref().unwrap();
+        // loose scripts save in place; pak scripts become a loose override
+        // under Data/ (export packs it into data.pak, which wins by path)
+        let dest = script.loose.clone().unwrap_or_else(|| {
+            mod_folder(&forge.user_config.game_dir, mod_id)
+                .join("Data")
+                .join(&script.inner)
+        });
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&dest, &self.scripts.text) {
+            Ok(()) => {
+                self.scripts.dirty = false;
+                self.success(format!("Saved {}", dest.display()));
+                if script.loose.is_none() {
+                    self.scripts_reload();
+                }
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+}
+
+/// Minimal Lua syntax highlighting for the script editor.
+fn lua_highlight(source: &str) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    const KEYWORDS: &[&str] = &[
+        "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
+        "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+    ];
+    let font = egui::FontId::monospace(13.0);
+    let plain = TextFormat::simple(font.clone(), TEXT);
+    let mut job = LayoutJob::default();
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    let mut start = 0;
+    let push = |job: &mut LayoutJob, text: &str, color: egui::Color32| {
+        if !text.is_empty() {
+            job.append(text, 0.0, TextFormat::simple(font.clone(), color));
+        }
+    };
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            push(&mut job, &source[start..i], TEXT);
+            let end = source[i..].find('\n').map_or(source.len(), |n| i + n);
+            push(&mut job, &source[i..end], MUTED);
+            i = end;
+            start = i;
+        } else if c == b'"' || c == b'\'' {
+            push(&mut job, &source[start..i], TEXT);
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end] != c && bytes[end] != b'\n' {
+                if bytes[end] == b'\\' {
+                    end += 1;
+                }
+                end += 1;
+            }
+            let end = (end + 1).min(source.len());
+            push(&mut job, &source[i..end], SUCCESS);
+            i = end;
+            start = i;
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let mut end = i;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            if KEYWORDS.contains(&&source[i..end]) {
+                push(&mut job, &source[start..i], TEXT);
+                push(&mut job, &source[i..end], ACCENT);
+                start = end;
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    push(&mut job, &source[start..], TEXT);
+    let _ = plain;
+    job
 }

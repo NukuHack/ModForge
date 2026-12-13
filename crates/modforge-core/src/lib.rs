@@ -26,6 +26,7 @@ pub mod error;
 pub mod image;
 pub mod language;
 pub mod localization;
+pub mod lua;
 pub mod model;
 pub mod mods;
 pub mod pak;

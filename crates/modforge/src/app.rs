@@ -41,6 +41,7 @@ pub enum Page {
     Audio,
     Skin,
     Merge,
+    Scripts,
     Config,
     Settings,
 }
@@ -64,6 +65,7 @@ impl Page {
             Page::Audio => "ui_audio",
             Page::Skin => "ui_skin",
             Page::Merge => "ui_merge",
+            Page::Scripts => "ui_scripts",
             Page::Config => "ui_config",
             Page::Settings => "ui_settings",
         }
@@ -190,6 +192,7 @@ pub struct App {
     pub audio: crate::pages::AudioState,
     pub skin: crate::pages::SkinState,
     pub merge: crate::pages::MergeState,
+    pub scripts: crate::pages::ScriptsState,
     pub config_doc: Option<modforge_core::cfg::CfgDocument>,
     pub config_path: Option<PathBuf>,
     pub config_dirty: bool,
@@ -255,6 +258,7 @@ impl App {
             audio: crate::pages::AudioState::default(),
             skin: crate::pages::SkinState::default(),
             merge: crate::pages::MergeState::default(),
+            scripts: crate::pages::ScriptsState::default(),
             config_doc: None,
             config_path: None,
             config_dirty: false,
@@ -663,6 +667,7 @@ impl App {
             Page::Audio,
             Page::Skin,
             Page::Merge,
+            Page::Scripts,
             Page::Config,
         ];
         for page in entries {

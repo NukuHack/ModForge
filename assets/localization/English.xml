@@ -1101,4 +1101,9 @@
 		<Cell/>
 		<Cell>Merge Paks</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scripts</Cell>
+		<Cell/>
+		<Cell>Scripts (Lua)</Cell>
+	</Row>
 </Table>
