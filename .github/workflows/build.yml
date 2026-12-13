@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Default: lint + tests only. Put [Testing] in the commit message to also
+# package/test on all 6 platforms, [Release] to package + publish a release
+# (master only). Manual workflow_dispatch counts as [Testing].
 # one run per branch; a newer PR push cancels the older run, master pushes queue up so versions never collide
 concurrency:
   group: build-${{ github.ref }}
@@ -41,8 +44,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: translations
         run: python3 scripts/check-localization.py
+      - name: tests
+        run: cargo test --workspace
 
   version:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[Testing]') || contains(github.event.head_commit.message, '[Release]')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -67,6 +73,7 @@ jobs:
   # Pure Rust: the same workspace builds natively on all six runners
   # (Linux/Windows/macOS x x64/ARM64). No Java, no webview.
   package:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[Testing]') || contains(github.event.head_commit.message, '[Release]')
     needs: [lint, version]
     name: package (${{ matrix.plat }})
     runs-on: ${{ matrix.os }}
@@ -168,7 +175,7 @@ jobs:
 
   release:
     needs: [version, package]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && !contains(github.event.head_commit.message, '[skip release]')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && contains(github.event.head_commit.message, '[Release]')
     runs-on: ubuntu-latest
     permissions:
       contents: write
