@@ -204,3 +204,41 @@ fn localization_keeps_empty_values() {
     let map = parse_table(xml);
     assert_eq!(map.get("k").map(String::as_str), Some(""));
 }
+
+#[test]
+fn diff_and_export_parity() {
+    use modforge_core::model::ModData;
+    use modforge_core::services::{diff_table_rows, export_mod, read_items_from_xml};
+    let mut reference = Vec::new();
+    read_items_from_xml(
+        br#"<database><perks version="1"><perk perk_id="p1" level="2"/><perk perk_id="p2" level="3"/></perks></database>"#,
+        "Tables.pak:Libs/Tables/rpg/perk.xml",
+        &mut reference,
+    );
+    let mut modified = Vec::new();
+    read_items_from_xml(
+        br#"<database><perks version="1"><perk perk_id="p1" level="9"/><perk perk_id="p2" level="3"/><perk perk_id="p3" level="1"/></perks></database>"#,
+        "Tables.pak:Libs/Tables/rpg/perk.xml",
+        &mut modified,
+    );
+    let diff = diff_table_rows(&modified, &reference);
+    let ids: Vec<&str> = diff.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["p1", "p3"]);
+
+    // export: voiceover ogg + loose data file pack alongside
+    let dir = std::env::temp_dir().join(format!("modforge-parity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let game = dir.join("game");
+    let mod_dir = game.join("Mods/my_mod");
+    std::fs::create_dir_all(mod_dir.join("Localization/Dialog")).unwrap();
+    std::fs::write(mod_dir.join("Localization/Dialog/line.ogg"), b"OggSfake").unwrap();
+    std::fs::create_dir_all(mod_dir.join("Data/Objects")).unwrap();
+    std::fs::write(mod_dir.join("Data/Objects/thing.txt"), b"hello").unwrap();
+    let m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+    export_mod(&m, &game.to_string_lossy(), &dir.join("config")).unwrap();
+    assert!(mod_dir.join("Localization/English.pak").exists());
+    assert!(mod_dir.join("Data/data.pak").exists());
+    let names = modforge_core::pak::entry_names(&mod_dir.join("Localization/English.pak")).unwrap();
+    assert_eq!(names, ["Dialog/line.ogg"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

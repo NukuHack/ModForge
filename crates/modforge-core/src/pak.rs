@@ -95,6 +95,24 @@ fn zip_options() -> zip::write::SimpleFileOptions {
         .last_modified_time(zip::DateTime::default())
 }
 
+/// Streaming media the official tool stores uncompressed (the game
+/// streams these from the pak; deflating breaks seeking).
+#[must_use]
+pub fn stored_uncompressed(name: &str) -> bool {
+    let lo = name.to_lowercase();
+    [".ogg", ".bk2", ".mp3"].iter().any(|ext| lo.ends_with(ext))
+}
+
+fn zip_options_for(name: &str) -> zip::write::SimpleFileOptions {
+    if stored_uncompressed(name) {
+        zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .last_modified_time(zip::DateTime::default())
+    } else {
+        zip_options()
+    }
+}
+
 pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     // validate + dedupe (case-insensitive: the game FS is too)
     let mut seen = std::collections::BTreeSet::new();
@@ -123,7 +141,7 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
         let mut sorted: Vec<&(String, Vec<u8>)> = entries.iter().collect();
         sorted.sort_by(|a, b| a.0.cmp(&b.0));
         for (name, data) in sorted {
-            zip.start_file(name.replace('\\', "/"), zip_options())?;
+            zip.start_file(name.replace('\\', "/"), zip_options_for(name))?;
             zip.write_all(data)?;
         }
         zip.finish()?;

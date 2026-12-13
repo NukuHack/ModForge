@@ -38,6 +38,8 @@ pub enum Page {
     KcdConverter,
     Loadouts,
     Conflicts,
+    Audio,
+    Config,
     Settings,
 }
 
@@ -57,6 +59,8 @@ impl Page {
             Page::KcdConverter => "ui_kcd_title",
             Page::Loadouts => "ui_loadouts",
             Page::Conflicts => "ui_conflicts",
+            Page::Audio => "ui_audio",
+            Page::Config => "ui_config",
             Page::Settings => "ui_settings",
         }
     }
@@ -179,6 +183,10 @@ pub struct App {
     pub lang_selected: Option<(String, String, Option<String>, Option<ModItem>)>,
     // settings form
     pub settings: crate::pages::SettingsForm,
+    pub audio: crate::pages::AudioState,
+    pub config_doc: Option<modforge_core::cfg::CfgDocument>,
+    pub config_path: Option<PathBuf>,
+    pub config_dirty: bool,
     // archive / convert / kcd
     pub archive: crate::pages::ArchiveState,
     pub convert: crate::pages::ConvertState,
@@ -238,6 +246,10 @@ impl App {
             lang_search: String::new(),
             lang_selected: None,
             settings: Default::default(),
+            audio: crate::pages::AudioState::default(),
+            config_doc: None,
+            config_path: None,
+            config_dirty: false,
             archive: Default::default(),
             convert: Default::default(),
             kcd: KcdPrefs::default(),
@@ -640,6 +652,8 @@ impl App {
             Page::Archive,
             Page::Convert,
             Page::KcdConverter,
+            Page::Audio,
+            Page::Config,
         ];
         for page in entries {
             let label = self.t(page.title_key());

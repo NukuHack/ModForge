@@ -18,6 +18,7 @@ egui = "0.38"
 rfd = "0.18"
 indexmap = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
+rodio = { version = "0.20", default-features = false, features = ["lewton", "wav"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

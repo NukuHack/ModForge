@@ -60,6 +60,16 @@ impl ModForm {
     }
 }
 
+#[derive(Default)]
+pub struct AudioState {
+    pub files: Vec<PathBuf>,
+    pub dir: Option<PathBuf>,
+    pub search: String,
+    pub playing: Option<PathBuf>,
+    pub stream: Option<rodio::OutputStream>,
+    pub sink: Option<rodio::Sink>,
+}
+
 #[derive(Default, Clone)]
 pub struct SettingsForm {
     pub game_dir: String,
@@ -157,6 +167,8 @@ impl App {
             Page::KcdConverter => self.kcd_page(ui),
             Page::Loadouts => self.loadouts_page(ui),
             Page::Conflicts => self.conflicts_page(ui),
+            Page::Audio => self.audio_page(ui),
+            Page::Config => self.config_page(ui),
             Page::Settings => self.settings_page(ui),
         }
     }
@@ -546,7 +558,16 @@ impl App {
                 .spacing([12.0, 10.0])
                 .show(ui, |ui| {
                     ui.label(&labels[0]);
-                    ui.text_edit_singleline(&mut form.id);
+                    ui.horizontal(|ui| {
+                        ui.text_edit_singleline(&mut form.id);
+                        if ui
+                            .button("Auto")
+                            .on_hover_text("Normalized name from mod name")
+                            .clicked()
+                        {
+                            form.id = modforge_core::mods::slugify(&form.name);
+                        }
+                    });
                     ui.end_row();
                     ui.label(&labels[1]);
                     ui.text_edit_singleline(&mut form.name);
@@ -599,6 +620,24 @@ impl App {
                     body: self.tf("ui_delete_mod_confirm", &[&name]),
                     action: ConfirmAction::DeleteMod(index),
                 });
+            }
+            if ui
+                .button("Import table diff…")
+                .on_hover_text(
+                    "Diff modified full tables (folder of XML/paks) against the base game; keep changed rows",
+                )
+                .clicked()
+            {
+                self.import_table_diff(index);
+            }
+            if ui
+                .button("Import table diff…")
+                .on_hover_text(
+                    "Diff modified full tables (folder of XML/paks) against the base game; keep changed rows",
+                )
+                .clicked()
+            {
+                self.import_table_diff(index);
             }
             if ui.button(self.t("ui_open_folder")).clicked() {
                 let forge = self.forge.as_ref().unwrap();
@@ -2361,6 +2400,340 @@ impl App {
                 forge.reload();
                 let _ = tx.send(JobMsg::Reloaded(Box::new(forge)));
             });
+        }
+    }
+
+    fn import_table_diff(&mut self, index: usize) {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Folder with modified tables (XML or paks)")
+            .pick_folder()
+        else {
+            return;
+        };
+        let forge = self.forge.as_ref().unwrap();
+        if forge.game.items.is_empty() {
+            self.warn("Base game data not loaded — set game folder and reload first".to_owned());
+            return;
+        }
+        let modified = modforge_core::services::load_modified_tables(&folder);
+        if modified.is_empty() {
+            self.warn("No table rows found in that folder".to_owned());
+            return;
+        }
+        let diff = modforge_core::services::diff_table_rows(&modified, &forge.game.items);
+        let count = diff.len();
+        let forge = self.forge.as_mut().unwrap();
+        if let Some(m) = forge.mods.get_mut(index) {
+            for item in diff {
+                m.add_item(item);
+            }
+        }
+        self.mark_unexported(index);
+        self.success(format!(
+            "Imported {count} changed row(s) from {} modified",
+            modified.len()
+        ));
+    }
+
+    fn audio_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_audio"));
+        ui.label(
+            egui::RichText::new(
+                "Browse and play .ogg voiceover/audio files. Export packs Localization/Dialog into <Language>.pak.",
+            )
+            .color(MUTED),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Open folder…").clicked() {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.scan_audio_dir(dir);
+                }
+            }
+            if ui.button("Open file…").clicked() {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter("Audio", &["ogg", "wav", "mp3"])
+                    .pick_file()
+                {
+                    self.audio.files = vec![file.clone()];
+                    self.play_audio(file);
+                }
+            }
+            if self.audio.sink.as_ref().is_some_and(|s| !s.empty()) && ui.button("⏹ Stop").clicked()
+            {
+                if let Some(sink) = &self.audio.sink {
+                    sink.stop();
+                }
+                self.audio.playing = None;
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.audio.search)
+                    .hint_text("filter")
+                    .desired_width(220.0),
+            );
+        });
+        if let Some(dir) = &self.audio.dir {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} ({} files)",
+                    dir.display(),
+                    self.audio.files.len()
+                ))
+                .color(MUTED)
+                .size(12.0),
+            );
+        }
+        ui.add_space(8.0);
+        let needle = self.audio.search.to_lowercase();
+        let files: Vec<PathBuf> = self
+            .audio
+            .files
+            .iter()
+            .filter(|f| needle.is_empty() || f.to_string_lossy().to_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+        let mut play: Option<PathBuf> = None;
+        egui::ScrollArea::vertical().max_height(560.0).show_rows(
+            ui,
+            24.0,
+            files.len(),
+            |ui, range| {
+                for file in &files[range] {
+                    ui.horizontal(|ui| {
+                        let playing = self.audio.playing.as_ref() == Some(file);
+                        if ui.button(if playing { "⏸" } else { "▶" }).clicked() {
+                            play = Some(file.clone());
+                        }
+                        ui.label(file.file_name().map_or_else(
+                            || file.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        ));
+                        ui.label(
+                            egui::RichText::new(file.display().to_string())
+                                .color(MUTED)
+                                .size(11.0),
+                        );
+                    });
+                }
+            },
+        );
+        if let Some(file) = play {
+            self.play_audio(file);
+        }
+    }
+
+    fn scan_audio_dir(&mut self, dir: PathBuf) {
+        let mut files = Vec::new();
+        let _ = modforge_core::pak::collect_files(&dir, &dir, &mut files);
+        files.retain(|f| {
+            f.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("ogg")
+                    || e.eq_ignore_ascii_case("wav")
+                    || e.eq_ignore_ascii_case("mp3")
+            })
+        });
+        files.sort();
+        self.audio.files = files;
+        self.audio.dir = Some(dir);
+    }
+
+    fn play_audio(&mut self, file: PathBuf) {
+        use rodio::Source as _;
+        if self.audio.stream.is_none() {
+            match rodio::OutputStream::try_default() {
+                Ok((stream, handle)) => {
+                    self.audio.sink = rodio::Sink::try_new(&handle).ok();
+                    self.audio.stream = Some(stream);
+                }
+                Err(e) => {
+                    self.error(format!("No audio output: {e}"));
+                    return;
+                }
+            }
+        }
+        let Some(sink) = &self.audio.sink else {
+            self.error("No audio output".to_owned());
+            return;
+        };
+        sink.stop();
+        match std::fs::File::open(&file)
+            .map(std::io::BufReader::new)
+            .and_then(|r| rodio::Decoder::new(r).map_err(std::io::Error::other))
+        {
+            Ok(source) => {
+                sink.append(source.convert_samples::<f32>());
+                sink.play();
+                self.audio.playing = Some(file);
+            }
+            Err(e) => self.error(format!("Cannot play {}: {e}", file.display())),
+        }
+    }
+
+    fn config_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_config"));
+        let game_dir = self
+            .forge
+            .as_ref()
+            .map(|f| f.user_config.game_dir.clone())
+            .unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            for name in ["user.cfg", "autoexec.cfg"] {
+                if ui.button(format!("Game {name}")).clicked() {
+                    if game_dir.trim().is_empty() {
+                        self.warn(self.t("ui_loadout_no_gamedir"));
+                    } else {
+                        self.open_config(PathBuf::from(&game_dir).join(name));
+                    }
+                }
+            }
+            if ui.button("Open .cfg file…").clicked() {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter("Config", &["cfg"])
+                    .pick_file()
+                {
+                    self.open_config(file);
+                }
+            }
+            if self.config_doc.is_some() && ui.button("Save").clicked() {
+                self.save_config();
+            }
+        });
+        let Some(path) = self.config_path.clone() else {
+            ui.label(
+                egui::RichText::new(
+                    "Open a cfg file. Comments and blank lines are preserved on save.",
+                )
+                .color(MUTED),
+            );
+            return;
+        };
+        ui.label(
+            egui::RichText::new(format!(
+                "{}{}",
+                path.display(),
+                if self.config_dirty { "  (unsaved)" } else { "" }
+            ))
+            .color(MUTED)
+            .size(12.0),
+        );
+        // known cvars quick-add
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Add:");
+            for (key, desc, values) in modforge_core::cfg::KNOWN_CVARS {
+                let present = self
+                    .config_doc
+                    .as_ref()
+                    .is_some_and(|d| d.get(key).is_some());
+                if !present
+                    && ui
+                        .small_button(*key)
+                        .on_hover_text(format!("{desc} (e.g. {})", values.join(", ")))
+                        .clicked()
+                {
+                    if let Some(doc) = &mut self.config_doc {
+                        doc.set(key, values.first().copied().unwrap_or(""), Some(desc));
+                        self.config_dirty = true;
+                    }
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let mut remove: Option<usize> = None;
+        let mut add_setting = false;
+        let mut add_comment = false;
+        if let Some(doc) = &mut self.config_doc {
+            egui::ScrollArea::vertical()
+                .max_height(520.0)
+                .show(ui, |ui| {
+                    for (i, line) in doc.lines.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            match line {
+                                modforge_core::cfg::CfgLine::Setting {
+                                    key,
+                                    value,
+                                    comment,
+                                } => {
+                                    ui.add(egui::TextEdit::singleline(key).desired_width(220.0));
+                                    ui.label("=");
+                                    if ui
+                                        .add(egui::TextEdit::singleline(value).desired_width(160.0))
+                                        .changed()
+                                    {
+                                        self.config_dirty = true;
+                                    }
+                                    let mut c = comment.clone().unwrap_or_default();
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut c)
+                                                .hint_text("; comment")
+                                                .desired_width(260.0),
+                                        )
+                                        .changed()
+                                    {
+                                        *comment = if c.trim().is_empty() { None } else { Some(c) };
+                                        self.config_dirty = true;
+                                    }
+                                }
+                                modforge_core::cfg::CfgLine::Raw(text) => {
+                                    if ui
+                                        .add(egui::TextEdit::singleline(text).desired_width(660.0))
+                                        .changed()
+                                    {
+                                        self.config_dirty = true;
+                                    }
+                                }
+                            }
+                            if ui.small_button("✕").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                });
+            if let Some(i) = remove {
+                doc.lines.remove(i);
+                self.config_dirty = true;
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("＋ Setting").clicked() {
+                add_setting = true;
+            }
+            if ui.button("＋ Comment").clicked() {
+                add_comment = true;
+            }
+        });
+        if let Some(doc) = &mut self.config_doc {
+            if add_setting {
+                doc.lines.push(modforge_core::cfg::CfgLine::Setting {
+                    key: "new_cvar".to_owned(),
+                    value: String::new(),
+                    comment: None,
+                });
+                self.config_dirty = true;
+            }
+            if add_comment {
+                doc.lines
+                    .push(modforge_core::cfg::CfgLine::Raw("; comment".to_owned()));
+                self.config_dirty = true;
+            }
+        }
+    }
+
+    fn open_config(&mut self, path: PathBuf) {
+        self.config_doc = Some(modforge_core::cfg::CfgDocument::load(&path));
+        self.config_path = Some(path);
+        self.config_dirty = false;
+    }
+
+    fn save_config(&mut self) {
+        let (Some(doc), Some(path)) = (&self.config_doc, &self.config_path) else {
+            return;
+        };
+        match doc.save(path) {
+            Ok(()) => {
+                self.config_dirty = false;
+                self.success(format!("Saved {}", path.display()));
+            }
+            Err(e) => self.error(format!("Save failed: {e}")),
         }
     }
 }

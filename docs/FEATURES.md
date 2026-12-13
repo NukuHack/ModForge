@@ -58,3 +58,6 @@
 | Automatic mod version bump when an export changes the paks | Tested (logic), Manual (page) |
 | Update notification once per version, opt-out | Tested |
 | Archives cannot write outside the target folder; size/entry limits | Tested |
+| Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
+| Audio | Browse/play .ogg/.wav/.mp3 (rodio) |
+| Config (.cfg) | Comment-preserving cfg editor, known cvars incl. wh_sys_PreferredDB, sys_pakpriority |

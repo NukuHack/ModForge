@@ -716,6 +716,8 @@ pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Resu
     write_mod_localization(mod_data, game_dir);
     let mut exported = create_mod_paks(mod_data, game_dir)?;
     exported.extend(pack_localization(mod_data, game_dir)?);
+    exported.extend(pack_voiceovers(mod_data, game_dir)?);
+    exported.extend(pack_loose_data(mod_data, game_dir)?);
     prune_stale_exported_paks(mod_data, game_dir, config_dir, &exported);
     Ok(())
 }
@@ -816,6 +818,153 @@ fn pack_localization(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>>
         }
     }
     Ok(exported)
+}
+
+/// Official-tool parity: voiceover `.ogg` files pack into
+/// `Localization/<Language>.pak` (text goes to `<Language>_xml.pak`).
+/// Sources: `Localization/<Language>/Dialog/**.ogg`, or a bare
+/// `Localization/Dialog/**.ogg` which packs as English.
+fn pack_voiceovers(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
+    let local = mod_local_dir(game_dir, &mod_data.id);
+    let mut exported = Vec::new();
+    let mut sources: Vec<(Language, PathBuf)> = Vec::new();
+    if local.join("Dialog").is_dir() {
+        sources.push((Language::ENGLISH, local.join("Dialog")));
+    }
+    if let Ok(rd) = std::fs::read_dir(&local) {
+        for entry in rd.filter_map(std::result::Result::ok) {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(lang) = Language::valid()
+                .find(|l| l.name() == name || l.pak_stem() == name || l.display_name() == name)
+            {
+                let dialog = path.join("Dialog");
+                if dialog.is_dir() {
+                    sources.push((lang, dialog));
+                }
+            }
+        }
+    }
+    for (lang, dialog) in sources {
+        let mut files = Vec::new();
+        let _ = crate::pak::collect_files(&dialog, &dialog, &mut files);
+        if !files
+            .iter()
+            .any(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogg")))
+        {
+            continue;
+        }
+        let dest = local.join(format!("{}.pak", lang.pak_stem()));
+        let parent = dialog.parent().unwrap_or(&local).to_path_buf();
+        pack_folder(&parent, &dest, |rel| {
+            let lo = rel.to_lowercase();
+            lo.starts_with("dialog/") && lo.ends_with(".ogg")
+        })?;
+        exported.push(dest);
+    }
+    Ok(exported)
+}
+
+/// Official-tool parity: loose non-table files under the mod's `Data/`
+/// pack into `Data/data.pak` (tables excluded, existing paks/staging
+/// left alone).
+fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
+    let data = mod_data_dir(game_dir, &mod_data.id);
+    if !data.is_dir() {
+        return Ok(Vec::new());
+    }
+    let loose = |rel: &str| {
+        let lo = rel.to_lowercase();
+        !lo.starts_with("_stage/") && !lo.ends_with(".pak") && !lo.starts_with("libs/tables/")
+    };
+    let mut files = Vec::new();
+    let _ = crate::pak::collect_files(&data, &data, &mut files);
+    let has_loose = files.iter().any(|f| {
+        f.strip_prefix(&data)
+            .map(|r| loose(&r.to_string_lossy().replace('\\', "/")))
+            .unwrap_or(false)
+    });
+    if !has_loose {
+        return Ok(Vec::new());
+    }
+    let dest = data.join("data.pak");
+    pack_folder(&data, &dest, loose)?;
+    Ok(vec![dest])
+}
+
+/// Official-tool parity ("Create mod tables"): diff modified full tables
+/// against reference (base-game) rows; return only new/changed rows.
+#[must_use]
+pub fn diff_table_rows(modified: &[ModItem], reference: &[ModItem]) -> Vec<ModItem> {
+    use std::collections::HashMap;
+    let fingerprint = |item: &ModItem| -> Vec<(String, String)> {
+        let mut attrs: Vec<(String, String)> = item
+            .attributes()
+            .iter()
+            .map(|a| (a.name.to_owned(), a.serialize()))
+            .collect();
+        attrs.sort();
+        attrs
+    };
+    let reference_map: HashMap<(&'static str, &str), Vec<(String, String)>> = reference
+        .iter()
+        .map(|i| ((i.entry.class, i.id.as_str()), fingerprint(i)))
+        .collect();
+    modified
+        .iter()
+        .filter(|item| {
+            reference_map
+                .get(&(item.entry.class, item.id.as_str()))
+                .is_none_or(|fp| *fp != fingerprint(item))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Load modified full tables from a folder: loose XML anywhere below it
+/// (official editor workflow) and/or `.pak` files in it.
+#[must_use]
+pub fn load_modified_tables(folder: &Path) -> Vec<ModItem> {
+    let mut items = Vec::new();
+    let mut files = Vec::new();
+    let _ = crate::pak::collect_files(folder, folder, &mut files);
+    files.sort();
+    let mut pak_dirs = std::collections::HashSet::new();
+    for file in files {
+        let ext = file
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "xml" => {
+                if let Ok(bytes) = std::fs::read(&file) {
+                    let rel = file
+                        .strip_prefix(folder)
+                        .unwrap_or(&file)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let inner = if rel.to_lowercase().starts_with("libs/") {
+                        rel
+                    } else {
+                        format!("Libs/Tables/{rel}")
+                    };
+                    read_items_from_xml(&bytes, &format!("Tables.pak:{inner}"), &mut items);
+                }
+            }
+            "pak" => {
+                if let Some(parent) = file.parent() {
+                    if pak_dirs.insert(parent.to_path_buf()) {
+                        items.extend(load_items(parent));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    items
 }
 
 // ── Item checks ───────────────────────────────────────────────────────────

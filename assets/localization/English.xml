@@ -1081,4 +1081,14 @@
 		<Cell/>
 		<Cell>Icon replaced for {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_audio</Cell>
+		<Cell/>
+		<Cell>Audio</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_config</Cell>
+		<Cell/>
+		<Cell>Config (.cfg)</Cell>
+	</Row>
 </Table>

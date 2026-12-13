@@ -155,3 +155,168 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// ── Comment-preserving document ──────────────────────────────────────────
+
+/// One line of a cfg file: a setting, or a verbatim line (comment/blank/
+/// anything unparseable) kept exactly as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CfgLine {
+    Setting {
+        key: String,
+        value: String,
+        comment: Option<String>,
+    },
+    Raw(String),
+}
+
+/// A cfg file as an editable document: comments, blank lines and order
+/// survive a load/edit/save round-trip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CfgDocument {
+    pub lines: Vec<CfgLine>,
+}
+
+impl CfgDocument {
+    #[must_use]
+    pub fn parse(text: &str) -> CfgDocument {
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            let s = line.trim();
+            if let Some((key, value)) = parse_line(line) {
+                let comment = s
+                    .split_once(';')
+                    .map(|(_, c)| c.trim().to_owned())
+                    .filter(|c| !c.is_empty());
+                lines.push(CfgLine::Setting {
+                    key,
+                    value,
+                    comment,
+                });
+            } else {
+                lines.push(CfgLine::Raw(line.to_owned()));
+            }
+        }
+        CfgDocument { lines }
+    }
+    #[must_use]
+    pub fn load(path: &Path) -> CfgDocument {
+        std::fs::read_to_string(path)
+            .map_or_else(|_| CfgDocument::default(), |text| CfgDocument::parse(&text))
+    }
+    pub fn save(&self, path: &Path) -> crate::error::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        crate::util::write_atomic(path, self.to_string().as_bytes())
+    }
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.lines.iter().find_map(|l| match l {
+            CfgLine::Setting { key: k, value, .. } if k == key => Some(value.as_str()),
+            _ => None,
+        })
+    }
+    /// Set a key in place (keeping its comment), or append it with an
+    /// optional comment line above.
+    pub fn set(&mut self, key: &str, value: &str, comment: Option<&str>) {
+        for line in &mut self.lines {
+            if let CfgLine::Setting {
+                key: k, value: v, ..
+            } = line
+            {
+                if k == key {
+                    *v = value.to_owned();
+                    return;
+                }
+            }
+        }
+        if let Some(comment) = comment {
+            self.lines.push(CfgLine::Raw(format!("; {comment}")));
+        }
+        self.lines.push(CfgLine::Setting {
+            key: key.to_owned(),
+            value: value.to_owned(),
+            comment: None,
+        });
+    }
+    pub fn remove(&mut self, key: &str) {
+        self.lines
+            .retain(|l| !matches!(l, CfgLine::Setting { key: k, .. } if k == key));
+    }
+}
+
+impl std::fmt::Display for CfgDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for line in &self.lines {
+            match line {
+                CfgLine::Raw(text) => writeln!(f, "{text}")?,
+                CfgLine::Setting {
+                    key,
+                    value,
+                    comment,
+                } => match comment {
+                    Some(c) => writeln!(f, "{key} = {value} ; {c}")?,
+                    None => writeln!(f, "{key} = {value}")?,
+                },
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Known CryEngine/KCD cvars worth surfacing in the editor, with the
+/// values that make sense. (key, description, suggested values)
+pub const KNOWN_CVARS: &[(&str, &str, &[&str])] = &[
+    (
+        "wh_sys_PreferredDB",
+        "Table format the editor writes (official modding tool needs XML or TBL)",
+        &["XML", "TBL"],
+    ),
+    (
+        "sys_pakpriority",
+        "0 = loose files in Data/ win over paks (testing modified tables)",
+        &["0", "1"],
+    ),
+    ("r_TexturesStreaming", "Texture streaming", &["0", "1", "2"]),
+    (
+        "e_ViewDistRatio",
+        "View distance ratio",
+        &["100", "150", "200"],
+    ),
+    ("r_MotionBlur", "Motion blur", &["0", "1"]),
+    ("r_VSync", "Vertical sync", &["0", "1"]),
+    (
+        "sys_MaxFPS",
+        "Frame rate cap (0 = uncapped)",
+        &["0", "60", "120", "144"],
+    ),
+    ("g_showHUD", "Show HUD", &["0", "1"]),
+    ("wh_ui_ShowCompass", "Show compass", &["0", "1"]),
+    ("r_Fullscreen", "Fullscreen", &["0", "1"]),
+    ("r_Width", "Resolution width", &["1920", "2560", "3840"]),
+    ("r_Height", "Resolution height", &["1080", "1440", "2160"]),
+];
+
+#[cfg(test)]
+mod document_tests {
+    use super::*;
+
+    #[test]
+    fn document_round_trip_preserves_comments() {
+        let text = "; my config\n\nfoo = bar ; inline note\n; about baz\nbaz = 1\nweird line\n";
+        let mut doc = CfgDocument::parse(text);
+        assert_eq!(doc.to_string(), text);
+        doc.set("foo", "new", None);
+        doc.set("wh_sys_PreferredDB", "XML", Some("editor table format"));
+        assert_eq!(doc.get("foo"), Some("new"));
+        let out = doc.to_string();
+        assert!(out.contains("foo = new ; inline note"), "{out}");
+        assert!(
+            out.contains("; editor table format\nwh_sys_PreferredDB = XML"),
+            "{out}"
+        );
+        doc.remove("baz");
+        assert_eq!(doc.get("baz"), None);
+    }
+}
