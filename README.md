@@ -164,3 +164,5 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 ## License
 
 MIT – see [LICENSE](LICENSE). Not affiliated with Warhorse Studios or Deep Silver.
+
+CI: pushes run lint and tests. Add the Testing tag to a commit message to package all six platforms, or the Release tag to also publish a release.
