@@ -170,7 +170,7 @@ pub fn syntax_problems(source: &str) -> Vec<String> {
                     i += 1;
                 }
                 match &source[start..i] {
-                    "function" | "if" | "for" | "while" | "do" | "repeat" => depth += 1,
+                    "function" | "if" | "do" | "repeat" => depth += 1,
                     "end" | "until" => depth -= 1,
                     _ => {}
                 }
@@ -222,6 +222,10 @@ mod tests {
         assert!(!syntax_problems("end").is_empty());
         assert!(!syntax_problems("local s = \"oops").is_empty());
         assert!(syntax_problems("repeat local x = 1 until x").is_empty());
+        assert!(syntax_problems("while true do break end").is_empty());
+        assert!(syntax_problems("for i = 1, 3 do print(i) end").is_empty());
+        assert!(syntax_problems("do local x = 1 end").is_empty());
+        assert!(syntax_problems("for i = 1, 3 do while x do break end end").is_empty());
         assert!(syntax_problems(entry_point_template("my_mod", "My Mod").as_str()).is_empty());
     }
 
