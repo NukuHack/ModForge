@@ -98,11 +98,12 @@ pub fn all_type_display_names() -> Vec<String> {
 }
 
 #[must_use]
-pub fn enum_values(enum_name: &str) -> Option<&'static [(&'static str, i64)]> {
+pub fn enum_values(enum_name: &str) -> Option<&'static [crate::data_tables::EnumValue]> {
     use std::collections::HashMap;
     use std::sync::OnceLock;
-    static MAP: OnceLock<HashMap<&'static str, &'static [(&'static str, i64)]>> = OnceLock::new();
-    MAP.get_or_init(|| VALUE_ENUMS.iter().copied().collect())
+    static MAP: OnceLock<HashMap<&'static str, &'static [crate::data_tables::EnumValue]>> =
+        OnceLock::new();
+    MAP.get_or_init(|| VALUE_ENUMS.iter().map(|e| (e.name, e.values)).collect())
         .get(enum_name)
         .copied()
 }
@@ -110,8 +111,8 @@ pub fn enum_values(enum_name: &str) -> Option<&'static [(&'static str, i64)]> {
 pub fn enum_constant(enum_name: &str, value: i64) -> Option<&'static str> {
     enum_values(enum_name)?
         .iter()
-        .find(|(_, v)| *v == value)
-        .map(|(n, _)| *n)
+        .find(|v| v.value == value)
+        .map(|v| v.name)
 }
 
 /// Attribute names whose values are localization keys.
@@ -155,9 +156,14 @@ impl BuffParam {
         use std::collections::HashMap;
         use std::sync::OnceLock;
         static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-        MAP.get_or_init(|| BUFF_PARAMS.iter().map(|(_, k, n, _)| (*k, *n)).collect())
-            .get(self.key())
-            .copied()
+        MAP.get_or_init(|| {
+            BUFF_PARAMS
+                .iter()
+                .map(|p| (p.key, p.display_name))
+                .collect()
+        })
+        .get(self.key())
+        .copied()
     }
     #[must_use]
     pub fn serialize(&self) -> String {

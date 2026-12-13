@@ -857,13 +857,16 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                     egui::ComboBox::from_id_salt(("enum", &attr.name))
                         .selected_text(format!("[{value}] {constant}"))
                         .show_ui(ui, |ui| {
-                            for (name, v) in values {
+                            for entry in values {
                                 if ui
-                                    .selectable_label(*v == *value, format!("[{v}] {name}"))
+                                    .selectable_label(
+                                        entry.value == *value,
+                                        format!("[{}] {}", entry.value, entry.name),
+                                    )
                                     .clicked()
                                 {
-                                    *constant = name;
-                                    *value = *v;
+                                    *constant = entry.name;
+                                    *value = entry.value;
                                     changed = true;
                                 }
                             }
@@ -946,21 +949,24 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
             .width(36.0)
             .show_ui(ui, |ui| {
                 let needle = param.key().to_lowercase();
-                for (_, key, name, desc) in BUFF_PARAMS
+                for info in BUFF_PARAMS
                     .iter()
-                    .filter(|(_, k, n, _)| {
+                    .filter(|info| {
                         needle.is_empty()
-                            || k.to_lowercase().contains(&needle)
-                            || n.to_lowercase().contains(&needle)
+                            || info.key.to_lowercase().contains(&needle)
+                            || info.display_name.to_lowercase().contains(&needle)
                     })
                     .take(80)
                 {
                     if ui
-                        .selectable_label(param.key() == *key, format!("{name} ({key})"))
-                        .on_hover_text(*desc)
+                        .selectable_label(
+                            param.key() == info.key,
+                            format!("{} ({})", info.display_name, info.key),
+                        )
+                        .on_hover_text(info.description)
                         .clicked()
                     {
-                        *param.key_mut() = key.to_string();
+                        *param.key_mut() = info.key.to_string();
                         changed = true;
                     }
                 }

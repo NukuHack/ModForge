@@ -269,14 +269,14 @@ pub const GROUP_ORDER: &[&str] = &[
 
 #[must_use]
 pub fn field_info(attribute: &str) -> FieldInfo {
-    for &(name, label, group, help, scale, unit) in FIELD_INFO {
-        if name == attribute {
+    for entry in FIELD_INFO {
+        if entry.attribute == attribute {
             return FieldInfo {
-                label,
-                group,
-                help,
-                scale,
-                unit,
+                label: entry.label,
+                group: entry.group,
+                help: entry.help,
+                scale: entry.scale,
+                unit: entry.unit,
             };
         }
     }

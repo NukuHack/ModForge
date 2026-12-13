@@ -1,39 +1,67 @@
-use crate::data_tables::LANGUAGES;
+use crate::data_tables::{LanguageInfo, LANGUAGES};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Language(usize);
+/// A game language: a reference into the [`LANGUAGES`] table, not an
+/// index that could point anywhere.
+#[derive(Debug, Clone, Copy)]
+pub struct Language(&'static LanguageInfo);
+
+impl PartialEq for Language {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.value == other.0.value
+    }
+}
+impl Eq for Language {}
+impl std::hash::Hash for Language {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.value.hash(state);
+    }
+}
+impl PartialOrd for Language {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Language {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.value.cmp(&other.0.value)
+    }
+}
 
 impl Language {
-    pub const NOT_VALID: Language = Language(0);
-    pub const ENGLISH: Language = Language(4);
+    pub const NOT_VALID: Language = Language(&LANGUAGES[0]);
+    pub const ENGLISH: Language = Language(&LANGUAGES[4]);
 
     pub fn all() -> impl Iterator<Item = Language> {
-        (0..LANGUAGES.len()).map(Language)
+        LANGUAGES.iter().map(Language)
     }
     /// Game languages + Hungarian/Slovak extras, without `NOT_VALID`.
     pub fn valid() -> impl Iterator<Item = Language> {
         Self::all().skip(1)
     }
     #[must_use]
+    pub fn info(&self) -> &'static LanguageInfo {
+        self.0
+    }
+    #[must_use]
     pub fn constant(&self) -> &'static str {
-        LANGUAGES[self.0].0
+        self.0.constant
     }
     /// English name, used in `<Name>_xml.pak` file names.
     #[must_use]
     pub fn name(&self) -> &'static str {
-        LANGUAGES[self.0].1
+        self.0.name
     }
     #[must_use]
     pub fn display_name(&self) -> &'static str {
-        LANGUAGES[self.0].2
+        self.0.display_name
     }
     #[must_use]
     pub fn iso_code(&self) -> &'static str {
-        LANGUAGES[self.0].3
+        self.0.iso_code
     }
     #[must_use]
     pub fn value(&self) -> i64 {
-        LANGUAGES[self.0].4
+        self.0.value
     }
     #[must_use]
     pub fn from_name(name: &str) -> Option<Language> {
@@ -102,5 +130,6 @@ mod tests {
             "Chineset"
         );
         assert_eq!(Language::ENGLISH.pak_stem(), "English");
+        assert!(Language::ENGLISH > Language::NOT_VALID);
     }
 }
