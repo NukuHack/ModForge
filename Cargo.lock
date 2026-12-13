@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "modforge"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "egui",
@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "modforge-core"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "image",
