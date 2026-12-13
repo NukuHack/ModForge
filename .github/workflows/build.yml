@@ -201,5 +201,6 @@ jobs:
           gh release create "$TAG" release/* \
             --target "$GITHUB_SHA" \
             --title "ModForge $TAG" \
+            --notes-file .github/release-notes.md \
             --generate-notes \
             --latest
