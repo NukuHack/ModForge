@@ -1029,9 +1029,23 @@ impl App {
         });
     }
 
-    fn filtered_item_indices(&self) -> Vec<usize> {
+    fn filtered_item_indices(&mut self) -> Vec<usize> {
+        // egui is immediate-mode: this ran a full scan + sort over every
+        // base-game row on every frame. Cache keyed by generation (item
+        // mutations bump it), source, type filter and search text.
+        let key = crate::app::FilterKey {
+            generation: self.items_generation,
+            source: self.item_source,
+            entry: self.item_type_filter,
+            search: self.item_search.clone(),
+        };
+        if let Some((cached_key, indices)) = &self.filter_cache {
+            if *cached_key == key {
+                return indices.clone();
+            }
+        }
         let source = self.source_items(self.item_source);
-        let needle = self.item_search.trim().to_lowercase();
+        let needle = self.item_search.trim();
         let mut indices: Vec<usize> = source
             .iter()
             .enumerate()
@@ -1039,16 +1053,34 @@ impl App {
                 self.item_type_filter
                     .is_none_or(|entry| std::ptr::eq(entry, i.entry))
                     && (needle.is_empty()
-                        || i.id.to_lowercase().contains(&needle)
-                        || i.display_label().to_lowercase().contains(&needle))
+                        || modforge_core::util::contains_ignore_case(&i.id, needle)
+                        || modforge_core::util::contains_ignore_case(i.display_label_ref(), needle))
             })
             .map(|(idx, _)| idx)
             .collect();
         indices.sort_by(|&a, &b| source[a].id.cmp(&source[b].id));
+        self.filter_cache = Some((key, indices.clone()));
         indices
     }
 
-    fn related_bundle(&self, item: &ModItem) -> Vec<ModItem> {
+    fn related_bundle(&mut self, item: &ModItem) -> Vec<ModItem> {
+        let key = crate::app::BundleKey {
+            generation: self.items_generation,
+            source: self.item_source,
+            class: item.entry.class,
+            id: item.id.clone(),
+        };
+        if let Some((cached_key, bundle)) = &self.bundle_cache {
+            if *cached_key == key {
+                return bundle.clone();
+            }
+        }
+        let bundle = self.compute_related_bundle(item);
+        self.bundle_cache = Some((key, bundle.clone()));
+        bundle
+    }
+
+    fn compute_related_bundle(&self, item: &ModItem) -> Vec<ModItem> {
         let Some(forge) = &self.forge else {
             return vec![item.clone()];
         };
@@ -1215,7 +1247,9 @@ impl App {
     }
 
     fn icon_texture(&mut self, ctx: &egui::Context, item: &ModItem) -> Option<egui::TextureHandle> {
-        let key = item.icon_id()?;
+        let icon_id = item.icon_id()?;
+        // same icon id in different mods can be different art
+        let key = (self.item_source, icon_id);
         if let Some(tex) = self.icon_cache.get(&key) {
             return Some(tex.clone());
         }
@@ -1229,7 +1263,11 @@ impl App {
             [rgba.width as usize, rgba.height as usize],
             &rgba.pixels,
         );
-        let tex = ctx.load_texture(format!("icon-{key}"), image, egui::TextureOptions::LINEAR);
+        let tex = ctx.load_texture(
+            format!("icon-{:?}-{}", key.0, key.1),
+            image,
+            egui::TextureOptions::LINEAR,
+        );
         self.icon_cache.insert(key, tex.clone());
         Some(tex)
     }
@@ -1280,8 +1318,9 @@ impl App {
         );
         m.icons.retain(|i| i.path != path);
         m.icons.push(modforge_core::model::Icon { data: dds, path });
-        self.icon_cache.remove(&icon_id);
-        self.icon_cache.remove(&icon_id.to_lowercase());
+        self.icon_cache.remove(&(self.item_source, icon_id.clone()));
+        self.icon_cache
+            .remove(&(self.item_source, icon_id.to_lowercase()));
         let msg = self.tf("ui_icon_replaced", &[&icon_id]);
         self.success(msg);
     }
@@ -2444,9 +2483,7 @@ impl App {
         let count = diff.len();
         let forge = self.forge.as_mut().unwrap();
         if let Some(m) = forge.mods.get_mut(index) {
-            for item in diff {
-                m.add_item(item);
-            }
+            m.add_items(diff);
         }
         self.mark_unexported(index);
         self.success(format!(

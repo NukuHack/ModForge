@@ -6,6 +6,24 @@ use std::path::Path;
 pub const XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>";
 pub const STORM_HEADER: &str = "<!DOCTYPE storm SYSTEM \"storm.dtd\">";
 
+/// Case-insensitive substring search without allocating lowercase copies
+/// of both sides (the item filter runs this over every base-game row).
+/// ASCII fast path; non-ASCII falls back to full Unicode lowercasing.
+#[must_use]
+pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle.is_ascii() {
+        let (h, n) = (haystack.as_bytes(), needle.as_bytes());
+        if n.len() > h.len() {
+            return false;
+        }
+        return h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(&needle.to_lowercase())
+}
+
 #[must_use]
 pub fn capital_start(s: &str) -> String {
     let mut chars = s.chars();
@@ -335,6 +353,16 @@ pub fn datetime_string() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contains_ignore_case_cases() {
+        assert!(contains_ignore_case("LongSword_01", "sword"));
+        assert!(contains_ignore_case("abc", ""));
+        assert!(!contains_ignore_case("abc", "abcd"));
+        assert!(!contains_ignore_case("abc", "d"));
+        assert!(contains_ignore_case("Magyar", "MAGYAR"));
+        assert!(contains_ignore_case("Čeština", "češ"));
+    }
 
     #[test]
     fn helpers() {

@@ -21,34 +21,31 @@ const REF_ATTRS: &[&str] = &[
 
 #[must_use]
 pub fn is_uuid(s: &str) -> bool {
-    uuid::Uuid::parse_str(s).is_ok() && s.len() == 36
+    s.len() == 36 && s.as_bytes().get(8) == Some(&b'-') && uuid::Uuid::parse_str(s).is_ok()
 }
 
-fn tokens(value: &str) -> Vec<&str> {
+/// Ids `item` references through known reference attributes (or any
+/// attribute whose value token is a UUID).
+fn referenced_ids(item: &ModItem) -> impl Iterator<Item = &str> {
+    item.attributes().iter().flat_map(|a| {
+        let known = REF_ATTRS.contains(&a.name);
+        let value = match &a.value {
+            // unknown attributes only matter if they can hold a UUID token
+            AttrValue::Str(v) | AttrValue::Uuid(v) if known || v.len() >= 36 => Some(v.as_str()),
+            _ => None,
+        };
+        value
+            .into_iter()
+            .flat_map(tokens)
+            .filter(move |t| known || is_uuid(t))
+    })
+}
+
+fn tokens(value: &str) -> impl Iterator<Item = &str> {
     value
         .split([',', ';', ' '])
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .collect()
-}
-
-/// Does `attr` of `item` reference `target_id`?
-fn references(item: &ModItem, target_id: &str) -> bool {
-    // note: a PerkBuff's own id *is* its perk_id, so no self-id shortcut
-    // id_key attributes count too: PerkBuff's id_key is perk_id, which is
-    // exactly the reference to the Perk. Self-matches are filtered by the
-    // caller's seen-set.
-    item.attributes().iter().any(|a| {
-        if !(REF_ATTRS.contains(&a.name) || is_uuid(target_id)) {
-            return false;
-        }
-        // match on the typed value directly; serialize() would allocate
-        // per attribute per candidate in the bundle scan
-        match &a.value {
-            AttrValue::Str(v) | AttrValue::Uuid(v) => tokens(v).contains(&target_id),
-            _ => false,
-        }
-    })
 }
 
 /// The connected bundle around `start` within `pool` (which should
@@ -62,20 +59,37 @@ pub fn bundle(start: &ModItem, pool: &[ModItem]) -> Vec<ModItem> {
 }
 
 /// Borrowed bundle: no item clones, for per-frame GUI use.
+///
+/// One pass builds id -> items and referenced-id -> referrers indexes,
+/// then BFS over the bundle only. The naive version rescanned the whole
+/// pool (base game = tens of thousands of rows) for every frontier item
+/// and re-parsed UUIDs per attribute — that ran every GUI frame.
 #[must_use]
 pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModItem> {
+    let mut by_id: HashMap<&str, Vec<&ModItem>> = HashMap::new();
+    let mut referrers: HashMap<&str, Vec<&ModItem>> = HashMap::new();
+    for item in pool {
+        by_id.entry(item.id.as_str()).or_default().push(item);
+        for target in referenced_ids(item) {
+            referrers.entry(target).or_default().push(item);
+        }
+    }
     let mut out: Vec<&ModItem> = vec![start];
     let mut seen: HashSet<(&'static str, &str)> =
         HashSet::from([(start.entry.class, start.id.as_str())]);
     let mut frontier: Vec<&ModItem> = vec![start];
     while let Some(cur) = frontier.pop() {
-        for cand in pool {
-            let key = (cand.entry.class, cand.id.as_str());
-            if seen.contains(&key) || out.len() >= 50 {
-                continue;
+        if out.len() >= 50 {
+            break;
+        }
+        // forward: rows cur references; backward: rows referencing cur
+        let forward = referenced_ids(cur).flat_map(|id| by_id.get(id).into_iter().flatten());
+        let backward = referrers.get(cur.id.as_str()).into_iter().flatten();
+        for cand in forward.chain(backward) {
+            if out.len() >= 50 {
+                break;
             }
-            if references(cur, &cand.id) || references(cand, &cur.id) {
-                seen.insert(key);
+            if seen.insert((cand.entry.class, cand.id.as_str())) {
                 out.push(cand);
                 frontier.push(cand);
             }
@@ -128,13 +142,12 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> 
                 // rewrite id references (exact token match)
                 let mut changed = false;
                 let rewritten: Vec<String> = tokens(&value)
-                    .iter()
-                    .map(|t| match remap.get(*t) {
+                    .map(|t| match remap.get(t) {
                         Some(new) => {
                             changed = true;
                             (*new).clone()
                         }
-                        None => (*t).to_owned(),
+                        None => t.to_owned(),
                     })
                     .collect();
                 if changed {

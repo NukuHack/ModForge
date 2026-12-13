@@ -333,10 +333,15 @@ pub struct Attribute {
 #[must_use]
 pub fn intern(text: &str) -> &'static str {
     use std::collections::HashSet;
-    use std::sync::{Mutex, OnceLock};
-    static POOL: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let pool = POOL.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
+    use std::sync::{OnceLock, RwLock};
+    static POOL: OnceLock<RwLock<HashSet<&'static str>>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| RwLock::new(HashSet::new()));
+    // read-mostly: after warmup nearly every intern is a shared read,
+    // so parallel table loading doesn't serialize on this lock
+    if let Some(s) = pool.read().unwrap_or_else(|e| e.into_inner()).get(text) {
+        return s;
+    }
+    let mut pool = pool.write().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = pool.get(text) {
         return s;
     }
@@ -431,8 +436,7 @@ impl Attribute {
             // Non-integer enum value: keep verbatim rather than rewriting.
             return Self::string(name, value);
         }
-        let lo = name.to_lowercase();
-        if lo.ends_with("class") {
+        if name.len() >= 5 && name[name.len() - 5..].eq_ignore_ascii_case("class") {
             return Self::string(name, value);
         }
         if value == "true" || value == "false" {
@@ -448,13 +452,14 @@ impl Attribute {
                 AttrValue::List(value.split_whitespace().map(str::to_owned).collect()),
             );
         }
-        if let Ok(uuid) = uuid::Uuid::parse_str(value) {
-            // Java UUID.fromString also accepts shortened forms; only treat
-            // canonical 36-char values as UUIDs so ids stay verbatim.
-            if value.len() == 36 {
-                let _ = uuid;
-                return Self::new(name, AttrValue::Uuid(value.to_owned()));
-            }
+        // Java UUID.fromString also accepts shortened forms; only treat
+        // canonical 36-char values as UUIDs so ids stay verbatim. Shape
+        // check first: parse_str on every string attribute is wasted work.
+        if value.len() == 36
+            && value.as_bytes().get(8) == Some(&b'-')
+            && uuid::Uuid::parse_str(value).is_ok()
+        {
+            return Self::new(name, AttrValue::Uuid(value.to_owned()));
         }
         if let Some(d) = parse_double(value) {
             // Only plain decimal notation becomes a number; "NaN"/"1d" etc.
@@ -692,10 +697,9 @@ impl ModItem {
     /// First attribute whose name contains `candidate` (case-insensitive).
     #[must_use]
     pub fn find_attr(&self, candidate: &str) -> Option<&Attribute> {
-        let lo = candidate.to_lowercase();
         self.attributes()
             .iter()
-            .find(|a| a.name.to_lowercase().contains(&lo))
+            .find(|a| crate::util::contains_ignore_case(a.name, candidate))
     }
     #[must_use]
     pub fn find_attr_exact(&self, name: &str) -> Option<&Attribute> {
@@ -705,17 +709,37 @@ impl ModItem {
     pub fn attr_string(&self, name: &str) -> Option<String> {
         self.find_attr_exact(name).map(|a| a.serialize())
     }
-    /// Human label: `perk_name`/`buff_name`/`Name`/… when present, else id.
+    /// Human label borrowed from the row: `perk_name`/`buff_name`/`Name`/…
+    /// when present as a plain string, else the id. No allocation, for
+    /// filtering/rendering thousands of rows per frame.
     #[must_use]
-    pub fn display_label(&self) -> String {
+    pub fn display_label_ref(&self) -> &str {
         for name in ["perk_name", "buff_name", "Name", "name", "item_name"] {
-            if let Some(v) = self.attr_string(name) {
-                if !v.trim().is_empty() {
-                    return v;
+            if let Some(attr) = self.find_attr_exact(name) {
+                if let AttrValue::Str(v) | AttrValue::Uuid(v) = &attr.value {
+                    if !v.trim().is_empty() {
+                        return v;
+                    }
                 }
             }
         }
-        self.id.clone()
+        &self.id
+    }
+    /// Human label: `perk_name`/`buff_name`/`Name`/… when present, else id.
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        // non-string name attributes (rare) still serialize as before
+        for name in ["perk_name", "buff_name", "Name", "name", "item_name"] {
+            if let Some(attr) = self.find_attr_exact(name) {
+                if !matches!(attr.value, AttrValue::Str(_) | AttrValue::Uuid(_)) {
+                    let v = attr.serialize();
+                    if !v.trim().is_empty() {
+                        return v;
+                    }
+                }
+            }
+        }
+        self.display_label_ref().to_owned()
     }
     /// Icon reference: perks/buffs use `icon_id`, items use `IconId`.
     #[must_use]
@@ -725,9 +749,8 @@ impl ModItem {
             .filter(|v| !v.trim().is_empty())
     }
     pub fn remove_attr_by_name(&mut self, name: &str) {
-        let lo = name.to_lowercase();
         if let Some(attrs) = self.attributes_mut() {
-            attrs.retain(|a| a.name.to_lowercase() != lo);
+            attrs.retain(|a| !a.name.eq_ignore_ascii_case(name));
         }
     }
     #[must_use]
@@ -822,6 +845,27 @@ impl ModData {
             self.items.push(item);
         }
     }
+    /// Batch [`add_item`](Self::add_item): one index build instead of a
+    /// linear scan per item (importing/cloning thousands of rows into a
+    /// mod was O(n^2)).
+    pub fn add_items(&mut self, items: impl IntoIterator<Item = ModItem>) {
+        use std::collections::HashMap;
+        let mut index: HashMap<(&'static str, String), usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| ((item.entry.class, item.id.clone()), i))
+            .collect();
+        for item in items {
+            let key = (item.entry.class, item.id.clone());
+            if let Some(&slot) = index.get(&key) {
+                self.items[slot] = item;
+            } else {
+                index.insert(key, self.items.len());
+                self.items.push(item);
+            }
+        }
+    }
     #[must_use]
     pub fn get_item(&self, id: &str) -> Option<&ModItem> {
         self.items.iter().find(|i| i.id == id)
@@ -889,6 +933,21 @@ mod tests {
         assert_eq!(Attribute::create("AmmoClass", "99").serialize(), "99");
         let bp = Attribute::create("buff_params", "strength+25,agility*1.5,LimitSprint");
         assert_eq!(bp.serialize(), "strength+25.0,agility*1.5,LimitSprint");
+    }
+
+    #[test]
+    fn add_items_batch_replaces_and_appends() {
+        let perk = ItemEntry::by_class("Perk").unwrap();
+        let mut m = ModData::default();
+        m.add_items((0..100).map(|i| ModItem::new(perk, format!("p{i}"), "x.pak:a.xml")));
+        assert_eq!(m.items.len(), 100);
+        // same class+id replaces in place, new ids append
+        m.add_items([
+            ModItem::new(perk, "p0", "x.pak:b.xml"),
+            ModItem::new(perk, "p100", "x.pak:a.xml"),
+        ]);
+        assert_eq!(m.items.len(), 101);
+        assert_eq!(m.items[0].path.inner(), "b.xml");
     }
 
     #[test]

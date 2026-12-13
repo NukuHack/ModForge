@@ -153,6 +153,35 @@ pub enum CloseState {
     Closing,
 }
 
+pub struct FilterKey {
+    pub generation: u64,
+    pub source: Option<usize>,
+    pub entry: Option<&'static modforge_core::model::ItemEntry>,
+    pub search: String,
+}
+
+impl PartialEq for FilterKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            && self.source == other.source
+            && self.search == other.search
+            && match (self.entry, other.entry) {
+                (Some(a), Some(b)) => std::ptr::eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+impl Eq for FilterKey {}
+
+#[derive(PartialEq, Eq)]
+pub struct BundleKey {
+    pub generation: u64,
+    pub source: Option<usize>,
+    pub class: &'static str,
+    pub id: String,
+}
+
 pub struct App {
     pub forge: Option<Forge>,
     pub page: Page,
@@ -176,7 +205,12 @@ pub struct App {
     pub item_type_filter: Option<&'static modforge_core::model::ItemEntry>,
     pub item_search: String,
     pub selected_item: Option<ModItem>,
-    pub icon_cache: std::collections::HashMap<String, egui::TextureHandle>,
+    pub icon_cache: std::collections::HashMap<(Option<usize>, String), egui::TextureHandle>,
+    /// Bumped whenever item data may have changed; cache keys include it
+    /// so stale filter/bundle results are unrepresentable.
+    pub items_generation: u64,
+    pub filter_cache: Option<(FilterKey, Vec<usize>)>,
+    pub bundle_cache: Option<(BundleKey, Vec<ModItem>)>,
     // editors
     pub item_editor: Option<crate::editors::ItemEditor>,
     pub lang_editor: Option<crate::editors::LangEditor>,
@@ -246,6 +280,9 @@ impl App {
             item_search: String::new(),
             selected_item: None,
             icon_cache: Default::default(),
+            items_generation: 0,
+            filter_cache: None,
+            bundle_cache: None,
             item_editor: None,
             lang_editor: None,
             storm_editor: None,
@@ -347,6 +384,7 @@ impl App {
     }
 
     pub fn mark_unexported(&mut self, mod_index: usize) {
+        self.items_generation = self.items_generation.wrapping_add(1);
         if let Some(id) = self
             .forge
             .as_ref()
@@ -404,6 +442,7 @@ impl App {
     }
 
     pub fn rescan_mods(&mut self) {
+        self.items_generation = self.items_generation.wrapping_add(1);
         let old = self.mod_ids();
         if let Some(forge) = &mut self.forge {
             forge.scan_mods();
@@ -412,6 +451,8 @@ impl App {
     }
 
     fn on_forge_ready(&mut self, forge: Forge, ctx: &egui::Context) {
+        self.items_generation = self.items_generation.wrapping_add(1);
+        self.icon_cache.clear();
         self.lang_choice = forge.user_config.language;
         self.settings = crate::pages::SettingsForm::from_config(&forge.user_config);
         self.kcd = KcdPrefs::load(&forge.config_dir.join("kcd-converter.properties"));
@@ -1056,7 +1097,8 @@ impl App {
             self.warn(msg);
             return;
         };
-        let target = target.clone();
+        let target_id = target.id.clone();
+        let target_name = target.name.clone();
         let to_add: Vec<ModItem> = if new_ids {
             let mut taken: std::collections::HashSet<String> = forge
                 .game
@@ -1071,14 +1113,17 @@ impl App {
             items.to_vec()
         };
         let count = to_add.len();
-        for item in &to_add {
-            let copy = modforge_core::services::deep_copy_item(item, &target);
-            if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
-                m.add_item(copy);
-            }
+        if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
+            // deep_copy only needs the target id; don't clone the whole mod
+            let stub = modforge_core::model::ModData::new(&target_id, "", "", "", "", "");
+            m.add_items(
+                to_add
+                    .iter()
+                    .map(|item| modforge_core::services::deep_copy_item(item, &stub)),
+            );
         }
         self.mark_unexported(mod_index);
-        self.success(format!("Added {count} related item(s) to {}", target.name));
+        self.success(format!("Added {count} related item(s) to {target_name}"));
     }
 
     pub fn add_item_to_mod(&mut self, item: &ModItem, mod_index: usize) {

@@ -268,25 +268,78 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
         .collect();
     paks.sort();
     let mut seen = SeenItems::new();
-    for pak in paks {
-        let pak_name = pak
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let Ok(entries) = read_entries_filtered(&pak, |n| n.to_lowercase().ends_with(".xml"))
-        else {
-            continue;
-        };
-        for entry in entries {
-            if entry.name.to_lowercase().ends_with(".xml") {
-                read_items_from_xml_inner(
-                    &entry.data,
-                    &ItemPath::new(Some(&pak_name), &entry.name),
-                    &mut items,
-                    &mut seen,
-                    include_generic,
-                );
-            }
+    for pak in &paks {
+        for item in load_pak_items(pak, include_generic) {
+            push_unique(&mut items, &mut seen, item);
+        }
+    }
+    items
+}
+
+/// Parse one pak's XML tables. Entries are parsed in parallel across
+/// cores (base-game Tables.pak is the startup bottleneck) and merged in
+/// entry order, so the result is identical to the sequential load.
+fn load_pak_items(pak: &Path, include_generic: bool) -> Vec<ModItem> {
+    let pak_name = pak
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Ok(entries) = read_entries_filtered(pak, |n| {
+        n.len() >= 4 && n[n.len() - 4..].eq_ignore_ascii_case(".xml")
+    }) else {
+        return Vec::new();
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(entries.len().max(1));
+    if threads <= 1 {
+        let mut items = Vec::new();
+        let mut seen = SeenItems::new();
+        for entry in &entries {
+            read_items_from_xml_inner(
+                &entry.data,
+                &ItemPath::new(Some(&pak_name), &entry.name),
+                &mut items,
+                &mut seen,
+                include_generic,
+            );
+        }
+        return items;
+    }
+    let chunk = entries.len().div_ceil(threads);
+    let parts: Vec<Vec<ModItem>> = std::thread::scope(|scope| {
+        // collect spawns every chunk before any join waits on it
+        #[allow(clippy::needless_collect, reason = "spawn all chunks before joining")]
+        let handles: Vec<_> = entries
+            .chunks(chunk)
+            .map(|chunk| {
+                let pak_name = &pak_name;
+                scope.spawn(move || {
+                    let mut items = Vec::new();
+                    let mut seen = SeenItems::new();
+                    for entry in chunk {
+                        read_items_from_xml_inner(
+                            &entry.data,
+                            &ItemPath::new(Some(pak_name), &entry.name),
+                            &mut items,
+                            &mut seen,
+                            include_generic,
+                        );
+                    }
+                    items
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    let mut items = Vec::new();
+    let mut seen = SeenItems::new();
+    for part in parts {
+        for item in part {
+            push_unique(&mut items, &mut seen, item);
         }
     }
     items
@@ -368,78 +421,98 @@ fn to_us_ascii(xml: &str) -> String {
     out
 }
 
-fn write_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> {
+fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> {
     let entry = item.entry;
-    if entry.is_file_handler() {
-        // keep origin filename
-        let base = output_file(game_dir, &item.path, &mod_data.id);
-        let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
-        let file_name = Path::new(item.path_without_prefix())
-            .file_name()
-            .map_or_else(
-                || format!("{}.xml", entry.file_name),
-                |n| n.to_string_lossy().into_owned(),
-            );
-        // roadmap: STORM file names stay untouched (no __modid stripping)
-        let out = if entry.class == "Storm" {
-            parent.join(&file_name)
-        } else {
-            parent.join(mod_xml_file(&file_name, &mod_data.id, true))
-        };
-        let body = if entry.class == "Storm" {
-            item.storm().cloned().unwrap_or_default().serialize()
-        } else {
-            item_element(item).render(0)
-        };
-        let doc = format!("{STORM_HEADER}\n{}", to_us_ascii(&body));
-        return write_xml(&doc, &out);
-    }
+    // keep origin filename
     let base = output_file(game_dir, &item.path, &mod_data.id);
     let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
-    let out = parent.join(mod_xml_file(entry.file_name, &mod_data.id, false));
+    let file_name = Path::new(item.path_without_prefix())
+        .file_name()
+        .map_or_else(
+            || format!("{}.xml", entry.file_name),
+            |n| n.to_string_lossy().into_owned(),
+        );
+    // roadmap: STORM file names stay untouched (no __modid stripping)
+    let out = if entry.class == "Storm" {
+        parent.join(&file_name)
+    } else {
+        parent.join(mod_xml_file(&file_name, &mod_data.id, true))
+    };
+    let body = if entry.class == "Storm" {
+        item.storm().cloned().unwrap_or_default().serialize()
+    } else {
+        item_element(item).render(0)
+    };
+    let doc = format!("{STORM_HEADER}\n{}", to_us_ascii(&body));
+    write_xml(&doc, &out)
+}
+
+/// Staging file a table row is written to.
+fn table_output_file(game_dir: &str, mod_data: &ModData, item: &ModItem) -> PathBuf {
+    let base = output_file(game_dir, &item.path, &mod_data.id);
+    let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
+    parent.join(mod_xml_file(item.entry.file_name, &mod_data.id, false))
+}
+
+/// Write all rows sharing one staging file in a single read/merge/write.
+/// Per-item writing re-read, re-parsed, re-sorted and re-wrote the whole
+/// file for every row — O(n^2) on a mod with thousands of rows in one
+/// table.
+fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
+    let first = items[0].entry;
     // merge into existing staging file: replace same tag+id, else append
     let mut root = if out.exists() {
-        std::fs::read(&out)
+        std::fs::read(out)
             .ok()
             .and_then(|b| parse(&b))
-            .unwrap_or_else(|| new_database(entry))
+            .unwrap_or_else(|| new_database(first))
     } else {
-        new_database(entry)
+        new_database(first)
     };
-    if !root.children.iter().any(|c| c.tag == entry.parent_name) {
-        let mut g = XmlNode::new(entry.parent_name);
-        g.set_attr("version", entry.version());
-        root.children.push(g);
-    }
-    let Some(group) = root
-        .children
-        .iter_mut()
-        .find(|c| c.tag == entry.parent_name)
-    else {
-        return Ok(());
-    };
-    let new_el = item_element(item);
-    let id_val = new_el.attr(entry.id_key).unwrap_or("").to_owned();
-    let mut replaced = false;
-    if !id_val.trim().is_empty() {
-        for existing in &mut group.children {
-            if existing.tag == new_el.tag && existing.attr(entry.id_key) == Some(id_val.as_str()) {
-                *existing = new_el.clone();
-                replaced = true;
-                break;
+    for item in items {
+        let entry = item.entry;
+        if !root.children.iter().any(|c| c.tag == entry.parent_name) {
+            let mut g = XmlNode::new(entry.parent_name);
+            g.set_attr("version", entry.version());
+            root.children.push(g);
+        }
+        let Some(group) = root
+            .children
+            .iter_mut()
+            .find(|c| c.tag == entry.parent_name)
+        else {
+            continue;
+        };
+        let new_el = item_element(item);
+        let id_val = new_el.attr(entry.id_key).unwrap_or("");
+        let mut replaced = false;
+        if !id_val.trim().is_empty() {
+            for existing in &mut group.children {
+                if existing.tag == new_el.tag && existing.attr(entry.id_key) == Some(id_val) {
+                    *existing = new_el.clone();
+                    replaced = true;
+                    break;
+                }
             }
         }
+        if !replaced {
+            group.children.push(new_el);
+        }
     }
-    if !replaced {
-        group.children.push(new_el);
+    // deterministic element order (Java: HashSet order), borrowed keys
+    for group in &mut root.children {
+        if let Some(entry) = items
+            .iter()
+            .map(|i| i.entry)
+            .find(|e| e.parent_name == group.tag)
+        {
+            group.children.sort_by(|a, b| {
+                (a.tag.as_str(), a.attr(entry.id_key).unwrap_or(""))
+                    .cmp(&(b.tag.as_str(), b.attr(entry.id_key).unwrap_or("")))
+            });
+        }
     }
-    // deterministic element order (Java: HashSet order)
-    group.children.sort_by(|a, b| {
-        let ka = (a.tag.clone(), a.attr(entry.id_key).unwrap_or("").to_owned());
-        let kb = (b.tag.clone(), b.attr(entry.id_key).unwrap_or("").to_owned());
-        ka.cmp(&kb)
-    });
-    write_xml(&to_us_ascii(&root.render(0)), &out)
+    write_xml(&to_us_ascii(&root.render(0)), out)
 }
 
 fn new_database(entry: &ItemEntry) -> XmlNode {
@@ -462,8 +535,20 @@ fn new_database(entry: &ItemEntry) -> XmlNode {
 pub fn write_mod_items(mod_data: &ModData, game_dir: &str) {
     let mut items: Vec<&ModItem> = mod_data.items.iter().collect();
     items.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
+    // group table rows by staging file (IndexMap: deterministic order)
+    let mut by_file: IndexMap<PathBuf, Vec<&ModItem>> = IndexMap::new();
     for item in items {
-        let _ = write_item(game_dir, mod_data, item);
+        if item.entry.is_file_handler() {
+            let _ = write_file_handler_item(game_dir, mod_data, item);
+        } else {
+            by_file
+                .entry(table_output_file(game_dir, mod_data, item))
+                .or_default()
+                .push(item);
+        }
+    }
+    for (out, rows) in &by_file {
+        let _ = write_table_file(out, rows);
     }
 }
 
@@ -1192,11 +1277,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let game = dir.join("game");
         std::fs::create_dir_all(&game).unwrap();
-        let m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+        let mut m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
         let entry = ItemEntry::by_class("Storm").unwrap();
         let mut item = ModItem::new(entry, "s1", "x.pak:Libs/Storm/my__custom_storm.xml");
         item.body = crate::model::ItemBody::Storm(Storm::default());
-        write_item(&game.to_string_lossy(), &m, &item).unwrap();
+        m.items.push(item);
+        write_mod_items(&m, &game.to_string_lossy());
         let staged = game.join("Mods/my_mod/Data/_stage/x/Libs/Storm/my__custom_storm.xml");
         assert!(staged.exists(), "{}", staged.display());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1225,8 +1311,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let game = dir.join("game");
         std::fs::create_dir_all(&game).unwrap();
-        let m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
-        write_item(&game.to_string_lossy(), &m, &items[0]).unwrap();
+        let mut m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+        m.items = items;
+        write_mod_items(&m, &game.to_string_lossy());
         let staged = game.join("Mods/my_mod/Data/_stage/Tables/Libs/Tables/rpg/skill__my_mod.xml");
         let text = std::fs::read_to_string(&staged).unwrap();
         assert!(text.contains("skill_id=\"alchemy\""), "{text}");
