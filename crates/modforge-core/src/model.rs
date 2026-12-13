@@ -559,12 +559,109 @@ pub enum ItemBody {
     Storm(crate::storm::Storm),
 }
 
+/// Where an item/icon lives: an optional `.pak` name plus the path
+/// inside it, kept as separate fields. The legacy representation was a
+/// single `"pak:inner/path"` string re-split on `':'` at every use —
+/// which breaks on Windows paths (`C:\\...` splits at the drive colon)
+/// and let each consumer re-derive the parts with slightly different
+/// rules. `Arc<str>` so the thousands of rows from one file share both
+/// allocations.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ItemPath {
+    pak: Option<std::sync::Arc<str>>,
+    inner: std::sync::Arc<str>,
+}
+
+impl ItemPath {
+    #[must_use]
+    pub fn new(pak: Option<&str>, inner: &str) -> ItemPath {
+        ItemPath {
+            pak: pak.filter(|p| !p.is_empty()).map(std::sync::Arc::from),
+            inner: std::sync::Arc::from(inner),
+        }
+    }
+    /// Parse the legacy `"pak:inner"` form. A prefix only counts as a
+    /// pak when it cannot be part of a filesystem path: non-empty, no
+    /// path separators, and not a single-character Windows drive.
+    #[must_use]
+    pub fn parse(text: &str) -> ItemPath {
+        if let Some(i) = text.find(':') {
+            let (prefix, inner) = (&text[..i], &text[i + 1..]);
+            if prefix.len() > 1 && !prefix.contains(['/', '\\']) && !inner.is_empty() {
+                return ItemPath::new(Some(prefix), inner);
+            }
+        }
+        ItemPath::new(None, text)
+    }
+    #[must_use]
+    pub fn pak(&self) -> Option<&str> {
+        self.pak.as_deref()
+    }
+    #[must_use]
+    pub fn inner(&self) -> &str {
+        &self.inner
+    }
+    /// Pak name without extension, for the staging folder.
+    #[must_use]
+    pub fn pak_stem(&self) -> Option<&str> {
+        let pak = self.pak()?;
+        Some(match pak.rfind('.') {
+            Some(d) if d > 0 => &pak[..d],
+            _ => pak,
+        })
+    }
+    #[must_use]
+    pub fn file_name(&self) -> &str {
+        match self.inner.rfind('/') {
+            Some(i) => &self.inner[i + 1..],
+            None => &self.inner,
+        }
+    }
+    pub fn set_pak(&mut self, pak: Option<&str>) {
+        self.pak = pak
+            .filter(|p| !p.trim().is_empty())
+            .map(std::sync::Arc::from);
+    }
+    #[must_use]
+    pub fn with_inner(&self, inner: &str) -> ItemPath {
+        ItemPath {
+            pak: self.pak.clone(),
+            inner: std::sync::Arc::from(inner),
+        }
+    }
+}
+
+impl std::fmt::Display for ItemPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.pak {
+            Some(pak) => write!(f, "{pak}:{}", self.inner),
+            None => write!(f, "{}", self.inner),
+        }
+    }
+}
+
+impl From<&str> for ItemPath {
+    fn from(text: &str) -> ItemPath {
+        ItemPath::parse(text)
+    }
+}
+impl From<String> for ItemPath {
+    fn from(text: String) -> ItemPath {
+        ItemPath::parse(&text)
+    }
+}
+impl From<&String> for ItemPath {
+    fn from(text: &String) -> ItemPath {
+        ItemPath::parse(text)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ModItem {
     /// Pointer into the static registry (or a leaked generic entry).
     pub entry: &'static ItemEntry,
     pub id: String,
-    pub path: String,
+    pub path: ItemPath,
     pub body: ItemBody,
 }
 
@@ -576,7 +673,11 @@ impl PartialEq for ModItem {
 }
 
 impl ModItem {
-    pub fn new(entry: &'static ItemEntry, id: impl Into<String>, path: impl Into<String>) -> Self {
+    pub fn new(
+        entry: &'static ItemEntry,
+        id: impl Into<String>,
+        path: impl Into<ItemPath>,
+    ) -> Self {
         ModItem {
             entry,
             id: id.into(),
@@ -587,7 +688,7 @@ impl ModItem {
     pub fn with_attributes(
         entry: &'static ItemEntry,
         id: impl Into<String>,
-        path: impl Into<String>,
+        path: impl Into<ItemPath>,
         attributes: Vec<Attribute>,
     ) -> Self {
         ModItem {
@@ -600,7 +701,7 @@ impl ModItem {
     pub fn new_storm(
         entry: &'static ItemEntry,
         id: impl Into<String>,
-        path: impl Into<String>,
+        path: impl Into<ItemPath>,
         storm: crate::storm::Storm,
     ) -> Self {
         ModItem {
@@ -643,23 +744,17 @@ impl ModItem {
     }
     #[must_use]
     pub fn path_prefix(&self) -> &str {
-        match self.path.find(':') {
-            Some(i) => &self.path[..i],
-            None => "",
-        }
+        self.path.pak().unwrap_or("")
     }
     #[must_use]
     pub fn path_without_prefix(&self) -> &str {
-        match self.path.find(':') {
-            Some(i) => &self.path[i + 1..],
-            None => &self.path,
-        }
+        self.path.inner()
     }
     pub fn set_path_prefix(&mut self, prefix: &str) {
-        self.path = format!("{prefix}:{}", self.path_without_prefix());
+        self.path.set_pak(Some(prefix));
     }
     pub fn remove_path_prefix(&mut self) {
-        self.path = self.path_without_prefix().to_owned();
+        self.path.set_pak(None);
     }
     /// First attribute whose name contains `candidate` (case-insensitive).
     #[must_use]
@@ -728,7 +823,7 @@ impl ModItem {
 #[derive(Debug, Clone)]
 pub struct Icon {
     pub data: Vec<u8>,
-    pub path: String,
+    pub path: ItemPath,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -806,17 +901,19 @@ impl ModData {
     pub fn get_icon(&self, key: &str) -> Option<&Icon> {
         self.icons
             .iter()
-            .find(|i| i.path == key)
-            .or_else(|| self.icons.iter().find(|i| stem_of(&i.path) == key))
+            .find(|i| i.path.inner() == key)
+            .or_else(|| self.icons.iter().find(|i| stem_of(i.path.inner()) == key))
             .or_else(|| {
                 let lo = key.to_lowercase();
-                self.icons.iter().find(|i| i.path.to_lowercase() == lo)
+                self.icons
+                    .iter()
+                    .find(|i| i.path.inner().to_lowercase() == lo)
             })
             .or_else(|| {
                 let lo = key.to_lowercase();
                 self.icons
                     .iter()
-                    .find(|i| stem_of(&i.path).to_lowercase() == lo)
+                    .find(|i| stem_of(i.path.inner()).to_lowercase() == lo)
             })
     }
 }
@@ -824,6 +921,23 @@ impl ModData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_path_separates_pak_from_inner() {
+        let p = ItemPath::parse("Tables.pak:Libs/Tables/rpg/perk.xml");
+        assert_eq!(p.pak(), Some("Tables.pak"));
+        assert_eq!(p.inner(), "Libs/Tables/rpg/perk.xml");
+        assert_eq!(p.pak_stem(), Some("Tables"));
+        assert_eq!(p.file_name(), "perk.xml");
+        assert_eq!(p.to_string(), "Tables.pak:Libs/Tables/rpg/perk.xml");
+        // Windows drive paths must not split at the drive colon
+        let win = ItemPath::parse(r"C:\Games\KCD2\Data\Tables.pak");
+        assert_eq!(win.pak(), None);
+        assert_eq!(win.inner(), r"C:\Games\KCD2\Data\Tables.pak");
+        let loose = ItemPath::parse("Libs/Tables/item.xml");
+        assert_eq!(loose.pak(), None);
+        assert_eq!(loose.to_string(), "Libs/Tables/item.xml");
+    }
 
     #[test]
     fn attribute_create_and_serialize() {

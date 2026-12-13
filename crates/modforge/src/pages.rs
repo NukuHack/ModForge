@@ -1215,10 +1215,9 @@ impl App {
         };
         let forge = self.forge.as_mut().unwrap();
         let m = &mut forge.mods[mod_index];
-        let path = format!(
-            "{}.pak:Libs/UI/Textures/Icons/{}.dds",
-            m.id,
-            icon_id.to_lowercase()
+        let path = modforge_core::model::ItemPath::new(
+            Some(&format!("{}.pak", m.id)),
+            &format!("Libs/UI/Textures/Icons/{}.dds", icon_id.to_lowercase()),
         );
         m.icons.retain(|i| i.path != path);
         m.icons.push(modforge_core::model::Icon { data: dds, path });

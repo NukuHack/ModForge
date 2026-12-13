@@ -6,7 +6,7 @@ use crate::cfg::{load_game_config, load_mod_config};
 use crate::error::Result;
 use crate::language::Language;
 use crate::localization::{load_game_localizations, write_table, LangMap};
-use crate::model::{AttrValue, Attribute, Icon, ItemEntry, ModData, ModItem};
+use crate::model::{AttrValue, Attribute, Icon, ItemEntry, ItemPath, ModData, ModItem};
 use crate::mods::{export_backup, starting_inventory_read, starting_inventory_write_table};
 use crate::pak::{delete_recursively, pack_folder, read_entries_filtered, safe_join};
 use crate::paths::{
@@ -32,7 +32,11 @@ const IGNORED_PAKS: &[&str] = &[
 
 // ── Item loading ──────────────────────────────────────────────────────────
 
-fn item_from_element(element: &XmlNode, entry: &'static ItemEntry, source_path: &str) -> ModItem {
+fn item_from_element(
+    element: &XmlNode,
+    entry: &'static ItemEntry,
+    source_path: &ItemPath,
+) -> ModItem {
     let mut attributes: Vec<Attribute> = element
         .attrs
         .iter()
@@ -44,7 +48,7 @@ fn item_from_element(element: &XmlNode, entry: &'static ItemEntry, source_path: 
     ModItem::with_attributes(
         entry,
         element.attr(entry.id_key).unwrap_or("").to_owned(),
-        source_path.to_owned(),
+        source_path.clone(),
         attributes,
     )
 }
@@ -164,14 +168,14 @@ fn generic_entry(
 /// become generic items when `include_generic` (mod data; base-game load
 /// skips them to keep startup/memory bounded).
 pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModItem>) {
-    let mut seen: std::collections::HashSet<(&'static str, String, String)> = sink
+    let mut seen: SeenItems = sink
         .iter()
         .map(|i| (i.entry.class, i.id.clone(), i.path.clone()))
         .collect();
-    read_items_from_xml_inner(bytes, source_path, sink, &mut seen, true);
+    read_items_from_xml_inner(bytes, &ItemPath::parse(source_path), sink, &mut seen, true);
 }
 
-type SeenItems = std::collections::HashSet<(&'static str, String, String)>;
+type SeenItems = std::collections::HashSet<(&'static str, String, ItemPath)>;
 
 fn push_unique(sink: &mut Vec<ModItem>, seen: &mut SeenItems, item: ModItem) {
     // HashSet dedupe: `sink.contains` per row made loading O(n^2).
@@ -182,7 +186,7 @@ fn push_unique(sink: &mut Vec<ModItem>, seen: &mut SeenItems, item: ModItem) {
 
 fn read_items_from_xml_inner(
     bytes: &[u8],
-    source_path: &str,
+    source_path: &ItemPath,
     sink: &mut Vec<ModItem>,
     seen: &mut SeenItems,
     include_generic: bool,
@@ -194,7 +198,7 @@ fn read_items_from_xml_inner(
             ModItem::new_storm(
                 entry,
                 format!("storm_{}", random_string(8)),
-                source_path,
+                source_path.clone(),
                 Storm::from_root(&root),
             )
         } else if entry.is_file_handler() {
@@ -212,14 +216,15 @@ fn read_items_from_xml_inner(
         } else {
             item_from_element(&root, entry, source_path)
         };
-        item.path = source_path.to_owned();
+        item.path = source_path.clone();
         push_unique(sink, seen, item);
         return;
     }
     let file_stem = source_path
+        .inner()
         .rsplit('/')
         .next()
-        .unwrap_or(source_path)
+        .unwrap_or_else(|| source_path.inner())
         .trim_end_matches(".xml")
         .split("__")
         .next()
@@ -276,7 +281,7 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
             if entry.name.to_lowercase().ends_with(".xml") {
                 read_items_from_xml_inner(
                     &entry.data,
-                    &format!("{pak_name}:{}", entry.name),
+                    &ItemPath::new(Some(&pak_name), &entry.name),
                     &mut items,
                     &mut seen,
                     include_generic,
@@ -290,21 +295,18 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
 /// Deep-copy an item into another mod (path filename becomes base form).
 #[must_use]
 pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
-    let (prefix, inner) = match src.path.find(':') {
-        Some(i) if i + 1 < src.path.len() => (&src.path[..=i], &src.path[i + 1..]),
-        _ => ("", src.path.as_str()),
-    };
+    let inner = src.path.inner();
     let (parent, name) = match inner.rfind('/') {
         Some(i) => (Some(&inner[..i]), &inner[i + 1..]),
         None => (None, inner),
     };
     let xml_file = mod_xml_file(name, &target_mod.id, true);
-    let new_path = match parent {
-        Some(p) => format!("{prefix}{p}/{xml_file}"),
-        None => format!("{prefix}{xml_file}"),
+    let new_inner = match parent {
+        Some(p) => format!("{p}/{xml_file}"),
+        None => xml_file,
     };
     let mut copy = src.clone();
-    copy.path = new_path;
+    copy.path = src.path.with_inner(&new_inner);
     copy
 }
 
@@ -312,18 +314,9 @@ pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
 
 /// Staging path for an item/icon path: `_stage/<pakStem>/<dir>/<file>`.
 #[must_use]
-pub fn output_file(game_dir: &str, item_path: &str, mod_id: &str) -> PathBuf {
-    let (pak_stem, inner) = match item_path.find(':') {
-        Some(i) if i > 0 => {
-            let pak = &item_path[..i];
-            let stem = match pak.rfind('.') {
-                Some(d) if d > 0 => &pak[..d],
-                _ => pak,
-            };
-            (stem.to_owned(), &item_path[i + 1..])
-        }
-        _ => (mod_id.to_owned(), item_path),
-    };
+pub fn output_file(game_dir: &str, item_path: &ItemPath, mod_id: &str) -> PathBuf {
+    let pak_stem = item_path.pak_stem().unwrap_or(mod_id).to_owned();
+    let inner = item_path.inner();
     let (dir_suffix, file_name) = match inner.rfind('/') {
         Some(i) => (&inner[..i], &inner[i + 1..]),
         None => ("", inner),
@@ -492,7 +485,7 @@ pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
         .into_iter()
         .filter(|e| !stem_of(&e.name).is_empty())
         .map(|e| Icon {
-            path: format!("{pak_name}:{}", e.name),
+            path: ItemPath::new(Some(&pak_name), &e.name),
             data: e.data,
         })
         .collect()
@@ -1087,13 +1080,17 @@ mod tests {
 
     #[test]
     fn output_paths() {
-        let p = output_file("/game", "Weapons.pak:libs/tables/item.xml", "my_mod");
+        let p = output_file(
+            "/game",
+            &ItemPath::parse("Weapons.pak:libs/tables/item.xml"),
+            "my_mod",
+        );
         assert!(
             p.ends_with("Mods/my_mod/Data/_stage/Weapons/Libs/tables/item.xml"),
             "{}",
             p.display()
         );
-        let p = output_file("/game", "", "my_mod");
+        let p = output_file("/game", &ItemPath::parse(""), "my_mod");
         assert!(p.ends_with("_stage/my_mod/apple.txt"), "{}", p.display());
     }
 
@@ -1101,11 +1098,11 @@ mod tests {
     fn output_file_cannot_escape_stage() {
         let p = output_file(
             "/game",
-            "x.pak:Libs/UI/Textures/../../../../pwn.dds",
+            &ItemPath::parse("x.pak:Libs/UI/Textures/../../../../pwn.dds"),
             "my_mod",
         );
         assert!(p.ends_with("_stage/x/apple.txt"), "{}", p.display());
-        let p = output_file("/game", "x.pak:/etc/passwd", "my_mod");
+        let p = output_file("/game", &ItemPath::parse("x.pak:/etc/passwd"), "my_mod");
         assert!(p.to_string_lossy().contains("_stage"), "{}", p.display());
     }
 

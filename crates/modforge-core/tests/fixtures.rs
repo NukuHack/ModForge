@@ -53,7 +53,7 @@ fn perk_pak_loads_items() {
     std::fs::copy(fixture("item_xml/perk-data.pak"), dir.join("scripts.pak")).unwrap();
     let items = load_items(&dir);
     assert!(!items.is_empty(), "perk-data.pak should yield items");
-    assert!(items.iter().all(|i| i.path.starts_with("perk-data.pak:")));
+    assert!(items.iter().all(|i| i.path.pak() == Some("perk-data.pak")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -98,7 +98,11 @@ fn icon_pak_indexes_dds() {
     // fixture pak may or may not contain Libs/UI/Textures entries; either
     // way indexing must not panic and paths must be pak-prefixed
     for icon in &icons {
-        assert!(icon.path.contains(".pak:"), "{}", icon.path);
+        assert!(
+            icon.path.pak().is_some_and(|p| p.ends_with(".pak")),
+            "{}",
+            icon.path
+        );
     }
 }
 
