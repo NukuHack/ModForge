@@ -1,57 +1,18 @@
 //! Generic item model: every game table row is a [`ModItem`] whose kind is
 //! an [`ItemEntry`] from the registry table, with typed attributes.
 
-use crate::data_tables::{BUFF_PARAMS, ITEM_ENTRIES, VALUE_ENUMS};
+pub use crate::data_tables::{BuffOp, ItemEntry};
+use crate::data_tables::{BUFF_PARAMS, ENTRIES, VALUE_ENUMS};
 use crate::language::Language;
 use crate::util::{format_double, format_double_java, parse_double, stem_of};
 use crate::xml::XmlNode;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ItemEntry {
-    pub class: &'static str,
-    pub id_key: &'static str,
-    pub file_name: &'static str,
-    pub xml_obj_name: &'static str,
-    pub parent_name: &'static str,
-    pub show_in_display: bool,
-    pub is_tree: bool,
-}
-
-/// The registry, built once at compile time. Items hold a
-/// `&'static ItemEntry` pointer into this table instead of a clone.
-static ENTRIES: [ItemEntry; ITEM_ENTRIES.len()] = {
-    let mut out = [ItemEntry {
-        class: "",
-        id_key: "",
-        file_name: "",
-        xml_obj_name: "",
-        parent_name: "",
-        show_in_display: false,
-        is_tree: false,
-    }; ITEM_ENTRIES.len()];
-    let mut i = 0;
-    while i < ITEM_ENTRIES.len() {
-        let (class, id_key, file_name, xml_obj_name, parent_name, show, tree) = ITEM_ENTRIES[i];
-        out[i] = ItemEntry {
-            class,
-            id_key,
-            file_name,
-            xml_obj_name,
-            parent_name,
-            show_in_display: show,
-            is_tree: tree,
-        };
-        i += 1;
-    }
-    out
-};
-
 impl ItemEntry {
     #[must_use]
     pub fn all() -> &'static [ItemEntry] {
-        &ENTRIES
+        ENTRIES
     }
     #[must_use]
     pub fn by_class(class: &str) -> Option<&'static ItemEntry> {
@@ -60,7 +21,7 @@ impl ItemEntry {
         static MAP: OnceLock<HashMap<&'static str, &'static ItemEntry>> = OnceLock::new();
         MAP.get_or_init(|| {
             let mut map = HashMap::new();
-            for e in &ENTRIES {
+            for e in ENTRIES {
                 map.entry(e.class).or_insert(e);
             }
             map
@@ -75,7 +36,7 @@ impl ItemEntry {
         static MAP: OnceLock<HashMap<&'static str, &'static ItemEntry>> = OnceLock::new();
         MAP.get_or_init(|| {
             let mut map = HashMap::new();
-            for e in &ENTRIES {
+            for e in ENTRIES {
                 map.entry(e.xml_obj_name).or_insert(e);
             }
             map
@@ -165,48 +126,6 @@ pub const LANG_ATTR_HINTS: &[&str] = &[
     "buff_ui_name",
     "buff_ui_desc",
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BuffOp {
-    Add,
-    Sub,
-    Set,
-    Mul,
-    Percent,
-    Less,
-    Greater,
-    Not,
-}
-
-impl BuffOp {
-    pub const ALL: [BuffOp; 8] = [
-        BuffOp::Add,
-        BuffOp::Sub,
-        BuffOp::Set,
-        BuffOp::Mul,
-        BuffOp::Percent,
-        BuffOp::Less,
-        BuffOp::Greater,
-        BuffOp::Not,
-    ];
-    #[must_use]
-    pub fn as_char(self) -> char {
-        match self {
-            BuffOp::Add => '+',
-            BuffOp::Sub => '-',
-            BuffOp::Set => '=',
-            BuffOp::Mul => '*',
-            BuffOp::Percent => '%',
-            BuffOp::Less => '<',
-            BuffOp::Greater => '>',
-            BuffOp::Not => '!',
-        }
-    }
-    #[must_use]
-    pub fn from_char(c: char) -> Option<BuffOp> {
-        BuffOp::ALL.into_iter().find(|op| op.as_char() == c)
-    }
-}
 
 /// One `buff_params` segment: either `key<op>value`, or a bare flag /
 /// unparseable segment preserved verbatim. (No `'\0'` sentinel op with a
