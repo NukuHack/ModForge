@@ -128,9 +128,9 @@ fn convert_cmd(args: &[String]) -> Result<ExitCode, String> {
                 e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff")
             }) =>
         {
-            opts.output_file = Some(o);
+            opts.output = convert::Output::File(o);
         }
-        Some(o) => opts.output_dir = Some(o),
+        Some(o) => opts.output = convert::Output::Dir(o),
         None => {}
     }
     match convert::convert(&input, &opts) {

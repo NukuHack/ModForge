@@ -5,7 +5,6 @@ use crate::error::{Error, Result};
 use crate::pak::{copy_tree, delete_tree_quiet, move_tree};
 use crate::props::{replace_file, Properties};
 use crate::util::{escape_xml, random_letters, timestamp, XML_HEADER};
-use indexmap::IndexMap;
 use std::path::{Path, PathBuf};
 
 // ── ModIds ────────────────────────────────────────────────────────────────
@@ -207,75 +206,89 @@ pub fn is_user_mod(author: &str, user: &str) -> bool {
 
 // ── Loadouts ──────────────────────────────────────────────────────────────
 
-pub const LOADOUT_SLOTS: [&str; 5] = [
-    "Savefile 1",
-    "Savefile 2",
-    "Savefile 3",
-    "Savefile 4",
-    "Savefile 5",
-];
+/// The five save-file loadout slots. An enum, not a string key into a
+/// map: unknown slots are unrepresentable and no call can fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadoutSlot {
+    Save1,
+    Save2,
+    Save3,
+    Save4,
+    Save5,
+}
+
+impl LoadoutSlot {
+    pub const ALL: [LoadoutSlot; 5] = [
+        LoadoutSlot::Save1,
+        LoadoutSlot::Save2,
+        LoadoutSlot::Save3,
+        LoadoutSlot::Save4,
+        LoadoutSlot::Save5,
+    ];
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            LoadoutSlot::Save1 => "Savefile 1",
+            LoadoutSlot::Save2 => "Savefile 2",
+            LoadoutSlot::Save3 => "Savefile 3",
+            LoadoutSlot::Save4 => "Savefile 4",
+            LoadoutSlot::Save5 => "Savefile 5",
+        }
+    }
+    fn index(self) -> usize {
+        self as usize
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Loadouts {
-    pub slots: IndexMap<String, Vec<String>>,
+    slots: [Vec<String>; 5],
 }
 
 impl Loadouts {
     #[must_use]
     pub fn new() -> Self {
-        let mut slots = IndexMap::new();
-        for s in LOADOUT_SLOTS {
-            slots.insert(s.to_owned(), Vec::new());
-        }
-        Loadouts { slots }
+        Loadouts::default()
     }
-    fn slot_mut(&mut self, slot: &str) -> Result<&mut Vec<String>> {
-        self.slots
-            .get_mut(slot)
-            .ok_or_else(|| Error::msg(format!("Unknown slot: {slot}")))
+    #[must_use]
+    pub fn get(&self, slot: LoadoutSlot) -> &[String] {
+        &self.slots[slot.index()]
     }
-    pub fn get(&self, slot: &str) -> Result<&[String]> {
-        self.slots
-            .get(slot)
-            .map(Vec::as_slice)
-            .ok_or_else(|| Error::msg(format!("Unknown slot: {slot}")))
-    }
-    pub fn add(&mut self, slot: &str, id: &str) -> Result<bool> {
+    pub fn add(&mut self, slot: LoadoutSlot, id: &str) -> bool {
         if id.trim().is_empty() {
-            return Ok(false);
+            return false;
         }
-        let list = self.slot_mut(slot)?;
+        let list = &mut self.slots[slot.index()];
         if list.iter().any(|x| x == id) {
-            return Ok(false);
+            return false;
         }
         list.push(id.to_owned());
-        Ok(true)
+        true
     }
-    pub fn remove(&mut self, slot: &str, id: &str) -> Result<bool> {
-        let list = self.slot_mut(slot)?;
+    pub fn remove(&mut self, slot: LoadoutSlot, id: &str) -> bool {
+        let list = &mut self.slots[slot.index()];
         let before = list.len();
         list.retain(|x| x != id);
-        Ok(list.len() != before)
+        list.len() != before
     }
-    pub fn clear(&mut self, slot: &str) -> Result<()> {
-        self.slot_mut(slot)?.clear();
-        Ok(())
+    pub fn clear(&mut self, slot: LoadoutSlot) {
+        self.slots[slot.index()].clear();
     }
-    pub fn move_by(&mut self, slot: &str, id: &str, delta: isize) -> Result<bool> {
-        let list = self.slot_mut(slot)?;
+    pub fn move_by(&mut self, slot: LoadoutSlot, id: &str, delta: isize) -> bool {
+        let list = &mut self.slots[slot.index()];
         let Some(i) = list.iter().position(|x| x == id) else {
-            return Ok(false);
+            return false;
         };
         let j = i as isize + delta;
         if j < 0 || j as usize >= list.len() {
-            return Ok(false);
+            return false;
         }
         list.swap(i, j as usize);
-        Ok(true)
+        true
     }
     pub fn prune(&mut self, known: &[String]) -> usize {
         let mut removed = 0;
-        for list in self.slots.values_mut() {
+        for list in &mut self.slots {
             let before = list.len();
             list.retain(|id| known.contains(id));
             removed += before - list.len();
@@ -286,10 +299,10 @@ impl Loadouts {
     pub fn load(path: &Path) -> Loadouts {
         let mut out = Loadouts::new();
         let props = Properties::load(path);
-        for slot in LOADOUT_SLOTS {
-            if let Some(value) = props.get(slot) {
+        for slot in LoadoutSlot::ALL {
+            if let Some(value) = props.get(slot.label()) {
                 for id in value.lines() {
-                    let _ = out.add(slot, id.trim());
+                    out.add(slot, id.trim());
                 }
             }
         }
@@ -297,9 +310,8 @@ impl Loadouts {
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         let mut props = Properties::default();
-        for slot in LOADOUT_SLOTS {
-            let ids = self.slots.get(slot).cloned().unwrap_or_default();
-            props.set(slot, ids.join("\n"));
+        for slot in LoadoutSlot::ALL {
+            props.set(slot.label(), self.get(slot).join("\n"));
         }
         props.save_atomic(path, "ModForge loadouts")
     }
@@ -376,13 +388,13 @@ pub fn enable_in_mod_order(mods_dir: &Path, id: &str) -> Result<()> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuffParamSum {
     pub key: String,
-    pub operation: char,
+    pub operation: crate::model::BuffOp,
     pub value: f64,
 }
 
 /// Sum buff params grouped by (key, operation), first-seen order.
 pub fn aggregate_buff_params(
-    params: impl IntoIterator<Item = (String, char, f64)>,
+    params: impl IntoIterator<Item = (String, crate::model::BuffOp, f64)>,
 ) -> Vec<BuffParamSum> {
     let mut out: Vec<BuffParamSum> = Vec::new();
     for (key, operation, value) in params {
@@ -728,14 +740,13 @@ mod tests {
         let dir = temp("loadouts");
         let path = dir.join("loadouts.properties");
         let mut l = Loadouts::new();
-        assert!(l.add("Savefile 1", "mod one").unwrap());
-        assert!(!l.add("Savefile 1", "mod one").unwrap());
-        l.add("Savefile 1", "mod_two").unwrap();
-        assert!(l.move_by("Savefile 1", "mod_two", -1).unwrap());
+        assert!(l.add(LoadoutSlot::Save1, "mod one"));
+        assert!(!l.add(LoadoutSlot::Save1, "mod one"));
+        l.add(LoadoutSlot::Save1, "mod_two");
+        assert!(l.move_by(LoadoutSlot::Save1, "mod_two", -1));
         l.save(&path).unwrap();
         let back = Loadouts::load(&path);
-        assert_eq!(back.get("Savefile 1").unwrap(), ["mod_two", "mod one"]);
-        back.get("nope").unwrap_err();
+        assert_eq!(back.get(LoadoutSlot::Save1), ["mod_two", "mod one"]);
         let order = write_mod_order(&dir, &["a".into(), "b".into()]).unwrap();
         assert_eq!(std::fs::read_to_string(&order).unwrap(), "a\nb\n");
         // comments and non-loadout entries survive an apply

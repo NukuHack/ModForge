@@ -13,15 +13,22 @@ use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use tiff::encoder::{colortype, TiffEncoder};
 
+/// Where converted output goes. (Was two `Option<PathBuf>`s whose
+/// both-`Some` combination had comment-only precedence.)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Output {
+    #[default]
+    BesideInput,
+    Dir(PathBuf),
+    File(PathBuf),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     pub save_raw_dds: bool,
     pub separate_gloss: bool,
     pub delete_sources: bool,
-    /// Output folder (used when `output_file` is `None`). `None` = next to the input.
-    pub output_dir: Option<PathBuf>,
-    /// Explicit output file (single-file mode).
-    pub output_file: Option<PathBuf>,
+    pub output: Output,
 }
 
 fn stem(p: &Path) -> String {
@@ -105,12 +112,17 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     let tex: KcdTexture = kcd::load(input)?;
     let name = stem(input);
     let is_id = name.to_ascii_lowercase().ends_with("_id");
-    let dir = opts
-        .output_dir
-        .clone()
-        .or_else(|| input.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let single_file = opts.output_file.as_deref();
+    let dir = match &opts.output {
+        Output::Dir(d) => d.clone(),
+        _ => input
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(".")),
+    };
+    let single_file = match &opts.output {
+        Output::File(f) => Some(f.as_path()),
+        _ => None,
+    };
 
     if single_file.is_some() && opts.separate_gloss && tex.alpha.is_some() {
         return Err(TexError::msg(
@@ -282,13 +294,12 @@ pub fn batch(
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(file) = inputs.get(i) else { break };
                 let mut o = opts.clone();
-                o.output_file = None;
-                o.output_dir = match output_dir {
+                o.output = match output_dir {
                     Some(root) => {
                         let rel = file.parent().and_then(|p| p.strip_prefix(input_dir).ok());
-                        Some(rel.map_or_else(|| root.to_path_buf(), |r| root.join(r)))
+                        Output::Dir(rel.map_or_else(|| root.to_path_buf(), |r| root.join(r)))
                     }
-                    None => None,
+                    None => Output::BesideInput,
                 };
                 let r =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(file, &o)))

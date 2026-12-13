@@ -100,8 +100,7 @@ pub enum Modal {
         selected: usize,
     },
     Whitelist {
-        labels: Vec<String>,
-        selected: Vec<bool>,
+        entries: Vec<(String, bool)>,
     },
     UpdateAvailable(Release),
     ExportCheck {
@@ -136,6 +135,14 @@ pub enum JobMsg {
     Reloaded(Box<Forge>),
 }
 
+/// Window-close lifecycle: unsaved-changes guard, then confirmed close.
+/// (Was two bools with four combinations, two of them meaningless.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseState {
+    Open,
+    Closing,
+}
+
 pub struct App {
     pub forge: Option<Forge>,
     pub page: Page,
@@ -150,14 +157,13 @@ pub struct App {
     pub edit_mod: Option<usize>,
     /// Mod ids with in-memory edits not yet exported to disk.
     pub unexported: std::collections::HashSet<String>,
-    pub quit_confirmed: bool,
-    pub close_requested: bool,
+    pub close_state: CloseState,
     pub recent: modforge_core::mods::RecentMods,
     pub mod_search: String,
     pub mod_form: crate::pages::ModForm,
     // items
     pub item_source: Option<usize>, // None = base game
-    pub item_type_filter: String,
+    pub item_type_filter: Option<&'static modforge_core::model::ItemEntry>,
     pub item_search: String,
     pub selected_item: Option<ModItem>,
     pub icon_cache: std::collections::HashMap<String, egui::TextureHandle>,
@@ -180,7 +186,7 @@ pub struct App {
     pub kcd_log: Vec<String>,
     // loadouts / conflicts
     pub loadouts: Loadouts,
-    pub loadout_slot: String,
+    pub loadout_slot: modforge_core::mods::LoadoutSlot,
     pub loadout_available_sel: Option<String>,
     pub loadout_active_sel: Option<String>,
     pub conflict_prefs: ConflictPrefs,
@@ -214,13 +220,12 @@ impl App {
             busy: None,
             edit_mod: None,
             unexported: Default::default(),
-            quit_confirmed: false,
-            close_requested: false,
+            close_state: CloseState::Open,
             recent: Default::default(),
             mod_search: String::new(),
             mod_form: Default::default(),
             item_source: None,
-            item_type_filter: "All Types".to_owned(),
+            item_type_filter: None,
             item_search: String::new(),
             selected_item: None,
             icon_cache: Default::default(),
@@ -238,7 +243,7 @@ impl App {
             kcd: KcdPrefs::default(),
             kcd_log: Vec::new(),
             loadouts: Loadouts::new(),
-            loadout_slot: "Savefile 1".to_owned(),
+            loadout_slot: modforge_core::mods::LoadoutSlot::Save1,
             loadout_available_sel: None,
             loadout_active_sel: None,
             conflict_prefs: ConflictPrefs::default(),
@@ -354,7 +359,6 @@ impl App {
             e.target_mod = remap(e.target_mod);
         }
         if let Some(e) = &mut self.storm_editor {
-            e.source = remap(e.source);
             e.target_mod = remap(e.target_mod);
         }
         if let Some(Modal::Confirm { action, .. }) = &mut self.modal {
@@ -523,7 +527,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_jobs(&ctx);
-        if !self.quit_confirmed
+        if self.close_state == CloseState::Open
             && self.has_unsaved()
             && ctx.input(|i| i.viewport().close_requested())
         {
@@ -557,7 +561,7 @@ impl eframe::App for App {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new(id)));
             }
         }
-        if self.close_requested {
+        if self.close_state == CloseState::Closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if esc && self.modal.is_none() && self.page != Page::Home {
@@ -860,27 +864,24 @@ impl App {
                             }
                         });
                     }
-                    Modal::Whitelist { labels, selected } => {
+                    Modal::Whitelist { entries } => {
                         ui.heading(self.t("ui_conflicts_whitelist"));
                         ui.label(self.t("ui_conflicts_whitelist_help"));
                         ui.add_space(8.0);
-                        let mut sel = selected.clone();
                         egui::ScrollArea::vertical()
                             .max_height(280.0)
                             .show(ui, |ui| {
-                                for (i, label) in labels.iter().enumerate() {
-                                    ui.checkbox(&mut sel[i], label);
+                                for (label, selected) in entries.iter_mut() {
+                                    ui.checkbox(selected, label.as_str());
                                 }
                             });
-                        *selected = sel.clone();
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
                             if ui.button("OK").clicked() {
                                 whitelist = Some(
-                                    labels
+                                    entries
                                         .iter()
-                                        .zip(&sel)
-                                        .filter(|(_, s)| **s)
+                                        .filter(|(_, s)| *s)
                                         .map(|(l, _)| l.clone())
                                         .collect(),
                                 );
@@ -998,8 +999,8 @@ impl App {
             }
             ConfirmAction::DeleteStormRule(index) => {
                 if let Some(editor) = &mut self.storm_editor {
-                    if index < editor.storm.rules.len() {
-                        editor.storm.rules.remove(index);
+                    if index < editor.storm().rules.len() {
+                        editor.storm_mut().rules.remove(index);
                         editor.dirty = true;
                         editor.selected = None;
                     }
@@ -1012,11 +1013,9 @@ impl App {
                 self.navigate(page);
             }
             ConfirmAction::QuitAnyway => {
-                self.quit_confirmed = true;
-                // ctx not available here; flag checked next frame via
-                // close_requested no longer being cancelled, and we ask
-                // egui to close through a stored request below.
-                self.close_requested = true;
+                // ctx not available here; the Closing state is acted on
+                // next frame in ui().
+                self.close_state = CloseState::Closing;
             }
         }
     }

@@ -55,11 +55,33 @@ impl ItemEntry {
     }
     #[must_use]
     pub fn by_class(class: &str) -> Option<&'static ItemEntry> {
-        ENTRIES.iter().find(|e| e.class == class)
+        use std::collections::HashMap;
+        use std::sync::OnceLock;
+        static MAP: OnceLock<HashMap<&'static str, &'static ItemEntry>> = OnceLock::new();
+        MAP.get_or_init(|| {
+            let mut map = HashMap::new();
+            for e in &ENTRIES {
+                map.entry(e.class).or_insert(e);
+            }
+            map
+        })
+        .get(class)
+        .copied()
     }
     #[must_use]
     pub fn by_xml_obj_name(name: &str) -> Option<&'static ItemEntry> {
-        ENTRIES.iter().find(|e| e.xml_obj_name == name)
+        use std::collections::HashMap;
+        use std::sync::OnceLock;
+        static MAP: OnceLock<HashMap<&'static str, &'static ItemEntry>> = OnceLock::new();
+        MAP.get_or_init(|| {
+            let mut map = HashMap::new();
+            for e in &ENTRIES {
+                map.entry(e.xml_obj_name).or_insert(e);
+            }
+            map
+        })
+        .get(name)
+        .copied()
     }
     #[must_use]
     pub fn display_name(&self) -> String {
@@ -116,10 +138,12 @@ pub fn all_type_display_names() -> Vec<String> {
 
 #[must_use]
 pub fn enum_values(enum_name: &str) -> Option<&'static [(&'static str, i64)]> {
-    VALUE_ENUMS
-        .iter()
-        .find(|(n, _)| *n == enum_name)
-        .map(|(_, v)| *v)
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static MAP: OnceLock<HashMap<&'static str, &'static [(&'static str, i64)]>> = OnceLock::new();
+    MAP.get_or_init(|| VALUE_ENUMS.iter().copied().collect())
+        .get(enum_name)
+        .copied()
 }
 #[must_use]
 pub fn enum_constant(enum_name: &str, value: i64) -> Option<&'static str> {
@@ -142,28 +166,88 @@ pub const LANG_ATTR_HINTS: &[&str] = &[
     "buff_ui_desc",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuffOp {
+    Add,
+    Sub,
+    Set,
+    Mul,
+    Percent,
+    Less,
+    Greater,
+    Not,
+}
+
+impl BuffOp {
+    pub const ALL: [BuffOp; 8] = [
+        BuffOp::Add,
+        BuffOp::Sub,
+        BuffOp::Set,
+        BuffOp::Mul,
+        BuffOp::Percent,
+        BuffOp::Less,
+        BuffOp::Greater,
+        BuffOp::Not,
+    ];
+    #[must_use]
+    pub fn as_char(self) -> char {
+        match self {
+            BuffOp::Add => '+',
+            BuffOp::Sub => '-',
+            BuffOp::Set => '=',
+            BuffOp::Mul => '*',
+            BuffOp::Percent => '%',
+            BuffOp::Less => '<',
+            BuffOp::Greater => '>',
+            BuffOp::Not => '!',
+        }
+    }
+    #[must_use]
+    pub fn from_char(c: char) -> Option<BuffOp> {
+        BuffOp::ALL.into_iter().find(|op| op.as_char() == c)
+    }
+}
+
+/// One `buff_params` segment: either `key<op>value`, or a bare flag /
+/// unparseable segment preserved verbatim. (No `'\0'` sentinel op with a
+/// meaningless value.)
 #[derive(Debug, Clone, PartialEq)]
-pub struct BuffParam {
-    pub key: String,
-    pub op: char,
-    pub value: f64,
+pub enum BuffParam {
+    Op { key: String, op: BuffOp, value: f64 },
+    Flag(String),
 }
 
 impl BuffParam {
     #[must_use]
+    pub fn key(&self) -> &str {
+        match self {
+            BuffParam::Op { key, .. } => key,
+            BuffParam::Flag(text) => text,
+        }
+    }
+    pub fn key_mut(&mut self) -> &mut String {
+        match self {
+            BuffParam::Op { key, .. } => key,
+            BuffParam::Flag(text) => text,
+        }
+    }
+    #[must_use]
     pub fn display_name(&self) -> Option<&'static str> {
-        BUFF_PARAMS
-            .iter()
-            .find(|(_, k, _, _)| *k == self.key)
-            .map(|(_, _, n, _)| *n)
+        use std::collections::HashMap;
+        use std::sync::OnceLock;
+        static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+        MAP.get_or_init(|| BUFF_PARAMS.iter().map(|(_, k, n, _)| (*k, *n)).collect())
+            .get(self.key())
+            .copied()
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        if self.op == '\0' {
-            // Bare flag / unparseable segment, preserved verbatim.
-            return self.key.clone();
+        match self {
+            BuffParam::Flag(text) => text.clone(),
+            BuffParam::Op { key, op, value } => {
+                format!("{key}{}{}", op.as_char(), format_double_java(*value))
+            }
         }
-        format!("{}{}{}", self.key, self.op, format_double_java(self.value))
     }
     /// Parse a comma-separated `buff_params` value. Junk around a match is
     /// tolerated (Java used regex `find()`); bare flags and unparseable
@@ -178,11 +262,7 @@ impl BuffParam {
             }
             match Self::parse_one(trimmed) {
                 Some(p) => out.push(p),
-                None => out.push(BuffParam {
-                    key: trimmed.to_owned(),
-                    op: '\0',
-                    value: 0.0,
-                }),
+                None => out.push(BuffParam::Flag(trimmed.to_owned())),
             }
         }
         out
@@ -247,7 +327,11 @@ impl BuffParam {
             let key: String = chars[start..i].iter().collect();
             let num: String = chars[num_start..j].iter().collect();
             if let Ok(value) = num.parse::<f64>() {
-                return Some(BuffParam { key, op, value });
+                return Some(BuffParam::Op {
+                    key,
+                    op: BuffOp::from_char(op)?,
+                    value,
+                });
             }
         }
         None
@@ -308,8 +392,28 @@ impl AttrValue {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attribute {
-    pub name: String,
+    /// Interned: attribute names come from a small closed-ish set, so
+    /// every row shares one allocation per distinct name instead of
+    /// owning a heap `String` per attribute per item.
+    pub name: &'static str,
     pub value: AttrValue,
+}
+
+/// Intern an attribute name (leaked once per distinct name, same pattern
+/// as generic item entries).
+#[must_use]
+pub fn intern_name(name: &str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = cache.get(name) {
+        return s;
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    cache.insert(name.to_owned(), leaked);
+    leaked
 }
 
 /// Seeded attribute-name -> enum type, from `Attributes.java`.
@@ -354,13 +458,13 @@ fn seeded_enum(name: &str) -> Option<&'static str> {
 }
 
 impl Attribute {
-    pub fn new(name: impl Into<String>, value: AttrValue) -> Self {
+    pub fn new(name: &str, value: AttrValue) -> Self {
         Attribute {
-            name: name.into(),
+            name: intern_name(name),
             value,
         }
     }
-    pub fn string(name: impl Into<String>, value: impl Into<String>) -> Self {
+    pub fn string(name: &str, value: impl Into<String>) -> Self {
         Self::new(name, AttrValue::Str(value.into()))
     }
 
@@ -527,6 +631,12 @@ impl ModItem {
             ItemBody::Attributes(_) => None,
         }
     }
+    pub fn storm_mut(&mut self) -> Option<&mut crate::storm::Storm> {
+        match &mut self.body {
+            ItemBody::Storm(storm) => Some(storm),
+            ItemBody::Attributes(_) => None,
+        }
+    }
     #[must_use]
     pub fn is_storm(&self) -> bool {
         matches!(self.body, ItemBody::Storm(_))
@@ -596,9 +706,7 @@ impl ModItem {
     pub fn lang_attributes(&self) -> Vec<&Attribute> {
         self.attributes()
             .iter()
-            .filter(|a| {
-                LANG_ATTR_HINTS.contains(&a.name.as_str()) && matches!(a.value, AttrValue::Str(_))
-            })
+            .filter(|a| LANG_ATTR_HINTS.contains(&a.name) && matches!(a.value, AttrValue::Str(_)))
             .collect()
     }
     #[must_use]

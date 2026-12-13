@@ -114,7 +114,7 @@ fn split_bc7_roundtrip_matches_direct_decode() {
         &base,
         &Options {
             save_raw_dds: true,
-            output_dir: Some(dir.join("out")),
+            output: modforge_core::tex::convert::Output::Dir(dir.join("out")),
             ..Default::default()
         },
     )
@@ -166,7 +166,7 @@ fn alpha_companion_merge_and_separate() {
     convert(
         &base,
         &Options {
-            output_dir: Some(dir.join("m")),
+            output: modforge_core::tex::convert::Output::Dir(dir.join("m")),
             ..Default::default()
         },
     )
@@ -179,7 +179,7 @@ fn alpha_companion_merge_and_separate() {
         &base,
         &Options {
             separate_gloss: true,
-            output_dir: Some(dir.join("s")),
+            output: modforge_core::tex::convert::Output::Dir(dir.join("s")),
             ..Default::default()
         },
     )

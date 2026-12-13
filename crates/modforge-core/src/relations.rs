@@ -39,8 +39,15 @@ fn references(item: &ModItem, target_id: &str) -> bool {
     // exactly the reference to the Perk. Self-matches are filtered by the
     // caller's seen-set.
     item.attributes().iter().any(|a| {
-        (REF_ATTRS.contains(&a.name.as_str()) || is_uuid(target_id))
-            && tokens(&a.serialize()).contains(&target_id)
+        if !(REF_ATTRS.contains(&a.name) || is_uuid(target_id)) {
+            return false;
+        }
+        // match on the typed value directly; serialize() would allocate
+        // per attribute per candidate in the bundle scan
+        match &a.value {
+            AttrValue::Str(v) | AttrValue::Uuid(v) => tokens(v).contains(&target_id),
+            _ => false,
+        }
     })
 }
 
@@ -50,20 +57,27 @@ fn references(item: &ModItem, target_id: &str) -> bool {
 /// PerkBuff and Buff. Capped to avoid pathological graphs.
 #[must_use]
 pub fn bundle(start: &ModItem, pool: &[ModItem]) -> Vec<ModItem> {
-    let mut out: Vec<ModItem> = vec![start.clone()];
-    let mut seen: HashSet<(String, String)> =
-        HashSet::from([(start.entry.class.to_owned(), start.id.clone())]);
-    let mut frontier = vec![start.clone()];
+    let refs: Vec<&ModItem> = pool.iter().collect();
+    bundle_refs(start, &refs).into_iter().cloned().collect()
+}
+
+/// Borrowed bundle: no item clones, for per-frame GUI use.
+#[must_use]
+pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModItem> {
+    let mut out: Vec<&ModItem> = vec![start];
+    let mut seen: HashSet<(&'static str, &str)> =
+        HashSet::from([(start.entry.class, start.id.as_str())]);
+    let mut frontier: Vec<&ModItem> = vec![start];
     while let Some(cur) = frontier.pop() {
         for cand in pool {
-            let key = (cand.entry.class.to_owned(), cand.id.clone());
+            let key = (cand.entry.class, cand.id.as_str());
             if seen.contains(&key) || out.len() >= 50 {
                 continue;
             }
-            if references(&cur, &cand.id) || references(cand, &cur.id) {
+            if references(cur, &cand.id) || references(cand, &cur.id) {
                 seen.insert(key);
-                out.push(cand.clone());
-                frontier.push(cand.clone());
+                out.push(cand);
+                frontier.push(cand);
             }
         }
     }
@@ -130,10 +144,8 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> 
                 }
                 // human name attributes get a _copy suffix so the clone
                 // is distinguishable (and name-keyed lookups stay unique)
-                if matches!(
-                    attr.name.as_str(),
-                    "perk_name" | "buff_name" | "Name" | "name"
-                ) && !value.is_empty()
+                if matches!(attr.name, "perk_name" | "buff_name" | "Name" | "name")
+                    && !value.is_empty()
                     && !value.ends_with("_copy")
                 {
                     attr.value = AttrValue::Str(format!("{value}_copy"));

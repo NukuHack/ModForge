@@ -30,8 +30,6 @@ pub struct LangEditor {
     pub language: Language,
     pub target_mod: Option<usize>,
     pub dirty: bool,
-    #[allow(dead_code, reason = "kept for parity / future use")]
-    pub standalone: bool,
 }
 
 #[derive(Clone)]
@@ -42,23 +40,27 @@ pub struct LangEntry {
 }
 
 pub struct StormEditor {
+    /// The item's body *is* the storm being edited — one source of truth.
     pub item: ModItem,
-    pub storm: Storm,
-    #[allow(dead_code, reason = "kept for parity / future use")]
-    pub source: Option<usize>,
     pub target_mod: Option<usize>,
     pub selected: Option<usize>,
     pub dirty: bool,
 }
 
+impl StormEditor {
+    pub fn storm(&self) -> &Storm {
+        self.item.storm().unwrap()
+    }
+    pub fn storm_mut(&mut self) -> &mut Storm {
+        self.item.storm_mut().unwrap()
+    }
+}
+
 impl App {
     pub fn open_item_editor(&mut self, item: ModItem, source: Option<usize>) {
         if item.is_storm() {
-            let storm = item.storm().cloned().unwrap_or_default();
             self.storm_editor = Some(StormEditor {
                 item,
-                storm,
-                source,
                 target_mod: source,
                 selected: Some(0),
                 dirty: false,
@@ -84,7 +86,7 @@ impl App {
             .map(|a| {
                 let key = a.serialize();
                 LangEntry {
-                    attr: Some(a.name.clone()),
+                    attr: Some(a.name.to_owned()),
                     value: self.lookup_local(language, &key).unwrap_or_default(),
                     key,
                 }
@@ -95,7 +97,6 @@ impl App {
             language,
             target_mod: self.lang_source.or(self.item_source),
             dirty: false,
-            standalone: false,
         });
         self.navigate(Page::LangEdit);
     }
@@ -110,7 +111,6 @@ impl App {
             language: self.lang_choice,
             target_mod: self.lang_source,
             dirty: false,
-            standalone: true,
         });
         self.navigate(Page::LangEdit);
     }
@@ -521,10 +521,10 @@ impl App {
             ui.label(
                 egui::RichText::new(format!(
                     "{} rules · {} tasks · {} selectors · {} operations",
-                    editor.storm.rules.len(),
-                    editor.storm.tasks.len(),
-                    editor.storm.custom_selectors.len(),
-                    editor.storm.custom_operations.len()
+                    editor.storm().rules.len(),
+                    editor.storm().tasks.len(),
+                    editor.storm().custom_selectors.len(),
+                    editor.storm().custom_operations.len()
                 ))
                 .color(MUTED),
             );
@@ -534,8 +534,8 @@ impl App {
                 rule.set_attr("name", "new_rule");
                 rule.selectors.push(XmlNode::new("selector"));
                 rule.operations.push(XmlNode::new("operation"));
-                editor.storm.rules.push(rule);
-                editor.selected = Some(editor.storm.rules.len() - 1);
+                editor.storm_mut().rules.push(rule);
+                editor.selected = Some(editor.storm().rules.len() - 1);
                 editor.dirty = true;
             }
             ui.label(self.t("ui_target_mod"));
@@ -562,12 +562,12 @@ impl App {
             let editor = self.storm_editor.as_mut().unwrap();
             ui.horizontal(|ui| {
                 ui.label(format!("{category_label}:"));
-                let mut cat = editor.storm.category.clone().unwrap_or_default();
+                let mut cat = editor.storm().category.clone().unwrap_or_default();
                 if ui
                     .add(egui::TextEdit::singleline(&mut cat).hint_text("Miscellaneous"))
                     .changed()
                 {
-                    editor.storm.category = if cat.trim().is_empty() {
+                    editor.storm_mut().category = if cat.trim().is_empty() {
                         None
                     } else {
                         Some(cat)
@@ -575,11 +575,11 @@ impl App {
                     changed = true;
                 }
             });
-            if !editor.storm.common_sources.is_empty() {
+            if !editor.storm().common_sources.is_empty() {
                 ui.label(
                     egui::RichText::new(format!(
                         "common: {}",
-                        editor.storm.common_sources.join(", ")
+                        editor.storm().common_sources.join(", ")
                     ))
                     .color(MUTED)
                     .size(12.0),
@@ -596,8 +596,8 @@ impl App {
                     .id_salt("storm_rules")
                     .show(ui, |ui| {
                         let editor = self.storm_editor.as_mut().unwrap();
-                        for i in 0..editor.storm.rules.len() {
-                            let rule = &editor.storm.rules[i];
+                        for i in 0..editor.storm().rules.len() {
+                            let rule = &editor.storm().rules[i];
                             let name = if rule.name().is_empty() {
                                 "(unnamed)".to_owned()
                             } else {
@@ -645,7 +645,7 @@ impl App {
                 .id_salt("storm_xml")
                 .show(ui, |ui| {
                     ui.label(
-                        egui::RichText::new(editor.storm.serialize())
+                        egui::RichText::new(editor.storm().serialize())
                             .monospace()
                             .size(12.0),
                     );
@@ -659,13 +659,13 @@ impl App {
             ui.label(egui::RichText::new(self.t("ui_select_item")).color(MUTED));
             return false;
         };
-        if selected >= self.storm_editor.as_ref().unwrap().storm.rules.len() {
+        if selected >= self.storm_editor.as_ref().unwrap().storm().rules.len() {
             return false;
         }
         let mut delete = false;
         {
             let editor = self.storm_editor.as_mut().unwrap();
-            let rule = &mut editor.storm.rules[selected];
+            let rule = &mut editor.storm_mut().rules[selected];
             for key in ["name", "comment", "mode"] {
                 ui.horizontal(|ui| {
                     ui.label(format!("{key}:"));
@@ -716,7 +716,7 @@ impl App {
             delete = true;
         }
         if delete {
-            let name = self.storm_editor.as_ref().unwrap().storm.rules[selected]
+            let name = self.storm_editor.as_ref().unwrap().storm().rules[selected]
                 .name()
                 .to_owned();
             self.modal = Some(Modal::Confirm {
@@ -733,7 +733,7 @@ impl App {
             return;
         };
         // validate + normalize rule names like the Java wizard
-        let mut storm = editor.storm.clone();
+        let mut storm = editor.storm().clone();
         for rule in &mut storm.rules {
             let raw = rule.name().trim().to_owned();
             if raw.is_empty() || !valid_rule_name(&raw) {
@@ -764,7 +764,7 @@ impl App {
             }
         }
         if let Some(e) = &mut self.storm_editor {
-            e.storm = storm;
+            *e.storm_mut() = storm;
             e.dirty = false;
         }
         self.mark_unexported(target);
@@ -809,12 +809,12 @@ fn uuid_like() -> String {
 /// One attribute row; returns true when edited.
 fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
     let mut changed = false;
-    let info = field_info(&attr.name);
+    let info = field_info(attr.name);
     ui.horizontal_wrapped(|ui| {
-        let label = info.label_or(&attr.name).to_owned();
+        let label = info.label_or(attr.name).to_owned();
         ui.label(egui::RichText::new(label).strong())
             .on_hover_text(if info.help.is_empty() {
-                attr.name.clone()
+                attr.name.to_owned()
             } else {
                 format!("{} — {}", attr.name, info.help)
             });
@@ -891,9 +891,9 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                         changed = true;
                     }
                     if ui.button("＋ Add param").clicked() {
-                        params.push(BuffParam {
+                        params.push(BuffParam::Op {
                             key: "strength".to_owned(),
-                            op: '+',
+                            op: modforge_core::model::BuffOp::Add,
                             value: 0.0,
                         });
                         changed = true;
@@ -924,17 +924,17 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         if ui
-            .add(egui::TextEdit::singleline(&mut param.key).desired_width(150.0))
+            .add(egui::TextEdit::singleline(param.key_mut()).desired_width(150.0))
             .changed()
         {
             changed = true;
         }
         // searchable stat picker: filter by the typed key text
-        egui::ComboBox::from_id_salt(("buffstat", &param.key))
+        egui::ComboBox::from_id_salt(("buffstat", param.key().to_owned()))
             .selected_text("▾")
             .width(36.0)
             .show_ui(ui, |ui| {
-                let needle = param.key.to_lowercase();
+                let needle = param.key().to_lowercase();
                 for (_, key, name, desc) in BUFF_PARAMS
                     .iter()
                     .filter(|(_, k, n, _)| {
@@ -945,11 +945,11 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
                     .take(80)
                 {
                     if ui
-                        .selectable_label(param.key == *key, format!("{name} ({key})"))
+                        .selectable_label(param.key() == *key, format!("{name} ({key})"))
                         .on_hover_text(*desc)
                         .clicked()
                     {
-                        param.key = key.to_string();
+                        *param.key_mut() = key.to_string();
                         changed = true;
                     }
                 }
@@ -957,29 +957,46 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
         if let Some(name) = param.display_name() {
             ui.label(egui::RichText::new(name).color(MUTED).size(12.0));
         }
-        egui::ComboBox::from_id_salt(("buffop", &param.key))
-            .selected_text(if param.op == '\0' {
-                "flag".to_owned()
-            } else {
-                param.op.to_string()
+        let current_op = match param {
+            BuffParam::Op { op, .. } => Some(*op),
+            BuffParam::Flag(_) => None,
+        };
+        egui::ComboBox::from_id_salt(("buffop", param.key().to_owned()))
+            .selected_text(match current_op {
+                Some(op) => op.as_char().to_string(),
+                None => "flag".to_owned(),
             })
             .width(52.0)
             .show_ui(ui, |ui| {
-                for op in ['+', '-', '=', '*', '%', '<', '>', '!'] {
+                for op in modforge_core::model::BuffOp::ALL {
                     if ui
-                        .selectable_value(&mut param.op, op, op.to_string())
-                        .changed()
+                        .selectable_label(current_op == Some(op), op.as_char().to_string())
+                        .clicked()
                     {
+                        match param {
+                            BuffParam::Op { op: slot, .. } => *slot = op,
+                            BuffParam::Flag(text) => {
+                                *param = BuffParam::Op {
+                                    key: text.clone(),
+                                    op,
+                                    value: 0.0,
+                                };
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+                if ui.selectable_label(current_op.is_none(), "flag").clicked() {
+                    if let BuffParam::Op { key, .. } = param {
+                        *param = BuffParam::Flag(key.clone());
                         changed = true;
                     }
                 }
             });
-        if param.op != '\0'
-            && ui
-                .add(egui::DragValue::new(&mut param.value).speed(0.5))
-                .changed()
-        {
-            changed = true;
+        if let BuffParam::Op { value, .. } = param {
+            if ui.add(egui::DragValue::new(value).speed(0.5)).changed() {
+                changed = true;
+            }
         }
     });
     changed
@@ -1088,7 +1105,6 @@ fn node_list_editor(ui: &mut egui::Ui, nodes: &mut Vec<XmlNode>, default_tag: &s
 }
 
 // keep DANGER referenced for delete buttons in this module's palette
-#[allow(dead_code, reason = "kept for parity / future use")]
 fn _palette() -> egui::Color32 {
     DANGER
 }

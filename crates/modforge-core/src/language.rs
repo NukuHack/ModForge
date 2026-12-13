@@ -1,7 +1,7 @@
 use crate::data_tables::LANGUAGES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Language(pub usize);
+pub struct Language(usize);
 
 impl Language {
     pub const NOT_VALID: Language = Language(0);

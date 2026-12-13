@@ -70,7 +70,7 @@ fn tree_child_attributes(element: &XmlNode) -> Vec<Attribute> {
             } else {
                 format!("{}[{idx}]", child.tag)
             };
-            Attribute::new(name, AttrValue::XmlNode(index_tree_node(child)))
+            Attribute::new(&name, AttrValue::XmlNode(index_tree_node(child)))
         })
         .collect()
 }
@@ -164,13 +164,27 @@ fn generic_entry(
 /// become generic items when `include_generic` (mod data; base-game load
 /// skips them to keep startup/memory bounded).
 pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModItem>) {
-    read_items_from_xml_inner(bytes, source_path, sink, true);
+    let mut seen: std::collections::HashSet<(&'static str, String, String)> = sink
+        .iter()
+        .map(|i| (i.entry.class, i.id.clone(), i.path.clone()))
+        .collect();
+    read_items_from_xml_inner(bytes, source_path, sink, &mut seen, true);
+}
+
+type SeenItems = std::collections::HashSet<(&'static str, String, String)>;
+
+fn push_unique(sink: &mut Vec<ModItem>, seen: &mut SeenItems, item: ModItem) {
+    // HashSet dedupe: `sink.contains` per row made loading O(n^2).
+    if seen.insert((item.entry.class, item.id.clone(), item.path.clone())) {
+        sink.push(item);
+    }
 }
 
 fn read_items_from_xml_inner(
     bytes: &[u8],
     source_path: &str,
     sink: &mut Vec<ModItem>,
+    seen: &mut SeenItems,
     include_generic: bool,
 ) {
     let Some(root) = parse(bytes) else { return };
@@ -199,9 +213,7 @@ fn read_items_from_xml_inner(
             item_from_element(&root, entry, source_path)
         };
         item.path = source_path.to_owned();
-        if !sink.contains(&item) {
-            sink.push(item);
-        }
+        push_unique(sink, seen, item);
         return;
     }
     let file_stem = source_path
@@ -223,9 +235,7 @@ fn read_items_from_xml_inner(
                 None => continue,
             };
             let item = item_from_element(element, entry, source_path);
-            if !sink.contains(&item) {
-                sink.push(item);
-            }
+            push_unique(sink, seen, item);
         }
     }
 }
@@ -252,6 +262,7 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
         })
         .collect();
     paks.sort();
+    let mut seen = SeenItems::new();
     for pak in paks {
         let pak_name = pak
             .file_name()
@@ -267,6 +278,7 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
                     &entry.data,
                     &format!("{pak_name}:{}", entry.name),
                     &mut items,
+                    &mut seen,
                     include_generic,
                 );
             }
@@ -341,10 +353,10 @@ fn item_element(item: &ModItem) -> XmlNode {
         match &attr.value {
             AttrValue::XmlNode(node) => {
                 let mut child = deindex_tree_node(node);
-                child.tag = strip_index(&attr.name).to_owned();
+                child.tag = strip_index(attr.name).to_owned();
                 el.children.push(child);
             }
-            _ => el.attrs.push((attr.name.clone(), attr.serialize())),
+            _ => el.attrs.push((attr.name.to_owned(), attr.serialize())),
         }
     }
     el
@@ -817,7 +829,8 @@ fn pack_localization(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>>
 
 #[derive(Debug, Clone)]
 pub struct Finding {
-    pub item_id: String,
+    /// `None` = mod-level finding (was an empty-string sentinel).
+    pub item_id: Option<String>,
     pub issue: Issue,
 }
 
@@ -828,7 +841,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
         Ok(c) => Some(c),
         Err(e) => {
             return vec![Finding {
-                item_id: String::new(),
+                item_id: None,
                 issue: Issue {
                     severity: Severity::Warning,
                     check: "Game data".into(),
@@ -848,7 +861,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
         let mut attrs: IndexMap<String, String> = IndexMap::new();
         for attr in item.attributes() {
             if !matches!(attr.value, AttrValue::XmlNode(_)) {
-                attrs.insert(attr.name.clone(), attr.serialize());
+                attrs.insert(attr.name.to_owned(), attr.serialize());
             }
         }
         attrs
@@ -856,7 +869,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
             .or_insert_with(|| item.id.clone());
         for issue in validate_item(tag, &attrs, catalog) {
             findings.push(Finding {
-                item_id: item.id.clone(),
+                item_id: Some(item.id.clone()),
                 issue,
             });
         }
@@ -864,7 +877,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
     }
     for issue in validate_mod(&checked) {
         findings.push(Finding {
-            item_id: String::new(),
+            item_id: None,
             issue,
         });
     }

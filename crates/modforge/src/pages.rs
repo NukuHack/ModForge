@@ -6,11 +6,11 @@ use crate::app::{
     SURFACE, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::language::Language;
-use modforge_core::model::{all_type_display_names, ModData, ModItem, LANG_ATTR_HINTS};
+use modforge_core::model::{ItemEntry, ModData, ModItem, LANG_ATTR_HINTS};
 use modforge_core::mods::{
     author_name_problem, bump_version, game_dir_problems, generate_mod_id, invalid_mod_ids,
     is_user_mod, mod_id_valid, pak_fingerprint, starting_inventory_read, starting_inventory_write,
-    trash_list, trash_move, trash_restore, write_mod_order, LOADOUT_SLOTS,
+    trash_list, trash_move, trash_restore, write_mod_order, LoadoutSlot,
 };
 use modforge_core::paths::{mod_folder, mods_dir};
 use modforge_core::services::{
@@ -728,7 +728,7 @@ impl App {
                     } else {
                         "⚠"
                     };
-                    format!("{mark} {} {}", f.item_id, f.issue)
+                    format!("{mark} {} {}", f.item_id.as_deref().unwrap_or(""), f.issue)
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -859,7 +859,7 @@ impl App {
             });
     }
 
-    pub fn source_items(&self, source: Option<usize>) -> Vec<ModItem> {
+    pub fn source_items(&self, source: Option<usize>) -> &[ModItem] {
         let forge = self.forge.as_ref().unwrap();
         let data = match source {
             None => &forge.game,
@@ -868,7 +868,7 @@ impl App {
                 None => &forge.game,
             },
         };
-        data.items.clone()
+        &data.items
     }
 
     fn items_page(&mut self, ui: &mut egui::Ui) {
@@ -883,10 +883,24 @@ impl App {
             }
             ui.label(self.t("ui_type"));
             egui::ComboBox::from_id_salt("items_type")
-                .selected_text(self.item_type_filter.clone())
+                .selected_text(match self.item_type_filter {
+                    Some(entry) => entry.display_name(),
+                    None => "All Types".to_owned(),
+                })
                 .show_ui(ui, |ui| {
-                    for name in all_type_display_names() {
-                        ui.selectable_value(&mut self.item_type_filter, name.clone(), name);
+                    ui.selectable_value(&mut self.item_type_filter, None, "All Types");
+                    let mut entries: Vec<&'static ItemEntry> = ItemEntry::all()
+                        .iter()
+                        .filter(|e| e.show_in_display)
+                        .collect();
+                    entries.sort_by_key(|e| e.display_name());
+                    entries.dedup_by_key(|e| e.class);
+                    for entry in entries {
+                        ui.selectable_value(
+                            &mut self.item_type_filter,
+                            Some(entry),
+                            entry.display_name(),
+                        );
                     }
                 });
             let hint = self.t("ui_search_all");
@@ -898,7 +912,7 @@ impl App {
             );
         });
         ui.add_space(8.0);
-        let items = self.filtered_items();
+        let items = self.filtered_item_indices();
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.42).max(280.0);
             ui.vertical(|ui| {
@@ -916,7 +930,10 @@ impl App {
                         24.0,
                         row_count,
                         |ui, range| {
-                            for item in &items[range] {
+                            for &idx in &items[range] {
+                                // clone only the visible row (bounded),
+                                // not the whole source list per frame
+                                let item = &self.source_items(self.item_source)[idx].clone();
                                 let selected =
                                     self.selected_item.as_ref().is_some_and(|s| s == item);
                                 let label = {
@@ -953,20 +970,23 @@ impl App {
         });
     }
 
-    fn filtered_items(&self) -> Vec<ModItem> {
-        let mut items = self.source_items(self.item_source);
-        if self.item_type_filter != "All Types" {
-            items.retain(|i| i.entry.display_name() == self.item_type_filter);
-        }
-        if !self.item_search.trim().is_empty() {
-            let needle = self.item_search.to_lowercase();
-            items.retain(|i| {
-                i.id.to_lowercase().contains(&needle)
-                    || i.display_label().to_lowercase().contains(&needle)
-            });
-        }
-        items.sort_by(|a, b| a.id.cmp(&b.id));
-        items
+    fn filtered_item_indices(&self) -> Vec<usize> {
+        let source = self.source_items(self.item_source);
+        let needle = self.item_search.trim().to_lowercase();
+        let mut indices: Vec<usize> = source
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| {
+                self.item_type_filter
+                    .is_none_or(|entry| std::ptr::eq(entry, i.entry))
+                    && (needle.is_empty()
+                        || i.id.to_lowercase().contains(&needle)
+                        || i.display_label().to_lowercase().contains(&needle))
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        indices.sort_by(|&a, &b| source[a].id.cmp(&source[b].id));
+        indices
     }
 
     fn related_bundle(&self, item: &ModItem) -> Vec<ModItem> {
@@ -974,8 +994,8 @@ impl App {
             return vec![item.clone()];
         };
         // pool: current source first, then base game (mod rows often
-        // reference vanilla partners)
-        let mut pool: Vec<ModItem> = Vec::new();
+        // reference vanilla partners); borrowed, only the bundle clones
+        let mut pool: Vec<&ModItem> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let sources: Vec<&Vec<ModItem>> = match self.item_source {
             Some(i) => vec![
@@ -986,12 +1006,15 @@ impl App {
         };
         for src in sources {
             for it in src {
-                if seen.insert((it.entry.class, it.id.clone())) {
-                    pool.push(it.clone());
+                if seen.insert((it.entry.class, it.id.as_str())) {
+                    pool.push(it);
                 }
             }
         }
-        modforge_core::relations::bundle(item, &pool)
+        modforge_core::relations::bundle_refs(item, &pool)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     fn item_detail(&mut self, ui: &mut egui::Ui) {
@@ -1384,7 +1407,7 @@ impl App {
             for attr in item.lang_attributes() {
                 by_key
                     .entry(attr.serialize())
-                    .or_insert_with(|| (attr.name.clone(), item.clone()));
+                    .or_insert_with(|| (attr.name.to_owned(), item.clone()));
             }
         }
         let needle = self.lang_search.to_lowercase();
@@ -1796,9 +1819,9 @@ impl App {
                         .extension()
                         .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("tif"))
                     {
-                        opts.output_file = Some(output.clone());
+                        opts.output = modforge_core::tex::convert::Output::File(output.clone());
                     } else {
-                        opts.output_dir = Some(output.clone());
+                        opts.output = modforge_core::tex::convert::Output::Dir(output.clone());
                     }
                     let written = modforge_core::tex::convert::convert(&input, &opts)
                         .map_err(|e| e.to_string())?;
@@ -1831,10 +1854,10 @@ impl App {
         header(ui, &self.t("ui_loadouts"));
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("loadout_slot")
-                .selected_text(self.loadout_slot.clone())
+                .selected_text(self.loadout_slot.label())
                 .show_ui(ui, |ui| {
-                    for slot in LOADOUT_SLOTS {
-                        ui.selectable_value(&mut self.loadout_slot, slot.to_owned(), slot);
+                    for slot in LoadoutSlot::ALL {
+                        ui.selectable_value(&mut self.loadout_slot, slot, slot.label());
                     }
                 });
             if ui.button(self.t("ui_loadout_save")).clicked() {
@@ -1859,17 +1882,13 @@ impl App {
                 self.apply_loadout();
             }
             if ui.button(self.t("ui_loadout_clear")).clicked() {
-                let slot = self.loadout_slot.clone();
-                let _ = self.loadouts.clear(&slot);
+                let slot = self.loadout_slot;
+                self.loadouts.clear(slot);
             }
         });
         ui.add_space(10.0);
-        let slot = self.loadout_slot.clone();
-        let active: Vec<String> = self
-            .loadouts
-            .get(&slot)
-            .map(|s| s.to_vec())
-            .unwrap_or_default();
+        let slot = self.loadout_slot;
+        let active: Vec<String> = self.loadouts.get(slot).to_vec();
         let all_mods: Vec<(String, String)> = self
             .forge
             .as_ref()
@@ -1903,7 +1922,7 @@ impl App {
                                 self.loadout_available_sel = Some(id.clone());
                             }
                             if resp.double_clicked() {
-                                let _ = self.loadouts.add(&slot, id);
+                                self.loadouts.add(slot, id);
                             }
                         }
                     });
@@ -1912,22 +1931,22 @@ impl App {
                 ui.add_space(40.0);
                 if ui.button(self.t("ui_loadout_add")).clicked() {
                     if let Some(id) = self.loadout_available_sel.clone() {
-                        let _ = self.loadouts.add(&slot, &id);
+                        self.loadouts.add(slot, &id);
                     }
                 }
                 if ui.button(self.t("ui_loadout_remove")).clicked() {
                     if let Some(id) = self.loadout_active_sel.clone() {
-                        let _ = self.loadouts.remove(&slot, &id);
+                        self.loadouts.remove(slot, &id);
                     }
                 }
                 if ui.button(self.t("ui_loadout_up")).clicked() {
                     if let Some(id) = self.loadout_active_sel.clone() {
-                        let _ = self.loadouts.move_by(&slot, &id, -1);
+                        self.loadouts.move_by(slot, &id, -1);
                     }
                 }
                 if ui.button(self.t("ui_loadout_down")).clicked() {
                     if let Some(id) = self.loadout_active_sel.clone() {
-                        let _ = self.loadouts.move_by(&slot, &id, 1);
+                        self.loadouts.move_by(slot, &id, 1);
                     }
                 }
             });
@@ -1953,7 +1972,7 @@ impl App {
                                 self.loadout_active_sel = Some(id.clone());
                             }
                             if resp.double_clicked() {
-                                let _ = self.loadouts.remove(&slot, id);
+                                self.loadouts.remove(slot, id);
                             }
                         }
                     });
@@ -1970,7 +1989,7 @@ impl App {
                     egui::RichText::new(format!(
                         "{}{}{}",
                         sum.key,
-                        sum.operation,
+                        sum.operation.as_char(),
                         modforge_core::util::format_double(sum.value)
                     ))
                     .monospace(),
@@ -1988,7 +2007,9 @@ impl App {
                     for attr in item.attributes() {
                         if let modforge_core::model::AttrValue::BuffParams(list) = &attr.value {
                             for p in list {
-                                params.push((p.key.clone(), p.op, p.value));
+                                if let modforge_core::model::BuffParam::Op { key, op, value } = p {
+                                    params.push((key.clone(), *op, *value));
+                                }
                             }
                         }
                     }
@@ -2006,12 +2027,8 @@ impl App {
             self.warn(msg);
             return;
         }
-        let slot = self.loadout_slot.clone();
-        let ids: Vec<String> = self
-            .loadouts
-            .get(&slot)
-            .map(|s| s.to_vec())
-            .unwrap_or_default();
+        let slot = self.loadout_slot;
+        let ids: Vec<String> = self.loadouts.get(slot).to_vec();
         // empty loadout applies as "delete mod_order.txt" (alphabetical)
         let invalid = invalid_mod_ids(ids.iter().map(String::as_str));
         if !invalid.is_empty() {
@@ -2037,7 +2054,7 @@ impl App {
         }
         match write_mod_order(&mods_dir(&game_dir), &ids) {
             Ok(_) => {
-                let msg = self.tf("ui_loadout_applied", &[&slot]);
+                let msg = self.tf("ui_loadout_applied", &[slot.label()]);
                 self.success(msg);
             }
             Err(e) => {
@@ -2076,11 +2093,14 @@ impl App {
                     }
                 }
                 labels.sort();
-                let selected = labels
-                    .iter()
-                    .map(|l| self.conflict_prefs.whitelist.contains(l))
+                let entries = labels
+                    .into_iter()
+                    .map(|l| {
+                        let selected = self.conflict_prefs.whitelist.contains(&l);
+                        (l, selected)
+                    })
                     .collect();
-                self.modal = Some(Modal::Whitelist { labels, selected });
+                self.modal = Some(Modal::Whitelist { entries });
             }
             if ui
                 .add_enabled(has_scan, egui::Button::new(self.t("ui_conflicts_export")))
