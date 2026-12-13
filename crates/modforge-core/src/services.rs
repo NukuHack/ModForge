@@ -569,6 +569,16 @@ pub fn parse_manifest(bytes: &[u8]) -> Option<ModData> {
     mod_data.modifies_level = text_of("modifies_level").eq_ignore_ascii_case("true");
     let mut versions = Vec::new();
     root.find_all_deep("kcd_version", &mut versions);
+    if versions.is_empty() {
+        // Warhorse spec: <supports><version>1.2*</version></supports>
+        if let Some(supports) = root.find_deep("supports") {
+            versions = supports
+                .children
+                .iter()
+                .filter(|n| n.tag == "version")
+                .collect();
+        }
+    }
     mod_data.supports_game_versions = versions.iter().map(|n| n.text.trim().to_owned()).collect();
     Some(mod_data)
 }
@@ -593,7 +603,7 @@ pub fn render_manifest(mod_data: &ModData) -> String {
     info.children.push(ml);
     let mut supports = XmlNode::new("supports");
     for v in &mod_data.supports_game_versions {
-        let mut el = XmlNode::new("kcd_version");
+        let mut el = XmlNode::new("version");
         el.text = v.clone();
         supports.children.push(el);
     }
@@ -764,6 +774,16 @@ fn write_mod_localization(mod_data: &ModData, game_dir: &str) {
         }
         let path = loc_export(game_dir, *lang, &mod_data.id);
         let _ = write_table(entries, &path);
+        // game >= 1.3 inner name: <language>_xml__<modid>.xml
+        // (legacy text__<modid>.xml kept for older versions)
+        if let Some(dir) = path.parent() {
+            let current = dir.join(format!(
+                "{}_xml__{}.xml",
+                lang.pak_stem().to_lowercase(),
+                mod_data.id
+            ));
+            let _ = write_table(entries, &current);
+        }
     }
 }
 

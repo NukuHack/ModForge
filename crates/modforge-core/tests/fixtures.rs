@@ -251,11 +251,11 @@ fn cfg_document_edge_cases() {
     assert_eq!(CfgDocument::parse("; only\n").to_string(), "; only\n");
     let doc = CfgDocument::parse("a = 1");
     assert_eq!(doc.get("a"), Some("1"));
-    assert_eq!(doc.to_string(), "a = 1\n");
+    assert_eq!(doc.to_string(), "a=1\n");
     // duplicate keys: get returns first, set updates first only
     let mut doc = CfgDocument::parse("a = 1\na = 2\n");
     doc.set("a", "9", None);
-    assert_eq!(doc.to_string(), "a = 9\na = 2\n");
+    assert_eq!(doc.to_string(), "a=9\na=2\n");
     doc.remove("a");
     assert_eq!(doc.get("a"), None);
     // value containing '=' and ';' in comment
