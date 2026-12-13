@@ -630,15 +630,6 @@ impl App {
             {
                 self.import_table_diff(index);
             }
-            if ui
-                .button("Import table diff…")
-                .on_hover_text(
-                    "Diff modified full tables (folder of XML/paks) against the base game; keep changed rows",
-                )
-                .clicked()
-            {
-                self.import_table_diff(index);
-            }
             if ui.button(self.t("ui_open_folder")).clicked() {
                 let forge = self.forge.as_ref().unwrap();
                 let folder = mod_folder(
