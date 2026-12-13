@@ -33,6 +33,7 @@ pub mod paths;
 pub mod props;
 pub mod relations;
 pub mod services;
+pub mod skin;
 pub mod steam;
 pub mod storm;
 pub mod tex;

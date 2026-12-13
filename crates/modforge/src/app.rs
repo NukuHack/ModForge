@@ -39,6 +39,7 @@ pub enum Page {
     Loadouts,
     Conflicts,
     Audio,
+    Skin,
     Config,
     Settings,
 }
@@ -60,6 +61,7 @@ impl Page {
             Page::Loadouts => "ui_loadouts",
             Page::Conflicts => "ui_conflicts",
             Page::Audio => "ui_audio",
+            Page::Skin => "ui_skin",
             Page::Config => "ui_config",
             Page::Settings => "ui_settings",
         }
@@ -184,6 +186,7 @@ pub struct App {
     // settings form
     pub settings: crate::pages::SettingsForm,
     pub audio: crate::pages::AudioState,
+    pub skin: crate::pages::SkinState,
     pub config_doc: Option<modforge_core::cfg::CfgDocument>,
     pub config_path: Option<PathBuf>,
     pub config_dirty: bool,
@@ -247,6 +250,7 @@ impl App {
             lang_selected: None,
             settings: Default::default(),
             audio: crate::pages::AudioState::default(),
+            skin: crate::pages::SkinState::default(),
             config_doc: None,
             config_path: None,
             config_dirty: false,
@@ -653,6 +657,7 @@ impl App {
             Page::Convert,
             Page::KcdConverter,
             Page::Audio,
+            Page::Skin,
             Page::Config,
         ];
         for page in entries {

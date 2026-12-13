@@ -61,3 +61,4 @@
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
 | Audio | Browse/play .ogg/.wav/.mp3 (rodio) |
 | Config (.cfg) | Comment-preserving cfg editor, known cvars incl. wh_sys_PreferredDB, sys_pakpriority |
+| Skin / Hiding Groups | Patch .skin vertex-color alpha hiding groups, batch folders, generate missing color chunk |

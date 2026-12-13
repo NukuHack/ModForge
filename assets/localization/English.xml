@@ -1091,4 +1091,9 @@
 		<Cell/>
 		<Cell>Config (.cfg)</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skin</Cell>
+		<Cell/>
+		<Cell>Skin / Hiding Groups</Cell>
+	</Row>
 </Table>
