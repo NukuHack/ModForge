@@ -48,7 +48,7 @@ fn item_from_element(
     ModItem::with_attributes(
         entry,
         element.attr(entry.id_key).unwrap_or("").to_owned(),
-        source_path.clone(),
+        *source_path,
         attributes,
     )
 }
@@ -170,7 +170,7 @@ fn generic_entry(
 pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModItem>) {
     let mut seen: SeenItems = sink
         .iter()
-        .map(|i| (i.entry.class, i.id.clone(), i.path.clone()))
+        .map(|i| (i.entry.class, i.id.clone(), i.path))
         .collect();
     read_items_from_xml_inner(bytes, &ItemPath::parse(source_path), sink, &mut seen, true);
 }
@@ -179,7 +179,7 @@ type SeenItems = std::collections::HashSet<(&'static str, String, ItemPath)>;
 
 fn push_unique(sink: &mut Vec<ModItem>, seen: &mut SeenItems, item: ModItem) {
     // HashSet dedupe: `sink.contains` per row made loading O(n^2).
-    if seen.insert((item.entry.class, item.id.clone(), item.path.clone())) {
+    if seen.insert((item.entry.class, item.id.clone(), item.path)) {
         sink.push(item);
     }
 }
@@ -198,7 +198,7 @@ fn read_items_from_xml_inner(
             ModItem::new_storm(
                 entry,
                 format!("storm_{}", random_string(8)),
-                source_path.clone(),
+                *source_path,
                 Storm::from_root(&root),
             )
         } else if entry.is_file_handler() {
@@ -216,7 +216,7 @@ fn read_items_from_xml_inner(
         } else {
             item_from_element(&root, entry, source_path)
         };
-        item.path = source_path.clone();
+        item.path = *source_path;
         push_unique(sink, seen, item);
         return;
     }

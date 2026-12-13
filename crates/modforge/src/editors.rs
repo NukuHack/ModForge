@@ -19,6 +19,9 @@ use modforge_core::xml::XmlNode;
 
 pub struct ItemEditor {
     pub item: ModItem,
+    /// Draft path prefix: interned into the item only on focus loss, so
+    /// typing doesn't leak every intermediate string into the pool.
+    pub prefix_draft: String,
     original: ModItem,
     pub source: Option<usize>,
     pub target_mod: Option<usize>,
@@ -69,6 +72,7 @@ impl App {
             return;
         }
         self.item_editor = Some(ItemEditor {
+            prefix_draft: item.path_prefix().to_owned(),
             original: item.clone(),
             item,
             source,
@@ -174,16 +178,18 @@ impl App {
         card(ui, "", |ui| {
             ui.horizontal(|ui| {
                 ui.label(&labels[0]);
-                let mut prefix = editor.item.path_prefix().to_owned();
-                if ui.text_edit_singleline(&mut prefix).changed() {
-                    if prefix.trim().is_empty() {
+                let resp = ui.text_edit_singleline(&mut editor.prefix_draft);
+                if resp.lost_focus() {
+                    let prefix = editor.prefix_draft.trim().to_owned();
+                    if prefix.is_empty() {
                         editor.item.remove_path_prefix();
                     } else {
-                        editor.item.set_path_prefix(prefix.trim());
+                        editor.item.set_path_prefix(&prefix);
                     }
                     changed = true;
                 }
                 if ui.button(&labels[1]).clicked() {
+                    editor.prefix_draft.clear();
                     editor.item.remove_path_prefix();
                     changed = true;
                 }

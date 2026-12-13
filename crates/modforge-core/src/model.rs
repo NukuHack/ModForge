@@ -399,21 +399,31 @@ pub struct Attribute {
     pub value: AttrValue,
 }
 
-/// Intern an attribute name (leaked once per distinct name, same pattern
-/// as generic item entries).
+/// The string pool: intern a read-only string, Java-style. Each distinct
+/// value is leaked once and thereafter shared as a `&'static str` —
+/// callers only ever read it or copy out of it, never mutate in place,
+/// so sharing is safe. Used for attribute names and item paths, whose
+/// distinct values are bounded by the game's tables/files. (Anything
+/// user-typed per keystroke must not be interned on every change.)
 #[must_use]
-pub fn intern_name(name: &str) -> &'static str {
-    use std::collections::HashMap;
+pub fn intern(text: &str) -> &'static str {
+    use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = cache.get(name) {
+    static POOL: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = pool.get(text) {
         return s;
     }
-    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
-    cache.insert(name.to_owned(), leaked);
+    let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    pool.insert(leaked);
     leaked
+}
+
+/// Intern an attribute name in the string pool.
+#[must_use]
+pub fn intern_name(name: &str) -> &'static str {
+    intern(name)
 }
 
 /// Seeded attribute-name -> enum type, from `Attributes.java`.
@@ -564,20 +574,20 @@ pub enum ItemBody {
 /// single `"pak:inner/path"` string re-split on `':'` at every use —
 /// which breaks on Windows paths (`C:\\...` splits at the drive colon)
 /// and let each consumer re-derive the parts with slightly different
-/// rules. `Arc<str>` so the thousands of rows from one file share both
-/// allocations.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// rules. Both halves are interned in the string pool, so the thousands
+/// of rows from one file share two pointers and clone is free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemPath {
-    pak: Option<std::sync::Arc<str>>,
-    inner: std::sync::Arc<str>,
+    pak: Option<&'static str>,
+    inner: &'static str,
 }
 
 impl ItemPath {
     #[must_use]
     pub fn new(pak: Option<&str>, inner: &str) -> ItemPath {
         ItemPath {
-            pak: pak.filter(|p| !p.is_empty()).map(std::sync::Arc::from),
-            inner: std::sync::Arc::from(inner),
+            pak: pak.filter(|p| !p.is_empty()).map(intern),
+            inner: intern(inner),
         }
     }
     /// Parse the legacy `"pak:inner"` form. A prefix only counts as a
@@ -594,12 +604,12 @@ impl ItemPath {
         ItemPath::new(None, text)
     }
     #[must_use]
-    pub fn pak(&self) -> Option<&str> {
-        self.pak.as_deref()
+    pub fn pak(&self) -> Option<&'static str> {
+        self.pak
     }
     #[must_use]
-    pub fn inner(&self) -> &str {
-        &self.inner
+    pub fn inner(&self) -> &'static str {
+        self.inner
     }
     /// Pak name without extension, for the staging folder.
     #[must_use]
@@ -614,26 +624,24 @@ impl ItemPath {
     pub fn file_name(&self) -> &str {
         match self.inner.rfind('/') {
             Some(i) => &self.inner[i + 1..],
-            None => &self.inner,
+            None => self.inner,
         }
     }
     pub fn set_pak(&mut self, pak: Option<&str>) {
-        self.pak = pak
-            .filter(|p| !p.trim().is_empty())
-            .map(std::sync::Arc::from);
+        self.pak = pak.filter(|p| !p.trim().is_empty()).map(intern);
     }
     #[must_use]
     pub fn with_inner(&self, inner: &str) -> ItemPath {
         ItemPath {
-            pak: self.pak.clone(),
-            inner: std::sync::Arc::from(inner),
+            pak: self.pak,
+            inner: intern(inner),
         }
     }
 }
 
 impl std::fmt::Display for ItemPath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.pak {
+        match self.pak {
             Some(pak) => write!(f, "{pak}:{}", self.inner),
             None => write!(f, "{}", self.inner),
         }
