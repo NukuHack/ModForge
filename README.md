@@ -40,7 +40,7 @@ On first start open **Settings** and select your Kingdom Come: Deliverance II fo
 - **Safety** – rollback copy of previous `.pak` files on every export (newest 5),
   game mod-id rules enforced, archives cannot write outside the Mods folder.
 
-Full list: [docs/FEATURES.md](docs/FEATURES.md). Ideas not yet implemented:
+Page-by-page guide: [docs/GUIDE.md](docs/GUIDE.md). Full list: [docs/FEATURES.md](docs/FEATURES.md). Ideas not yet implemented:
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Command line

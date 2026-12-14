@@ -55,9 +55,30 @@ pub fn config_dir_for(
 pub fn data_dir(game: &str) -> PathBuf {
     PathBuf::from(game).join("Data")
 }
+/// True when `game` is not a game install but a folder full of mods:
+/// no `Data/` and no `Mods/` subfolder, but subfolders carrying a
+/// `mod.manifest`. Lets people browse/edit a mod collection (or test
+/// without the 90 GB install) by pointing ModForge at that folder.
+#[must_use]
+pub fn is_mods_only_workspace(game: &str) -> bool {
+    let root = PathBuf::from(game);
+    if root.join("Data").is_dir() || root.join("Mods").is_dir() {
+        return false;
+    }
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return false;
+    };
+    rd.filter_map(|e| e.ok().map(|e| e.path()))
+        .any(|p| p.is_dir() && p.join("mod.manifest").is_file())
+}
+
 #[must_use]
 pub fn mods_dir(game: &str) -> PathBuf {
-    PathBuf::from(game).join("Mods")
+    if is_mods_only_workspace(game) {
+        PathBuf::from(game)
+    } else {
+        PathBuf::from(game).join("Mods")
+    }
 }
 #[must_use]
 pub fn mod_folder(game: &str, mod_id: &str) -> PathBuf {
@@ -98,6 +119,29 @@ pub fn loc_export(game: &str, lang: Language, mod_id: &str) -> PathBuf {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn mods_only_workspace_resolution() {
+        let dir = std::env::temp_dir().join(format!("modforge-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // folder full of mods, no game install
+        std::fs::create_dir_all(dir.join("my_mod")).unwrap();
+        std::fs::write(dir.join("my_mod/mod.manifest"), "<kcd_mod/>").unwrap();
+        let game = dir.to_string_lossy().into_owned();
+        assert!(is_mods_only_workspace(&game));
+        assert_eq!(mods_dir(&game), dir);
+        assert_eq!(mod_folder(&game, "my_mod"), dir.join("my_mod"));
+        // a real install layout wins over the workspace heuristic
+        std::fs::create_dir_all(dir.join("Data")).unwrap();
+        assert!(!is_mods_only_workspace(&game));
+        assert_eq!(mods_dir(&game), dir.join("Mods"));
+        // empty folder: default layout (Mods gets created on scan)
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(!is_mods_only_workspace(&empty.to_string_lossy()));
+        assert_eq!(mods_dir(&empty.to_string_lossy()), empty.join("Mods"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn config_dirs_match_java() {

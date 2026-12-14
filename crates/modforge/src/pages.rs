@@ -2342,7 +2342,14 @@ impl App {
                         if let Some(p) = rfd::FileDialog::new().pick_folder() {
                             self.settings.game_dir = p.display().to_string();
                             let problems = game_dir_problems(&self.settings.game_dir);
-                            if let Some(first) = problems.first() {
+                            if modforge_core::paths::is_mods_only_workspace(
+                                &self.settings.game_dir,
+                            ) {
+                                self.warn(
+                                    "Mods-only folder: browsing/editing mods works,                                      base-game data is unavailable"
+                                        .to_owned(),
+                                );
+                            } else if let Some(first) = problems.first() {
                                 let problem = self.t(first);
                                 let msg = self.tf("ui_gamedir_invalid", &[&problem]);
                                 self.error(msg);
@@ -2425,7 +2432,9 @@ impl App {
             return;
         }
         let problems = game_dir_problems(&self.settings.game_dir);
-        if !self.settings.game_dir.trim().is_empty() {
+        if !self.settings.game_dir.trim().is_empty()
+            && !modforge_core::paths::is_mods_only_workspace(&self.settings.game_dir)
+        {
             if let Some(first) = problems.first() {
                 let problem = self.t(first);
                 let msg = self.tf("ui_gamedir_invalid", &[&problem]);
