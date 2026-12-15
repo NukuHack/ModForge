@@ -1027,6 +1027,11 @@
 		<Cell>Delete item {0} from this mod?</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_delete_rule</Cell>
+		<Cell/>
+		<Cell>Delete rule</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_delete_item_title</Cell>
 		<Cell/>
 		<Cell>Delete item</Cell>

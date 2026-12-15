@@ -568,7 +568,7 @@ impl App {
         // category + common sources
         let mut changed = false;
         let category_label = self.t("ui_category");
-        let delete_label = self.t("ui_mod_delete");
+        let delete_label = self.t("ui_delete_rule");
         {
             let editor = self.storm_editor.as_mut().unwrap();
             ui.horizontal(|ui| {
@@ -725,7 +725,7 @@ impl App {
             }
         }
         ui.add_space(8.0);
-        if danger_button(ui, &self.t("ui_mod_delete")).clicked() {
+        if danger_button(ui, &self.t("ui_delete_rule")).clicked() {
             delete = true;
         }
         if delete {
