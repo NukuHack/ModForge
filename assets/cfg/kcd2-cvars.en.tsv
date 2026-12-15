@@ -6,22 +6,22 @@
 # suggested_range is editing guidance from cleanup.cfg/community guides, never a hard ModForge limit.
 # example is a value seen in cleanup.cfg (or a curated example), not a default unless the default column says so.
 # Sources are kept per row so uncertain guide data is not presented as engine documentation.
-ac_disableLivingVsLivingCollisions	Animation / collision	Toggle for disable living versus living collisions.		0=Off|1=On			1		name/example only (toggle inferred)
-ac_disableLivingVsRigidCollisions	Animation / collision	Toggle for disable living versus rigid collisions.		0=Off|1=On			1		name/example only (toggle inferred)
-ac_enableExtraSolidCollider	Animation / collision	Toggle for enable extra solid collider.		0=Off|1=On			0		name/example only (toggle inferred)
-ac_enableProceduralLeaning	Animation / collision	Toggle for enable procedural leaning.		0=Off|1=On			0		name/example only (toggle inferred)
+ac_disableLivingVsLivingCollisions	Animation / collision	Controls whether collisions between living actors are disabled.		0=Off|1=On			1		name/example only (toggle inferred)
+ac_disableLivingVsRigidCollisions	Animation / collision	Controls whether collisions between living actors and rigid bodies are disabled.		0=Off|1=On			1		name/example only (toggle inferred)
+ac_enableExtraSolidCollider	Animation / collision	Controls whether the extra solid collider is enabled.		0=Off|1=On			0		name/example only (toggle inferred)
+ac_enableProceduralLeaning	Animation / collision	Controls whether procedural leaning is enabled.		0=Off|1=On			0		name/example only (toggle inferred)
 ai_ExtraActorAvoidanceRadius	AI	Sets the extra actor avoidance radius.					0		name/example only
 ai_ExtraAvoidanceRadius	AI	Sets the extra avoidance radius.					0		name/example only
 ai_UpdateInterval	AI	Sets how often AI updates its logic/thinking.			0..1	0.13	0.2 / 0.13	Cleanup anchors: 0 = most responsive/instant, 0.13 = default, 1 = slow reaction. Guide range only.	curated + cleanup.cfg comments
-ai_useMNM	AI	Toggle for use navigation mesh.		0=Off|1=On			1		name/example only (toggle inferred)
+ai_useMNM	AI	Controls whether AI uses the navigation mesh.		0=Off|1=On			1		name/example only (toggle inferred)
 ca_attachmentcullingration	Animation / cloth	Controls the attachment culling ratio.					1000		name/example only
 ca_CharEditModel	Animation / cloth	Sets the character model used by the character editor.					"Objects/characters/humans/skeleton/male.cdf"	Quoted path value in cleanup.cfg.	curated
 ca_ClothBypassSimulation	Animation / cloth	Controls the cloth bypass simulation.		0=Off|1=On			1		name/example only (toggle inferred)
 ca_FacialAnimationFramerate	Animation / cloth	Sets the facial animation framerate.					60		name/example only
 ca_FacialAnimationRadius	Animation / cloth	Sets the facial animation radius.					1		name/example only
-ca_MemoryDefragEnabled	Animation / cloth	Toggle for memory defrag enabled.		0=Off|1=On			0		name/example only (toggle inferred)
+ca_MemoryDefragEnabled	Animation / cloth	Controls whether animation memory defragmentation is enabled.		0=Off|1=On			0		name/example only (toggle inferred)
 ca_MotionBlurMovementThreshold	Animation / cloth	Sets the motion blur movement threshold.					0.2		name/example only
-ca_UseJobSystem	Animation / cloth	The animation system will use worker threads.		0=Off|1=On			1		cleanup.cfg comments
+ca_UseJobSystem	Animation / cloth	Controls whether the animation system uses worker threads.		0=Off|1=On			1		cleanup.cfg comments
 ca_VClothMode	Animation / cloth	Selects the virtual cloth mode.					2		name/example only
 cl_fov	Camera / input	Sets the vertical field of view in degrees.					89	Free numeric angle; cleanup.cfg uses 89.	curated + cleanup.cfg comments
 cl_hfov	Camera / input	Sets the horizontal field of view in degrees.		90=Default|110=Wider view	80..120		105 / 110	Cleanup guidance only; it also claims 90 is default, which ModForge does not present as verified.	curated + cleanup.cfg comments
@@ -30,14 +30,14 @@ e_3dEngineTempPoolSize	Engine / world	Sets the 3 d engine temp pool size.					40
 e_AutoPrecacheCameraJumpDist	Engine / world	Sets the auto precache camera jump distance.					1		name/example only
 e_Clouds	Engine / world	Controls volumetric clouds.		0=Off|1=On			1 / 0		curated + cleanup.cfg comments
 e_CullVegActivation	Engine / world	Sets the vegetation culling activation distance.			30..250		30	Guide range from cleanup.cfg.	curated + cleanup.cfg comments
-e_Decals	Engine / world	Enables merging decals such as blood, bullet impacts and mud before rendering.		0=Off|1=On			1	Cleanup.cfg warns that CPU bottlenecks can make merged decals flicker.	curated + cleanup.cfg comments
+e_Decals	Engine / world	Controls whether decals such as blood, bullet impacts and mud are merged before rendering.		0=Off|1=On			1	Cleanup.cfg warns that CPU bottlenecks can make merged decals flicker.	curated + cleanup.cfg comments
 e_DecalsAllowGameDecals	Engine / world	Controls the decals allow game decals.		0=Off|1=On			1		name/example only (toggle inferred)
 e_DecalsLifeTimeScale	Engine / world	Sets the decals life time scale.					0.4		name/example only
 e_DecalsMaxCount	Engine / world	Sets the decals maximum count.					100		name/example only
-e_DecalsMerge	Engine / world	Merges decals on the CPU before they are sent to the GPU.		0=Off|1=On			1	Cleanup.cfg warns that CPU bottlenecks can make merged decals flicker.	curated + cleanup.cfg comments
+e_DecalsMerge	Engine / world	Controls whether decals are merged on the CPU before they are sent to the GPU.		0=Off|1=On			1	Cleanup.cfg warns that CPU bottlenecks can make merged decals flicker.	curated + cleanup.cfg comments
 e_DissolveUsePermanentRenderObjects	Engine / world	Controls the dissolve use permanent render objects.		0=Off|1=On			1		name/example only (toggle inferred)
 e_EntitiesPoolSize	Engine / world	Sets the entities pool size.					512		name/example only
-e_Fog	Engine / world	Toggle for fog.		0=Off|1=On			1		name/example only (toggle inferred)
+e_Fog	Engine / world	Controls whether fog is rendered.		0=Off|1=On			1		name/example only (toggle inferred)
 e_FoliageWindActivationDist	Engine / world	Sets the foliage wind activation distance.					10		name/example only
 e_GsmSizesWH	Engine / world	Sets shadow-map cascade sizes as a comma-separated list.					2,4,16,75		curated
 e_LightIlluminanceThreshold	Engine / world	Sets the light illuminance threshold.					0.00025		name/example only
@@ -52,13 +52,13 @@ e_MergedMeshesCullingLodRatioWH	Engine / world	Controls the merged meshes cullin
 e_MergedMeshesInstanceDist	Engine / world	Sets the merged meshes instance distance.			1..24		1 / 24		cleanup.cfg comments
 e_MergedMeshesLodRatio	Engine / world	Sets the merged meshes LOD ratio.			1..40		1 / 40		cleanup.cfg comments
 e_MergedMeshesMaxTriangles	Engine / world	Sets the merged meshes maximum triangles.					1024		name/example only
-e_MergedMeshesOutdoorOnly	Engine / world	The engine will merge the openworld meshes (like vegetation, rocks etc) , this improve performance but bad if your CPU is bottlenecked.					1		cleanup.cfg comments
+e_MergedMeshesOutdoorOnly	Engine / world	Controls whether merged-mesh rendering is restricted to outdoor meshes such as vegetation and rocks.		0=Off|1=On			1	Cleanup.cfg notes merged meshes can help performance but hurt when the CPU is the bottleneck.	cleanup.cfg comments
 e_MergedMeshesUseDissolveWH	Engine / world	Controls the merged meshes use dissolve.		0=Off|1=On			0		name/example only (toggle inferred)
 e_MergedMeshesUseSpines	Engine / world	Controls the merged meshes use spines.		0=Off|1=On			0		name/example only (toggle inferred)
 e_MergedMeshesViewDistRatio	Engine / world	Sets the merged meshes view distance ratio.			15..200		15		cleanup.cfg comments
 e_ObjQuality	Engine / world	Selects the object quality.			2..5		2		cleanup.cfg comments
 e_ObjShadowCastSpec	Engine / world	Controls the object shadow cast quality preset.					1		name/example only
-e_OcclusionCullingViewDistRatio	Engine / world	More aggressive culling for hidden/occluded objects.			0.5..1.0		1 / 0.5		cleanup.cfg comments
+e_OcclusionCullingViewDistRatio	Engine / world	Sets the view-distance ratio for occlusion culling of hidden objects; lower values cull more aggressively.			0.5..1.0		1 / 0.5		cleanup.cfg comments
 e_occlusionlazyhideframes	Engine / world	Sets the occlusionlazyhideframes.					1		name/example only
 e_OcclusionVolumesViewDistRatio	Engine / world	Sets the occlusion volumes view distance ratio.					1		name/example only
 e_Particles	Engine / world	Controls the particles.		0=Off|1=On			1		name/example only (toggle inferred)
@@ -68,16 +68,16 @@ e_ParticlesLights	Engine / world	Controls the particles lights.		0=Off|1=On			1	
 e_ParticlesLightsViewDistRatio	Engine / world	Sets the particles lights view distance ratio.					456		name/example only
 e_ParticlesLod	Engine / world	Controls the particles LOD.					0.5		name/example only
 e_ParticlesMaxScreenFill	Engine / world	Controls the particles maximum screen fill.					100		name/example only
-e_ParticlesMinDrawAlpha	Engine / world	Default is 0.004 but changed to make it nicer for decaying particles.				0.004	0.02		cleanup.cfg comments
+e_ParticlesMinDrawAlpha	Engine / world	Sets the minimum alpha at which particles are still drawn.				0.004	0.02	Cleanup.cfg notes the default is 0.004 and uses 0.02 for decaying particles.	cleanup.cfg comments
 e_ParticlesMotionBlur	Engine / world	Controls the particles motion blur.		0=Off|1=On			1		name/example only (toggle inferred)
 e_ParticlesObjectCollisions	Engine / world	Controls the particles object collisions.		0=Off|1=On			1		name/example only (toggle inferred)
 e_ParticlesSoftIntersect	Engine / world	Controls the particles soft intersect.		0=Off|1=On			1		name/example only (toggle inferred)
 e_ParticlesSortQuality	Engine / world	Selects the particles sort quality.					2		name/example only
-e_ParticlesThread	Engine / world	The particle system will use a dedicated thread.		0=Off|1=On			1		cleanup.cfg comments
+e_ParticlesThread	Engine / world	Controls whether the particle system uses a dedicated thread.		0=Off|1=On			1		cleanup.cfg comments
 e_PhysFoliage	Engine / world	Controls the physics foliage.					2		name/example only
 e_PhysOceanCell	Engine / world	Controls the physics ocean cell.		0=Off|1=On			1		name/example only (toggle inferred)
 e_precachelevel	Engine / world	Sets the precachelevel.					1		name/example only
-e_PreloadTextures	Engine / world	Toggle for preload textures.		0=Off|1=On			1		name/example only (toggle inferred)
+e_PreloadTextures	Engine / world	Controls whether textures are preloaded.		0=Off|1=On			1		name/example only (toggle inferred)
 e_preparedeformableobjectsatloadtime	Engine / world	Sets the prepare deformable objects at load time.					1		name/example only
 e_procvegetation	Engine / world	Controls the procedural vegetation.		0=Off|1=On			1		name/example only (toggle inferred)
 e_ProcVegetationMaxViewDistance	Engine / world	Sets the procedural vegetation maximum view distance.					650		name/example only
@@ -88,7 +88,7 @@ e_ShadowsCacheUpdate	Engine / world	Controls the shadows cache update.		0=Off|1=
 e_ShadowsCastViewDistRatio	Engine / world	Sets the shadows cast view distance ratio.					0.4		name/example only
 e_ShadowsCastViewDistRatioLights	Engine / world	Controls the shadows cast view distance ratio lights.					0.12		cleanup.cfg comments
 e_ShadowsClouds	Engine / world	Controls the shadows clouds.		0=Off|1=On			1		name/example only (toggle inferred)
-e_ShadowsMaxTexRes	Engine / world	256/512/1024/2048/4096. Higher = sharper shadows, more VRAM use.			192..3072		1024 / 2048 / 256		cleanup.cfg comments
+e_ShadowsMaxTexRes	Engine / world	Sets the maximum shadow-map texture resolution; higher values use more VRAM.			192..3072		1024 / 2048 / 256	Cleanup anchors: 256/512/1024/2048/4096; higher is sharper and uses more VRAM.	cleanup.cfg comments
 e_ShadowsMaxTexResSunWH	Engine / world	Controls the shadows maximum texture res sun.			2048..3072		2048		cleanup.cfg comments
 e_ShadowsPerObject	Engine / world	Controls the shadows per object.		0=Off|1=On			0		name/example only (toggle inferred)
 e_ShadowsPoolSize	Engine / world	Sets the shadows pool size.			512..6144		4096 / 6144		cleanup.cfg comments
@@ -98,26 +98,26 @@ e_SkyQuality	Engine / world	Selects the sky quality.					1		name/example only
 e_SkyType	Engine / world	Selects the sky type.					1		name/example only
 e_StatObjMerge	Engine / world	Controls the static object merge.					1		name/example only
 e_StatObjStoremesh	Engine / world	Controls the static object storemesh.					1		name/example only
-e_StreamCgf	Engine / world	Streams static CGF meshes in and out as needed instead of keeping them resident.	0=Keep meshes resident|1=Stream constantly				1	Memory and Resource Management. Enable streaming of static render meshes loaded all the time, otherwise the engine streams in/out LODs as needed.	curated + cleanup.cfg comments
-e_StreamCgfPoolSize	Engine / world	Geometry pool, extend to reduce pop-in.			1024..8192		2048		cleanup.cfg comments
+e_StreamCgf	Engine / world	Controls whether static CGF meshes are streamed in and out as needed instead of kept resident.	0=Keep meshes resident|1=Stream constantly				1	Memory and Resource Management. Enable streaming of static render meshes loaded all the time, otherwise the engine streams in/out LODs as needed.	curated + cleanup.cfg comments
+e_StreamCgfPoolSize	Engine / world	Sets the size of the streamed-geometry pool; larger pools can reduce pop-in.			1024..8192		2048		cleanup.cfg comments
 e_SunAngleSnapSec	Engine / world	Controls the sun angle snap sec.					0.9		name/example only
 e_SunElevationClamp	Engine / world	Controls the sun elevation clamp.			20..30		20		cleanup.cfg comments
-e_svoenabled	Engine / world	Toggle for SVOTI enabled.		0=Off|1=On			1		name/example only (toggle inferred)
+e_svoenabled	Engine / world	Controls whether SVOTI global illumination is enabled.		0=Off|1=On			1		name/example only (toggle inferred)
 e_svoMaxAreaSize	Engine / world	Sets the SVOTI maximum area size.					48		name/example only
 e_svoMaxNodeSize	Engine / world	Sets the SVOTI maximum node size.					48		name/example only
 e_svoMaxStreamRequests	Engine / world	Sets the SVOTI maximum stream requests.			320..4096		320		cleanup.cfg comments
 e_svoTI_AnalyticalOccluders	Engine / world	Controls the SVOTI analytical occluders.					1		name/example only
-e_svoTI_AsyncCompute	Engine / world	Runs SVOTI async-compute work alongside rendering so the GPU is less likely to sit idle.	0=Off|1=On				1 / 0	Cleanup.cfg warns it can hurt when the whole system is bottlenecked and work must stay synchronous.	curated + cleanup.cfg comments
+e_svoTI_AsyncCompute	Engine / world	Controls whether SVOTI work runs on async compute alongside rendering.	0=Off|1=On				1 / 0	Cleanup.cfg warns it can hurt when the whole system is bottlenecked and work must stay synchronous.	curated + cleanup.cfg comments
 e_svoTI_ConeMaxLength	Engine / world	Sets the SVOTI cone maximum length.					16		name/example only
 e_svoTI_Diffuse_Cache	Engine / world	Controls the SVOTI diffuse cache.		0=Off|1=On			0		name/example only (toggle inferred)
 e_svoti_diffuse_spr	Engine / world	Controls the SVOTI diffuse SPR.		0=Off|1=On			0		name/example only (toggle inferred)
 e_svoTI_DiffuseAmplifier	Engine / world	Sets the SVOTI diffuse amplifier.					0.5		name/example only
 e_svoTI_DiffuseConeWidth	Engine / world	Sets the SVOTI diffuse cone width.					7.5		name/example only
 e_svoTI_EmissiveMultiplier	Engine / world	Sets the SVOTI emissive multiplier.					3.5		name/example only
-e_svoTI_ForceGIForAllLights	Engine / world	Toggle dynamic GI for all lights except ambient lights and sun. This allows to quickly get dynamic GI working in unprepared scenes.		0=Off|1=On			0		cleanup.cfg comments
+e_svoTI_ForceGIForAllLights	Engine / world	Controls whether dynamic GI is forced for all lights except ambient lights and the sun.		0=Off|1=On			0		cleanup.cfg comments
 e_svoTI_GsmCascadeLod	Engine / world	Controls the SVOTI shadow map cascade LOD.					3 / 1		name/example only
 e_svoTI_IndoorSkyMultiplier	Engine / world	Sets the SVOTI indoor sky multiplier.					0.4		name/example only
-e_svoTI_InjectionMultiplier	Engine / world	Modulates light injection (controls the intensity of bounce light.					3.5		cleanup.cfg comments
+e_svoTI_InjectionMultiplier	Engine / world	Sets the SVOTI light-injection multiplier, scaling bounce-light intensity.					3.5		cleanup.cfg comments
 e_svoti_integrationmode	Engine / world	Selects the SVOTI integrationmode.					1		name/example only
 e_svoTI_LowSpecMode	Engine / world	Selects the SVOTI low quality preset mode.			0..4		0		cleanup.cfg comments
 e_svoTI_MinReflectance	Engine / world	Controls the SVOTI minimum reflectance.					0.3		name/example only
@@ -128,31 +128,31 @@ e_svoTI_ObjectsMaxViewDistance	Engine / world	Sets the SVOTI objects maximum vie
 e_svoTI_ObjectsMaxViewDistanceScale	Engine / world	Sets the SVOTI objects maximum view distance scale.					1.25		name/example only
 e_svoTI_PointLightsBias	Engine / world	Sets the SVOTI point lights bias.					2		name/example only
 e_svoTI_PointLightsMaxDistance	Engine / world	Sets the SVOTI point lights maximum distance.					25		name/example only
-e_svoTI_PointLightsMultiplier	Engine / world	Modulates point light injection (controls the intensity of bounce light.					0.75		cleanup.cfg comments
+e_svoTI_PointLightsMultiplier	Engine / world	Sets the SVOTI point-light injection multiplier, scaling bounce-light intensity.					0.75		cleanup.cfg comments
 e_svoTI_Reflect_Vox_Max	Engine / world	Sets the SVOTI reflect vox maximum.					420 / 100		name/example only
 e_svoTI_Reflect_Vox_Max_Overhead	Engine / world	Controls the SVOTI reflect vox maximum overhead.					70		name/example only
 e_svoTI_ResScaleBase	Engine / world	Controls the SVOTI res scale base.					8		name/example only
 e_svoTI_ResScaleSpecular	Engine / world	Controls the SVOTI res scale specular.					8		name/example only
 e_svoTI_RsmConeMaxLength	Engine / world	Sets the SVOTI RSM cone maximum length.					4.25		name/example only
-e_svoti_rsmconemaxlengthfovmulenabled	Engine / world	Toggle for SVOTI RSM cone maximum length FOV multiplier enabled.		0=Off|1=On			1		name/example only (toggle inferred)
-e_svoti_rt_active	Engine / world	Toggle for SVOTI ray tracing active.		0=Off|1=On			1		name/example only (toggle inferred)
+e_svoti_rsmconemaxlengthfovmulenabled	Engine / world	Controls whether the SVOTI RSM cone maximum-length FOV multiplier is enabled.		0=Off|1=On			1		name/example only (toggle inferred)
+e_svoti_rt_active	Engine / world	Controls whether SVOTI ray tracing is active.		0=Off|1=On			1		name/example only (toggle inferred)
 e_svoti_rt_maxdistcam	Engine / world	Controls the SVOTI ray tracing maxdistcam.					200		name/example only
 e_svoti_rt_maxdistray	Engine / world	Controls the SVOTI ray tracing maxdistray.					200		name/example only
 e_svoTI_Saturation	Engine / world	Controls color saturation of propagated light.							cleanup.cfg comments
 e_svoti_shadowsfromheightmap	Engine / world	Controls the SVOTI shadowsfromheightmap.		0=Off|1=On			1		name/example only (toggle inferred)
 e_svoti_shadowsfromsun	Engine / world	Controls the SVOTI shadowsfromsun.		0=Off|1=On			0		name/example only (toggle inferred)
 e_svoTI_SkyColorMultiplier	Engine / world	Controls amount of the sky light.					0.5		cleanup.cfg comments
-e_svoTI_SpecularAmplifier	Engine / world	Adjusts the output brightness of cone traced indirect specular component.					1.5		cleanup.cfg comments
+e_svoTI_SpecularAmplifier	Engine / world	Sets the output-brightness amplifier for cone-traced indirect specular.					1.5		cleanup.cfg comments
 e_svoTI_SSAOAmount	Engine / world	Sets the SVOTI SSAO amount.			0.75..1.5		0.75		cleanup.cfg comments
 e_svoTI_SunGIMultiplierWH	Engine / world	Controls the SVOTI sun GI multiplier.					0.8		name/example only
 e_svoTI_SyncUpdateLighting	Engine / world	Controls the SVOTI sync update lighting.					1		name/example only
 e_svoTI_TemporalFilteringBase	Engine / world	Controls the SVOTI temporal filtering base.					0.1		name/example only
-e_svoTI_TranslucentBrightness	Engine / world	Adjusts the brightness of translucent surfaces Affects for example vegetation leaves and grass.							cleanup.cfg comments
-e_svoTI_Troposphere_Active	Engine / world	Toggle for SVOTI troposphere active.	0=OFF|1=ON				0		cleanup.cfg comments
+e_svoTI_TranslucentBrightness	Engine / world	Sets the brightness of translucent surfaces such as vegetation leaves and grass.							cleanup.cfg comments
+e_svoTI_Troposphere_Active	Engine / world	Controls whether the SVOTI troposphere term is active.	0=OFF|1=ON				0		cleanup.cfg comments
 e_svoti_updategeometry	Engine / world	Controls the SVOTI updategeometry.					1		name/example only
 e_svoTI_UpdateLighting	Engine / world	Controls the SVOTI update lighting.					1		name/example only
 e_svoti_uselightprobes	Engine / world	Controls the SVOTI use light probes.		0=Off|1=On			1		name/example only (toggle inferred)
-e_svoTI_VegetationMaxOpacity	Engine / world	Limits the opacity of vegetation voxels.					1		cleanup.cfg comments
+e_svoTI_VegetationMaxOpacity	Engine / world	Sets the maximum opacity of vegetation voxels in SVOTI.					1		cleanup.cfg comments
 e_svoTI_VoxelizeHiddenObjects	Engine / world	Controls the SVOTI voxelize hidden objects.					1		name/example only
 e_svoTI_VoxelizeUnderTerrain	Engine / world	Controls the SVOTI voxelize under terrain.	0=OFF|1=ON				0		cleanup.cfg comments
 e_svoTI_VoxelOpacityMultiplier	Engine / world	Sets the SVOTI voxel opacity multiplier.					0.666		name/example only
@@ -164,7 +164,7 @@ e_TerrainOcclusionCullingMaxDist	Engine / world	Sets the terrain occlusion culli
 e_tessellation	Engine / world	Controls the tessellation.		0=Off|1=On			1		name/example only (toggle inferred)
 e_TessellationMaxDistance	Engine / world	Sets the tessellation maximum distance.					200		name/example only
 e_VegetationSpritesDistanceRatio	Engine / world	Sets the vegetation sprites distance ratio.					1.5		name/example only
-e_VegetationUseTerrainColorDistance	Engine / world	Sets the vegetation use terrain color distance.			40..1024		40 / inf		cleanup.cfg comments
+e_VegetationUseTerrainColorDistance	Engine / world	Sets the vegetation use terrain color distance.			40..1024		40 / inf	Older cleanup block uses inf; the finite span is guidance for ordinary distances.	cleanup.cfg comments
 e_ViewDistCompMaxSize	Engine / world	Sets the view distance comp maximum size.					24		name/example only
 e_ViewDistMin	Engine / world	Sets the view distance minimum.			30..300		30		cleanup.cfg comments
 e_ViewDistRatio	Engine / world	Sets the view distance ratio.			35..160		100 / 160 / 50		cleanup.cfg comments
@@ -180,10 +180,10 @@ es_AreaManagerUpdateBudget	Entity system	Sets the area manager update budget.			
 es_MaxPhysDist	Entity system	Sets the maximum physics distance.					50		name/example only
 es_MaxPhysDistInvisible	Entity system	Sets the maximum physics distance for invisible entities.					15		curated
 g_breakage_particles_limit	Game	Sets the breakage particles limit.					80		name/example only
-g_enableMergedMeshRuntimeAreas	Game	The engine will merge the world meshes instead of rendering 1 by 1, this only bad if your CPU is bottlenecked.		0=Off|1=On			1		cleanup.cfg comments
-g_showHUD	Game	Shows or hides the HUD.	0=Hide HUD|1=Show HUD						curated
+g_enableMergedMeshRuntimeAreas	Game	Controls whether runtime merged-mesh areas are enabled for world meshes.		0=Off|1=On			1	Cleanup.cfg notes merged meshes can hurt when the CPU is the bottleneck.	cleanup.cfg comments
+g_showHUD	Game	Controls whether the HUD is shown.	0=Hide HUD|1=Show HUD						curated
 g_tree_cut_reuse_dist	Game	Sets the tree cut reuse distance.					0.35		name/example only
-gpu_particle_physics	Physics	Enable GPU Physics if available (enable it so it lower the burden of the CPU since the game use NVIDIA Physics for example.					1	Enable GPU Physics if available.	cleanup.cfg comments
+gpu_particle_physics	Physics	Controls whether GPU particle physics is used when available.		0=Off|1=On			1	Cleanup.cfg enables it to lower CPU burden.	cleanup.cfg comments
 p_max_MC_iters	Physics	Controls the maximum MC iters.			3500..4000		3500 / 4000		cleanup.cfg comments
 p_max_substeps	Physics	Controls the maximum substeps.					2		name/example only
 p_max_world_step	Physics	Sets the maximum world step.					0.25		name/example only
@@ -198,14 +198,14 @@ r_3PLKeyDirStr	Rendering	Sets the three-point-lighting key-light direction as a 
 r_3PLMaxRelativeIlluminanceRatio	Rendering	Sets the three-point lighting maximum relative illuminance ratio.					1		name/example only
 r_3PLRimDirStr	Rendering	Sets the three-point-lighting rim-light direction as a quoted comma-separated vector.					"0,15,-55"		curated
 r_AntialiasingMode	Rendering	Selects the anti-aliasing mode.					0	Cleanup.cfg only shows 0; no KCD2 mode labels were documented there.	curated
-r_Bloom	Rendering	Toggle for bloom.		0=Off|1=On			0		name/example only (toggle inferred)
+r_Bloom	Rendering	Controls whether bloom is rendered.		0=Off|1=On			0		name/example only (toggle inferred)
 r_ChromaticAberration	Rendering	Controls the chromatic aberration.		0=Off|1=On. Adds lens distortion for cinematic effect			0		cleanup.cfg comments
 r_ColorGrading	Rendering	Controls color grading.						Cleanup.cfg left this empty while experimenting; an empty assignment should be commented out or given a value.	curated + cleanup.cfg comments
 r_ColorGradingChartImage	Rendering	Sets the color-grading chart image.						Cleanup.cfg left this empty while experimenting; likely a path/name value.	curated + cleanup.cfg comments
 r_ColorGradingCharts	Rendering	Controls color-grading charts.						Cleanup.cfg left this empty while experimenting.	curated + cleanup.cfg comments
 r_ColorGradingChartsCache	Rendering	Controls caching of color-grading charts.						Cleanup.cfg left this empty while experimenting.	curated + cleanup.cfg comments
-r_Contrast	Rendering	Graphics-Settings and Fixes.					0.50		cleanup.cfg comments
-r_DeferredShading3PL	Rendering	Simulates multiple light contributions to enhance object/NPC appearance (three-point lighting).	0=Off|1=On				0	Cleanup.cfg writes 1 ON .. 3, so 2 and 3 may be stronger modes, but their meanings are not documented there.	curated + cleanup.cfg comments
+r_Contrast	Rendering	Sets image contrast.					0.50		cleanup.cfg comments
+r_DeferredShading3PL	Rendering	Controls deferred-shading three-point lighting, which simulates multiple light contributions on objects and NPCs.	0=Off|1=On				0	Cleanup.cfg writes 1 ON .. 3, so 2 and 3 may be stronger modes, but their meanings are not documented there.	curated + cleanup.cfg comments
 r_deferredshadingambientlights	Rendering	Controls the deferredshadingambientlights.					1		name/example only
 r_deferredshadingAREALIGHTS	Rendering	Controls the deferred shading area lights.					1		name/example only
 r_deferredshadingENVPROBES	Rendering	Controls the deferred shading environment probes.					1		name/example only
@@ -218,14 +218,14 @@ r_DepthOfFieldBokehQuality	Rendering	Selects the depth of field bokeh quality.		
 r_DepthOfFieldMode	Rendering	Selects the depth of field mode.					1		name/example only
 r_DetailDistance	Rendering	Sets the detail distance.					125		name/example only
 r_DetailTextures	Rendering	Controls the detail textures.		0=Off|1=On			1		name/example only (toggle inferred)
-r_dofMinZ	Rendering	Set dof min z distance, anything behind this distance will get out focus. (good default value 0.4.				0.4	0.4		cleanup.cfg comments
+r_dofMinZ	Rendering	Sets the depth-of-field minimum focus distance; objects closer than this distance fall out of focus.				0.4	0.4	Cleanup.cfg calls 0.4 a good default.	cleanup.cfg comments
 r_DynTexSourceUseSharedRT	Rendering	Controls the dynamic texture source use shared ray tracing.		0=Off|1=On			0		name/example only (toggle inferred)
-r_EnableNvidiaAftermath	Rendering	Toggle for enable NVIDIA aftermath.	0=OFF|1=ON				0		cleanup.cfg comments
-r_EnableNvidiaAftermathShaderDumps	Rendering	Toggle for enable NVIDIA aftermath shader dumps.	0=OFF|1=ON				0		cleanup.cfg comments
+r_EnableNvidiaAftermath	Rendering	Controls whether NVIDIA Aftermath crash diagnostics are enabled.	0=OFF|1=ON				0		cleanup.cfg comments
+r_EnableNvidiaAftermathShaderDumps	Rendering	Controls whether NVIDIA Aftermath shader dumps are enabled.	0=OFF|1=ON				0		cleanup.cfg comments
 r_EnvTexResolution	Rendering	Sets the environment texture resolution.			0..3		0		cleanup.cfg comments
 r_EnvTexUpdateInterval	Rendering	Sets the environment texture update interval.					0.1		name/example only
 r_FilmGrain	Rendering	Controls the film grain.		0=Off|1=On			0		name/example only (toggle inferred)
-r_flares	Rendering	Toggle for flares.		0=Off|1=On			1		name/example only (toggle inferred)
+r_flares	Rendering	Controls whether lens flares are rendered.		0=Off|1=On			1		name/example only (toggle inferred)
 r_FlaresTessellationRatio	Rendering	Sets the flares tessellation ratio.					0.15		name/example only
 r_fogDepthTest	Rendering	Controls the fog depth test.					-0.001		name/example only
 r_FogShadows	Rendering	Controls the fog shadows.			0..2		1		cleanup.cfg comments
@@ -237,16 +237,16 @@ r_HDRBloomQuality	Rendering	Selects the HDR bloom quality.			0..2		0		cleanup.cf
 r_HDRDebug	Rendering	Selects HDR/eye-adaptation debug display mode.	0=Off|1=Gamma-corrected scene without HDR|2=Identify illegal colors|3=Display internal HDR textures|4=Display HDR range adaptation|5=Debug merged post-composition mask			0	0		curated + cleanup.cfg comments
 r_HDRDithering	Rendering	Controls the HDR dithering.					1		name/example only
 r_HDREyeAdaptationMode	Rendering	Selects the HDR eye adaptation mode.	0=OFF|1=ON				1		cleanup.cfg comments
-r_HDREyeAdaptationSpeed	Rendering	Sets the HDR eye adaptation speed.			0.2..1		3		cleanup.cfg comments
-r_HDRGrainAmount	Rendering	0–1. 0=Clean HDR, 0.5=Film-like, 1=Full grain.		0=Clean HDR|0.5=Film-like|1=Full grain	0..1		0		cleanup.cfg comments
-r_HDRRangeAdapt	Rendering	Default is 0 - off.					1		cleanup.cfg comments
+r_HDREyeAdaptationSpeed	Rendering	Sets the HDR eye adaptation speed.			0.2..3	1	3	Cleanup comment reads as range 0.2–3 with 1 as default.	cleanup.cfg comments
+r_HDRGrainAmount	Rendering	Sets the amount of HDR film grain.		0=Clean HDR|0.5=Film-like|1=Full grain	0..1		0	Cleanup anchors: 0 = clean HDR, 0.5 = film-like, 1 = full grain.	cleanup.cfg comments
+r_HDRRangeAdapt	Rendering	Controls whether HDR range adaptation is enabled.		0=Off|1=On		0	1		cleanup.cfg comments
 r_HDRRangeAdaptationSpeed	Rendering	Sets the HDR range adaptation speed.					10		cleanup.cfg comments
-r_HDRRangeAdaptLBufferMax	Rendering	Default is 0.125.				0.125	0.75		cleanup.cfg comments
+r_HDRRangeAdaptLBufferMax	Rendering	Sets the maximum luminance-buffer value for HDR range adaptation.				0.125	0.75		cleanup.cfg comments
 r_HDRRangeAdaptLBufferMaxRange	Rendering	Controls the HDR range adapt l buffer maximum range.				2	2.5		cleanup.cfg comments
 r_HDRRangeAdaptMax	Rendering	Sets the HDR range adapt maximum.				1	2.5		cleanup.cfg comments
 r_HDRRangeAdaptMaxRange	Rendering	Controls the HDR range adapt maximum range.				4	2.4		cleanup.cfg comments
-r_HDRTexFormat	Rendering	1 is High Precision.					1		cleanup.cfg comments
-r_HDRVignetting	Rendering	Disabling screen corner blackening.			0..1		0		cleanup.cfg comments
+r_HDRTexFormat	Rendering	Selects the HDR texture format; 1 is the high-precision format.					1		cleanup.cfg comments
+r_HDRVignetting	Rendering	Sets the amount of HDR vignetting (screen-corner darkening).			0..1		0		cleanup.cfg comments
 r_Height	Rendering	Sets the render/window height in pixels.					720	Free positive pixel count; no documented range in cleanup.cfg.	curated + cleanup.cfg comments
 r_maxframelatency	Rendering	Controls the maximum frame latency.					1		name/example only
 r_MotionBlur	Rendering	Controls the motion blur.	0=OFF|1=ON				0		cleanup.cfg comments
@@ -267,22 +267,22 @@ r_PostProcessGameFx	Rendering	Controls the post process game fx.	0=OFF|1=ON - al
 r_postprocesshud3dcache	Rendering	Controls the postprocesshud 3 dcache.					1		name/example only
 r_PostProcessParamsBlending	Rendering	Controls the post process parameters blending.					1		name/example only
 r_PostprocessParamsBlendingTimeScale	Rendering	Sets the post-processing parameters blending time scale.					9		name/example only
-r_Rain	Rendering	Enables rain rendering.	0=OFF|1=ON				1		cleanup.cfg comments
+r_Rain	Rendering	Controls whether rain is rendered.	0=OFF|1=ON				1		cleanup.cfg comments
 r_RainAmount	Rendering	Sets rain amount.							cleanup.cfg comments
-r_RainDistMultiplier	Rendering	Rain layer distance from camera multiplier.		0=Off|1=On					cleanup.cfg comments
-r_RainDropsEffect	Rendering	Enable RainDrops effect.	0=OFF (forced|1=ON (default|2=ON (forced			1	1		cleanup.cfg comments
-r_RainIgnoreNearest	Rendering	Disables rain wet/reflection layer for nearest objects.		0=Off|1=On					cleanup.cfg comments
+r_RainDistMultiplier	Rendering	Sets the distance multiplier for the rain layer around the camera.							cleanup.cfg comments
+r_RainDropsEffect	Rendering	Controls the rain-drops effect mode.	0=OFF (forced|1=ON (default|2=ON (forced			1	1		cleanup.cfg comments
+r_RainIgnoreNearest	Rendering	Controls whether the rain wet/reflection layer is skipped for the nearest objects.		0=Off|1=On					cleanup.cfg comments
 r_RainMaxViewDist	Rendering	Sets rain max view distance.					200		cleanup.cfg comments
 r_RainMaxViewDist_Deferred	Rendering	Controls the rain maximum view distance deferred.					1500		name/example only
 r_Reflections	Rendering	Controls the reflections.		0=Off|1=On			1		name/example only (toggle inferred)
-r_ReflectionsQuality	Rendering	Selects reflection quality/resolution.		0=Low|1=Medium|2=High	1..3		2 / 0	Cleanup comments conflict with a 1–3 range, so labels are suggested, not documented.	curated + cleanup.cfg comments
+r_ReflectionsQuality	Rendering	Selects reflection quality/resolution.		0=Low|1=Medium|2=High	0..2		2 / 0	Cleanup blocks conflict: one writes a 1–3 range, the other labels 0=Low, 1=Medium, 2=High. Labels and range follow the labelled block and stay suggested, not documented.	curated + cleanup.cfg comments
 r_Refraction	Rendering	Controls the refraction.		0=Off|1=On			1		name/example only (toggle inferred)
 r_shadersasyncactivation	Rendering	Controls the shadersasyncactivation.					1		name/example only
-r_ShadersAsyncCompiling	Rendering	Controls asynchronous shader compilation; cleanup.cfg describes the setting as a count/mode from 0 to 4.			0..4		4	No per-value meanings were documented in cleanup.cfg.	curated + cleanup.cfg comments
+r_ShadersAsyncCompiling	Rendering	Controls asynchronous shader compilation mode/count.			0..4		4	Cleanup.cfg describes the setting as a count/mode from 0 to 4; no per-value meanings were documented there.	curated + cleanup.cfg comments
 r_ShadersAsyncMaxThreads	Rendering	Sets the shaders async maximum threads.					1		name/example only
 r_ShadersCompileAutoActivate	Rendering	Controls the shaders compile auto activate.					1		name/example only
 r_shaderslazyunload	Rendering	Controls the shaders lazy unload.					1		name/example only
-r_ShadersPreactivate	Rendering	Pre-activates shaders to reduce stutters.					1		cleanup.cfg comments
+r_ShadersPreactivate	Rendering	Controls whether shaders are pre-activated before use, which can reduce shader-compilation stutter.					1		cleanup.cfg comments
 r_ShadowBlur	Rendering	Controls the shadow blur.					0		name/example only
 r_ShadowCastingLightsMaxCount	Rendering	Sets the shadow casting lights maximum count.			6..64		6 / 8		cleanup.cfg comments
 r_ShadowJittering	Rendering	Controls the shadow jittering.					0		name/example only
@@ -313,11 +313,11 @@ r_SSReflCutoff	Rendering	Controls the screen-space reflection cutoff.					0.6		n
 r_SSReflDistance	Rendering	Sets the screen-space reflection distance.					0.11		name/example only
 r_SSReflections	Rendering	Controls the screen-space reflections.		0=Off|1=On			0		cleanup.cfg comments
 r_SSReflSamples	Rendering	Sets the screen-space reflection samples.			64..512		64		cleanup.cfg comments
-r_SunShafts	Rendering	Toggle for sun shafts.		0=Off|1=On			1		name/example only (toggle inferred)
-r_SuperResolution_AMD_FSR_CustomReactiveMaskScaleWH	Rendering	Sets the custom FSR reactive-mask scale.			0.5..1.0		0.08 / 0.7	Cleanup comments conflict on the useful span, so no range is presented.	curated + cleanup.cfg comments
+r_SunShafts	Rendering	Controls whether sun shafts are rendered.		0=Off|1=On			1		name/example only (toggle inferred)
+r_SuperResolution_AMD_FSR_CustomReactiveMaskScaleWH	Rendering	Sets the custom FSR reactive-mask scale.					0.08 / 0.7	Cleanup examples conflict (0.08 vs a 0.5–1.0 span), so no suggested range is presented.	curated + cleanup.cfg comments
 r_SuperResolution_AMD_FSR_CustomResolutionScaleWH	Rendering	Sets the custom FSR resolution scale.		1=native|0.75=balanced	0.5..1		0.5 / 0.6	1 is native resolution in cleanup guidance.	curated + cleanup.cfg comments
 r_SuperResolution_AMD_FSR_ExposureCompensation	Rendering	Controls the super-resolution AMD FSR exposure compensation.					0		name/example only
-r_SuperResolution_AMD_FSR_QualityMode	Rendering	Selects the AMD FSR quality mode.		0=Quality|1=Balanced|2=Performance|3=Ultra Performance	0..1		0 / 2	Labels come from the older cleanup block; the main block only wrote a 0–1 range, so treat labels as guide data.	curated + cleanup.cfg comments
+r_SuperResolution_AMD_FSR_QualityMode	Rendering	Selects the AMD FSR quality mode.		0=Quality|1=Balanced|2=Performance|3=Ultra Performance	0..3		0 / 2	Labels come from the older cleanup block; the main block only wrote a 0–1 range, so labels and the widened 0–3 span are guide data.	curated + cleanup.cfg comments
 r_SuperResolution_AMD_FSR_ReactiveMask_BinaryValue	Rendering	Sets the super-resolution AMD FSR reactive mask binary value.					0.5		name/example only
 r_SuperResolution_AMD_FSR_ReactiveMask_CutoffThreshold	Rendering	Sets the super-resolution AMD FSR reactive mask cutoff threshold.					0.35		name/example only
 r_SuperResolution_AMD_FSR_ReactiveMask_Mode	Rendering	Selects the super-resolution AMD FSR reactive mask mode.					1		name/example only
@@ -330,26 +330,26 @@ r_SuperResolution_INTEL_XeSS_QualityMode	Rendering	Selects the super-resolution 
 r_SuperResolution_INTEL_XeSS_ReactiveMask_Mode	Rendering	Selects the super-resolution Intel XeSS reactive mask mode.					0		name/example only
 r_SuperResolution_Mode	Rendering	Selects the super-resolution/upscaling backend.		0=Off|1=AMD FSR|4=Intel XeSS			1 / 4	Cleanup.cfg documents FSR and XeSS examples; other backend numbers are not labelled there.	curated + cleanup.cfg comments
 r_superresolution_nvidia_dlss_exposurecompensation	Rendering	Controls the super-resolution NVIDIA DLSS exposurecompensation.					1		name/example only
-r_SuperResolution_Sharpness	Rendering	0–1. Lower = softer, higher = crisper. 0.3–0.5 typical.			0..1		0.6 / 0.5		cleanup.cfg comments
+r_SuperResolution_Sharpness	Rendering	Sets super-resolution sharpening strength; lower is softer, higher is crisper.			0..1		0.6 / 0.5	Cleanup.cfg guidance: 0.3–0.5 is typical.	cleanup.cfg comments
 r_TexMaxAnisotropy	Rendering	Controls the texture maximum anisotropy.			8..16		16		cleanup.cfg comments
 r_TexMinAnisotropy	Rendering	Controls the texture minimum anisotropy.					16		name/example only
 r_TexPreallocateAtlases	Rendering	Controls the texture preallocate atlases.		1=Reserve VRAM for atlases (less hitching|0=Allocate dynamically			1		cleanup.cfg comments
 r_TextureLodDistanceRatio	Rendering	Sets the texture LOD distance ratio.					125		name/example only
 r_TexturesStreaming	Rendering	Selects the texture-streaming mode.		0=Off / full load|1=Performance / lower quality|2=Balanced		2	2 / 1	Labels and default come from cleanup comments; changing it may require an app restart in CryEngine-derived builds.	curated + cleanup.cfg comments
-r_TexturesStreamingDisableNoStreamDuringLoad	Rendering	Controls the textures streaming disable no stream during load.		0=Off|1=On			1		name/example only (toggle inferred)
+r_TexturesStreamingDisableNoStreamDuringLoad	Rendering	Controls whether texture streaming is prevented from pausing during loads.		0=Off|1=On			1		name/example only (toggle inferred)
 r_TexturesStreamingMaxRequestedMB	Rendering	Sets the maximum amount of texture data requested from the streaming system, in MB.			4..4096		2048 / 1024	Cleanup comments disagree on the useful span and default, so this is guidance only.	curated + cleanup.cfg comments
 r_texturesstreamingMinUsableMips	Rendering	Sets the minimum usable mip level the texture streamer tries to keep, preventing textures from dropping below that quality.	0=No minimum enforced|1=Avoid the lowest mip|2=Force higher quality; larger values are more VRAM-heavy				0	Open-ended: cleanup.cfg writes 2.. , so values above 2 are not ruled out.	curated + cleanup.cfg comments
-r_TexturesStreamingMipBias	Rendering	Applies a global bias to streaming-texture mip selection.			-1..1		1	Anchors from cleanup.cfg: -1 = higher-quality mips / more VRAM, 0 = normal, 1 = lower-quality mips.	curated + cleanup.cfg comments
+r_TexturesStreamingMipBias	Rendering	Sets the global bias applied to streaming-texture mip selection.			-1..1		1	Anchors from cleanup.cfg: -1 = higher-quality mips / more VRAM, 0 = normal, 1 = lower-quality mips.	curated + cleanup.cfg comments
 r_TexturesStreamingPostponeMips	Rendering	Controls the textures streaming postpone mips.					1		name/example only
-r_TexturesStreamingResidencyEnabled	Rendering	Toggle for textures streaming residency enabled.		0=Off|1=On			1		name/example only (toggle inferred)
+r_TexturesStreamingResidencyEnabled	Rendering	Controls whether texture-streaming residency tracking is enabled.		0=Off|1=On			1		name/example only (toggle inferred)
 r_TexturesStreamingResidencyThrottle	Rendering	Sets the textures streaming residency throttle.					0.9		name/example only
-r_texturesstreamingSkipMips	Rendering	Makes texture streaming skip higher-resolution mips and start from a lower-resolution mip instead.			0..2		0 / 1	Anchors from cleanup.cfg: 0 = full mip, 1 = skip highest mip, 1.5 = between, 2 = skip down two mips.	curated + cleanup.cfg comments
+r_texturesstreamingSkipMips	Rendering	Sets how many higher-resolution mips texture streaming skips before starting from a lower-resolution mip.			0..2		0 / 1	Anchors from cleanup.cfg: 0 = full mip, 1 = skip highest mip, 1.5 = between, 2 = skip down two mips.	curated + cleanup.cfg comments
 r_TexturesStreamPoolSize	Rendering	Sets the texture-streaming pool size in MB.		2048=Mid GPUs|3072=6GB+	256..8192		1024 / 2048	Cleanup guidance: 256 for ≤2 GB VRAM, 512 for 3 GB, 1024 for 4 GB, 2048 for 6 GB, 4096 above 6 GB.	curated + cleanup.cfg comments
-r_Vignette	Rendering	Toggle for vignette.		0=Off|1=On			0		name/example only (toggle inferred)
+r_Vignette	Rendering	Controls whether the vignette effect is rendered.		0=Off|1=On			0		name/example only (toggle inferred)
 r_volumetricClouds	Rendering	Controls the volumetric clouds.			1..2		1 / 2		cleanup.cfg comments
 r_VolumetricCloudsRaymarchStepNum	Rendering	Controls the volumetric clouds raymarch step number.			16..64		16		cleanup.cfg comments
 r_VolumetricCloudsShadowResolution	Rendering	Sets the volumetric clouds shadow resolution.			8..128		8		cleanup.cfg comments
-r_VolumetricFogMinimumLightBulbSize	Rendering	Sets the minimum light-bulb size for volumetric fog; 0 disables interior fog in cleanup guidance.			0..2		2 / 0		curated + cleanup.cfg comments
+r_VolumetricFogMinimumLightBulbSize	Rendering	Sets the minimum light-bulb size for volumetric fog; 0 disables interior fog.			0..2		2 / 0		curated + cleanup.cfg comments
 r_VolumetricFogSunLightCorrection	Rendering	Controls the volumetric fog sun light correction.		0=Off|1=On			0		name/example only (toggle inferred)
 r_VolumetricFogTexDepth	Rendering	Sets the volumetric fog texture depth.					96		name/example only
 r_VSync	Rendering	Controls vertical sync.	0=Off|1=On|2=Adaptive				0		curated + cleanup.cfg comments
@@ -368,7 +368,7 @@ s_MusicVolume	Audio	Sets the music volume.							name/example only
 s_SoundVolume	Audio	Sets the sound volume.							name/example only
 sys_budget_sysmem	System	Sets the system-memory budget in MB used by budget monitoring.			14336..49152		16384	Guide range only; sensible values depend on installed RAM.	curated + cleanup.cfg comments
 sys_budget_videomem	System	Sets the video-memory budget in MB used by budget monitoring.			4096..24576		4096	Guide range only. Cleanup.cfg suggests keeping it below physical VRAM.	curated + cleanup.cfg comments
-sys_enable_budgetmonitoring	System	Enables memory/FPS budget monitoring used by the sys_budget_* limits.		0=Off|1=On			1	Enables budget monitoring.	curated + cleanup.cfg comments
+sys_enable_budgetmonitoring	System	Controls whether memory/FPS budget monitoring for the sys_budget_* limits is enabled.		0=Off|1=On			1	Enables budget monitoring.	curated + cleanup.cfg comments
 sys_flash_address_space	System	Controls the flash address space.					65536		name/example only
 sys_flash_curve_tess_error	System	Sets the flash curve tess error.					4		name/example only
 sys_float_exceptions	System	Controls the float exceptions.					0		cleanup.cfg comments
@@ -376,15 +376,15 @@ sys_job_system_max_worker	System	Sets the maximum number of job-system worker th
 sys_languages	System	Sets the text/interface language selection used by the game and localization mods.						Free text/list value; set it exactly as the language mod documents.	curated
 sys_languages_audio	System	Sets the audio/voice language selection used by the game and localization mods.						Free text/list value; set it exactly as the language mod documents.	curated
 sys_main_CPU	System	Selects the CPU/core assignment for the main thread; 0 is the automatic/default assignment in the supplied config.		0=Automatic/default			0		curated
-sys_MaxFPS	System	Caps the frame rate; 0 means unlimited in cleanup.cfg.		0=Unlimited|30=30 FPS cap|60=60 FPS cap|120=120 FPS cap|144=144 FPS cap	0..240		60	Free numeric cap. Cleanup.cfg also mentions -1; ModForge does not treat -1 or 144 as a proven hard limit.	curated + cleanup.cfg comments
-sys_MaxFPSThrotteled	System	Caps the frame rate while throttled/minimized. The key spelling is the game spelling from cleanup.cfg.		30=30 FPS|60=60 FPS|120=120 FPS			30	Free numeric cap; listed values are common examples.	curated + cleanup.cfg comments
+sys_MaxFPS	System	Caps the frame rate; 0 means unlimited.		0=Unlimited|30=30 FPS cap|60=60 FPS cap|120=120 FPS cap|144=144 FPS cap	0..240		60	Free numeric cap. Cleanup.cfg also mentions -1; ModForge does not treat -1 or 144 as a proven hard limit.	curated + cleanup.cfg comments
+sys_MaxFPSThrotteled	System	Caps the frame rate while throttled/minimized.		30=30 FPS|60=60 FPS|120=120 FPS			30	Free numeric cap; listed values are common examples. The key spelling is the game spelling from cleanup.cfg.	curated + cleanup.cfg comments
 sys_PakLogInvalidFileAccess	System	Controls the pak log invalid file access.					0		name/example only
 sys_PakMessageInvalidFileAccess	System	Controls the pak message invalid file access.					0		name/example only
 sys_pakPriority	System	Controls whether loose files or pak files win when both provide the same data.	0=Loose files in Data/ win|1=Pak priority					0 is the documented testing setting in ModForge; 1 is the complementary state.	curated
-sys_PakStreamCache	System	Caches streamed pak data in RAM to speed up streaming; disable it if RAM is tight.		0=Off / load directly|1=On / RAM cache			1		curated + cleanup.cfg comments
-sys_parallel_processing	System	Enables parallel processing / multi-threaded work.	0=Off / single-threaded|1=On				1		curated + cleanup.cfg comments
+sys_PakStreamCache	System	Controls whether streamed pak data is cached in RAM.		0=Off / load directly|1=On / RAM cache			1	Cleanup.cfg guidance: disable it if RAM is tight.	curated + cleanup.cfg comments
+sys_parallel_processing	System	Controls whether parallel processing / multi-threaded work is enabled.	0=Off / single-threaded|1=On				1		curated + cleanup.cfg comments
 sys_physics_CPU	System	Selects the CPU/core assignment for physics work; 0 is the automatic/default assignment in the supplied config.		0=Automatic/default			0		curated
-sys_preload	System	Preloads game resources while in the menu.	0=Off|1=On				1 / 0	Memory and Resource Management.	curated + cleanup.cfg comments
+sys_preload	System	Controls whether game resources are preloaded while in the menu.	0=Off|1=On				1 / 0	Memory and Resource Management.	curated + cleanup.cfg comments
 sys_spec	System	Selects the overall graphics quality preset group; component sys_spec_* values can make the effective state custom.			1..5		1	CryEngine quality groups have named states plus a custom state, so this is not a plain numeric range.	curated + cleanup.cfg comments
 sys_spec_Characters	System	Controls the quality preset characters.			1..5		5	Quality-preset group state. Cleanup comments conflict on the exact state labels/span, and individual cvar changes can make the group custom.	curated
 sys_spec_Full	System	Controls the quality preset full.			1..5		4	Quality-preset group state. Cleanup comments conflict on the exact state labels/span, and individual cvar changes can make the group custom.	curated
@@ -405,7 +405,7 @@ sys_streaming_in_blocks	System	Controls the streaming in blocks.					1		name/exa
 sys_streaming_max_bandwidth	System	Sets the streaming maximum bandwidth.					16		name/example only
 sys_streaming_memory_budget	System	Sets the memory budget for asset streaming in MB.			6144..20480		6144 / 14336	Cleanup comments disagree (6144–8192 vs 8192–20480), so the wider span is shown as guidance, not a limit.	curated + cleanup.cfg comments
 t_MaxStep	Time	Sets the maximum step.					0.25		name/example only
-t_scale	Time	Sets the time scale; cleanup.cfg binds keys to slow motion and normal speed.		0.3=Slow motion example|1=Normal speed				Free numeric multiplier.	curated
+t_scale	Time	Sets the time scale (1 is normal speed).		0.3=Slow motion example|1=Normal speed				Free numeric multiplier; cleanup.cfg binds keys to slow motion and normal speed.	curated
 wh_ai_DataFolder	AI	Sets the AI data folder.					"AI/"	Quoted path value in cleanup.cfg.	curated
 wh_ai_hearing_parallelUpdate	AI	Controls the hearing parallel update.					0		name/example only
 WH_AI_LOD_MaxCountDetail	AI	Controls the LOD maximum count detail.			40..100		40 / 60		cleanup.cfg comments
@@ -419,9 +419,9 @@ wh_ai_PlayerSchedulerProxy	AI	Names the player AI scheduler proxy.					"playerPr
 wh_ai_z_axis_diff_lower	AI	Sets the Z axis diff lower.					1.7		name/example only
 wh_ai_z_axis_diff_upper	AI	Sets the Z axis diff upper.					3.4		name/example only
 wh_ca_ClothBudgetMaxSSaxisSizePercToSkipFrames	Animation / cloth	Sets the cloth budget maximum screen space axis size percent to skip frames.		0=Off|1=On			1		name/example only (toggle inferred)
-wh_ca_ClothDisableSimulationAtDistanceCollMode1	Animation / cloth	Selects the cloth disable simulation at distance coll mode 1.					10		name/example only
-wh_ca_ClothDisableSimulationAtDistanceCollMode2	Animation / cloth	Selects the cloth disable simulation at distance coll mode 2.					10		name/example only
-wh_ca_ClothEnableSimulationSSaxisSizePerc	Animation / cloth	Controls the cloth enable simulation screen space axis size percent.					0.2		name/example only
+wh_ca_ClothDisableSimulationAtDistanceCollMode1	Animation / cloth	Sets the distance at which cloth simulation is disabled for collision mode 1.					10		name/example only
+wh_ca_ClothDisableSimulationAtDistanceCollMode2	Animation / cloth	Sets the distance at which cloth simulation is disabled for collision mode 2.					10		name/example only
+wh_ca_ClothEnableSimulationSSaxisSizePerc	Animation / cloth	Sets the screen-space axis-size percentage at which cloth simulation is enabled.					0.2		name/example only
 wh_ca_GeometricMeanOverride	Animation / cloth	Controls the geometric mean override.					0.00020		name/example only
 wh_cl_NearDof	Warhorse	Controls the client near depth of field.					0		name/example only
 wh_cs_playerhorizontalunlockdelay	Input / combat lock-on	Sets the player horizontal unlock delay.					0 / 10		name/example only
@@ -440,8 +440,8 @@ wh_cs_playermaxopponentdistancetolock	Input / combat lock-on	Sets the maximum op
 wh_cs_playermaxopponentdistancetounlock	Input / combat lock-on	Controls the player maximum opponent distance to unlock.					8 / 50		name/example only
 wh_cs_playerunlocktimeout	Input / combat lock-on	Sets the player unlock timeout.					0		name/example only
 wh_cs_playerverticalunlockdelay	Input / combat lock-on	Sets the player vertical unlock delay.					0 / 1000		name/example only
-wh_cs_timewarppbfadespeedforopp	Input / combat lock-on	Remove slow motion.					1		cleanup.cfg comments
-wh_cs_timewarppbfadespeedforplayer	Input / combat lock-on	Remove slow motion.					1		cleanup.cfg comments
+wh_cs_timewarppbfadespeedforopp	Input / combat lock-on	Sets how quickly opponent time-warp (slow-motion) effects fade.					1		cleanup.cfg comments
+wh_cs_timewarppbfadespeedforplayer	Input / combat lock-on	Sets how quickly player time-warp (slow-motion) effects fade.					1		cleanup.cfg comments
 wh_dirtSystem	Gameplay	Controls the system.		0=Off|1=On			1		name/example only (toggle inferred)
 wh_e_HLodClusterSwitchingDistanceMin	Engine / world	Sets the h LOD cluster switching distance minimum.			25..275		25 / 275		cleanup.cfg comments
 wh_e_HLodClusterSwitchingDistanceMultiplier	Engine / world	Sets the h LOD cluster switching distance multiplier.			0.5..0.575		0.5 / 0.575		cleanup.cfg comments
@@ -451,9 +451,9 @@ wh_e_ParticlesViewDistMul	Engine / world	Controls the particles view distance mu
 wh_e_ReflexLightDiffuseMultiplier	Engine / world	Sets the reflex light diffuse multiplier.					0.56		name/example only
 wh_e_ReflexLightSpecularMultiplier	Engine / world	Sets the reflex light specular multiplier.					0.56		name/example only
 wh_e_svoTI_UseProbe	Engine / world	Controls the SVOTI use probe.		0=Off|1=On			0		name/example only (toggle inferred)
-wh_e_VerticalLightCulling	Engine / world	Culls lights in vertical screen-space slices to reduce unnecessary light processing.		1=Basic|2=Optimized|3=Aggressive			2	Labels come from the older cleanup block and are not verified; cleanup.cfg uses 2 to reduce light popping from high terrain.	curated + cleanup.cfg comments
+wh_e_VerticalLightCulling	Engine / world	Selects the vertical light-culling mode, culling lights in vertical screen-space slices.		1=Basic|2=Optimized|3=Aggressive			2	Labels come from the older cleanup block and are not verified; cleanup.cfg uses 2 to reduce light popping from high terrain.	curated + cleanup.cfg comments
 wh_ed_PrefabTagHideFilter	Editor	Sets the editor prefab-tag hide filter.					ignore	Free text value in cleanup.cfg.	curated
-wh_ed_SkipPostLoadMNMRebuild	Editor	Toggle for skip post load navigation mesh rebuild.		0=Off|1=On			1		name/example only (toggle inferred)
+wh_ed_SkipPostLoadMNMRebuild	Editor	Controls whether the navigation-mesh rebuild after loading is skipped.		0=Off|1=On			1		name/example only (toggle inferred)
 wh_env_CloudDensitySaturationValue	Environment / weather	Sets the cloud density saturation value.					6		name/example only
 wh_env_RainDropsSpeedMul	Environment / weather	Controls the rain drops speed mul.					4		name/example only
 wh_env_RainFilterFreq	Environment / weather	Controls the rain filter freq.					0.1		name/example only
@@ -461,9 +461,9 @@ wh_env_RainLayers	Environment / weather	Sets the rain layers.					4		name/exampl
 wh_horse_CollisionAvoidance	Gameplay	Controls the collision avoidance.					0		name/example only
 wh_horse_RoadMagnetism	Gameplay	Controls the road magnetism.							name/example only
 wh_pl_LockPickingShakeOverride	Gameplay	Controls the lock picking shake override.					0		name/example only
-wh_pl_ShowFireCursor	Gameplay	Toggle for show fire cursor.		0=Off|1=On			1		name/example only (toggle inferred)
+wh_pl_ShowFireCursor	Gameplay	Controls whether the fire cursor is shown.		0=Off|1=On			1		name/example only (toggle inferred)
 wh_player_DeepWaterLevel	Gameplay	Sets the deep water level.					0.85		name/example only
-wh_player_HorseHintsVisibilityTimeout	Gameplay	Horse Camera Tweak (SO YOU CAN FREE MOVE YOUR HEAD IN HORSES.					0	SO YOU CAN FREE MOVE YOUR HEAD IN HORSES.	cleanup.cfg comments
+wh_player_HorseHintsVisibilityTimeout	Gameplay	Sets how long horse-riding hints stay visible; 0 hides them, which also frees head movement on horseback.					0	Cleanup.cfg uses 0 so the head can move freely on horseback.	cleanup.cfg comments
 wh_r_DynamicLightTimes	Rendering	Sets dynamic-light schedule times as a comma-separated list.					3,4,4:45,5:45,7,13,19,20:15,21:15,22,23		curated
 wh_r_multithreadedEditor	Rendering	Controls the multi-threaded editor.					1		name/example only
 wh_r_ProbeCubemapTexSize	Rendering	Sets the probe cubemap texture size.					128		name/example only
@@ -471,25 +471,25 @@ wh_r_UberlodMode	Rendering	Selects the uberLOD mode.					0		name/example only
 wh_r_UberlodRatio	Rendering	Sets the uberLOD ratio.					3		name/example only
 wh_rpg_ActorIlluminanceIntervalEndpoints	RPG	Sets actor-illuminance interval endpoints as a space-separated list.					0.001 0.01 0.02 0.04 0.5 2		curated
 wh_rpg_TelemetryMarketingConsent	RPG	Controls the telemetry marketing consent.					0		name/example only
-wh_s_OcclusionRayEnabled	Audio	Toggle for occlusion ray enabled.		0=Off|1=On			1		name/example only (toggle inferred)
+wh_s_OcclusionRayEnabled	Audio	Controls whether occlusion rays are enabled.		0=Off|1=On			1		name/example only (toggle inferred)
 wh_sequence_fmod_event_name	Audio	Sets the FMOD event name used for music/sequence audio.					"event:/music/music"	Quoted string value in cleanup.cfg.	curated
 wh_snd_audio_xmls_dir	Audio	Sets the directory containing game-audio XML definitions.					"/libs/gameaudio/"	Quoted path value in cleanup.cfg.	curated
 wh_snd_z_axis_diff_lower	Audio	Sets the Z axis diff lower.					2		name/example only
 wh_snd_z_axis_diff_upper	Audio	Sets the Z axis diff upper.					4		name/example only
 wh_sys_DontSaveShadercacheLog	System	Controls the do not save shadercache log.					1		name/example only
-wh_sys_NoSavePotion	System	Allows manual saving without Saviour Schnapps.	0=Default Schnapps requirement|1=Save without Schnapps			0	1 / 0		curated + cleanup.cfg comments
-wh_sys_PreferredDB	System	Table format the editor writes; the official modding tool needs XML or TBL.	XML=XML tables|TBL=Binary TBL tables						curated
-wh_sys_streaming_directstorage_enabled	System	Toggle for streaming direct storage enabled.		0=Off|1=On			1		name/example only (toggle inferred)
-wh_sys_version	System	Records/reports the Warhorse system/game version string.					"1.5.3"	Commented out in cleanup.cfg; likely informational rather than a tuning knob.	curated
+wh_sys_NoSavePotion	System	Controls whether manual saving is allowed without Saviour Schnapps.	0=Default Schnapps requirement|1=Save without Schnapps			0	1 / 0		curated + cleanup.cfg comments
+wh_sys_PreferredDB	System	Selects the table format the editor writes (XML or binary TBL).	XML=XML tables|TBL=Binary TBL tables						curated
+wh_sys_streaming_directstorage_enabled	System	Controls whether DirectStorage streaming is enabled.		0=Off|1=On			1		name/example only (toggle inferred)
+wh_sys_version	System	Records the Warhorse system/game version string.					"1.5.3"	Commented out in cleanup.cfg; likely informational rather than a tuning knob.	curated
 wh_ui_ApseUnloadMode	UI	Controls when UI textures are unloaded from VRAM.	1=Unload immediately|2=Delayed unload|3=Never unload				2 / 1	This control the UI textures, 1 = immediately unload UI after use, 2 = delayed unload, 3 = never unload.	curated + cleanup.cfg comments
-wh_ui_BubblesEnabled	UI	Toggle for bubbles enabled.		0=Off|1=On					name/example only (toggle inferred)
-wh_ui_EnableSubtitleBg	UI	Toggle for enable subtitle background.		0=Off|1=On					name/example only (toggle inferred)
-wh_ui_EnableSubtitleSpeakerName	UI	Toggle for enable subtitle speaker name.		0=Off|1=On					name/example only (toggle inferred)
+wh_ui_BubblesEnabled	UI	Controls whether UI speech bubbles are enabled.		0=Off|1=On					name/example only (toggle inferred)
+wh_ui_EnableSubtitleBg	UI	Controls whether the subtitle background is enabled.		0=Off|1=On					name/example only (toggle inferred)
+wh_ui_EnableSubtitleSpeakerName	UI	Controls whether subtitle speaker names are shown.		0=Off|1=On					name/example only (toggle inferred)
 wh_ui_FPS	UI	Controls the FPS.					1		name/example only
-wh_ui_ShowCompass	UI	Shows or hides the compass.	0=Hide compass|1=Show compass						curated
-wh_ui_ShowCursor	UI	Shows or hides the UI cursor.		0=Hide cursor|1=Show cursor					curated
-wh_ui_ShowNormalCursor	UI	Toggle for show normal cursor.		0=Off|1=On			1		name/example only (toggle inferred)
-wh_ui_SubtitlesEnabled	UI	Toggle for subtitles enabled.		0=Off|1=On					name/example only (toggle inferred)
+wh_ui_ShowCompass	UI	Controls whether the compass is shown.	0=Hide compass|1=Show compass						curated
+wh_ui_ShowCursor	UI	Controls whether the UI cursor is shown.		0=Hide cursor|1=Show cursor					curated
+wh_ui_ShowNormalCursor	UI	Controls whether the normal cursor is shown.		0=Off|1=On			1		name/example only (toggle inferred)
+wh_ui_SubtitlesEnabled	UI	Controls whether subtitles are enabled.		0=Off|1=On					name/example only (toggle inferred)
 wh_ui_SubtitleSize	UI	Sets the subtitle size.							name/example only
-wh_ui_TutorialsEnabled	UI	Toggle for tutorials enabled.		0=Off|1=On					name/example only (toggle inferred)
+wh_ui_TutorialsEnabled	UI	Controls whether tutorials are enabled.		0=Off|1=On					name/example only (toggle inferred)
 wh_w_aimbyprojectile	Gameplay	Controls the aim by projectile.					1		name/example only

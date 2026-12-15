@@ -1469,8 +1469,51 @@ mod document_tests {
             );
             assert!(!info.description.is_empty(), "{}", info.key);
             assert!(!info.category.is_empty(), "{}", info.key);
+            // Descriptions say what the setting configures, not what
+            // cleanup.cfg chose to do with it.
+            let description = info.description.to_ascii_lowercase();
+            assert!(
+                [
+                    "controls ",
+                    "sets ",
+                    "selects ",
+                    "caps ",
+                    "names ",
+                    "records "
+                ]
+                .iter()
+                .any(|prefix| description.starts_with(prefix)),
+                "{} description does not state what it configures: {}",
+                info.key,
+                info.description
+            );
+            for banned in ["cleanup", "toggle for", "default is", " you ", " your "] {
+                assert!(
+                    !description.contains(banned),
+                    "{} description contains {banned:?}: {}",
+                    info.key,
+                    info.description
+                );
+            }
             if let Some((min, max)) = info.suggested_range {
                 assert!(min <= max, "{}", info.key);
+                // Suggested/documented/default values must not
+                // contradict the suggested range shown next to them.
+                let values = info
+                    .documented_values
+                    .iter()
+                    .chain(info.suggested_values.iter())
+                    .map(|choice| choice.value.as_str())
+                    .chain(info.default_value.as_deref());
+                for value in values {
+                    if let Ok(number) = value.trim().parse::<f64>() {
+                        assert!(
+                            (min..=max).contains(&number),
+                            "{} value {value} outside suggested range {min}..{max}",
+                            info.key
+                        );
+                    }
+                }
             }
         }
         for key in [
