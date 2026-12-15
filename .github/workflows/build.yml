@@ -9,6 +9,9 @@ on:
 # Default: lint + tests only. Put [Testing] in the commit message to also
 # package/test on all 6 platforms, [Release] to package + publish a release
 # (master only). Manual workflow_dispatch counts as [Testing].
+# The lint job has two flavours: plain commits get lint + tests, while
+# packaging runs get basic lint only (fmt/clippy/translations) because the
+# package jobs already run the test suite on all 6 platforms.
 # one run per branch; a newer PR push cancels the older run, master pushes queue up so versions never collide
 concurrency:
   group: build-${{ github.ref }}
@@ -44,7 +47,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: translations
         run: python3 scripts/check-localization.py
+      # Plain commits: lint + tests. Packaging runs skip this — the
+      # package jobs run `cargo test --workspace --release` per platform.
       - name: tests
+        if: github.event_name != 'workflow_dispatch' && !contains(github.event.head_commit.message, '[Testing]') && !contains(github.event.head_commit.message, '[Release]')
         run: cargo test --workspace
 
   version:

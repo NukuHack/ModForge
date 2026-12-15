@@ -65,8 +65,8 @@ fails on malformed files, duplicate keys and keys that the code uses but
 | Trigger | What runs |
 |---|---|
 | push / PR (default) | `lint`: rustfmt, clippy `-D warnings`, translation check, `cargo test --workspace` |
-| commit message contains `[Testing]` | lint + `version` + `package` on all 6 platforms (Windows/Linux/macOS × x64/ARM64, tests + binary, zip/tar, macOS as `ModForge.app`) |
-| commit message contains `[Release]` (master only) | the above + `release`: tag + GitHub release with all 6 packages, `SHA256SUMS.txt`, and the download notes from `.github/release-notes.md` |
+| commit message contains `[Testing]` | basic lint (no tests — package jobs run them) + `version` + `package` on all 6 platforms (Windows/Linux/macOS × x64/ARM64, tests + binary, zip/tar, macOS as `ModForge.app`) |
+| commit message contains `[Release]` (master only) | basic lint + `version` + `package` + `release`: tag + GitHub release with all 6 packages, `SHA256SUMS.txt`, and the download notes from `.github/release-notes.md` |
 | manual `workflow_dispatch` | counts as `[Testing]` |
 
 Careful: the tags match anywhere in the message, so merely *mentioning* them in a
