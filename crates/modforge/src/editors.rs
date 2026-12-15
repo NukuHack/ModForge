@@ -603,6 +603,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(320.0);
                 egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
                     .max_height(560.0)
                     .id_salt("storm_rules")
                     .show(ui, |ui| {
@@ -652,6 +653,7 @@ impl App {
         card(ui, "XML", |ui| {
             let editor = self.storm_editor.as_ref().unwrap();
             egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
                 .max_height(260.0)
                 .id_salt("storm_xml")
                 .show(ui, |ui| {
@@ -1020,7 +1022,20 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
 }
 
 /// Recursive XML node editor (tree items, STORM selectors/operations).
+/// Callers place this inside horizontal layouts, and `ui.indent` panics
+/// there ("You can only indent vertical layouts"), so the whole editor
+/// runs inside its own vertical layout.
 fn xml_node_editor(ui: &mut egui::Ui, node: &mut XmlNode) -> bool {
+    let mut changed = false;
+    ui.vertical(|ui| {
+        if xml_node_editor_inner(ui, node) {
+            changed = true;
+        }
+    });
+    changed
+}
+
+fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new("<").color(MUTED));

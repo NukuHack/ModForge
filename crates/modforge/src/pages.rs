@@ -1003,11 +1003,11 @@ impl App {
                     }
                     let row_count = items.len();
                     let mut clicked: Option<ModItem> = None;
-                    egui::ScrollArea::vertical().max_height(560.0).show_rows(
-                        ui,
-                        24.0,
-                        row_count,
-                        |ui, range| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("items_list")
+                        .auto_shrink([false, false])
+                        .max_height(560.0)
+                        .show_rows(ui, 24.0, row_count, |ui, range| {
                             for &idx in &items[range] {
                                 // clone only the visible row (bounded),
                                 // not the whole source list per frame
@@ -1034,8 +1034,7 @@ impl App {
                                     }
                                 });
                             }
-                        },
-                    );
+                        });
                     if let Some(item) = clicked {
                         self.selected_item = Some(item);
                     }
@@ -1153,99 +1152,111 @@ impl App {
                 .color(MUTED)
                 .size(12.0),
         );
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(self.t("ui_copy_id")).clicked() {
-                ui.ctx().copy_text(item.id.clone());
-                let msg = self.tf("ui_copied_id", &[&item.id]);
-                self.success(msg);
-            }
-            if ui.button(self.t("ui_copy_all_details")).clicked() {
-                ui.ctx().copy_text(item.details());
-                let msg = self.t("ui_copied_all_details");
-                self.success(msg);
-            }
-            if ui.button(self.t("ui_edit_item")).clicked() {
-                self.open_item_editor(item.clone(), self.item_source);
-            }
-            if ui.button(self.t("ui_add_to_mod")).clicked() {
-                self.modal = Some(Modal::AddToMod {
-                    item: Box::new(item.clone()),
-                    selected: 0,
-                });
-            }
-            if ui.button(self.t("ui_edit_lang")).clicked() {
-                self.open_lang_editor_item(&item);
-            }
-            if ui.button(self.t("ui_starting_inventory_toggle")).clicked() {
-                self.toggle_starting_inventory(&item);
-            }
-            if self.item_source.is_some()
-                && item.icon_id().is_some()
-                && ui.button(self.t("ui_replace_icon")).clicked()
-            {
-                self.replace_icon(&item);
-            }
-            if let Some(mod_index) = self.item_source {
-                if danger_button(ui, "✕").clicked() {
-                    self.modal = Some(Modal::Confirm {
-                        title: self.t("ui_delete_item_title"),
-                        body: self.tf("ui_delete_item_confirm", &[&item.id]),
-                        action: ConfirmAction::DeleteItem {
-                            mod_index,
-                            item: Box::new(item.clone()),
-                        },
-                    });
-                }
-            }
-        });
-        // related items (Perk <-> PerkBuff <-> Buff etc.)
+        // Related items (Perk <-> PerkBuff <-> Buff etc.), excluding the
+        // item itself — it is already on screen, listing it again under
+        // Related was a duplicate. The full bundle (with self) is still
+        // what the copy-bundle actions operate on.
         let bundle = self.related_bundle(&item);
-        if bundle.len() > 1 {
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(format!("Related ({}):", bundle.len()))
-                    .strong()
-                    .color(ACCENT),
-            );
-            let mut jump: Option<ModItem> = None;
-            for rel in &bundle {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(rel.entry.class).color(MUTED).size(12.0));
-                    let current = rel.entry.class == item.entry.class && rel.id == item.id;
-                    if ui.selectable_label(current, rel.display_label()).clicked() && !current {
-                        jump = Some(rel.clone());
-                    }
-                    ui.label(
-                        egui::RichText::new(&rel.id)
-                            .color(MUTED)
-                            .size(11.0)
-                            .monospace(),
-                    );
+        let related: Vec<ModItem> = bundle
+            .iter()
+            .filter(|rel| !(rel.entry.class == item.entry.class && rel.id == item.id))
+            .cloned()
+            .collect();
+        let mut jump: Option<ModItem> = None;
+        // One scroll area for actions + related + attributes, with its
+        // own id so it never shares scroll state with the items list,
+        // and auto_shrink off so the scrollbar stays at the right edge
+        // instead of jumping with the widest visible row.
+        egui::ScrollArea::vertical()
+            .id_salt("item_detail")
+            .auto_shrink([false, false])
+            .max_height(560.0)
+            .show(ui, |ui| {
+                ui.group(|ui| {
+                    ui.label(egui::RichText::new("Actions").strong().color(ACCENT));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(self.t("ui_copy_id")).clicked() {
+                            ui.ctx().copy_text(item.id.clone());
+                            let msg = self.tf("ui_copied_id", &[&item.id]);
+                            self.success(msg);
+                        }
+                        if ui.button(self.t("ui_copy_all_details")).clicked() {
+                            ui.ctx().copy_text(item.details());
+                            let msg = self.t("ui_copied_all_details");
+                            self.success(msg);
+                        }
+                        if ui.button(self.t("ui_edit_item")).clicked() {
+                            self.open_item_editor(item.clone(), self.item_source);
+                        }
+                        if ui.button(self.t("ui_add_to_mod")).clicked() {
+                            self.modal = Some(Modal::AddToMod {
+                                item: Box::new(item.clone()),
+                                selected: 0,
+                            });
+                        }
+                        if ui.button(self.t("ui_edit_lang")).clicked() {
+                            self.open_lang_editor_item(&item);
+                        }
+                        if ui.button(self.t("ui_starting_inventory_toggle")).clicked() {
+                            self.toggle_starting_inventory(&item);
+                        }
+                        if self.item_source.is_some()
+                            && item.icon_id().is_some()
+                            && ui.button(self.t("ui_replace_icon")).clicked()
+                        {
+                            self.replace_icon(&item);
+                        }
+                        if let Some(mod_index) = self.item_source {
+                            if danger_button(ui, "✕").clicked() {
+                                self.modal = Some(Modal::Confirm {
+                                    title: self.t("ui_delete_item_title"),
+                                    body: self.tf("ui_delete_item_confirm", &[&item.id]),
+                                    action: ConfirmAction::DeleteItem {
+                                        mod_index,
+                                        item: Box::new(item.clone()),
+                                    },
+                                });
+                            }
+                        }
+                    });
                 });
-            }
-            if let Some(target) = jump {
-                self.selected_item = Some(target);
-                return;
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Copy bundle to mod…").clicked() {
-                    self.modal = Some(Modal::AddBundleToMod {
-                        items: bundle.clone(),
-                        selected: self.item_source.unwrap_or(0),
-                        new_ids: true,
+                if !related.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(format!("Related ({}):", related.len()))
+                            .strong()
+                            .color(ACCENT),
+                    );
+                    for rel in &related {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(rel.entry.class).color(MUTED).size(12.0));
+                            if ui.selectable_label(false, rel.display_label()).clicked() {
+                                jump = Some(rel.clone());
+                            }
+                            ui.label(
+                                egui::RichText::new(&rel.id)
+                                    .color(MUTED)
+                                    .size(11.0)
+                                    .monospace(),
+                            );
+                        });
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Copy bundle to mod…").clicked() {
+                            self.modal = Some(Modal::AddBundleToMod {
+                                items: bundle.clone(),
+                                selected: self.item_source.unwrap_or(0),
+                                new_ids: true,
+                            });
+                        }
+                        if let Some(mod_index) = self.item_source {
+                            if ui.button("Duplicate bundle here (new ids)").clicked() {
+                                self.add_bundle_to_mod(&bundle, mod_index, true);
+                            }
+                        }
                     });
                 }
-                if let Some(mod_index) = self.item_source {
-                    if ui.button("Duplicate bundle here (new ids)").clicked() {
-                        self.add_bundle_to_mod(&bundle, mod_index, true);
-                    }
-                }
-            });
-        }
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical()
-            .max_height(460.0)
-            .show(ui, |ui| {
+                ui.add_space(8.0);
                 for attr in item.attributes() {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
@@ -1263,6 +1274,9 @@ impl App {
                     });
                 }
             });
+        if let Some(target) = jump {
+            self.selected_item = Some(target);
+        }
     }
 
     fn icon_texture(&mut self, ctx: &egui::Context, item: &ModItem) -> Option<egui::TextureHandle> {
@@ -1431,6 +1445,8 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 egui::ScrollArea::vertical()
+                    .id_salt("lang_list")
+                    .auto_shrink([false, false])
                     .max_height(560.0)
                     .show(ui, |ui| {
                         if entries.is_empty() {
@@ -1862,6 +1878,8 @@ impl App {
         ui.add_space(10.0);
         card(ui, &self.t("ui_kcd_log"), |ui| {
             egui::ScrollArea::vertical()
+                .id_salt("kcd_log")
+                .auto_shrink([false, false])
                 .max_height(240.0)
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
@@ -2029,6 +2047,7 @@ impl App {
                         .color(ACCENT),
                 );
                 egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
                     .max_height(340.0)
                     .id_salt("loadout_avail")
                     .show(ui, |ui| {
@@ -2076,6 +2095,7 @@ impl App {
                         .color(ACCENT),
                 );
                 egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
                     .max_height(340.0)
                     .id_salt("loadout_active")
                     .show(ui, |ui| {
@@ -2250,6 +2270,8 @@ impl App {
         }
         card(ui, "", |ui| {
             egui::ScrollArea::vertical()
+                .id_salt("merge_preview")
+                .auto_shrink([false, false])
                 .max_height(480.0)
                 .show(ui, |ui| {
                     ui.label(
@@ -2579,11 +2601,11 @@ impl App {
             .cloned()
             .collect();
         let mut play: Option<PathBuf> = None;
-        egui::ScrollArea::vertical().max_height(560.0).show_rows(
-            ui,
-            24.0,
-            files.len(),
-            |ui, range| {
+        egui::ScrollArea::vertical()
+            .id_salt("audio_list")
+            .auto_shrink([false, false])
+            .max_height(560.0)
+            .show_rows(ui, 24.0, files.len(), |ui, range| {
                 for file in &files[range] {
                     ui.horizontal(|ui| {
                         let playing = self.audio.playing.as_ref() == Some(file);
@@ -2601,8 +2623,7 @@ impl App {
                         );
                     });
                 }
-            },
-        );
+            });
         if let Some(file) = play {
             self.play_audio(file);
         }
@@ -2729,6 +2750,8 @@ impl App {
         let mut add_comment = false;
         if let Some(doc) = &mut self.config_doc {
             egui::ScrollArea::vertical()
+                .id_salt("config_lines")
+                .auto_shrink([false, false])
                 .max_height(520.0)
                 .show(ui, |ui| {
                     for (i, line) in doc.lines.iter_mut().enumerate() {
@@ -3050,6 +3073,8 @@ impl App {
             );
             let conflict_keys: Vec<String> = conflicts.iter().map(|k| (*k).clone()).collect();
             egui::ScrollArea::vertical()
+                .id_salt("conflict_keys")
+                .auto_shrink([false, false])
                 .max_height(320.0)
                 .show(ui, |ui| {
                     for key in &conflict_keys {
@@ -3226,6 +3251,7 @@ impl App {
         let mut open: Option<usize> = None;
         ui.horizontal_top(|ui| {
             egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
                 .id_salt("scripts_list")
                 .max_width(340.0)
                 .max_height(560.0)
@@ -3490,6 +3516,7 @@ impl App {
         let mut pick_for_new = false;
         ui.horizontal_top(|ui| {
             egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
                 .id_salt("entities_list")
                 .max_width(340.0)
                 .max_height(560.0)

@@ -651,6 +651,7 @@ impl eframe::App for App {
             )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
+                    .id_salt("page")
                     .auto_shrink([false, false])
                     .show(ui, |ui| self.page_ui(ui));
             });
@@ -834,6 +835,8 @@ impl App {
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
                         egui::ScrollArea::vertical()
+                            .id_salt("modal_message")
+                            .auto_shrink([false, false])
                             .max_height(300.0)
                             .show(ui, |ui| {
                                 ui.label(body.as_str());
@@ -914,6 +917,8 @@ impl App {
                         ui.add_space(8.0);
                         let mut sel = *selected;
                         egui::ScrollArea::vertical()
+                            .id_salt("modal_restore")
+                            .auto_shrink([false, false])
                             .max_height(240.0)
                             .show(ui, |ui| {
                                 for (i, entry) in entries.iter().enumerate() {
@@ -941,6 +946,8 @@ impl App {
                         ui.label(self.t("ui_conflicts_whitelist_help"));
                         ui.add_space(8.0);
                         egui::ScrollArea::vertical()
+                            .id_salt("modal_whitelist")
+                            .auto_shrink([false, false])
                             .max_height(280.0)
                             .show(ui, |ui| {
                                 for (label, selected) in entries.iter_mut() {
@@ -1002,6 +1009,8 @@ impl App {
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
                         egui::ScrollArea::vertical()
+                            .id_salt("modal_about")
+                            .auto_shrink([false, false])
                             .max_height(300.0)
                             .show(ui, |ui| {
                                 ui.label(body.as_str());
