@@ -3,7 +3,7 @@
 Ideas that are not implemented yet (pull requests welcome).
 
 **Editors**
-- Parse more file types: `.adb` (animation database), `SurfaceTypes`, BehaviorTrees, `.gfx`, `.mtl`, `.bk2`.
+- Parse more file types: `.adb` (animation database), BehaviorTrees, `.gfx`, `.bk2`. (`.mtl` material XML and `SurfaceTypes` already parse; a full `--scan-paks` of the game data shows no text/XML/JSON format left unparsed, only binary payload.)
 - Derive more editors from the game's `.xsd` schemas.
 - Make the checker look at more than `Libs/Tables`.
 - More item models beyond the current ones.
@@ -16,6 +16,10 @@ Ideas that are not implemented yet (pull requests welcome).
 
 
 ## Tables not yet covered (from `Tables.pak`)
+
+These all parse as generic XML tables (items are extracted and
+editable as generic rows); "not covered" means there is no dedicated
+typed model/editor for them yet, unlike e.g. items, buffs or perks.
 
 - `Libs/Tables/item/armor_archetype2body_subpart.xml`
 - `Libs/Tables/item/attachment_slot.xml`
