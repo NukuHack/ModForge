@@ -611,6 +611,8 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "cgf", "cgfm", "cga", "cax", "chr", "skin", "anm", "caf", "dba", "mesh", "img", "swf", "gfx",
     // executables / libraries / fonts
     "exe", "dll", "so", "dylib", "ttf", "otf", "woff", "woff2",
+    // level / nav / AI binary (confirmed binary content in full scan)
+    "nav", "hdr", "vox", "idx", "sqcb", "tmm", "ocm", "ctc", "bai", "fubar",
     // archives inside archives
     "pak", "zip", "rar", "7z",
 ];
