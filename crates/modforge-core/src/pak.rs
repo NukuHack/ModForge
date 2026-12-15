@@ -80,14 +80,17 @@ pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result
     Ok(out)
 }
 
-/// Like [`read_entries_filtered`], but reports each kept entry
-/// individually: one oversized/corrupt entry yields an `Err` for that
-/// entry instead of failing the whole pak (the pak scanner needs the
-/// rest of the pak even when one entry is unreadable).
+/// Streaming variant of [`read_entries_filtered`]: `on_entry` runs per
+/// entry in central-directory order and the entry's bytes are dropped
+/// when it returns, so a pak's candidates are never all in RAM at
+/// once. Filtered-out entries report `None` (not decompressed); one
+/// oversized/corrupt entry yields an `Err` for that entry instead of
+/// failing the whole pak (the pak scanner needs the rest of the pak
+/// even when one entry is unreadable).
 pub fn read_entries_each(
     path: &Path,
     keep: impl Fn(&str) -> bool,
-    mut on_entry: impl FnMut(&str, Result<Vec<u8>>),
+    mut on_entry: impl FnMut(&str, Option<Result<Vec<u8>>>),
 ) -> Result<()> {
     let file = std::fs::File::open(path)?;
     let mut zip = zip::ZipArchive::new(file)?;
@@ -98,7 +101,7 @@ pub fn read_entries_each(
         let mut entry = match zip.by_index(i) {
             Ok(entry) => entry,
             Err(e) => {
-                on_entry("(unreadable entry)", Err(Error::from(e)));
+                on_entry("(unreadable entry)", Some(Err(Error::from(e))));
                 continue;
             }
         };
@@ -108,20 +111,21 @@ pub fn read_entries_each(
         let name = match entry.name() {
             Ok(name) => name.replace('\\', "/"),
             Err(e) => {
-                on_entry("(unreadable entry)", Err(Error::from(e)));
+                on_entry("(unreadable entry)", Some(Err(Error::from(e))));
                 continue;
             }
         };
         if !keep(&name) {
+            on_entry(&name, None);
             continue;
         }
         if entry.size() > MAX_PAK_ENTRY_BYTES {
             on_entry(
                 &name,
-                Err(Error::msg(format!(
+                Some(Err(Error::msg(format!(
                     "pak entry too large: {} bytes",
                     entry.size()
-                ))),
+                )))),
             );
             continue;
         }
@@ -138,7 +142,7 @@ pub fn read_entries_each(
                     Ok(data)
                 }
             });
-        on_entry(&name, result);
+        on_entry(&name, Some(result));
     }
     Ok(())
 }

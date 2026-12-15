@@ -754,41 +754,65 @@ fn scan_one_pak(pak: &Path, root: &Path) -> PakScanReport {
         .unwrap_or(pak)
         .to_string_lossy()
         .replace('\\', "/");
-    let names = match crate::pak::entry_names(pak) {
-        Ok(names) => names,
-        Err(e) => {
-            return PakScanReport {
-                source,
-                failed: vec![PakScanFailure {
-                    name: "(whole pak)".to_owned(),
-                    reason: format!("could not open pak: {e}"),
-                }],
-                ..PakScanReport::default()
-            };
-        }
+    // Stream entry by entry: decompress only parse candidates
+    // (binary payloads are counted from their names alone, so
+    // sounds/textures paks stay cheap), classify each candidate
+    // before the next is read, and never hold a whole pak's
+    // candidates in RAM. Duplicate entry names each get their own
+    // verdict instead of overwriting one another in a map.
+    let mut report = PakScanReport {
+        source,
+        ..PakScanReport::default()
     };
-    // Decompress only parse candidates; binary payloads are counted
-    // from the name list alone, so sounds/textures paks stay cheap.
-    let candidates: std::collections::HashSet<&str> = names
-        .iter()
-        .map(String::as_str)
-        .filter(|name| !is_obvious_binary(name))
-        .collect();
-    let mut entries: std::collections::HashMap<String, std::result::Result<Vec<u8>, String>> =
-        std::collections::HashMap::new();
-    let _ = crate::pak::read_entries_each(
+    let opened = crate::pak::read_entries_each(
         pak,
-        |name| candidates.contains(name),
-        |name, result| {
-            entries.insert(name.to_owned(), result.map_err(|e| e.to_string()));
+        |name| !is_obvious_binary(name),
+        |name, data| match data {
+            None => report.failed.push(PakScanFailure {
+                name: name.to_owned(),
+                reason: "skipped (binary/image/table)".to_owned(),
+            }),
+            Some(Err(e)) => report.failed.push(PakScanFailure {
+                name: name.to_owned(),
+                reason: format!("could not read entry: {e}"),
+            }),
+            Some(Ok(data)) => match classify_entry(name, &data) {
+                Ok((kind, items)) => {
+                    report.parsed += 1;
+                    report.items += items;
+                    *report.by_kind.entry(kind).or_default() += 1;
+                }
+                Err(reason) => report.failed.push(PakScanFailure {
+                    name: name.to_owned(),
+                    reason,
+                }),
+            },
         },
     );
-    scan_entries(source, &names, |name| {
-        entries
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| Err("entry missing from pak index".to_owned()))
-    })
+    if let Err(e) = opened {
+        // The pak never opened (or blew the entry cap): every file
+        // in it counts as not parsed, named when the index reads.
+        let reason = format!("could not open pak: {e}");
+        let failed = match crate::pak::entry_names(pak) {
+            Ok(names) if !names.is_empty() => names
+                .into_iter()
+                .map(|name| PakScanFailure {
+                    name,
+                    reason: reason.clone(),
+                })
+                .collect(),
+            _ => vec![PakScanFailure {
+                name: "(whole pak)".to_owned(),
+                reason,
+            }],
+        };
+        return PakScanReport {
+            source: report.source,
+            failed,
+            ..PakScanReport::default()
+        };
+    }
+    report
 }
 
 /// Scan every `.pak` under `root` recursively, plus loose files,
