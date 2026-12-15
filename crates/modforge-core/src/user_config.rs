@@ -89,6 +89,81 @@ impl UserConfig {
         serde_json::Value::Object(obj).to_string()
     }
 
+    /// Setting keys accepted by [`UserConfig::set_setting`], with
+    /// the value shape each expects.
+    pub const SETTING_KEYS: &[(&str, &str)] = &[
+        ("gameDir", "path to the KCD2 install"),
+        ("userName", "author name for new mods"),
+        ("nexusModsDir", "path to the Nexus mods folder"),
+        ("language", "ISO code or name, e.g. en, hu, English"),
+        ("autoLoadGameData", "true/false"),
+        ("loadAllIcons", "true/false"),
+    ];
+
+    /// Current settings as (key, value) pairs, in file order.
+    #[must_use]
+    pub fn settings(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("gameDir", self.game_dir.clone()),
+            ("userName", self.user_name.clone()),
+            ("nexusModsDir", self.nexus_mods_dir.clone()),
+            ("language", self.language.iso_code().to_owned()),
+            ("autoLoadGameData", self.auto_load_game_data.to_string()),
+            ("loadAllIcons", self.load_all_icons.to_string()),
+        ]
+    }
+
+    /// Update one setting by key (camelCase, kebab-case and
+    /// snake_case spellings all work). Returns the canonical
+    /// `key=value` on success.
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<String, String> {
+        fn parse_bool(value: &str) -> Result<bool, String> {
+            match value.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" | "on" => Ok(true),
+                "false" | "0" | "no" | "off" => Ok(false),
+                _ => Err(format!("expected true/false, got '{value}'")),
+            }
+        }
+        let normalized = key
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        match normalized.as_str() {
+            "gamedir" => self.game_dir = value.to_owned(),
+            "username" => self.user_name = value.to_owned(),
+            "nexusmodsdir" => self.nexus_mods_dir = value.to_owned(),
+            "language" => {
+                self.language = Language::from_iso_code(value.trim())
+                    .or_else(|| Language::from_display_name(value.trim()))
+                    .or_else(|| Language::from_name(value.trim()))
+                    .ok_or_else(|| {
+                        format!("unknown language '{value}' (try an ISO code like en or hu)")
+                    })?;
+            }
+            "autoloadgamedata" => self.auto_load_game_data = parse_bool(value)?,
+            "loadallicons" => self.load_all_icons = parse_bool(value)?,
+            _ => {
+                let keys: Vec<&str> = Self::SETTING_KEYS.iter().map(|(k, _)| *k).collect();
+                return Err(format!(
+                    "unknown setting '{key}' (known: {})",
+                    keys.join(", ")
+                ));
+            }
+        }
+        Ok(self
+            .settings()
+            .into_iter()
+            .find(|(k, _)| {
+                k.chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .collect::<String>()
+                    .to_ascii_lowercase()
+                    == normalized
+            })
+            .map_or_else(String::new, |(k, v)| format!("{k}={v}")))
+    }
+
     #[must_use]
     pub fn save(&self, path: &Path) -> bool {
         if let Some(parent) = path.parent() {
@@ -132,5 +207,26 @@ mod tests {
         assert!(cfg.auto_load_game_data);
         assert!(cfg.load_all_icons);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_one_setting_at_a_time() {
+        let mut cfg = UserConfig::default();
+        assert_eq!(
+            cfg.set_setting("game-dir", "/games/kcd2").unwrap(),
+            "gameDir=/games/kcd2"
+        );
+        assert_eq!(
+            cfg.set_setting("loadAllIcons", "off").unwrap(),
+            "loadAllIcons=false"
+        );
+        assert!(!cfg.load_all_icons);
+        assert_eq!(cfg.set_setting("language", "hu").unwrap(), "language=hu");
+        cfg.set_setting("language", "xx").unwrap_err();
+        cfg.set_setting("autoLoadGameData", "maybe").unwrap_err();
+        cfg.set_setting("nope", "1").unwrap_err();
+        // untouched settings keep their values
+        assert_eq!(cfg.game_dir, "/games/kcd2");
+        assert!(cfg.auto_load_game_data);
     }
 }

@@ -205,7 +205,9 @@ single Workshop-style `<modid>.pak`.
 size + FNV-1a hash; output sorted, first source's casing kept.
 
 ### Scripts (Lua)
-Browse and edit a mod's Lua: loose files under `Data/` and scripts inside
+Browse and edit a mod's Lua, or switch the selector to **Base game** to
+read the vanilla scripts in `Data/Scripts.pak` (read-only; copy one into
+a mod to change it). For a mod: loose files under `Data/` and scripts inside
 `Data/*.pak` (loose wins), entry point marked, syntax highlighting, live sanity
 checks, missing-entry-point and missing-`Script.LoadScript`-target warnings, and a
 *New entry point* button that creates `Data/Scripts/Mods/<modid>.lua` from a
@@ -292,7 +294,10 @@ auto-load game data on startup, Nexus mods folder, refresh. **Load all
 icons** scans every UI texture out of the game/mod paks and keeps it in RAM
 for the items list; turn it off to save memory/startup time, and only the
 placeholder fallback icon (the searching bunny shown for `0`/`replaceme`
-icon ids, e.g. buffs) is loaded. Author names the game
+icon ids, e.g. buffs) is loaded. From a terminal,
+`ModForge --settings` shows current values and keys, and
+`ModForge --set KEY=VALUE` updates one setting at a time
+(e.g. `--set loadAllIcons=false`, `--set language=hu`). Author names the game
 reserves (Henry, Hans, …) are rejected here instead of at export time.
 
 ## Things that are true everywhere

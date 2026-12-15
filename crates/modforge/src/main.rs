@@ -43,6 +43,12 @@ fn main() -> std::process::ExitCode {
         if arg == "--scan-paks" {
             return scan_paks(&args[2..]);
         }
+        if arg == "--set" {
+            return set_setting(&args[2..]);
+        }
+        if arg == "--settings" {
+            return show_settings();
+        }
         if arg == "--help" || arg == "-h" {
             println!(
                 "ModForge {}\n\nUSAGE:\n  ModForge                     start the GUI\n  \
@@ -50,6 +56,8 @@ fn main() -> std::process::ExitCode {
                  ModForge --scan-paks [path]  load every .pak under path (recursive, default:\n                               \
                  the configured game dir's Data/) plus loose files, and report\n                               \
                  per pak what parsed and what did not\n  \
+                 ModForge --set KEY=VALUE     update one setting (see --settings)\n  \
+                 ModForge --settings          show current settings and keys\n  \
                  ModForge --version           print version",
                 modforge_core::update::app_version()
             );
@@ -287,4 +295,55 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         totals.sources, totals.parsed, totals.items, totals.failed
     );
     std::process::ExitCode::SUCCESS
+}
+
+/// `--settings`: print current settings and the keys `--set` takes.
+fn show_settings() -> std::process::ExitCode {
+    let path = modforge_core::user_config::UserConfig::path_in(&modforge_core::paths::config_dir());
+    let config = modforge_core::user_config::UserConfig::load(&path);
+    println!("Settings ({})", path.display());
+    for (key, value) in config.settings() {
+        println!("  {key}={value}");
+    }
+    println!("\nUpdate one at a time:  ModForge --set KEY=VALUE");
+    for (key, shape) in modforge_core::user_config::UserConfig::SETTING_KEYS {
+        println!("  {key:<16} {shape}");
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+/// `--set KEY=VALUE` (or `--set KEY VALUE`): update exactly one
+/// setting in userconfig.json and print the result.
+fn set_setting(args: &[String]) -> std::process::ExitCode {
+    let (key, value) = match args {
+        [pair] => match pair.split_once('=') {
+            Some((k, v)) if !k.trim().is_empty() => (k.trim().to_owned(), v.to_owned()),
+            _ => {
+                eprintln!("error: expected KEY=VALUE (see: ModForge --settings)");
+                return std::process::ExitCode::from(2);
+            }
+        },
+        [key, value] => (key.clone(), value.clone()),
+        _ => {
+            eprintln!("usage: ModForge --set KEY=VALUE  (one setting at a time; see --settings)");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let path = modforge_core::user_config::UserConfig::path_in(&modforge_core::paths::config_dir());
+    let mut config = modforge_core::user_config::UserConfig::load(&path);
+    match config.set_setting(&key, &value) {
+        Ok(canonical) => {
+            if config.save(&path) {
+                println!("{canonical}");
+                std::process::ExitCode::SUCCESS
+            } else {
+                eprintln!("error: could not write {}", path.display());
+                std::process::ExitCode::FAILURE
+            }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::ExitCode::from(2)
+        }
+    }
 }

@@ -88,7 +88,13 @@ pub struct MergeState {
 
 #[derive(Default)]
 pub struct ScriptsState {
+    /// None = base game (Scripts.pak, read-only).
     pub mod_index: Option<usize>,
+    pub source_chosen: bool,
+    /// LoadScript targets missing from the current source, computed
+    /// on reload (reading every script per frame is not an option
+    /// at base-game scale).
+    pub missing_refs: Vec<String>,
     pub scripts: Vec<modforge_core::lua::LuaScript>,
     pub selected: Option<usize>,
     pub text: String,
@@ -1596,37 +1602,64 @@ impl App {
                                 );
                             });
                         }
+                        // Direct is a subset of the whole bundle, so
+                        // equal lengths mean identical sets: one
+                        // button instead of two doing the same thing.
+                        let same = direct_bundle.len() == bundle.len();
                         ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .button(format!("Copy direct ({}) to mod…", direct_bundle.len()))
-                                .on_hover_text(
-                                    "This item plus rows directly connected to it (one layer)",
-                                )
-                                .clicked()
-                            {
-                                self.modal = Some(Modal::AddBundleToMod {
-                                    items: (*direct_bundle).clone(),
-                                    selected: self.item_source.unwrap_or(0),
-                                    new_ids: true,
-                                });
-                            }
-                            if ui
-                                .button(format!("Copy whole bundle ({}) to mod…", bundle.len()))
-                                .on_hover_text("Everything connected, transitively")
-                                .clicked()
-                            {
-                                self.modal = Some(Modal::AddBundleToMod {
-                                    items: (*bundle).clone(),
-                                    selected: self.item_source.unwrap_or(0),
-                                    new_ids: true,
-                                });
+                            if same {
+                                if ui
+                                    .button(format!("Copy bundle ({}) to mod…", bundle.len()))
+                                    .clicked()
+                                {
+                                    self.modal = Some(Modal::AddBundleToMod {
+                                        items: (*bundle).clone(),
+                                        selected: self.item_source.unwrap_or(0),
+                                        new_ids: true,
+                                    });
+                                }
+                            } else {
+                                if ui
+                                    .button(format!(
+                                        "Copy direct ({}) to mod…",
+                                        direct_bundle.len()
+                                    ))
+                                    .on_hover_text(
+                                        "This item plus rows directly connected to it (one layer)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.modal = Some(Modal::AddBundleToMod {
+                                        items: (*direct_bundle).clone(),
+                                        selected: self.item_source.unwrap_or(0),
+                                        new_ids: true,
+                                    });
+                                }
+                                if ui
+                                    .button(format!("Copy whole bundle ({}) to mod…", bundle.len()))
+                                    .on_hover_text("Everything connected, transitively")
+                                    .clicked()
+                                {
+                                    self.modal = Some(Modal::AddBundleToMod {
+                                        items: (*bundle).clone(),
+                                        selected: self.item_source.unwrap_or(0),
+                                        new_ids: true,
+                                    });
+                                }
                             }
                             if let Some(mod_index) = self.item_source {
-                                if ui.button("Duplicate direct here (new ids)").clicked() {
-                                    self.add_bundle_to_mod(&direct_bundle, mod_index, true);
-                                }
-                                if ui.button("Duplicate whole bundle here (new ids)").clicked() {
-                                    self.add_bundle_to_mod(&bundle, mod_index, true);
+                                if same {
+                                    if ui.button("Duplicate bundle here (new ids)").clicked() {
+                                        self.add_bundle_to_mod(&bundle, mod_index, true);
+                                    }
+                                } else {
+                                    if ui.button("Duplicate direct here (new ids)").clicked() {
+                                        self.add_bundle_to_mod(&direct_bundle, mod_index, true);
+                                    }
+                                    if ui.button("Duplicate whole bundle here (new ids)").clicked()
+                                    {
+                                        self.add_bundle_to_mod(&bundle, mod_index, true);
+                                    }
                                 }
                             }
                         });
@@ -5126,18 +5159,14 @@ impl App {
 
     fn scripts_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_scripts"));
-        let forge = self.forge.as_ref().unwrap();
-        if forge.mods.is_empty() {
-            ui.label("No mods loaded".to_owned());
-            return;
-        }
-        if self.scripts.mod_index.is_none() {
-            self.scripts.mod_index = self.edit_mod.or(Some(0));
+        if !self.scripts.source_chosen {
+            self.scripts.mod_index = self.edit_mod;
+            self.scripts.source_chosen = true;
             self.scripts_reload();
         }
         let mut selector = self.scripts.mod_index;
         ui.horizontal(|ui| {
-            self.mod_selector(ui, "scripts_mod", &mut selector, false);
+            self.mod_selector(ui, "scripts_mod", &mut selector, true);
             if ui.button("Reload").clicked() {
                 self.scripts_reload();
             }
@@ -5154,11 +5183,13 @@ impl App {
             {
                 self.scripts.show_entities = true;
             }
-            if !self.scripts.show_entities {
+            if !self.scripts.show_entities && selector.is_some() {
                 ui.separator();
                 if ui.button("New entry point").clicked() {
                     self.scripts_new_entry();
                 }
+            }
+            if !self.scripts.show_entities {
                 search_field(ui, &mut self.scripts.search, "filter scripts", 200.0, None);
             }
         });
@@ -5166,13 +5197,12 @@ impl App {
             self.scripts.mod_index = selector;
             self.scripts_reload();
         }
-        let Some(index) = self.scripts.mod_index else {
-            return;
-        };
+        let is_base = self.scripts.mod_index.is_none();
         let (mod_id, mod_name) = {
             let forge = self.forge.as_ref().unwrap();
-            match forge.mods.get(index) {
+            match self.scripts.mod_index.and_then(|i| forge.mods.get(i)) {
                 Some(m) => (m.id.clone(), m.name.clone()),
+                None if is_base => (String::new(), "Base game".to_owned()),
                 None => return,
             }
         };
@@ -5186,7 +5216,7 @@ impl App {
             .scripts
             .iter()
             .any(|s| s.is_entry_point(&mod_id));
-        if !has_entry {
+        if !is_base && !has_entry {
             ui.label(
                 egui::RichText::new(format!(
                     "No entry point Scripts/Mods/{mod_id}.lua — Lua code will not run"
@@ -5194,27 +5224,12 @@ impl App {
                 .color(WARNING),
             );
         }
-        let known: std::collections::HashSet<String> = self
-            .scripts
-            .scripts
-            .iter()
-            .map(|s| s.inner.to_lowercase())
-            .collect();
-        let mut missing: Vec<String> = Vec::new();
-        for script in &self.scripts.scripts {
-            if let Ok(text) = script.read() {
-                for r in modforge_core::lua::load_script_refs(&text) {
-                    if !known.contains(&r.to_lowercase()) && !missing.contains(&r) {
-                        missing.push(r);
-                    }
-                }
-            }
-        }
-        if !missing.is_empty() {
+        if !self.scripts.missing_refs.is_empty() {
             ui.label(
                 egui::RichText::new(format!(
-                    "LoadScript targets not in this mod: {}",
-                    missing.join(", ")
+                    "LoadScript targets not in this {}: {}",
+                    if is_base { "game data" } else { "mod" },
+                    self.scripts.missing_refs.join(", ")
                 ))
                 .color(WARNING),
             );
@@ -5276,7 +5291,14 @@ impl App {
                     ui.label(egui::RichText::new(problem).color(DANGER));
                 }
                 ui.horizontal(|ui| {
-                    if primary_button(ui, "Save").clicked() {
+                    if is_base {
+                        ui.label(
+                            egui::RichText::new(
+                                "Base game scripts are read-only — copy one into a mod to change it",
+                            )
+                            .color(MUTED),
+                        );
+                    } else if primary_button(ui, "Save").clicked() {
                         self.scripts_save(&mod_id);
                     }
                     let _ = &mod_name;
@@ -5466,6 +5488,7 @@ impl App {
     /// made first and the Lua second, with made-up names throughout.
     fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str) {
         use modforge_core::entities::{default_script_path, normalize_script_path};
+        let read_only = mod_id.is_empty();
         ui.label(
             egui::RichText::new(
                 "Entity classes: Data/Entities/<Name>.ent points at a Lua class script. \
@@ -5536,7 +5559,7 @@ impl App {
                                 .hint_text("Scripts/Entities/MyThing.lua (made-up is fine)")
                                 .desired_width(420.0),
                         );
-                        if ui.button("Pick .lua…").clicked() {
+                        if !read_only && ui.button("Pick .lua…").clicked() {
                             pick_for_edit = true;
                         }
                     });
@@ -5575,7 +5598,12 @@ impl App {
                         }
                     }
                     ui.horizontal(|ui| {
-                        if primary_button(ui, "Save .ent").clicked() {
+                        if read_only {
+                            ui.label(
+                                egui::RichText::new("Base game entities are read-only")
+                                    .color(MUTED),
+                            );
+                        } else if primary_button(ui, "Save .ent").clicked() {
                             save = true;
                         }
                         if let Some(script) = &script {
@@ -5583,13 +5611,16 @@ impl App {
                                 if ui.button("Open script").clicked() {
                                     open_script = true;
                                 }
-                            } else if ui.button("Create script").clicked() {
+                            } else if !read_only && ui.button("Create script").clicked() {
                                 create_script = true;
                             }
                         }
                     });
                     ui.add_space(10.0);
                     ui.separator();
+                }
+                if read_only {
+                    return;
                 }
                 ui.label(egui::RichText::new("New entity").strong().color(TEXT));
                 ui.horizontal(|ui| {
@@ -5853,14 +5884,19 @@ impl App {
     }
 
     fn scripts_reload(&mut self) {
-        let Some(index) = self.scripts.mod_index else {
-            return;
-        };
         let forge = self.forge.as_ref().unwrap();
-        let Some(m) = forge.mods.get(index) else {
-            return;
+        let folder = match self.scripts.mod_index {
+            Some(index) => {
+                let Some(m) = forge.mods.get(index) else {
+                    return;
+                };
+                mod_folder(&forge.user_config.game_dir, &m.id)
+            }
+            // Base game: Data/Scripts.pak (+ loose Data/Scripts),
+            // same collectors — a game dir is shaped like a mod
+            // folder with Data/ inside.
+            None => PathBuf::from(&forge.user_config.game_dir),
         };
-        let folder = mod_folder(&forge.user_config.game_dir, &m.id);
         self.scripts.scripts = modforge_core::lua::collect_scripts(&folder);
         self.scripts.selected = None;
         self.scripts.text.clear();
@@ -5869,6 +5905,23 @@ impl App {
         self.scripts.completion_dismissed = None;
         self.scripts.entities = modforge_core::entities::collect_entities(&folder);
         self.scripts.entity_selected = None;
+        let known: std::collections::HashSet<String> = self
+            .scripts
+            .scripts
+            .iter()
+            .map(|s| s.inner.to_lowercase())
+            .collect();
+        let mut missing: Vec<String> = Vec::new();
+        for script in &self.scripts.scripts {
+            if let Ok(text) = script.read() {
+                for r in modforge_core::lua::load_script_refs(&text) {
+                    if !known.contains(&r.to_lowercase()) && !missing.contains(&r) {
+                        missing.push(r);
+                    }
+                }
+            }
+        }
+        self.scripts.missing_refs = missing;
     }
 
     /// Open a script in the editor by index into `scripts.scripts`.
