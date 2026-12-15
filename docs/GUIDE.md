@@ -241,7 +241,8 @@ duplicates** removes the earlier, shadowed lines and keeps the effective one.
 **Merge duplicates…** is the careful version, git-diff style: one hunk per
 duplicated key showing only the competing lines (green `+` survivor, red `−`
 others), with ±2 context lines on demand for the surrounding comments. Pick
-the surviving line, optionally hand-edit the merged value, choose whether it
+the surviving line, hand-edit the merged key/value/comment (a red line's
+comment can be taken or appended with one click), choose whether it
 stays on its own line or moves to the last line's position, and delete or
 comment out the rest. Same-value duplicates are marked obvious and apply in
 bulk; differing values need an explicit pick, and nothing changes until an

@@ -151,7 +151,12 @@ pub struct ConfigDuplicateDecision {
     pub keep_index: usize,
     pub use_last_position: bool,
     pub comment_others: bool,
+    /// Hand-merged surviving line pieces: key spelling, value and
+    /// inline comment can each come from a different (even deleted)
+    /// occurrence, or be typed manually.
+    pub key: String,
     pub value: String,
+    pub comment: String,
     /// True once the user explicitly chose (same-value groups are
     /// obvious and count as resolved without a click).
     pub explicit: bool,
@@ -3410,7 +3415,9 @@ impl App {
                     keep_index: effective.index,
                     use_last_position: false,
                     comment_others: false,
+                    key: effective.key.clone(),
                     value: effective.value.clone(),
+                    comment: effective.comment.clone().unwrap_or_default(),
                     explicit: group.same_value,
                 }
             });
@@ -3420,7 +3427,9 @@ impl App {
                 .any(|occurrence| occurrence.index == decision.keep_index)
             {
                 decision.keep_index = effective.index;
+                decision.key.clone_from(&effective.key);
                 decision.value.clone_from(&effective.value);
+                decision.comment = effective.comment.clone().unwrap_or_default();
                 decision.explicit = group.same_value;
             }
         }
@@ -3447,7 +3456,9 @@ impl App {
                     "Pick the surviving line per key (green +), the rest are deleted or \
                      commented out (red −). Expand ± context to see the surrounding \
                      comments. Same-value duplicates are obvious; differing values need \
-                     your pick. Nothing is applied until you press an Apply button.",
+                     your pick. The merged key/value/comment below are editable, and a \
+                     red line's comment can be taken or appended. Nothing is applied \
+                     until you press an Apply button.",
                 )
                 .color(MUTED)
                 .size(12.0),
@@ -3532,8 +3543,33 @@ impl App {
                                             ui.horizontal_wrapped(|ui| {
                                                 if ui.radio(selected, "Keep").clicked() && !selected
                                                 {
+                                                    let old = group.occurrences.iter().find(
+                                                        |other| {
+                                                            other.index == decision.keep_index
+                                                        },
+                                                    );
+                                                    let comment_untouched = old.is_some_and(
+                                                        |old| {
+                                                            decision.comment
+                                                                == old
+                                                                    .comment
+                                                                    .clone()
+                                                                    .unwrap_or_default()
+                                                        },
+                                                    );
+                                                    let key_untouched = old
+                                                        .is_some_and(|old| decision.key == old.key);
                                                     decision.keep_index = occurrence.index;
                                                     decision.value.clone_from(&occurrence.value);
+                                                    if comment_untouched {
+                                                        decision.comment = occurrence
+                                                            .comment
+                                                            .clone()
+                                                            .unwrap_or_default();
+                                                    }
+                                                    if key_untouched {
+                                                        decision.key.clone_from(&occurrence.key);
+                                                    }
                                                     decision.explicit = true;
                                                 }
                                                 ui.label(
@@ -3552,6 +3588,34 @@ impl App {
                                                             .color(MUTED)
                                                             .size(12.0),
                                                     );
+                                                }
+                                                if let Some(comment) = &occurrence.comment {
+                                                    if ui
+                                                        .small_button("Use comment")
+                                                        .on_hover_text(
+                                                            "Put this line's comment on the merged line",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        decision.comment.clone_from(comment);
+                                                        decision.explicit = true;
+                                                    }
+                                                    if !decision.comment.trim().is_empty()
+                                                        && decision.comment != *comment
+                                                        && ui
+                                                            .small_button("Append comment")
+                                                            .on_hover_text(
+                                                                "Append this comment to the merged comment",
+                                                            )
+                                                            .clicked()
+                                                    {
+                                                        decision.comment = format!(
+                                                            "{} / {}",
+                                                            decision.comment.trim(),
+                                                            comment.trim()
+                                                        );
+                                                        decision.explicit = true;
+                                                    }
                                                 }
                                                 if occurrence.effective {
                                                     cfg_badge(ui, "effective now", ACCENT);
@@ -3614,7 +3678,17 @@ impl App {
                                         });
                                 }
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label("Merged value:");
+                                    ui.label("Merged line:");
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut decision.key)
+                                                .desired_width(220.0),
+                                        )
+                                        .changed()
+                                    {
+                                        decision.explicit = true;
+                                    }
+                                    ui.label("=");
                                     if ui
                                         .add(
                                             egui::TextEdit::singleline(&mut decision.value)
@@ -3624,6 +3698,47 @@ impl App {
                                     {
                                         decision.explicit = true;
                                     }
+                                    ui.label(";");
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut decision.comment)
+                                                .hint_text("comment (can come from a red line)")
+                                                .desired_width(340.0),
+                                        )
+                                        .changed()
+                                    {
+                                        decision.explicit = true;
+                                    }
+                                    if !decision.comment.is_empty()
+                                        && ui
+                                            .small_button("✕")
+                                            .on_hover_text("Clear merged comment")
+                                            .clicked()
+                                    {
+                                        decision.comment.clear();
+                                        decision.explicit = true;
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "→ {}={}{}",
+                                            decision.key,
+                                            decision.value,
+                                            if decision.comment.trim().is_empty() {
+                                                String::new()
+                                            } else if decision.comment.trim().starts_with("//")
+                                                || decision.comment.trim().starts_with("--")
+                                            {
+                                                format!(" {}", decision.comment.trim())
+                                            } else {
+                                                format!(" ; {}", decision.comment.trim())
+                                            }
+                                        ))
+                                        .color(SUCCESS)
+                                        .monospace()
+                                        .size(12.0),
+                                    );
+                                });
+                                ui.horizontal_wrapped(|ui| {
                                     if ui
                                         .radio(!decision.use_last_position, "Keep chosen line here")
                                         .clicked()
@@ -3713,7 +3828,11 @@ impl App {
                     if let Some(changed) = doc.resolve_duplicate(
                         key,
                         decision.keep_index,
-                        Some(&decision.value),
+                        modforge_core::cfg::CfgDuplicateResolution {
+                            key_override: Some(&decision.key),
+                            value_override: Some(&decision.value),
+                            comment_override: Some(Some(&decision.comment)),
+                        },
                         placement,
                         others,
                     ) {

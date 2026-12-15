@@ -446,6 +446,18 @@ pub enum CfgDuplicatePlacement {
     KeepLastLine,
 }
 
+/// Hand-merged pieces of the surviving line. Each field left `None`
+/// keeps the chosen occurrence's piece; the comment is double-optional
+/// so it can also be explicitly cleared (`Some(None)`). This is how a
+/// comment (or key spelling) from a red, deleted line survives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CfgDuplicateResolution<'a> {
+    /// Key spelling; must still name the same cvar (case may differ).
+    pub key_override: Option<&'a str>,
+    pub value_override: Option<&'a str>,
+    pub comment_override: Option<Option<&'a str>>,
+}
+
 /// What happens to the non-surviving occurrences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CfgDuplicateOthers {
@@ -688,9 +700,9 @@ impl CfgDocument {
     }
 
     /// Resolve one duplicate group git-diff style: `keep_index` is the
-    /// chosen occurrence, `value_override` optionally replaces its
-    /// value (a hand-merged value), `placement` decides which line
-    /// survives, and `others` deletes or comments out the rest.
+    /// chosen occurrence, `resolution` optionally hand-merges its
+    /// key/value/comment, `placement` decides which line survives,
+    /// and `others` deletes or comments out the rest.
     /// Returns the number of lines removed/commented, or `None` when
     /// the choice no longer matches the document (stale indices after
     /// an edit) — callers refresh instead of guessing.
@@ -698,7 +710,7 @@ impl CfgDocument {
         &mut self,
         key: &str,
         keep_index: usize,
-        value_override: Option<&str>,
+        resolution: CfgDuplicateResolution<'_>,
         placement: CfgDuplicatePlacement,
         others: CfgDuplicateOthers,
     ) -> Option<usize> {
@@ -715,14 +727,29 @@ impl CfgDocument {
             CfgDuplicatePlacement::KeepChosenLine => keep_index,
             CfgDuplicatePlacement::KeepLastLine => last_index,
         };
-        let value = value_override.map_or_else(|| chosen.value.clone(), str::to_owned);
-        let comment = chosen.comment.clone();
+        if let Some(key_override) = resolution.key_override {
+            if !valid_key(key_override) || !key_override.eq_ignore_ascii_case(key) {
+                return None;
+            }
+        }
+        let value = resolution
+            .value_override
+            .map_or_else(|| chosen.value.clone(), str::to_owned);
+        let comment = match resolution.comment_override {
+            None => chosen.comment.clone(),
+            Some(None) => None,
+            Some(Some(text)) if text.trim().is_empty() => None,
+            Some(Some(text)) => Some(text.trim().to_owned()),
+        };
         if let Some(CfgLine::Setting {
+            key: slot_key,
             value: slot,
             comment: slot_comment,
-            ..
         }) = self.lines.get_mut(survivor)
         {
+            if let Some(key_override) = resolution.key_override {
+                *slot_key = key_override.to_owned();
+            }
             *slot = value;
             *slot_comment = comment;
         } else {
@@ -1330,7 +1357,7 @@ mod document_tests {
             doc.resolve_duplicate(
                 "r_vsync",
                 1,
-                None,
+                CfgDuplicateResolution::default(),
                 CfgDuplicatePlacement::KeepChosenLine,
                 CfgDuplicateOthers::Delete,
             ),
@@ -1347,7 +1374,10 @@ mod document_tests {
             doc.resolve_duplicate(
                 "r_VSync",
                 1,
-                Some("2"),
+                CfgDuplicateResolution {
+                    value_override: Some("2"),
+                    ..CfgDuplicateResolution::default()
+                },
                 CfgDuplicatePlacement::KeepLastLine,
                 CfgDuplicateOthers::CommentOut,
             ),
@@ -1358,13 +1388,63 @@ mod document_tests {
         assert!(out.contains("R_VSYNC=2 ; old note"), "{out}");
         assert_eq!(doc.get("r_VSync"), Some("2"));
 
+        // Hand-merge pieces from the red line: keep the effective
+        // line/value, but take the deleted line's key spelling and
+        // comment, with a manually edited comment on top.
+        let mut doc = CfgDocument::parse(text);
+        assert_eq!(
+            doc.resolve_duplicate(
+                "r_VSync",
+                3,
+                CfgDuplicateResolution {
+                    key_override: Some("r_VSync"),
+                    value_override: Some("1"),
+                    comment_override: Some(Some("old note / new note")),
+                },
+                CfgDuplicatePlacement::KeepChosenLine,
+                CfgDuplicateOthers::Delete,
+            ),
+            Some(1)
+        );
+        assert!(doc.to_string().contains("r_VSync=1 ; old note / new note"));
+        // Comment can be cleared, and a different cvar name is rejected.
+        let mut doc = CfgDocument::parse(text);
+        assert_eq!(
+            doc.resolve_duplicate(
+                "r_VSync",
+                3,
+                CfgDuplicateResolution {
+                    comment_override: Some(None),
+                    ..CfgDuplicateResolution::default()
+                },
+                CfgDuplicatePlacement::KeepChosenLine,
+                CfgDuplicateOthers::Delete,
+            ),
+            Some(1)
+        );
+        assert!(doc.to_string().contains("R_VSYNC=1\n"));
+        let mut doc = CfgDocument::parse(text);
+        assert_eq!(
+            doc.resolve_duplicate(
+                "r_VSync",
+                3,
+                CfgDuplicateResolution {
+                    key_override: Some("sys_MaxFPS"),
+                    ..CfgDuplicateResolution::default()
+                },
+                CfgDuplicatePlacement::KeepChosenLine,
+                CfgDuplicateOthers::Delete,
+            ),
+            None
+        );
+
         // Stale choices are rejected, not guessed.
         let mut doc = CfgDocument::parse(text);
         assert_eq!(
             doc.resolve_duplicate(
                 "r_VSync",
                 2,
-                None,
+                CfgDuplicateResolution::default(),
                 CfgDuplicatePlacement::KeepChosenLine,
                 CfgDuplicateOthers::Delete,
             ),
