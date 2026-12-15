@@ -134,7 +134,9 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> 
     let mut used: HashSet<String> = taken.clone();
     let mut remap: HashMap<String, String> = HashMap::new();
     for item in items {
-        if remap.contains_key(&item.id) {
+        // Composite-key join rows have no id of their own: their
+        // identity is the referenced ids, rewritten below.
+        if remap.contains_key(&item.id) || item.entry.id_key.contains('+') {
             continue;
         }
         let new_id = if is_uuid(&item.id) {
@@ -194,6 +196,19 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> 
                 {
                     attr.value = AttrValue::Str(format!("{value}_copy"));
                 }
+            }
+            if copy.entry.id_key.contains('+') {
+                let parts: Vec<String> = copy
+                    .entry
+                    .id_keys()
+                    .map(|k| {
+                        copy.attributes()
+                            .iter()
+                            .find(|a| a.name == k)
+                            .map_or_else(String::new, |a| a.serialize())
+                    })
+                    .collect();
+                copy.id = parts.join("+");
             }
             copy
         })

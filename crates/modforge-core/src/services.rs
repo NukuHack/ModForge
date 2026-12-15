@@ -46,12 +46,7 @@ fn item_from_element(
     if entry.is_tree {
         attributes.extend(tree_child_attributes(element));
     }
-    ModItem::with_attributes(
-        entry,
-        element.attr(entry.id_key).unwrap_or("").to_owned(),
-        *source_path,
-        attributes,
-    )
+    ModItem::with_attributes(entry, entry.id_of(element), *source_path, attributes)
 }
 
 fn tree_child_attributes(element: &XmlNode) -> Vec<Attribute> {
@@ -158,6 +153,7 @@ fn generic_entry(
         file_name: leak(file_stem),
         xml_obj_name: leak(tag),
         parent_name: leak(parent),
+        table_version: "1",
         show_in_display: true,
         is_tree: true,
     }));
@@ -206,9 +202,12 @@ fn read_items_from_xml_inner(
             // weapon classes: Java dropped attributes and could not write
             // them back; keep the attributes so they round-trip.
             let mut item = item_from_element(&root, entry, source_path);
-            item.id = root
-                .attr(entry.id_key)
-                .map_or_else(|| format!("storm_{}", random_string(8)), str::to_owned);
+            let root_id = entry.id_of(&root);
+            item.id = if root_id.trim_matches('+').is_empty() {
+                format!("storm_{}", random_string(8))
+            } else {
+                root_id
+            };
             // children become tree attributes so nothing is lost
             if let Some(attrs) = item.attributes_mut() {
                 attrs.extend(tree_child_attributes(&root));
@@ -472,6 +471,20 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
     } else {
         new_database(first)
     };
+    // Index existing rows by (parent, tag, id) once: scanning the
+    // group per item is O(n^2) on thousand-row tables (soul, role).
+    let mut index: std::collections::HashMap<(String, String, String), (usize, usize)> =
+        std::collections::HashMap::new();
+    for (gi, group) in root.children.iter().enumerate() {
+        for (ci, child) in group.children.iter().enumerate() {
+            if let Some(entry) = ItemEntry::by_xml_obj_name(&child.tag) {
+                index.insert(
+                    (group.tag.clone(), child.tag.clone(), entry.id_of(child)),
+                    (gi, ci),
+                );
+            }
+        }
+    }
     for item in items {
         let entry = item.entry;
         if !root.children.iter().any(|c| c.tag == entry.parent_name) {
@@ -479,27 +492,31 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
             g.set_attr("version", entry.version());
             root.children.push(g);
         }
-        let Some(group) = root
+        let Some(gi) = root
             .children
-            .iter_mut()
-            .find(|c| c.tag == entry.parent_name)
+            .iter()
+            .position(|c| c.tag == entry.parent_name)
         else {
             continue;
         };
         let new_el = item_element(item);
-        let id_val = new_el.attr(entry.id_key).unwrap_or("");
-        let mut replaced = false;
-        if !id_val.trim().is_empty() {
-            for existing in &mut group.children {
-                if existing.tag == new_el.tag && existing.attr(entry.id_key) == Some(id_val) {
-                    *existing = new_el.clone();
-                    replaced = true;
-                    break;
-                }
-            }
-        }
-        if !replaced {
-            group.children.push(new_el);
+        let id_val = entry.id_of(&new_el);
+        let key = (
+            entry.parent_name.to_owned(),
+            new_el.tag.clone(),
+            id_val.clone(),
+        );
+        let existing = if id_val.trim_matches('+').trim().is_empty() {
+            None
+        } else {
+            index.get(&key).copied()
+        };
+        if let Some((egi, ci)) = existing {
+            root.children[egi].children[ci] = new_el;
+        } else {
+            let ci = root.children[gi].children.len();
+            root.children[gi].children.push(new_el);
+            index.insert(key, (gi, ci));
         }
     }
     // deterministic element order (Java: HashSet order), borrowed keys
@@ -509,10 +526,9 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
             .map(|i| i.entry)
             .find(|e| e.parent_name == group.tag)
         {
-            group.children.sort_by(|a, b| {
-                (a.tag.as_str(), a.attr(entry.id_key).unwrap_or(""))
-                    .cmp(&(b.tag.as_str(), b.attr(entry.id_key).unwrap_or("")))
-            });
+            group
+                .children
+                .sort_by_cached_key(|a| (a.tag.clone(), entry.id_of(a)));
         }
     }
     write_xml(&to_us_ascii(&root.render(0)), out)
@@ -1519,9 +1535,11 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
                 attrs.insert(attr.name.to_owned(), attr.serialize());
             }
         }
-        attrs
-            .entry(item.entry.id_key.to_owned())
-            .or_insert_with(|| item.id.clone());
+        if !item.entry.id_key.contains('+') {
+            attrs
+                .entry(item.entry.id_key.to_owned())
+                .or_insert_with(|| item.id.clone());
+        }
         for issue in validate_item(tag, &attrs, catalog) {
             findings.push(Finding {
                 item_id: Some(item.id.clone()),
@@ -1770,8 +1788,8 @@ mod tests {
 
     #[test]
     fn generic_table_rows_round_trip() {
-        // roadmap: tables not yet covered (e.g. rpg/skill.xml) parse as
-        // generic items with children preserved, and write back merged.
+        // rpg/skill.xml is a typed table now; rows keep child
+        // elements and write back merged.
         let xml = r#"<database><skills version="1">
           <skill skill_id="alchemy" name="Alchemy"><perk_ref id="p1"/></skill>
           <skill skill_id="combat" name="Combat"/>
@@ -1783,7 +1801,7 @@ mod tests {
             &mut items,
         );
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].entry.class, "skill");
+        assert_eq!(items[0].entry.class, "Skill");
         assert_eq!(items[0].id, "alchemy");
         assert_eq!(items[0].entry.parent_name, "skills");
         assert!(items[0].attributes().iter().any(|a| a.name == "perk_ref"));
@@ -1798,6 +1816,40 @@ mod tests {
         let text = std::fs::read_to_string(&staged).unwrap();
         assert!(text.contains("skill_id=\"alchemy\""), "{text}");
         assert!(text.contains("<perk_ref"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn composite_key_join_rows_load_and_merge() {
+        // location2perk identity is (location_id, perk_id): rows
+        // sharing one half must not dedupe or overwrite each other.
+        let xml = r#"<database><location2perks version="1">
+          <location2perk location_id="1" perk_id="10"/>
+          <location2perk location_id="1" perk_id="11"/>
+          <location2perk location_id="2" perk_id="10"/>
+        </location2perks></database>"#;
+        let mut items = Vec::new();
+        read_items_from_xml(
+            xml.as_bytes(),
+            "Tables.pak:Libs/Tables/rpg/location2perk.xml",
+            &mut items,
+        );
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].id, "1+10");
+        assert_eq!(items[1].id, "1+11");
+        let dir = std::env::temp_dir().join(format!("modforge-composite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let mut m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+        m.items = items;
+        write_mod_items(&m, &game.to_string_lossy());
+        // writing again replaces by composite key, not appends
+        write_mod_items(&m, &game.to_string_lossy());
+        let staged =
+            game.join("Mods/my_mod/Data/_stage/Tables/Libs/Tables/rpg/location2perk__my_mod.xml");
+        let text = std::fs::read_to_string(&staged).unwrap();
+        assert_eq!(text.matches("<location2perk ").count(), 3, "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

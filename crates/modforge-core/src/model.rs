@@ -50,12 +50,22 @@ impl ItemEntry {
         display_name(self.class)
     }
     #[must_use]
-    pub fn version(&self) -> &'static str {
-        if self.parent_name == "ItemClasses" {
-            "8"
-        } else {
-            "1"
-        }
+    pub const fn version(&self) -> &'static str {
+        self.table_version
+    }
+    /// Id attribute names: one, or several for composite-key join
+    /// tables (`id_key` is `"a+b"` there).
+    pub fn id_keys(&self) -> impl Iterator<Item = &'static str> {
+        self.id_key.split('+')
+    }
+    /// This row's identity: the id attribute value, or composite
+    /// values joined with `+` for join tables.
+    #[must_use]
+    pub fn id_of(&self, element: &XmlNode) -> String {
+        self.id_keys()
+            .map(|k| element.attr(k).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("+")
     }
     /// File-handler types keep their whole document (storm, weapon classes).
     #[must_use]
@@ -990,7 +1000,7 @@ mod tests {
 
     #[test]
     fn entries() {
-        assert_eq!(ItemEntry::all().len(), 72);
+        assert_eq!(ItemEntry::all().len(), 185);
         let perk = ItemEntry::by_class("Perk").unwrap();
         assert_eq!(
             (perk.id_key, perk.file_name, perk.parent_name),

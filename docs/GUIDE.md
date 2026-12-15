@@ -99,10 +99,15 @@ modding footgun. The detail pane shows the connected set; copying brings the who
 bundle, optionally with fresh ids and every internal reference rewritten.
 
 *Technical:* base-game tables are parsed in parallel across cores; rows hold a
-pointer into a static registry of the 72 known table types instead of cloned
+pointer into a static registry of the 185 known table types instead of cloned
 metadata, attribute names and paths are interned, and the filter/bundle results
 are cached per frame (egui redraws constantly; rescanning tens of thousands of
-rows per frame was the old bottleneck). Unknown table types still load as generic
+rows per frame was the old bottleneck). The registry covers every `Tables.pak`
+table that used to be roadmap "not yet covered" — skills, souls, shops, alchemy
+recipes, roles, cutscenes, tutorials and the lookup/join tables between them —
+with id keys from the primary keys in the game's `schema0.xsd` (composite keys
+for join tables, so rows sharing one half never dedupe or overwrite each
+other). Unknown table types still load as generic
 rows with their child XML preserved, so nothing is invisible. Validation uses the
 game's own `item.xsd` plus vanilla value ranges, GUID/name rules and duplicate
 checks. UUIDs are kept verbatim — the game is more forgiving than the UUID
