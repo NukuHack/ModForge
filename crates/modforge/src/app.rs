@@ -10,7 +10,7 @@ use modforge_core::mods::Loadouts;
 use modforge_core::services::Forge;
 use modforge_core::update::Release;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
@@ -183,6 +183,14 @@ pub struct BundleKey {
     pub id: String,
 }
 
+/// One localization browser row: key, value, referencing attribute
+/// name, referencing item.
+pub type LangRow = (String, String, Option<String>, Option<ModItem>);
+pub type LangRows = std::rc::Rc<Vec<LangRow>>;
+/// Cache key for localization rows: (generation, source, language,
+/// type filter, search).
+pub type LangCacheKey = (u64, Option<usize>, Language, String, String);
+
 /// One entry in the item navigation history: which mod (None = base
 /// game), which class, which id. Stored by mod id, not index, so it
 /// survives rescans and restarts.
@@ -234,6 +242,11 @@ pub struct App {
     pub lang_type_filter: String,
     pub lang_search: String,
     pub lang_selected: Option<(String, String, Option<String>, Option<ModItem>)>,
+    /// Cached localization rows; rebuilding them scans every item and
+    /// clones every string, which at base-game scale ran per frame and
+    /// made the page crawl. Key: (generation, source, language, type
+    /// filter, search).
+    pub lang_cache: Option<(LangCacheKey, LangRows)>,
     // settings form
     pub settings: crate::pages::SettingsForm,
     pub audio: crate::pages::AudioState,
@@ -306,6 +319,7 @@ impl App {
             lang_type_filter: "All Attributes".to_owned(),
             lang_search: String::new(),
             lang_selected: None,
+            lang_cache: None,
             settings: Default::default(),
             audio: crate::pages::AudioState::default(),
             skin: crate::pages::SkinState::default(),
@@ -1365,6 +1379,107 @@ pub fn apply_theme(ctx: &egui::Context) {
 
 /// Add a system CJK font as fallback so Chinese/Japanese/Korean UI text and
 /// mod data render on every OS (egui's bundled fonts have no CJK).
+/// System fonts that cover CJK beyond the embedded subset (which only
+/// has the UI translations' characters — game localization text needs
+/// thousands more hanzi/hangul/kana). Discovery, in order:
+/// fontconfig charset queries (Linux), known install paths per OS,
+/// then a scan of the usual font directories. Returns font file bytes.
+fn system_cjk_fonts() -> Vec<Vec<u8>> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    // fontconfig: ask for a font covering a hanzi, a traditional-only
+    // hanzi, hangul and kana; distinct answers cover each script.
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    for charset in ["6ce2", "97d3", "ac00", "3042"] {
+        if let Ok(out) = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}", &format!(":charset={charset}")])
+            .output()
+        {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !path.is_empty() {
+                paths.push(path.into());
+            }
+        }
+    }
+    let candidates: &[&str] = &[
+        "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\msjh.ttc",
+        "C:\\Windows\\Fonts\\malgun.ttf",
+        "C:\\Windows\\Fonts\\YuGothM.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        // Debian/Ubuntu, Fedora (google-noto-cjk), Arch, openSUSE, …
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-VF.ttf",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    ];
+    paths.extend(candidates.iter().map(PathBuf::from));
+    // Last resort: scan font dirs for anything CJK-flavoured.
+    fn scan(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth == 0 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                scan(&path, depth - 1, out);
+            } else {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                if (name.contains("cjk")
+                    || name.contains("notosanssc")
+                    || name.contains("notosanstc")
+                    || name.contains("notosansjp")
+                    || name.contains("notosanskr")
+                    || name.contains("wqy")
+                    || name.contains("nanum")
+                    || name.contains("droidsansfallback"))
+                    && !name.contains("bold")
+                    && !name.contains("serif")
+                {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    let mut scanned = Vec::new();
+    scan(Path::new("/usr/share/fonts"), 3, &mut scanned);
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        scan(&home.join(".local/share/fonts"), 3, &mut scanned);
+        scan(&home.join(".fonts"), 3, &mut scanned);
+    }
+    scanned.sort();
+    paths.extend(scanned);
+
+    let mut seen = std::collections::HashSet::new();
+    let mut fonts = Vec::new();
+    for path in paths {
+        if fonts.len() >= 4 {
+            break;
+        }
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&path) {
+            // sanity: a real font file, not an error page or empty stub
+            if bytes.len() > 100_000 {
+                fonts.push(bytes);
+            }
+        }
+    }
+    fonts
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     // Embedded fallback subsets (assets/fonts/, scripts/subset-fonts.py):
     // egui's bundled font has no CJK/Cyrillic-ext/arrows, which rendered
@@ -1382,40 +1497,29 @@ pub fn install_fonts(ctx: &egui::Context) {
             "../../../assets/fonts/ModForgeCJK.otf"
         ))),
     );
-    // A system CJK font, when present, covers user text beyond the subset.
-    let candidates: &[&str] = &[
-        "C:\\Windows\\Fonts\\msyh.ttc",
-        "C:\\Windows\\Fonts\\malgun.ttf",
-        "C:\\Windows\\Fonts\\YuGothM.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
-    ];
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "cjk-system".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            break;
-        }
+    // System CJK fonts cover game/user text beyond the subset; they go
+    // before the subset in the fallback list so full coverage wins.
+    let system = system_cjk_fonts();
+    for (i, bytes) in system.into_iter().enumerate() {
+        fonts.font_data.insert(
+            format!("cjk-system-{i}"),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
     }
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         let list = fonts.families.entry(family).or_default();
         list.push("symbols".to_owned());
-        list.push("cjk-subset".to_owned());
-        if fonts.font_data.contains_key("cjk-system") {
-            list.push("cjk-system".to_owned());
+        let mut i = 0;
+        while fonts.font_data.contains_key(&format!("cjk-system-{i}")) {
+            list.push(format!("cjk-system-{i}"));
+            i += 1;
         }
+        list.push("cjk-subset".to_owned());
     }
     ctx.set_fonts(fonts);
 }
 
-pub fn open_in_file_manager(path: &std::path::Path) {
+pub fn open_in_file_manager(path: &Path) {
     #[cfg(target_os = "windows")]
     let cmd = ("explorer", vec![path.to_string_lossy().into_owned()]);
     #[cfg(target_os = "macos")]

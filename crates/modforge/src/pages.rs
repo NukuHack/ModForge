@@ -1488,20 +1488,26 @@ impl App {
             let list_width = (ui.available_width() * 0.55).max(320.0);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
+                if entries.is_empty() {
+                    let lang = self.lang_choice.display_name().to_owned();
+                    ui.label(
+                        egui::RichText::new(self.tf("ui_no_localization_data", &[&lang]))
+                            .color(MUTED),
+                    );
+                }
+                // Virtualized rows: base-game localization is tens of
+                // thousands of entries; laying out even 2000 labels per
+                // frame made this page run at ~2fps. Only the visible
+                // rows exist as widgets now.
+                let mut clicked: Option<usize> = None;
                 egui::ScrollArea::vertical()
                     .id_salt("lang_list")
                     .min_scrolled_height(320.0)
                     .auto_shrink([false, false])
                     .max_height(560.0)
-                    .show(ui, |ui| {
-                        if entries.is_empty() {
-                            let lang = self.lang_choice.display_name().to_owned();
-                            ui.label(
-                                egui::RichText::new(self.tf("ui_no_localization_data", &[&lang]))
-                                    .color(MUTED),
-                            );
-                        }
-                        for (key, value, attr, item) in entries.iter().take(2000) {
+                    .show_rows(ui, 22.0, entries.len(), |ui, range| {
+                        for idx in range {
+                            let (key, _value, attr, item) = &entries[idx];
                             let selected = self
                                 .lang_selected
                                 .as_ref()
@@ -1520,11 +1526,15 @@ impl App {
                                 )
                                 .clicked()
                             {
-                                self.lang_selected =
-                                    Some((key.clone(), value.clone(), attr.clone(), item.clone()));
+                                clicked = Some(idx);
                             }
                         }
                     });
+                if let Some(idx) = clicked {
+                    let (key, value, attr, item) = &entries[idx];
+                    self.lang_selected =
+                        Some((key.clone(), value.clone(), attr.clone(), item.clone()));
+                }
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -1568,7 +1578,25 @@ impl App {
         });
     }
 
-    fn lang_entries(&self) -> Vec<(String, String, Option<String>, Option<ModItem>)> {
+    fn lang_entries(&mut self) -> crate::app::LangRows {
+        let key = (
+            self.items_generation,
+            self.lang_source,
+            self.lang_choice,
+            self.lang_type_filter.clone(),
+            self.lang_search.clone(),
+        );
+        if let Some((cached_key, entries)) = &self.lang_cache {
+            if *cached_key == key {
+                return entries.clone();
+            }
+        }
+        let entries = std::rc::Rc::new(self.build_lang_entries());
+        self.lang_cache = Some((key, entries.clone()));
+        entries
+    }
+
+    fn build_lang_entries(&self) -> Vec<crate::app::LangRow> {
         let forge = self.forge.as_ref().unwrap();
         let data = match self.lang_source {
             None => &forge.game,
