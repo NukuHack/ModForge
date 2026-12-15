@@ -27,6 +27,7 @@ pub mod image;
 pub mod language;
 pub mod localization;
 pub mod lua;
+pub mod lua_api;
 pub mod model;
 pub mod mods;
 pub mod pak;

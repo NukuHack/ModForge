@@ -95,6 +95,15 @@ pub struct ScriptsState {
     pub text: String,
     pub dirty: bool,
     pub search: String,
+    /// Autocomplete popup state for the script editor.
+    pub completion_selected: usize,
+    pub completion_prefix: String,
+    /// Editor cursor as a byte offset into `text`, from the last frame.
+    pub editor_cursor: Option<usize>,
+    pub editor_focused: bool,
+    /// (cursor, prefix) the user dismissed with Esc; the popup stays
+    /// hidden until either changes.
+    pub completion_dismissed: Option<(usize, String)>,
 }
 
 #[derive(Default, Clone)]
@@ -3233,21 +3242,7 @@ impl App {
                         );
                     }
                 }
-                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-                    let mut job = lua_highlight(text.as_str());
-                    job.wrap.max_width = wrap_width;
-                    ui.fonts_mut(|f| f.layout_job(job))
-                };
-                let resp = ui.add(
-                    egui::TextEdit::multiline(&mut self.scripts.text)
-                        .code_editor()
-                        .desired_width(760.0)
-                        .desired_rows(28)
-                        .layouter(&mut layouter),
-                );
-                if resp.changed() {
-                    self.scripts.dirty = true;
-                }
+                self.scripts_editor(ui);
                 for problem in modforge_core::lua::syntax_problems(&self.scripts.text) {
                     ui.label(egui::RichText::new(problem).color(DANGER));
                 }
@@ -3265,10 +3260,184 @@ impl App {
                 Ok(text) => {
                     self.scripts.text = text;
                     self.scripts.dirty = false;
+                    self.scripts.editor_cursor = None;
+                    self.scripts.completion_dismissed = None;
                 }
                 Err(e) => self.error(e.to_string()),
             }
         }
+    }
+
+    /// Current autocomplete candidates, honouring Esc dismissal and
+    /// resetting the selection when the typed prefix changes.
+    fn scripts_completions(&mut self) -> Option<modforge_core::lua::Completions> {
+        let cursor = self.scripts.editor_cursor?;
+        let comp = modforge_core::lua::completions(&self.scripts.text, cursor)?;
+        if self.scripts.completion_dismissed.as_ref() == Some(&(cursor, comp.prefix.clone())) {
+            return None;
+        }
+        if comp.prefix != self.scripts.completion_prefix {
+            self.scripts.completion_prefix.clone_from(&comp.prefix);
+            self.scripts.completion_selected = 0;
+        }
+        self.scripts.completion_selected = self
+            .scripts
+            .completion_selected
+            .min(comp.items.len().saturating_sub(1));
+        Some(comp)
+    }
+
+    /// The Lua code editor with API autocomplete popup. Keys are consumed
+    /// before the TextEdit sees them while the popup is open, so Tab/Enter
+    /// accept instead of indenting/newline and arrows move the selection
+    /// instead of the cursor. The GUI cannot be screenshot-verified in
+    /// the sandbox; this needs nukuhack's eyes on a real machine.
+    fn scripts_editor(&mut self, ui: &mut egui::Ui) {
+        let mut accept: Option<usize> = None;
+        if self.scripts.editor_focused {
+            if let Some(comp) = self.scripts_completions() {
+                let count = comp.items.len();
+                let (down, up, esc, tab, enter) = ui.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    )
+                });
+                if down {
+                    self.scripts.completion_selected =
+                        (self.scripts.completion_selected + 1) % count;
+                }
+                if up {
+                    self.scripts.completion_selected =
+                        (self.scripts.completion_selected + count - 1) % count;
+                }
+                if esc {
+                    if let Some(cursor) = self.scripts.editor_cursor {
+                        self.scripts.completion_dismissed = Some((cursor, comp.prefix));
+                    }
+                }
+                if tab || enter {
+                    accept = Some(self.scripts.completion_selected);
+                }
+            }
+        }
+
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+            let mut job = lua_highlight(text.as_str());
+            job.wrap.max_width = wrap_width;
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let mut output = egui::TextEdit::multiline(&mut self.scripts.text)
+            .code_editor()
+            .desired_width(760.0)
+            .desired_rows(28)
+            .layouter(&mut layouter)
+            .show(ui);
+        if output.response.changed() {
+            self.scripts.dirty = true;
+        }
+        self.scripts.editor_focused = output.response.has_focus();
+        let cursor_char = output.cursor_range.map(|r| r.primary.index.0);
+        self.scripts.editor_cursor = cursor_char.map(|c| char_to_byte(&self.scripts.text, c));
+
+        if accept.is_none() && self.scripts.editor_focused {
+            if let (Some(comp), Some(cursor_char)) = (self.scripts_completions(), cursor_char) {
+                accept = self.scripts_completion_popup(ui, &output, &comp, cursor_char);
+            }
+        }
+
+        if let Some(index) = accept {
+            if let (Some(cursor), Some(comp)) =
+                (self.scripts.editor_cursor, self.scripts_completions())
+            {
+                if let Some(item) = comp.items.get(index).cloned() {
+                    let new_cursor = modforge_core::lua::apply_completion(
+                        &mut self.scripts.text,
+                        cursor,
+                        &comp,
+                        &item,
+                    );
+                    self.scripts.dirty = true;
+                    self.scripts.editor_cursor = Some(new_cursor);
+                    self.scripts.completion_dismissed = None;
+                    let char_index = byte_to_char(&self.scripts.text, new_cursor);
+                    let range = egui::text::CCursorRange::one(egui::text::CCursor::new(char_index));
+                    output.state.cursor.set_char_range(Some(range));
+                    output.state.store(ui.ctx(), output.response.id);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        ui.label(
+            egui::RichText::new(
+                "Autocomplete: type a name or System. — ↑↓ select, Tab/Enter accept, Esc dismiss",
+            )
+            .color(MUTED)
+            .size(11.0),
+        );
+    }
+
+    /// Draw the completion popup under the cursor; returns the clicked
+    /// item index, if any.
+    fn scripts_completion_popup(
+        &mut self,
+        ui: &egui::Ui,
+        output: &egui::text_edit::TextEditOutput,
+        comp: &modforge_core::lua::Completions,
+        cursor_char: usize,
+    ) -> Option<usize> {
+        let cursor_rect = output
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(cursor_char));
+        let mut pos = output.galley_pos + cursor_rect.left_bottom().to_vec2();
+        let screen = ui.ctx().content_rect();
+        pos.x = pos.x.min(screen.right() - 460.0).max(screen.left());
+        if pos.y + 340.0 > screen.bottom() {
+            pos.y = (output.galley_pos.y + cursor_rect.top() - 340.0).max(screen.top());
+        }
+        let selected = self.scripts.completion_selected;
+        let start = selected
+            .saturating_sub(5)
+            .min(comp.items.len().saturating_sub(12));
+        let mut hovered: Option<usize> = None;
+        let mut clicked: Option<usize> = None;
+        egui::Area::new(egui::Id::unique("lua_completion_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(440.0);
+                    for (i, item) in comp.items.iter().enumerate().skip(start).take(12) {
+                        let mut label = format!("{}  {}", item.insert, item.detail);
+                        if label.chars().count() > 64 {
+                            label = label.chars().take(63).collect::<String>() + "…";
+                        }
+                        let resp = ui.selectable_label(
+                            i == selected,
+                            egui::RichText::new(label).monospace().size(12.5),
+                        );
+                        if resp.hovered() {
+                            hovered = Some(i);
+                        }
+                        if resp.clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                    if let Some(item) = comp.items.get(selected) {
+                        if !item.summary.is_empty() {
+                            ui.separator();
+                            ui.label(egui::RichText::new(&item.summary).color(MUTED).size(12.0));
+                        }
+                    }
+                });
+            });
+        if let Some(i) = hovered {
+            self.scripts.completion_selected = i;
+        }
+        clicked
     }
 
     fn scripts_reload(&mut self) {
@@ -3284,6 +3453,8 @@ impl App {
         self.scripts.selected = None;
         self.scripts.text.clear();
         self.scripts.dirty = false;
+        self.scripts.editor_cursor = None;
+        self.scripts.completion_dismissed = None;
     }
 
     fn scripts_new_entry(&mut self) {
@@ -3343,6 +3514,16 @@ impl App {
             Err(e) => self.error(e.to_string()),
         }
     }
+}
+
+fn char_to_byte(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+fn byte_to_char(text: &str, byte_index: usize) -> usize {
+    text[..byte_index.min(text.len())].chars().count()
 }
 
 /// Minimal Lua syntax highlighting for the script editor.

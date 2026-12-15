@@ -186,14 +186,26 @@ Browse and edit a mod's Lua: loose files under `Data/` and scripts inside
 `Data/*.pak` (loose wins), entry point marked, syntax highlighting, live sanity
 checks, missing-entry-point and missing-`Script.LoadScript`-target warnings, and a
 *New entry point* button that creates `Data/Scripts/Mods/<modid>.lua` from a
-template. Saving a pak script creates a loose override that export packs.
+template. Saving a pak script creates a loose override that export packs. The
+editor autocompletes as you type: API tables and their functions (`System.` lists
+them with signatures), method names after `entity:`, Lua keywords and standard
+library, and identifiers defined in the current file. Arrow keys select,
+Tab/Enter accepts (functions get `()` with the cursor inside), Esc dismisses.
+No completion inside strings or comments.
 
 *Why:* complex mods (e.g. mercenaries-style, 100+ Lua modules) are mostly code;
 the entry-point convention and load order are invisible until something breaks.
 
 *Technical:* deliberately no Lua interpreter — a cheap checker (unterminated
 strings/comments, block balance) plus reference checks. It will not catch logic
-errors, and a loop missing its `do` goes unflagged.
+errors, and a loop missing its `do` goes unflagged. The API table behind
+autocomplete is generated from call sites in the retail game's own Lua
+(`scripts/extract-lua-api.py` over `Data/Scripts.pak`, then
+`scripts/gen-lua-api.py`), plus a few manually added functions vanilla never
+calls. That covers what vanilla uses, not the full documented API — Warhorse's
+official ScriptBind docs ship only with the Modding Tools, and a TSV derived
+from them can merge through the same generator. Parameter names are inferred
+hints, not documentation.
 
 ### Config (.cfg)
 Edit the game's `user.cfg`/`autoexec.cfg`, any `.cfg`, or the current mod's

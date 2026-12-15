@@ -22,6 +22,8 @@ Useful commands:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 python3 scripts/check-localization.py  # translation files
+python3 scripts/extract-lua-api.py Scripts.pak Entities.zip > api.tsv  # Lua API from game data
+python3 scripts/gen-lua-api.py api.tsv  # regenerate the autocomplete table
 cargo run --release -p modforge-core --example perf   # synthetic scale benchmark
 ./target/release/ModForge --version
 ```
