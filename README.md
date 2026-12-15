@@ -36,8 +36,10 @@ On first start open **Settings** and select your Kingdom Come: Deliverance II fo
   complete DDS, and back (Texture Importer), normal Z reconstruction/packing,
   gloss merge/separate, icon import, and a Skin / Hiding Groups editor.
   Batch, recursive, drag & drop.
-- **Audio & config** – play `.ogg`/`.wav`/`.mp3`, edit `user.cfg`/`autoexec.cfg`/`mod.cfg`
-  preserving comments; voiceover `.ogg` files pack into the right localisation paks.
+- **Audio & config** – play `.ogg`/`.wav`/`.mp3`; edit `user.cfg`/`autoexec.cfg`/`mod.cfg`
+  preserving comments and binds, with English cvar details, red duplicate/already-present
+  highlighting, clear-duplicates, and DumpCommandsVars import. Voiceover `.ogg` files pack
+  into the right localisation paks.
 - **Safety** – rollback copy of previous `.pak` files on every export (newest 5),
   game mod-id rules enforced, archives cannot write outside the Mods folder.
 
@@ -83,6 +85,9 @@ Contributing, project layout, translations and how CI/releases work:
   [Kamzik123/KCDTextureExporter](https://github.com/Kamzik123/KCDTextureExporter),
   [realpawski/KCD2-ModMaster](https://github.com/realpawski/KCD2-ModMaster),
   [maximusmaltby/KCD2MCC](https://github.com/maximusmaltby/KCD2MCC).
+- Cvar semantics follow the official
+  [CryEngine console/config documentation](https://www.cryengine.com/docs/static/engines/cryengine-3/categories/1638401/pages/1605736);
+  bundled English cvar notes keep per-row cleanup.cfg/community-guide sources.
 - The official [Warhorse modding documentation](https://warhorse.youtrack.cloud/articles/KM-A-1)
   — thanks to the Warhorse developers for documenting the mod format, and to the
   KCD/KCD2 modding community for everything learned by taking the game apart.

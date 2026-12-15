@@ -247,17 +247,20 @@ fn diff_and_export_parity() {
 
 #[test]
 fn cfg_document_edge_cases() {
-    use modforge_core::cfg::{CfgDocument, CfgLine, KNOWN_CVARS};
+    use modforge_core::cfg::{cvar_catalog, cvar_info, CfgDocument, CfgLine};
     // empty / comments only / no trailing newline / CRLF-ish
     assert_eq!(CfgDocument::parse("").to_string(), "");
     assert_eq!(CfgDocument::parse("; only\n").to_string(), "; only\n");
     let doc = CfgDocument::parse("a = 1");
     assert_eq!(doc.get("a"), Some("1"));
     assert_eq!(doc.to_string(), "a=1\n");
-    // duplicate keys: get returns first, set updates first only
-    let mut doc = CfgDocument::parse("a = 1\na = 2\n");
+    // duplicate keys: last assignment wins; set updates the effective line
+    let mut doc = CfgDocument::parse("a = 1\nA = 2\n");
+    assert_eq!(doc.get("a"), Some("2"));
     doc.set("a", "9", None);
-    assert_eq!(doc.to_string(), "a=9\na=2\n");
+    assert_eq!(doc.to_string(), "a=1\nA=9\n");
+    assert_eq!(doc.remove_earlier_duplicates(), 1);
+    assert_eq!(doc.to_string(), "A=9\n");
     doc.remove("a");
     assert_eq!(doc.get("a"), None);
     // value containing '=' and ';' in comment
@@ -267,12 +270,12 @@ fn cfg_document_edge_cases() {
     let doc = CfgDocument::parse("123 = x\nbad-key = y\n");
     assert!(doc.lines.iter().all(|l| matches!(l, CfgLine::Raw(_))));
     assert_eq!(doc.to_string(), "123 = x\nbad-key = y\n");
-    // known cvars sane
-    assert!(KNOWN_CVARS
-        .iter()
-        .any(|(k, _, v)| *k == "wh_sys_PreferredDB" && v.contains(&"XML")));
-    for (k, desc, values) in KNOWN_CVARS {
-        assert!(!desc.is_empty() && !values.is_empty(), "{k}");
+    // bundled English catalog sane and covers the modding cvars
+    assert!(cvar_info("wh_sys_PreferredDB")
+        .is_some_and(|info| info.documented_values.iter().any(|c| c.value == "XML")));
+    assert!(cvar_catalog().len() >= 487);
+    for info in cvar_catalog() {
+        assert!(!info.description.is_empty(), "{}", info.key);
     }
     // save/load round trip
     let dir = std::env::temp_dir().join(format!("modforge-cfgdoc-{}", std::process::id()));

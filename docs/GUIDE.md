@@ -222,13 +222,39 @@ hints, not documentation.
 
 ### Config (.cfg)
 Edit the game's `user.cfg`/`autoexec.cfg`, any `.cfg`, or the current mod's
-`mod.cfg`, with comments, blank lines and order preserved. Known cvars
-(`wh_sys_PreferredDB`, `sys_pakPriority`, `sys_languages`, …) are offered as
-quick-adds when absent.
+`mod.cfg`, with comments, blank lines, binds and order preserved. The page
+searches/filters the file, virtualizes long configs, and shows English details
+for the selected setting. Bundled details cover every configurable key in
+`cleanup.cfg` plus modding cvars such as `wh_sys_PreferredDB`,
+`sys_pakPriority` and `sys_languages`; load a `DumpCommandsVars`
+`consolecommandsandvars.txt` dump to add every cvar/command and flag from your
+exact game build.
 
-*Technical:* the document is a list of typed lines (setting/comment/blank), not a
-map — so round-tripping a hand-edited config doesn't destroy its comments.
-Writing normalizes to `cvar=value`, the form the game documents.
+Duplicate active keys are highlighted red in both the file and the catalog.
+Cvar names are case-insensitive and the last assignment wins, so **Clear
+duplicates** removes the earlier, shadowed lines and keeps the effective one.
+Commented-out settings are amber and can be enabled in place; settings parked
+inside a `/* … */` block stay parked, and enabling one inserts an active copy
+after the block. Empty values, unknown keys and soft value warnings are flagged
+without blocking save.
+
+**Documented values vs suggested range:** CryEngine registers cvars as typed
+int/float/string values with a default, flags and help text; there is no generic
+engine-enforced allowed-values list or min/max in that registration. Help text
+may document discrete states (`[0/1/2]`) or an open-ended number (`[0/...]`),
+and `sys_spec_*` quality groups have named states plus a custom state. ModForge
+therefore labels discrete states **documented values**, common/guide/inferred
+choices **suggested values**, and numeric spans **suggested range**. None of
+them is presented as a hard limit: an undocumented or out-of-range value may be
+accepted, ignored or clamped by game code. Examples from `cleanup.cfg` are not
+defaults unless the details explicitly say so, and each catalog row keeps its
+source so uncertain guide data stays visible.
+
+*Technical:* the document is a list of typed lines (setting/bind/comment/blank),
+not a map — so round-tripping a hand-edited config doesn't destroy its comments.
+Writing normalizes settings to `cvar=value`, the form the game documents. The
+English catalog is `assets/cfg/kcd2-cvars.en.tsv`; semantics follow CryEngine's
+console/config documentation, with per-row cleanup.cfg/community-guide sources.
 
 ### Settings
 Game directory (or mods-only folder, see above), author name, UI language,

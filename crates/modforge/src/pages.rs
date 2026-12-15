@@ -189,6 +189,99 @@ pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     )
 }
 
+pub const CFG_RED: egui::Color32 = egui::Color32::from_rgb(255, 70, 70);
+
+pub fn cfg_badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            28,
+        ))
+        .stroke(egui::Stroke::new(1.0, color))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).color(color).size(11.0).strong());
+        });
+}
+
+fn cfg_line_has_issue(
+    line: &modforge_core::cfg::CfgLine,
+    analysis: &modforge_core::cfg::CfgLineAnalysis,
+) -> bool {
+    if analysis.duplicate || analysis.empty_value {
+        return true;
+    }
+    match line {
+        modforge_core::cfg::CfgLine::Setting { key, value, .. } => {
+            modforge_core::cfg::cvar_info(key)
+                .is_none_or(|info| !info.warnings_for(value).is_empty())
+        }
+        modforge_core::cfg::CfgLine::Bind { .. } | modforge_core::cfg::CfgLine::Raw(_) => false,
+    }
+}
+
+fn cfg_line_matches(
+    line: &modforge_core::cfg::CfgLine,
+    analysis: &modforge_core::cfg::CfgLineAnalysis,
+    search_lower: &str,
+) -> bool {
+    let mut haystack = match line {
+        modforge_core::cfg::CfgLine::Setting {
+            key,
+            value,
+            comment,
+        } => format!("{key} {value} {}", comment.as_deref().unwrap_or_default()),
+        modforge_core::cfg::CfgLine::Bind {
+            key,
+            command,
+            comment,
+        } => format!(
+            "bind {key} {command} {}",
+            comment.as_deref().unwrap_or_default()
+        ),
+        modforge_core::cfg::CfgLine::Raw(text) => text.clone(),
+    };
+    let key = line
+        .setting_key()
+        .map(str::to_owned)
+        .or_else(|| analysis.commented_key.clone());
+    if let Some(key) = key {
+        if let Some(info) = modforge_core::cfg::cvar_info(&key) {
+            haystack.push(' ');
+            haystack.push_str(&info.category);
+            haystack.push(' ');
+            haystack.push_str(&info.description);
+        }
+    }
+    haystack.to_ascii_lowercase().contains(search_lower)
+}
+
+fn cfg_numeric_step(value: &str) -> f64 {
+    let value = value.trim();
+    if let Some((_, decimals)) = value.split_once('.') {
+        let places = decimals
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .count()
+            .min(6);
+        10_f64.powi(-(places as i32))
+    } else {
+        1.0
+    }
+}
+
+fn cfg_format_number(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        let text = format!("{n:.6}");
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
 impl App {
     pub fn page_ui(&mut self, ui: &mut egui::Ui) {
         match self.page {
@@ -2726,6 +2819,12 @@ impl App {
             .as_ref()
             .map(|f| f.user_config.game_dir.clone())
             .unwrap_or_default();
+        let current_mod = self.edit_mod.and_then(|index| {
+            self.forge
+                .as_ref()
+                .and_then(|f| f.mods.get(index))
+                .map(|m| m.id.clone())
+        });
         ui.horizontal_wrapped(|ui| {
             for name in ["user.cfg", "autoexec.cfg"] {
                 if ui.button(format!("Game {name}")).clicked() {
@@ -2733,6 +2832,18 @@ impl App {
                         self.warn(self.t("ui_loadout_no_gamedir"));
                     } else {
                         self.open_config(PathBuf::from(&game_dir).join(name));
+                    }
+                }
+            }
+            if let Some(mod_id) = &current_mod {
+                if ui
+                    .button(format!("Current mod mod.cfg ({mod_id})"))
+                    .clicked()
+                {
+                    if game_dir.trim().is_empty() {
+                        self.warn(self.t("ui_loadout_no_gamedir"));
+                    } else {
+                        self.open_config(mod_folder(&game_dir, mod_id).join("mod.cfg"));
                     }
                 }
             }
@@ -2744,17 +2855,65 @@ impl App {
                     self.open_config(file);
                 }
             }
-            if self.config_doc.is_some() && ui.button("Save").clicked() {
-                self.save_config();
+            if ui
+                .button("Load cvar dump…")
+                .on_hover_text(
+                    "Import consolecommandsandvars.txt from the game's DumpCommandsVars command. \
+                     This adds every cvar/command from your exact game build, with flags.",
+                )
+                .clicked()
+            {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter("Cvar dump", &["txt", "cfg"])
+                    .pick_file()
+                {
+                    match std::fs::read_to_string(&file) {
+                        Ok(text) => {
+                            self.config_dump = modforge_core::cfg::parse_cvar_dump(&text);
+                            let count = self.config_dump.len();
+                            self.config_dump_path = Some(file);
+                            self.success(format!("Loaded {count} cvars/commands from dump"));
+                        }
+                        Err(e) => self.error(format!("Cannot read dump: {e}")),
+                    }
+                }
+            }
+            if self.config_doc.is_some() {
+                if primary_button(ui, "Save").clicked() {
+                    self.save_config();
+                }
+                let reload_label = if self.config_dirty {
+                    "Reload / discard"
+                } else {
+                    "Reload"
+                };
+                if ui.button(reload_label).clicked() {
+                    if let Some(path) = self.config_path.clone() {
+                        self.config_doc = Some(modforge_core::cfg::CfgDocument::load(&path));
+                        self.config_dirty = false;
+                        self.config_selected = None;
+                        self.config_selected_catalog = None;
+                    }
+                }
             }
         });
+        ui.label(
+            egui::RichText::new(
+                "Documented values are states with documented meanings. Suggested values/ranges are \
+                 editing guidance, not hard engine limits: an undocumented value may be accepted, \
+                 ignored or clamped by game code. Duplicate active keys are red; the last assignment wins.",
+            )
+            .color(MUTED)
+            .size(12.0),
+        );
         let Some(path) = self.config_path.clone() else {
             ui.label(
                 egui::RichText::new(
-                    "Open a cfg file. Comments and blank lines are preserved on save.",
+                    "Open a cfg file to edit it. You can still browse the English cvar catalog below.",
                 )
                 .color(MUTED),
             );
+            self.config_catalog(ui);
             return;
         };
         ui.label(
@@ -2763,118 +2922,1007 @@ impl App {
                 path.display(),
                 if self.config_dirty { "  (unsaved)" } else { "" }
             ))
-            .color(MUTED)
+            .color(if self.config_dirty { WARNING } else { MUTED })
             .size(12.0),
         );
-        // known cvars quick-add
+        let Some(doc) = self.config_doc.clone() else {
+            return;
+        };
+        let analysis = doc.analysis();
+        let summary = doc.summary();
         ui.horizontal_wrapped(|ui| {
-            ui.label("Add:");
-            for (key, desc, values) in modforge_core::cfg::KNOWN_CVARS {
-                let present = self
-                    .config_doc
-                    .as_ref()
-                    .is_some_and(|d| d.get(key).is_some());
-                if !present
-                    && ui
-                        .small_button(*key)
-                        .on_hover_text(format!("{desc} (e.g. {})", values.join(", ")))
-                        .clicked()
+            cfg_badge(
+                ui,
+                &format!("{} active settings", summary.active_settings),
+                ACCENT,
+            );
+            if summary.duplicate_keys > 0 {
+                cfg_badge(
+                    ui,
+                    &format!(
+                        "{} duplicate keys ({} extra lines)",
+                        summary.duplicate_keys, summary.duplicate_lines
+                    ),
+                    CFG_RED,
+                );
+                if ui
+                    .button("Clear duplicates (keep last)")
+                    .on_hover_text(
+                        "Remove every earlier duplicate assignment. The last assignment is the effective one.",
+                    )
+                    .clicked()
                 {
                     if let Some(doc) = &mut self.config_doc {
-                        doc.set(key, values.first().copied().unwrap_or(""), Some(desc));
+                        let removed = doc.remove_earlier_duplicates();
                         self.config_dirty = true;
+                        self.config_selected = None;
+                        self.success(format!("Removed {removed} duplicate lines"));
                     }
                 }
             }
+            if summary.empty_values > 0 {
+                cfg_badge(
+                    ui,
+                    &format!("{} empty values", summary.empty_values),
+                    WARNING,
+                );
+            }
+            if summary.commented_settings > 0 {
+                cfg_badge(
+                    ui,
+                    &format!("{} commented settings", summary.commented_settings),
+                    WARNING,
+                );
+            }
+            if summary.binds > 0 {
+                cfg_badge(ui, &format!("{} binds", summary.binds), SUCCESS);
+            }
+            if let Some(dump_path) = &self.config_dump_path {
+                cfg_badge(
+                    ui,
+                    &format!(
+                        "dump: {} entries ({})",
+                        self.config_dump.len(),
+                        dump_path.display()
+                    ),
+                    SUCCESS,
+                );
+            }
         });
-        ui.add_space(8.0);
-        let mut remove: Option<usize> = None;
-        let mut add_setting = false;
-        let mut add_comment = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Filter file:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.config_search)
+                    .hint_text("key, value, comment, description…")
+                    .desired_width(280.0),
+            );
+            ui.checkbox(&mut self.config_issues_only, "Issues only");
+            ui.checkbox(&mut self.config_duplicates_only, "Duplicates only");
+            ui.checkbox(
+                &mut self.config_add_comments,
+                "Add explanation comments from catalog",
+            );
+        });
+
+        let search = self.config_search.to_ascii_lowercase();
+        let filtered: Vec<usize> = doc
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(i, line)| {
+                let a = &analysis[*i];
+                if self.config_duplicates_only && !a.duplicate {
+                    return false;
+                }
+                if self.config_issues_only && !cfg_line_has_issue(line, a) {
+                    return false;
+                }
+                search.is_empty() || cfg_line_matches(line, a, &search)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        ui.label(
+            egui::RichText::new(format!(
+                "Showing {} of {} lines",
+                filtered.len(),
+                doc.lines.len()
+            ))
+            .color(MUTED)
+            .size(12.0),
+        );
+
+        #[derive(Clone)]
+        enum RowAction {
+            Select(usize),
+            Remove(usize),
+            CommentOut(usize),
+            Enable(usize),
+        }
+        let mut action: Option<RowAction> = None;
+        let mut changed = false;
+        let selected = self.config_selected;
         if let Some(doc) = &mut self.config_doc {
             egui::ScrollArea::vertical()
                 .id_salt("config_lines")
                 .auto_shrink([false, false])
+                .min_scrolled_height(320.0)
                 .max_height(520.0)
-                .show(ui, |ui| {
-                    for (i, line) in doc.lines.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            match line {
-                                modforge_core::cfg::CfgLine::Setting {
-                                    key,
-                                    value,
-                                    comment,
-                                } => {
-                                    ui.add(egui::TextEdit::singleline(key).desired_width(220.0));
-                                    ui.label("=");
+                .show_rows(ui, 30.0, filtered.len(), |ui, range| {
+                    for &i in &filtered[range] {
+                        let a = &analysis[i];
+                        let line = &mut doc.lines[i];
+                        let fill = if a.duplicate {
+                            egui::Color32::from_rgba_unmultiplied(255, 60, 60, 34)
+                        } else if a.empty_value {
+                            egui::Color32::from_rgba_unmultiplied(249, 226, 175, 28)
+                        } else if selected == Some(i) {
+                            egui::Color32::from_rgba_unmultiplied(137, 180, 250, 30)
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        };
+                        egui::Frame::new()
+                            .fill(fill)
+                            .corner_radius(4.0)
+                            .inner_margin(egui::Margin::symmetric(4, 2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
                                     if ui
-                                        .add(egui::TextEdit::singleline(value).desired_width(160.0))
-                                        .changed()
+                                        .small_button(format!("{}", i + 1))
+                                        .on_hover_text("Show details")
+                                        .clicked()
                                     {
-                                        self.config_dirty = true;
+                                        action = Some(RowAction::Select(i));
                                     }
-                                    let mut c = comment.clone().unwrap_or_default();
-                                    if ui
-                                        .add(
-                                            egui::TextEdit::singleline(&mut c)
-                                                .hint_text("; comment")
-                                                .desired_width(260.0),
-                                        )
-                                        .changed()
+                                    match line {
+                                        modforge_core::cfg::CfgLine::Setting {
+                                            key,
+                                            value,
+                                            comment,
+                                        } => {
+                                            let key_color = if a.duplicate {
+                                                CFG_RED
+                                            } else if modforge_core::cfg::cvar_info(key)
+                                                .is_none()
+                                            {
+                                                WARNING
+                                            } else {
+                                                TEXT
+                                            };
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(key)
+                                                        .desired_width(250.0)
+                                                        .text_color(key_color),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                                action = Some(RowAction::Select(i));
+                                            }
+                                            ui.label("=");
+                                            let value_color = if a.empty_value {
+                                                WARNING
+                                            } else {
+                                                TEXT
+                                            };
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(value)
+                                                        .desired_width(150.0)
+                                                        .text_color(value_color),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                                action = Some(RowAction::Select(i));
+                                            }
+                                            let mut c = comment.clone().unwrap_or_default();
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(&mut c)
+                                                        .hint_text("; comment")
+                                                        .desired_width(240.0),
+                                                )
+                                                .changed()
+                                            {
+                                                *comment = if c.trim().is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(c)
+                                                };
+                                                changed = true;
+                                            }
+                                            if a.duplicate {
+                                                cfg_badge(
+                                                    ui,
+                                                    if a.effective {
+                                                        "duplicate · effective"
+                                                    } else {
+                                                        "duplicate · shadowed"
+                                                    },
+                                                    CFG_RED,
+                                                );
+                                            }
+                                            if a.empty_value {
+                                                cfg_badge(ui, "empty", WARNING);
+                                            }
+                                            if ui
+                                                .small_button(";")
+                                                .on_hover_text("Comment out")
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::CommentOut(i));
+                                            }
+                                        }
+                                        modforge_core::cfg::CfgLine::Bind {
+                                            key,
+                                            command,
+                                            comment,
+                                        } => {
+                                            cfg_badge(ui, "bind", ACCENT);
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(key)
+                                                        .desired_width(90.0),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                                action = Some(RowAction::Select(i));
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(command)
+                                                        .desired_width(300.0),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                                action = Some(RowAction::Select(i));
+                                            }
+                                            let mut c = comment.clone().unwrap_or_default();
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(&mut c)
+                                                        .hint_text("; comment")
+                                                        .desired_width(180.0),
+                                                )
+                                                .changed()
+                                            {
+                                                *comment = if c.trim().is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(c)
+                                                };
+                                                changed = true;
+                                            }
+                                            if ui
+                                                .small_button(";")
+                                                .on_hover_text("Comment out")
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::CommentOut(i));
+                                            }
+                                        }
+                                        modforge_core::cfg::CfgLine::Raw(text) => {
+                                            let color = if a.commented_key.is_some() {
+                                                WARNING
+                                            } else {
+                                                MUTED
+                                            };
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(text)
+                                                        .desired_width(620.0)
+                                                        .text_color(color),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                                action = Some(RowAction::Select(i));
+                                            }
+                                            if a.in_block_comment {
+                                                cfg_badge(ui, "block comment", MUTED);
+                                            }
+                                            if a.commented_key.is_some() {
+                                                cfg_badge(ui, "commented", WARNING);
+                                                if ui
+                                                    .small_button("Enable")
+                                                    .on_hover_text(
+                                                        "Enable this setting (block-commented lines get an active copy after the block)",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    action = Some(RowAction::Enable(i));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if ui.small_button("✕").on_hover_text("Delete line").clicked()
                                     {
-                                        *comment = if c.trim().is_empty() { None } else { Some(c) };
-                                        self.config_dirty = true;
+                                        action = Some(RowAction::Remove(i));
                                     }
-                                }
-                                modforge_core::cfg::CfgLine::Raw(text) => {
-                                    if ui
-                                        .add(egui::TextEdit::singleline(text).desired_width(660.0))
-                                        .changed()
-                                    {
-                                        self.config_dirty = true;
-                                    }
-                                }
-                            }
-                            if ui.small_button("✕").clicked() {
-                                remove = Some(i);
-                            }
-                        });
+                                });
+                            });
                     }
                 });
-            if let Some(i) = remove {
-                doc.lines.remove(i);
-                self.config_dirty = true;
+        }
+        if changed {
+            self.config_dirty = true;
+        }
+        match action {
+            Some(RowAction::Select(i)) => {
+                self.config_selected = Some(i);
+                self.config_selected_catalog = None;
             }
+            Some(RowAction::Remove(i)) => {
+                if let Some(doc) = &mut self.config_doc {
+                    if i < doc.lines.len() {
+                        doc.lines.remove(i);
+                        self.config_dirty = true;
+                        self.config_selected = None;
+                    }
+                }
+            }
+            Some(RowAction::CommentOut(i)) => {
+                if let Some(doc) = &mut self.config_doc {
+                    if doc.comment_out(i) {
+                        self.config_dirty = true;
+                        self.config_selected = Some(i);
+                    }
+                }
+            }
+            Some(RowAction::Enable(i)) => {
+                if let Some(doc) = &mut self.config_doc {
+                    if doc.enable_commented(i) {
+                        self.config_dirty = true;
+                        self.config_selected = Some(i);
+                        self.config_selected_catalog = None;
+                    }
+                }
+            }
+            None => {}
         }
         ui.horizontal(|ui| {
             if ui.button("＋ Setting").clicked() {
-                add_setting = true;
+                if let Some(doc) = &mut self.config_doc {
+                    doc.lines.push(modforge_core::cfg::CfgLine::Setting {
+                        key: "new_cvar".to_owned(),
+                        value: String::new(),
+                        comment: None,
+                    });
+                    self.config_selected = Some(doc.lines.len() - 1);
+                    self.config_dirty = true;
+                }
+            }
+            if ui.button("＋ Bind").clicked() {
+                if let Some(doc) = &mut self.config_doc {
+                    doc.lines.push(modforge_core::cfg::CfgLine::Bind {
+                        key: "f9".to_owned(),
+                        command: "t_scale 1".to_owned(),
+                        comment: None,
+                    });
+                    self.config_selected = Some(doc.lines.len() - 1);
+                    self.config_dirty = true;
+                }
             }
             if ui.button("＋ Comment").clicked() {
-                add_comment = true;
+                if let Some(doc) = &mut self.config_doc {
+                    doc.lines
+                        .push(modforge_core::cfg::CfgLine::Raw("; comment".to_owned()));
+                    self.config_selected = Some(doc.lines.len() - 1);
+                    self.config_dirty = true;
+                }
             }
         });
-        if let Some(doc) = &mut self.config_doc {
-            if add_setting {
-                doc.lines.push(modforge_core::cfg::CfgLine::Setting {
-                    key: "new_cvar".to_owned(),
-                    value: String::new(),
-                    comment: None,
-                });
-                self.config_dirty = true;
+        self.config_details(ui);
+        self.config_catalog(ui);
+    }
+
+    fn config_details(&mut self, ui: &mut egui::Ui) {
+        let catalog_key = self.config_selected_catalog.clone();
+        let selected = self.config_selected;
+        let doc = self.config_doc.clone();
+        let Some(doc) = doc else {
+            if let Some(key) = catalog_key {
+                self.config_catalog_details(ui, &key, None);
             }
-            if add_comment {
-                doc.lines
-                    .push(modforge_core::cfg::CfgLine::Raw("; comment".to_owned()));
+            return;
+        };
+        if let Some(key) = catalog_key {
+            self.config_catalog_details(ui, &key, Some(&doc));
+            return;
+        }
+        let Some(index) = selected.filter(|i| *i < doc.lines.len()) else {
+            ui.label(
+                egui::RichText::new("Select a line number or a catalog entry for details.")
+                    .color(MUTED),
+            );
+            return;
+        };
+        let analysis = doc.analysis();
+        let a = &analysis[index];
+        let line = &doc.lines[index];
+        card(ui, "Details", |ui| match line {
+            modforge_core::cfg::CfgLine::Setting { key, value, .. } => {
+                self.config_cvar_details(ui, key, Some((index, value, a)), Some(&doc));
+            }
+            modforge_core::cfg::CfgLine::Bind { key, command, .. } => {
+                ui.label(
+                    egui::RichText::new(format!("bind {key} {command}"))
+                        .strong()
+                        .color(ACCENT),
+                );
+                ui.label(
+                    "Binds a key to a console command/cvar assignment. The command runs when the key is pressed.",
+                );
+                if let Some(command_key) = command.split_whitespace().next() {
+                    if modforge_core::cfg::cvar_info(command_key).is_some() {
+                        ui.separator();
+                        self.config_cvar_details(ui, command_key, None, Some(&doc));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Copy bind").clicked() {
+                        ui.ctx().copy_text(format!("bind {key} {command}"));
+                    }
+                    if ui.button("Comment out").clicked() {
+                        if let Some(doc) = &mut self.config_doc {
+                            if doc.comment_out(index) {
+                                self.config_dirty = true;
+                            }
+                        }
+                    }
+                });
+            }
+            modforge_core::cfg::CfgLine::Raw(text) => {
+                if let Some(key) = &a.commented_key {
+                    self.config_cvar_details(ui, key, Some((index, "", a)), Some(&doc));
+                    if ui.button("Enable commented setting").clicked() {
+                        if let Some(doc) = &mut self.config_doc {
+                            if doc.enable_commented(index) {
+                                self.config_dirty = true;
+                            }
+                        }
+                    }
+                } else {
+                    ui.label(egui::RichText::new(text).color(MUTED));
+                    ui.label("Comment/raw line. It is preserved exactly on save.");
+                }
+            }
+        });
+    }
+
+    fn config_catalog_details(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &str,
+        doc: Option<&modforge_core::cfg::CfgDocument>,
+    ) {
+        card(ui, "Catalog details", |ui| {
+            self.config_cvar_details(ui, key, None, doc);
+        });
+    }
+
+    fn config_cvar_details(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &str,
+        line_context: Option<(usize, &str, &modforge_core::cfg::CfgLineAnalysis)>,
+        doc: Option<&modforge_core::cfg::CfgDocument>,
+    ) {
+        let info = modforge_core::cfg::cvar_info(key);
+        let dump = self
+            .config_dump
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(key))
+            .cloned();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(key).size(16.0).strong().color(ACCENT));
+            if let Some(info) = info {
+                cfg_badge(ui, &info.category, ACCENT);
+                cfg_badge(ui, info.value_kind_label(), SUCCESS);
+            } else if dump.is_some() {
+                cfg_badge(ui, modforge_core::cfg::cvar_category(key), ACCENT);
+                cfg_badge(ui, "from imported dump", SUCCESS);
+            } else {
+                cfg_badge(ui, "not in bundled catalog", WARNING);
+            }
+            if let Some((_, _, a)) = line_context {
+                if a.duplicate {
+                    cfg_badge(
+                        ui,
+                        if a.effective {
+                            "duplicate · effective"
+                        } else {
+                            "duplicate · shadowed"
+                        },
+                        CFG_RED,
+                    );
+                }
+                if a.commented_key.is_some() {
+                    cfg_badge(ui, "commented out", WARNING);
+                }
+            }
+        });
+        if let Some(info) = info {
+            for line in info.detail_lines() {
+                ui.label(line);
+            }
+        } else if dump.is_some() {
+            ui.label(
+                "No bundled English description yet. This entry came from your imported game dump, so its name/flags are exact for that build.",
+            );
+        } else {
+            ui.label(
+                "No bundled English description. It may be a newer/renamed cvar, a command, or a typo. Import a DumpCommandsVars dump to check it against your game build.",
+            );
+        }
+        if let Some(dump) = &dump {
+            if dump.is_command {
+                ui.label("Dump type: console command (not a cvar assignment).");
+            } else {
+                ui.label(format!(
+                    "Dump value when captured: {} (not necessarily the default)",
+                    dump.value
+                ));
+            }
+            if !dump.flags.is_empty() {
+                ui.label(format!("Dump flags: {}", dump.flags.join(", ")));
+                if dump.flags.iter().any(|f| f == "REQUIRE_APP_RESTART") {
+                    ui.label(
+                        egui::RichText::new("Changing this may require restarting the game.")
+                            .color(WARNING),
+                    );
+                }
+                if dump.flags.iter().any(|f| f == "REQUIRE_LEVEL_RELOAD") {
+                    ui.label(
+                        egui::RichText::new("Changing this may require reloading the level.")
+                            .color(WARNING),
+                    );
+                }
+                if dump.flags.iter().any(|f| f == "READONLY") {
+                    ui.label(egui::RichText::new("Dump marks this read-only.").color(CFG_RED));
+                }
+            }
+        }
+        if let Some((index, value, a)) = line_context {
+            if a.commented_key.is_none() {
+                if let Some(info) = info {
+                    for warning in info.warnings_for(value) {
+                        ui.label(egui::RichText::new(warning).color(WARNING));
+                    }
+                } else if value.trim().is_empty() {
+                    ui.label(
+                        egui::RichText::new("Empty value: comment it out or give it a value.")
+                            .color(WARNING),
+                    );
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(info) = info {
+                        for choice in info
+                            .documented_values
+                            .iter()
+                            .chain(info.suggested_values.iter())
+                        {
+                            let selected = choice.value.eq_ignore_ascii_case(value);
+                            if ui
+                                .selectable_label(
+                                    selected,
+                                    format!("{} = {}", choice.value, choice.meaning),
+                                )
+                                .clicked()
+                            {
+                                self.config_set_line_value(index, &choice.value);
+                            }
+                        }
+                        if let Some(default) = &info.default_value {
+                            if ui.button(format!("Default ({default})")).clicked() {
+                                self.config_set_line_value(index, default);
+                            }
+                        }
+                        if let Some(example) = &info.example {
+                            let first = example.split(" / ").next().unwrap_or(example);
+                            if ui.button(format!("Example ({first})")).clicked() {
+                                self.config_set_line_value(index, first);
+                            }
+                        }
+                    }
+                    if let Ok(n) = value.trim().parse::<f64>() {
+                        let step = cfg_numeric_step(value);
+                        if ui.button(format!("−{}", cfg_format_number(step))).clicked() {
+                            self.config_set_line_value(index, &cfg_format_number(n - step));
+                        }
+                        if ui.button(format!("+{}", cfg_format_number(step))).clicked() {
+                            self.config_set_line_value(index, &cfg_format_number(n + step));
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Copy key").clicked() {
+                        ui.ctx().copy_text(key.to_owned());
+                    }
+                    if ui.button("Copy value").clicked() {
+                        ui.ctx().copy_text(value.to_owned());
+                    }
+                    if ui.button("Copy line").clicked() {
+                        ui.ctx().copy_text(format!("{key}={value}"));
+                    }
+                    if a.duplicate && ui.button("Clear duplicates for this key").clicked() {
+                        if let Some(doc) = &mut self.config_doc {
+                            let removed = doc.remove_earlier_duplicates();
+                            self.config_dirty = true;
+                            self.config_selected = None;
+                            self.success(format!("Removed {removed} duplicate lines"));
+                        }
+                    }
+                    if ui.button("Comment out").clicked() {
+                        if let Some(doc) = &mut self.config_doc {
+                            if doc.comment_out(index) {
+                                self.config_dirty = true;
+                            }
+                        }
+                    }
+                });
+            }
+        } else if let Some(doc) = doc {
+            let present = doc.get(key).is_some();
+            let commented = doc.commented_keys().contains(&key.to_ascii_lowercase());
+            ui.horizontal_wrapped(|ui| {
+                if present {
+                    cfg_badge(ui, "already in file", CFG_RED);
+                    if ui.button("Jump to effective line").clicked() {
+                        self.config_jump_to_key(key);
+                    }
+                } else if commented {
+                    cfg_badge(ui, "commented in file", WARNING);
+                    if ui.button("Jump to commented line").clicked() {
+                        self.config_jump_to_key(key);
+                    }
+                } else if ui.button("Add to file").clicked() {
+                    self.config_add_catalog_entry(key);
+                }
+                if ui.button("Copy key").clicked() {
+                    ui.ctx().copy_text(key.to_owned());
+                }
+            });
+        }
+    }
+
+    fn config_set_line_value(&mut self, index: usize, value: &str) {
+        if let Some(doc) = &mut self.config_doc {
+            if let Some(modforge_core::cfg::CfgLine::Setting { value: v, .. }) =
+                doc.lines.get_mut(index)
+            {
+                *v = value.to_owned();
                 self.config_dirty = true;
             }
         }
     }
 
+    fn config_jump_to_key(&mut self, key: &str) {
+        let Some(doc) = &self.config_doc else {
+            return;
+        };
+        let analysis = doc.analysis();
+        let active = doc
+            .lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, line)| {
+                line.setting_key()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(key))
+            })
+            .map(|(i, _)| i);
+        let commented = analysis
+            .iter()
+            .enumerate()
+            .find(|(_, a)| {
+                a.commented_key
+                    .as_deref()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(key))
+            })
+            .map(|(i, _)| i);
+        if let Some(index) = active.or(commented) {
+            self.config_selected = Some(index);
+            self.config_selected_catalog = None;
+            self.config_search.clear();
+            self.config_issues_only = false;
+            self.config_duplicates_only = false;
+        }
+    }
+
+    fn config_add_catalog_entry(&mut self, key: &str) {
+        let info = modforge_core::cfg::cvar_info(key);
+        let dump = self
+            .config_dump
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(key))
+            .cloned();
+        let Some(doc) = &mut self.config_doc else {
+            self.warn("Open a cfg file first".to_owned());
+            return;
+        };
+        if doc.get(key).is_some() {
+            self.warn(format!("{key} is already in the file"));
+            return;
+        }
+        if dump.as_ref().is_some_and(|d| d.is_command) && info.is_none() {
+            if self.config_add_comments {
+                doc.lines.push(modforge_core::cfg::CfgLine::Raw(format!(
+                    "; {key}: console command from imported dump"
+                )));
+            }
+            doc.lines
+                .push(modforge_core::cfg::CfgLine::Raw(key.to_owned()));
+        } else {
+            let value = info.map_or_else(
+                || dump.as_ref().map_or_else(String::new, |d| d.value.clone()),
+                |info| info.add_value(),
+            );
+            if self.config_add_comments {
+                if let Some(info) = info {
+                    for line in info.detail_lines() {
+                        doc.lines
+                            .push(modforge_core::cfg::CfgLine::Raw(format!("; {line}")));
+                    }
+                } else {
+                    doc.lines.push(modforge_core::cfg::CfgLine::Raw(format!(
+                        "; {key}: from imported cvar dump"
+                    )));
+                }
+                doc.lines.push(modforge_core::cfg::CfgLine::Setting {
+                    key: key.to_owned(),
+                    value,
+                    comment: None,
+                });
+            } else {
+                let comment = info.map(|info| info.description.as_str());
+                doc.set(key, &value, comment);
+            }
+        }
+        self.config_selected = Some(doc.lines.len() - 1);
+        self.config_selected_catalog = None;
+        self.config_dirty = true;
+    }
+
+    fn config_catalog(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        header(ui, "Cvar catalog");
+        ui.label(
+            egui::RichText::new(
+                "Bundled English details cover every configurable key in cleanup.cfg plus modding cvars. \
+                 Load a DumpCommandsVars dump for every cvar/command in your exact game build. \
+                 Entries already active in the file are red.",
+            )
+            .color(MUTED)
+            .size(12.0),
+        );
+        let mut categories: Vec<String> = vec!["All".to_owned()];
+        for info in modforge_core::cfg::cvar_catalog() {
+            if !categories.contains(&info.category) {
+                categories.push(info.category.clone());
+            }
+        }
+        for dump in &self.config_dump {
+            let category = modforge_core::cfg::cvar_category(&dump.name).to_owned();
+            if !categories.contains(&category) {
+                categories.push(category);
+            }
+        }
+        categories[1..].sort();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Search catalog:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.config_catalog_search)
+                    .hint_text("key, category, description…")
+                    .desired_width(300.0),
+            );
+            egui::ComboBox::from_id_salt("config_catalog_category")
+                .selected_text(self.config_catalog_category.clone())
+                .show_ui(ui, |ui| {
+                    for category in &categories {
+                        ui.selectable_value(
+                            &mut self.config_catalog_category,
+                            category.clone(),
+                            category,
+                        );
+                    }
+                });
+            if !self.config_dump.is_empty() && ui.button("Clear dump").clicked() {
+                self.config_dump.clear();
+                self.config_dump_path = None;
+            }
+        });
+
+        #[derive(Clone)]
+        struct Entry {
+            key: String,
+            category: String,
+            description: String,
+            kind: String,
+            is_command: bool,
+        }
+        let search = self.config_catalog_search.to_ascii_lowercase();
+        let category_filter = self.config_catalog_category.clone();
+        let mut entries: Vec<Entry> = Vec::new();
+        for info in modforge_core::cfg::cvar_catalog() {
+            if category_filter != "All" && info.category != category_filter {
+                continue;
+            }
+            if !info.matches(&search) {
+                continue;
+            }
+            entries.push(Entry {
+                key: info.key.clone(),
+                category: info.category.clone(),
+                description: info.description.clone(),
+                kind: info.value_kind_label().to_owned(),
+                is_command: false,
+            });
+        }
+        for dump in &self.config_dump {
+            if modforge_core::cfg::cvar_info(&dump.name).is_some() {
+                continue;
+            }
+            let category = modforge_core::cfg::cvar_category(&dump.name).to_owned();
+            if category_filter != "All" && category != category_filter {
+                continue;
+            }
+            let description = if dump.is_command {
+                "Console command from imported dump.".to_owned()
+            } else {
+                format!("Cvar from imported dump; captured value {}.", dump.value)
+            };
+            if !search.is_empty()
+                && !dump.name.to_ascii_lowercase().contains(&search)
+                && !category.to_ascii_lowercase().contains(&search)
+                && !description.to_ascii_lowercase().contains(&search)
+            {
+                continue;
+            }
+            entries.push(Entry {
+                key: dump.name.clone(),
+                category,
+                description,
+                kind: if dump.is_command {
+                    "Command".to_owned()
+                } else {
+                    "Imported cvar".to_owned()
+                },
+                is_command: dump.is_command,
+            });
+        }
+        entries.sort_by_key(|entry| entry.key.to_ascii_lowercase());
+        ui.label(
+            egui::RichText::new(format!("{} catalog entries", entries.len()))
+                .color(MUTED)
+                .size(12.0),
+        );
+        let active_counts = self
+            .config_doc
+            .as_ref()
+            .map(|doc| doc.active_key_counts())
+            .unwrap_or_default();
+        let commented_keys = self
+            .config_doc
+            .as_ref()
+            .map(|doc| doc.commented_keys())
+            .unwrap_or_default();
+        #[derive(Clone)]
+        enum CatalogAction {
+            Details(String),
+            Add(String),
+            Jump(String),
+        }
+        let mut action: Option<CatalogAction> = None;
+        let selected_catalog = self.config_selected_catalog.clone();
+        egui::ScrollArea::vertical()
+            .id_salt("config_catalog")
+            .auto_shrink([false, false])
+            .min_scrolled_height(240.0)
+            .max_height(420.0)
+            .show_rows(ui, 28.0, entries.len(), |ui, range| {
+                for entry in &entries[range] {
+                    let lower = entry.key.to_ascii_lowercase();
+                    let present = active_counts.get(&lower).copied().unwrap_or(0);
+                    let commented = commented_keys.contains(&lower);
+                    let fill = if present > 0 {
+                        egui::Color32::from_rgba_unmultiplied(255, 60, 60, 30)
+                    } else if commented {
+                        egui::Color32::from_rgba_unmultiplied(249, 226, 175, 24)
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+                    egui::Frame::new()
+                        .fill(fill)
+                        .corner_radius(4.0)
+                        .inner_margin(egui::Margin::symmetric(4, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let key_color = if present > 0 {
+                                    CFG_RED
+                                } else if commented {
+                                    WARNING
+                                } else {
+                                    TEXT
+                                };
+                                if ui
+                                    .selectable_label(
+                                        selected_catalog.as_deref() == Some(&entry.key),
+                                        egui::RichText::new(&entry.key).color(key_color),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(CatalogAction::Details(entry.key.clone()));
+                                }
+                                cfg_badge(ui, &entry.category, MUTED);
+                                cfg_badge(ui, &entry.kind, SUCCESS);
+                                ui.label(
+                                    egui::RichText::new(&entry.description)
+                                        .color(MUTED)
+                                        .size(12.0),
+                                );
+                                if present > 0 {
+                                    cfg_badge(
+                                        ui,
+                                        if present > 1 {
+                                            "in file · duplicate"
+                                        } else {
+                                            "in file"
+                                        },
+                                        CFG_RED,
+                                    );
+                                    if ui.small_button("Jump").clicked() {
+                                        action = Some(CatalogAction::Jump(entry.key.clone()));
+                                    }
+                                } else if commented {
+                                    cfg_badge(ui, "commented", WARNING);
+                                    if ui.small_button("Jump").clicked() {
+                                        action = Some(CatalogAction::Jump(entry.key.clone()));
+                                    }
+                                    if ui.small_button("Add active").clicked() {
+                                        action = Some(CatalogAction::Add(entry.key.clone()));
+                                    }
+                                } else if self.config_doc.is_some() {
+                                    let label = if entry.is_command {
+                                        "Add command"
+                                    } else {
+                                        "Add"
+                                    };
+                                    if ui.small_button(label).clicked() {
+                                        action = Some(CatalogAction::Add(entry.key.clone()));
+                                    }
+                                }
+                            });
+                        });
+                }
+            });
+        match action {
+            Some(CatalogAction::Details(key)) => {
+                self.config_selected_catalog = Some(key);
+                self.config_selected = None;
+            }
+            Some(CatalogAction::Add(key)) => self.config_add_catalog_entry(&key),
+            Some(CatalogAction::Jump(key)) => self.config_jump_to_key(&key),
+            None => {}
+        }
+    }
+
     fn open_config(&mut self, path: PathBuf) {
+        if self.config_dirty && self.config_path.as_ref() != Some(&path) {
+            self.warn(
+                "Unsaved cfg changes: save them, or Reload / discard before opening another file."
+                    .to_owned(),
+            );
+            return;
+        }
         self.config_doc = Some(modforge_core::cfg::CfgDocument::load(&path));
         self.config_path = Some(path);
         self.config_dirty = false;
+        self.config_selected = None;
+        self.config_selected_catalog = None;
     }
 
     fn save_config(&mut self) {

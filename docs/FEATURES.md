@@ -61,7 +61,7 @@
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
 | Audio | Browse/play .ogg/.wav/.mp3 (rodio) |
-| Config (.cfg) | Comment-preserving cfg editor, known cvars incl. wh_sys_PreferredDB, sys_pakpriority |
+| Config (.cfg) | Comment/bind-preserving editor; English details for 487 bundled cvars, DumpCommandsVars import for the full game list, red duplicate/already-present highlighting, clear-duplicates, documented-vs-suggested value guidance |
 | Skin / Hiding Groups | Patch .skin vertex-color alpha hiding groups, batch folders, generate missing color chunk |
 | Merge Paks | Merge many paks into one; identical duplicates auto-merge, differing entries are conflicts resolved by picking the winning source |
 | Scripts (Lua) | Browse/edit mod Lua (loose + in-pak), syntax highlighting, API autocomplete (tables, methods, keywords, file identifiers), entry-point template, LoadScript + syntax checks, entity (.ent) list/edit/create with script picker and open/create-script jump |
