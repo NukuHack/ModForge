@@ -225,6 +225,13 @@ impl App {
             );
         });
 
+        // Scope widget ids per item + attribute: the XML tree editor's
+        // collapsing headers key their open state on the ui id, so
+        // without this every XmlNode attribute (Material[0..8] on a
+        // ClothingMaterial) shares one header state and opening one
+        // huge tree opens them all. `original.id` is stable while the
+        // id field itself is being edited.
+        let editor_scope = format!("{}:{}", editor.item.path, editor.original.id);
         card(ui, &labels[6], |ui| {
             let mut remove_attr: Option<usize> = None;
             for (i, attr) in editor
@@ -234,7 +241,10 @@ impl App {
                 .flatten()
                 .enumerate()
             {
-                if attribute_editor(ui, attr) {
+                if ui
+                    .push_id((&editor_scope, i), |ui| attribute_editor(ui, attr))
+                    .inner
+                {
                     changed = true;
                 }
                 ui.horizontal(|ui| {
@@ -720,12 +730,26 @@ impl App {
             }
             ui.add_space(6.0);
             ui.label(egui::RichText::new("Conditions").strong().color(ACCENT));
-            if node_list_editor(ui, &mut rule.selectors, "selector") {
+            // Scope by rule index, same reason as the item editor:
+            // collapsing-header state keys on the ui id, so unscoped
+            // selector/operation trees would share open state across
+            // rules.
+            if ui
+                .push_id(("storm-rule", selected, "selectors"), |ui| {
+                    node_list_editor(ui, &mut rule.selectors, "selector")
+                })
+                .inner
+            {
                 changed = true;
             }
             ui.add_space(6.0);
             ui.label(egui::RichText::new("Operations").strong().color(ACCENT));
-            if node_list_editor(ui, &mut rule.operations, "operation") {
+            if ui
+                .push_id(("storm-rule", selected, "operations"), |ui| {
+                    node_list_editor(ui, &mut rule.operations, "operation")
+                })
+                .inner
+            {
                 changed = true;
             }
         }
@@ -1055,6 +1079,10 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
 /// materials, and expanding every node into text fields each frame is
 /// both unreadable and slow. The header uses the bounded summary, so
 /// the shape of the tree is visible without opening it.
+///
+/// Callers must scope the ui id per tree (`ui.push_id(...)`): header
+/// open state keys on it, and the in-tree path alone (`root/0/…`)
+/// would collide between sibling trees.
 fn xml_node_editor(ui: &mut egui::Ui, node: &mut XmlNode) -> bool {
     xml_node_editor_at(ui, node, "root")
 }
