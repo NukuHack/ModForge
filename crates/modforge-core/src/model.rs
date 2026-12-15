@@ -889,22 +889,29 @@ impl ModData {
     }
     #[must_use]
     pub fn get_icon(&self, key: &str) -> Option<&Icon> {
-        self.icons
-            .iter()
-            .find(|i| i.path.inner() == key)
-            .or_else(|| self.icons.iter().find(|i| stem_of(i.path.inner()) == key))
-            .or_else(|| {
-                let lo = key.to_lowercase();
-                self.icons
-                    .iter()
-                    .find(|i| i.path.inner().to_lowercase() == lo)
-            })
-            .or_else(|| {
-                let lo = key.to_lowercase();
-                self.icons
-                    .iter()
-                    .find(|i| stem_of(i.path.inner()).to_lowercase() == lo)
-            })
+        // One pass, no allocations: this sits on the items-list render
+        // path, where four linear scans with a `to_lowercase()` per
+        // icon per visible row per frame made scrolling crawl.
+        // Priority matches the old order: exact path, exact stem,
+        // case-insensitive path, case-insensitive stem.
+        let mut stem_match = None;
+        let mut ci_path_match = None;
+        let mut ci_stem_match = None;
+        for icon in &self.icons {
+            let path = icon.path.inner();
+            if path == key {
+                return Some(icon);
+            }
+            let stem = stem_of(path);
+            if stem_match.is_none() && stem == key {
+                stem_match = Some(icon);
+            } else if ci_path_match.is_none() && path.eq_ignore_ascii_case(key) {
+                ci_path_match = Some(icon);
+            } else if ci_stem_match.is_none() && stem.eq_ignore_ascii_case(key) {
+                ci_stem_match = Some(icon);
+            }
+        }
+        stem_match.or(ci_path_match).or(ci_stem_match)
     }
 }
 
@@ -961,6 +968,24 @@ mod tests {
         ]);
         assert_eq!(m.items.len(), 101);
         assert_eq!(m.items[0].path.inner(), "b.xml");
+    }
+
+    #[test]
+    fn get_icon_priority_exact_then_stem_then_case_insensitive() {
+        let mut m = ModData::default();
+        for path in ["icons/Sword.dds", "other/sword.png", "SWORD"] {
+            m.icons.push(Icon {
+                data: Vec::new(),
+                path: ItemPath::parse(path),
+            });
+        }
+        // exact stem beats case-insensitive matches
+        assert_eq!(m.get_icon("sword").unwrap().path.inner(), "other/sword.png");
+        // exact path wins outright
+        assert_eq!(m.get_icon("SWORD").unwrap().path.inner(), "SWORD");
+        // case-insensitive path beats case-insensitive stem
+        assert_eq!(m.get_icon("sWoRd").unwrap().path.inner(), "SWORD");
+        assert!(m.get_icon("axe").is_none());
     }
 
     #[test]

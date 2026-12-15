@@ -606,12 +606,24 @@ pub fn item_icon_rgba(
     mod_data: &ModData,
     game: &ModData,
 ) -> Option<crate::tex::codec::Rgba> {
-    let raw = item.icon_id()?;
-    let key = if raw == "0" || raw == "replaceme" {
-        "crime_investigation_icon".to_owned()
-    } else {
-        raw.to_lowercase()
-    };
+    icon_rgba_by_id(&item.icon_id()?, mod_data, game)
+}
+
+/// Decode an icon by id alone, so list rows never need to clone the
+/// whole item just to show its icon.
+#[must_use]
+pub fn icon_rgba_by_id(
+    raw: &str,
+    mod_data: &ModData,
+    game: &ModData,
+) -> Option<crate::tex::codec::Rgba> {
+    // Placeholder ids mean "no icon". They used to fall back to the
+    // crime-investigation bunny, which made every buff look like it
+    // shared that one icon.
+    if raw == "0" || raw.eq_ignore_ascii_case("replaceme") {
+        return None;
+    }
+    let key = raw.to_lowercase();
     let icon = mod_data.get_icon(&key).or_else(|| game.get_icon(&key))?;
     crate::tex::codec::decode_dds(&icon.data).ok()
 }

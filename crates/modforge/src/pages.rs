@@ -14,7 +14,7 @@ use modforge_core::mods::{
 };
 use modforge_core::paths::{mod_folder, mods_dir};
 use modforge_core::services::{
-    check_mod_items, export_mod, item_icon_rgba, load_mod, write_manifest,
+    check_mod_items, export_mod, icon_rgba_by_id, load_mod, write_manifest,
 };
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -142,6 +142,19 @@ pub struct ArchiveState {
     pub input: String,
     pub output: String,
     pub done_output: Option<PathBuf>,
+}
+
+/// Pre-rendered item-detail rows, computed once per selection.
+/// Rebuilding these every frame (serializing every attribute,
+/// counting XML descendants, labelling every related item) made
+/// scrolling the items list crawl whenever an item was selected.
+pub struct ItemDetailCache {
+    pub key: crate::app::BundleKey,
+    /// (bundle index, class, label, id), excluding the item itself.
+    pub related: Vec<(usize, &'static str, String, String)>,
+    /// (attribute index, name, shown value, has Copy-XML button).
+    pub attrs: Vec<(usize, String, String, bool)>,
+    pub storm_xml: Option<String>,
 }
 
 /// One duplicate-merge decision in the cfg editor: which occurrence
@@ -1156,7 +1169,7 @@ impl App {
                         );
                     }
                     let row_count = items.len();
-                    let mut clicked: Option<ModItem> = None;
+                    let mut clicked: Option<usize> = None;
                     egui::ScrollArea::vertical()
                         .id_salt("items_list")
                         .min_scrolled_height(320.0)
@@ -1164,33 +1177,45 @@ impl App {
                         .max_height(self.page_list_height(150.0))
                         .show_rows(ui, 24.0, row_count, |ui, range| {
                             for &idx in &items[range] {
-                                // clone only the visible row (bounded),
-                                // not the whole source list per frame
-                                let item = &self.source_items(self.item_source)[idx].clone();
-                                let selected =
-                                    self.selected_item.as_ref().is_some_and(|s| s == item);
-                                let label = {
-                                    let text =
-                                        format!("{} · {}", item.entry.class, item.display_label());
-                                    if text.chars().count() > 52 {
+                                // Lightweight row data only. Cloning the
+                                // whole ModItem (attributes, nested XML)
+                                // for every visible row on every frame
+                                // was the scroll lag.
+                                let (selected, label, icon_id) = {
+                                    let item = &self.source_items(self.item_source)[idx];
+                                    let selected = self
+                                        .selected_item
+                                        .as_ref()
+                                        .is_some_and(|s| s.as_ref() == item);
+                                    let text = format!(
+                                        "{} · {}",
+                                        item.entry.class,
+                                        item.display_label_ref()
+                                    );
+                                    let label = if text.chars().count() > 52 {
                                         format!("{}…", text.chars().take(52).collect::<String>())
                                     } else {
                                         text
-                                    }
+                                    };
+                                    (selected, label, item.icon_id())
                                 };
                                 ui.horizontal(|ui| {
-                                    if let Some(tex) = self.icon_texture(ui.ctx(), item) {
+                                    let tex = icon_id
+                                        .as_deref()
+                                        .and_then(|id| self.icon_texture_for_id(ui.ctx(), id));
+                                    if let Some(tex) = tex {
                                         ui.image((tex.id(), egui::vec2(20.0, 20.0)));
                                     } else {
                                         ui.add_space(24.0);
                                     }
                                     if ui.selectable_label(selected, label).clicked() {
-                                        clicked = Some(item.clone());
+                                        clicked = Some(idx);
                                     }
                                 });
                             }
                         });
-                    if let Some(item) = clicked {
+                    if let Some(idx) = clicked {
+                        let item = self.source_items(self.item_source)[idx].clone();
                         self.select_item(item);
                     }
                 }
@@ -1202,7 +1227,7 @@ impl App {
         });
     }
 
-    fn filtered_item_indices(&mut self) -> Vec<usize> {
+    fn filtered_item_indices(&mut self) -> std::rc::Rc<Vec<usize>> {
         // egui is immediate-mode: this ran a full scan + sort over every
         // base-game row on every frame. Cache keyed by generation (item
         // mutations bump it), source, type filter and search text.
@@ -1214,7 +1239,7 @@ impl App {
         };
         if let Some((cached_key, indices)) = &self.filter_cache {
             if *cached_key == key {
-                return indices.clone();
+                return std::rc::Rc::clone(indices);
             }
         }
         let source = self.source_items(self.item_source);
@@ -1232,11 +1257,12 @@ impl App {
             .map(|(idx, _)| idx)
             .collect();
         indices.sort_by(|&a, &b| source[a].id.cmp(&source[b].id));
-        self.filter_cache = Some((key, indices.clone()));
+        let indices = std::rc::Rc::new(indices);
+        self.filter_cache = Some((key, std::rc::Rc::clone(&indices)));
         indices
     }
 
-    fn related_bundle(&mut self, item: &ModItem) -> Vec<ModItem> {
+    fn related_bundle(&mut self, item: &ModItem) -> std::rc::Rc<Vec<ModItem>> {
         let key = crate::app::BundleKey {
             generation: self.items_generation,
             source: self.item_source,
@@ -1245,11 +1271,11 @@ impl App {
         };
         if let Some((cached_key, bundle)) = &self.bundle_cache {
             if *cached_key == key {
-                return bundle.clone();
+                return std::rc::Rc::clone(bundle);
             }
         }
-        let bundle = self.compute_related_bundle(item);
-        self.bundle_cache = Some((key, bundle.clone()));
+        let bundle = std::rc::Rc::new(self.compute_related_bundle(item));
+        self.bundle_cache = Some((key, std::rc::Rc::clone(&bundle)));
         bundle
     }
 
@@ -1312,11 +1338,53 @@ impl App {
         // Related was a duplicate. The full bundle (with self) is still
         // what the copy-bundle actions operate on.
         let bundle = self.related_bundle(&item);
-        let related: Vec<ModItem> = bundle
-            .iter()
-            .filter(|rel| !(rel.entry.class == item.entry.class && rel.id == item.id))
-            .cloned()
-            .collect();
+        // Pre-rendered detail rows, rebuilt only when the selection
+        // or item data changes — not on every frame while scrolling.
+        let detail_key = crate::app::BundleKey {
+            generation: self.items_generation,
+            source: self.item_source,
+            class: item.entry.class,
+            id: item.id.clone(),
+        };
+        if self
+            .detail_cache
+            .as_ref()
+            .is_none_or(|cache| cache.key != detail_key)
+        {
+            self.detail_cache = Some(ItemDetailCache {
+                key: detail_key,
+                related: bundle
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, rel)| !(rel.entry.class == item.entry.class && rel.id == item.id))
+                    .map(|(index, rel)| {
+                        (index, rel.entry.class, rel.display_label(), rel.id.clone())
+                    })
+                    .collect(),
+                attrs: item
+                    .attributes()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, attr)| {
+                        let value = attr.display_value();
+                        let shown = if value.chars().count() > 300 {
+                            format!("{}…", value.chars().take(300).collect::<String>())
+                        } else {
+                            value
+                        };
+                        let copy_xml = matches!(
+                            &attr.value,
+                            modforge_core::model::AttrValue::XmlNode(node)
+                                if node.descendant_count() > 3
+                        );
+                        (index, attr.name.to_owned(), shown, copy_xml)
+                    })
+                    .collect(),
+                storm_xml: item.storm().map(|storm| storm.serialize()),
+            });
+        }
+        let detail = self.detail_cache.take().unwrap();
+        let related = &detail.related;
         let mut jump: Option<ModItem> = None;
         // One scroll area for actions + related + attributes, with its
         // own id so it never shares scroll state with the items list,
@@ -1342,11 +1410,11 @@ impl App {
                             self.success(msg);
                         }
                         if ui.button(self.t("ui_edit_item")).clicked() {
-                            self.open_item_editor(item.clone(), self.item_source);
+                            self.open_item_editor((*item).clone(), self.item_source);
                         }
                         if ui.button(self.t("ui_add_to_mod")).clicked() {
                             self.modal = Some(Modal::AddToMod {
-                                item: Box::new(item.clone()),
+                                item: Box::new((*item).clone()),
                                 selected: 0,
                             });
                         }
@@ -1369,7 +1437,7 @@ impl App {
                                     body: self.tf("ui_delete_item_confirm", &[&item.id]),
                                     action: ConfirmAction::DeleteItem {
                                         mod_index,
-                                        item: Box::new(item.clone()),
+                                        item: Box::new((*item).clone()),
                                     },
                                 });
                             }
@@ -1383,24 +1451,19 @@ impl App {
                             .strong()
                             .color(ACCENT),
                     );
-                    for rel in &related {
+                    for (index, class, label, id) in related {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(rel.entry.class).color(MUTED).size(12.0));
-                            if ui.selectable_label(false, rel.display_label()).clicked() {
-                                jump = Some(rel.clone());
+                            ui.label(egui::RichText::new(*class).color(MUTED).size(12.0));
+                            if ui.selectable_label(false, label).clicked() {
+                                jump = Some(bundle[*index].clone());
                             }
-                            ui.label(
-                                egui::RichText::new(&rel.id)
-                                    .color(MUTED)
-                                    .size(11.0)
-                                    .monospace(),
-                            );
+                            ui.label(egui::RichText::new(id).color(MUTED).size(11.0).monospace());
                         });
                     }
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Copy bundle to mod…").clicked() {
                             self.modal = Some(Modal::AddBundleToMod {
-                                items: bundle.clone(),
+                                items: (*bundle).clone(),
                                 selected: self.item_source.unwrap_or(0),
                                 new_ids: true,
                             });
@@ -1414,44 +1477,36 @@ impl App {
                 }
                 // STORM items have no attribute rows; show the document
                 // XML where an ordinary item's data would be.
-                if let Some(storm) = item.storm() {
+                if let Some(storm_xml) = &detail.storm_xml {
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new("XML preview").strong().color(ACCENT));
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(storm.serialize())
-                                .monospace()
-                                .size(12.0),
-                        )
-                        .selectable(true),
+                        egui::Label::new(egui::RichText::new(storm_xml).monospace().size(12.0))
+                            .selectable(true),
                     );
                 }
                 ui.add_space(8.0);
-                for attr in item.attributes() {
+                for (index, name, shown, copy_xml) in &detail.attrs {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            egui::RichText::new(format!("{}:", attr.name))
+                            egui::RichText::new(format!("{name}:"))
                                 .color(ACCENT)
                                 .size(13.0),
                         );
-                        let value = attr.display_value();
-                        let shown = if value.chars().count() > 300 {
-                            format!("{}…", value.chars().take(300).collect::<String>())
-                        } else {
-                            value
-                        };
                         ui.add(
                             egui::Label::new(egui::RichText::new(shown).size(13.0))
                                 .selectable(true),
                         );
-                        if let modforge_core::model::AttrValue::XmlNode(node) = &attr.value {
-                            if node.descendant_count() > 3
-                                && ui
-                                    .small_button("Copy XML")
-                                    .on_hover_text(
-                                        "Copy the full nested XML tree (the preview is bounded)",
-                                    )
-                                    .clicked()
+                        if *copy_xml
+                            && ui
+                                .small_button("Copy XML")
+                                .on_hover_text(
+                                    "Copy the full nested XML tree (the preview is bounded)",
+                                )
+                                .clicked()
+                        {
+                            if let Some(modforge_core::model::AttrValue::XmlNode(node)) =
+                                item.attributes().get(*index).map(|attr| &attr.value)
                             {
                                 ui.ctx().copy_text(node.render(0));
                             }
@@ -1459,35 +1514,47 @@ impl App {
                     });
                 }
             });
+        self.detail_cache = Some(detail);
         if let Some(target) = jump {
             self.select_item(target);
         }
     }
 
     fn icon_texture(&mut self, ctx: &egui::Context, item: &ModItem) -> Option<egui::TextureHandle> {
-        let icon_id = item.icon_id()?;
+        self.icon_texture_for_id(ctx, &item.icon_id()?)
+    }
+
+    fn icon_texture_for_id(
+        &mut self,
+        ctx: &egui::Context,
+        icon_id: &str,
+    ) -> Option<egui::TextureHandle> {
         // same icon id in different mods can be different art
-        let key = (self.item_source, icon_id);
-        if let Some(tex) = self.icon_cache.get(&key) {
-            return Some(tex.clone());
+        let key = (self.item_source, icon_id.to_owned());
+        if let Some(cached) = self.icon_cache.get(&key) {
+            // hits and misses alike: a missing icon must not rescan
+            // every icon in the game on every frame
+            return cached.clone();
         }
-        let forge = self.forge.as_ref()?;
-        let mod_data = match self.item_source {
-            Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
-            None => &forge.game,
-        };
-        let rgba = item_icon_rgba(item, mod_data, &forge.game)?;
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [rgba.width as usize, rgba.height as usize],
-            &rgba.pixels,
-        );
-        let tex = ctx.load_texture(
-            format!("icon-{:?}-{}", key.0, key.1),
-            image,
-            egui::TextureOptions::LINEAR,
-        );
-        self.icon_cache.insert(key, tex.clone());
-        Some(tex)
+        let texture = (|| {
+            let forge = self.forge.as_ref()?;
+            let mod_data = match self.item_source {
+                Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
+                None => &forge.game,
+            };
+            let rgba = icon_rgba_by_id(icon_id, mod_data, &forge.game)?;
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [rgba.width as usize, rgba.height as usize],
+                &rgba.pixels,
+            );
+            Some(ctx.load_texture(
+                format!("icon-{:?}-{}", key.0, key.1),
+                image,
+                egui::TextureOptions::LINEAR,
+            ))
+        })();
+        self.icon_cache.insert(key, texture.clone());
+        texture
     }
 
     fn replace_icon(&mut self, item: &ModItem) {

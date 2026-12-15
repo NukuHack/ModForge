@@ -172,7 +172,7 @@ impl PartialEq for FilterKey {
 }
 impl Eq for FilterKey {}
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BundleKey {
     pub generation: u64,
     pub source: Option<usize>,
@@ -226,15 +226,18 @@ pub struct App {
     pub item_source: Option<usize>, // None = base game
     pub item_type_filter: Option<&'static modforge_core::model::ItemEntry>,
     pub item_search: String,
-    pub selected_item: Option<ModItem>,
+    pub selected_item: Option<std::rc::Rc<ModItem>>,
     pub item_history: Vec<ItemHistoryEntry>,
     pub item_history_pos: Option<usize>,
-    pub icon_cache: std::collections::HashMap<(Option<usize>, String), egui::TextureHandle>,
+    /// Icon textures by (source, icon id); `None` is a cached miss, so
+    /// items without art do not rescan every icon on every frame.
+    pub icon_cache: std::collections::HashMap<(Option<usize>, String), Option<egui::TextureHandle>>,
     /// Bumped whenever item data may have changed; cache keys include it
     /// so stale filter/bundle results are unrepresentable.
     pub items_generation: u64,
-    pub filter_cache: Option<(FilterKey, Vec<usize>)>,
-    pub bundle_cache: Option<(BundleKey, Vec<ModItem>)>,
+    pub filter_cache: Option<(FilterKey, std::rc::Rc<Vec<usize>>)>,
+    pub bundle_cache: Option<(BundleKey, std::rc::Rc<Vec<ModItem>>)>,
+    pub detail_cache: Option<crate::pages::ItemDetailCache>,
     // editors
     pub item_editor: Option<crate::editors::ItemEditor>,
     pub lang_editor: Option<crate::editors::LangEditor>,
@@ -329,6 +332,7 @@ impl App {
             items_generation: 0,
             filter_cache: None,
             bundle_cache: None,
+            detail_cache: None,
             item_editor: None,
             lang_editor: None,
             storm_editor: None,
@@ -584,7 +588,7 @@ impl App {
             class: item.entry.class.to_owned(),
             id: item.id.clone(),
         };
-        self.selected_item = Some(item);
+        self.selected_item = Some(std::rc::Rc::new(item));
         if self.item_history.last() != Some(&entry) {
             self.item_history.push(entry);
             // "never clear" — but bound the file at a generous 10k
@@ -614,7 +618,7 @@ impl App {
             match self.resolve_history_entry(&entry) {
                 Ok(Some((source, item))) => {
                     self.item_source = source;
-                    self.selected_item = Some(item);
+                    self.selected_item = Some(std::rc::Rc::new(item));
                     self.item_history_pos = Some(pos as usize);
                     self.save_item_history();
                     return;
