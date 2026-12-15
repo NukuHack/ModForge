@@ -63,6 +63,13 @@ pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result
         if entry.size() > MAX_PAK_ENTRY_BYTES {
             return Err(Error::msg(format!("pak entry too large: {name}")));
         }
+        if entry.size() == 0 {
+            out.push(PakEntry {
+                name,
+                data: Vec::new(),
+            });
+            continue;
+        }
         let mut data = Vec::new();
         let read = entry
             .by_ref()
@@ -117,6 +124,10 @@ pub fn read_entries_each(
         };
         if !keep(&name) {
             on_entry(&name, None);
+            continue;
+        }
+        if entry.size() == 0 {
+            on_entry(&name, Some(Ok(Vec::new())));
             continue;
         }
         if entry.size() > MAX_PAK_ENTRY_BYTES {

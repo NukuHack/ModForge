@@ -680,11 +680,11 @@ fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str,
                 ("cfg", 0)
             })
             .ok_or_else(|| "not valid text".to_owned()),
-        "txt" | "md" | "csv" | "tsv" | "html" | "htm" | "css" | "js" | "properties" | "log" => {
-            decode_text(data)
-                .map(|_| ("text", 0))
-                .ok_or_else(|| "not valid text".to_owned())
-        }
+        // .dtd is a DTD, not an XML document; it is plain text
+        "txt" | "md" | "csv" | "tsv" | "html" | "htm" | "css" | "js" | "properties" | "log"
+        | "dtd" => decode_text(data)
+            .map(|_| ("text", 0))
+            .ok_or_else(|| "not valid text".to_owned()),
         _ => {
             // Unknown or no extension: really try. Sniff the content.
             let Some(text) = decode_text(data) else {
