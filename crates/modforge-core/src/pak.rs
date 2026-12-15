@@ -80,6 +80,69 @@ pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result
     Ok(out)
 }
 
+/// Like [`read_entries_filtered`], but reports each kept entry
+/// individually: one oversized/corrupt entry yields an `Err` for that
+/// entry instead of failing the whole pak (the pak scanner needs the
+/// rest of the pak even when one entry is unreadable).
+pub fn read_entries_each(
+    path: &Path,
+    keep: impl Fn(&str) -> bool,
+    mut on_entry: impl FnMut(&str, Result<Vec<u8>>),
+) -> Result<()> {
+    let file = std::fs::File::open(path)?;
+    let mut zip = zip::ZipArchive::new(file)?;
+    if zip.len() > MAX_PAK_ENTRIES {
+        return Err(Error::msg("pak has too many entries"));
+    }
+    for i in 0..zip.len() {
+        let mut entry = match zip.by_index(i) {
+            Ok(entry) => entry,
+            Err(e) => {
+                on_entry("(unreadable entry)", Err(Error::from(e)));
+                continue;
+            }
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let name = match entry.name() {
+            Ok(name) => name.replace('\\', "/"),
+            Err(e) => {
+                on_entry("(unreadable entry)", Err(Error::from(e)));
+                continue;
+            }
+        };
+        if !keep(&name) {
+            continue;
+        }
+        if entry.size() > MAX_PAK_ENTRY_BYTES {
+            on_entry(
+                &name,
+                Err(Error::msg(format!(
+                    "pak entry too large: {} bytes",
+                    entry.size()
+                ))),
+            );
+            continue;
+        }
+        let mut data = Vec::new();
+        let result = entry
+            .by_ref()
+            .take(MAX_PAK_ENTRY_BYTES + 1)
+            .read_to_end(&mut data)
+            .map_err(Error::from)
+            .and_then(|read| {
+                if read as u64 > MAX_PAK_ENTRY_BYTES {
+                    Err(Error::msg("pak entry too large"))
+                } else {
+                    Ok(data)
+                }
+            });
+        on_entry(&name, result);
+    }
+    Ok(())
+}
+
 /// Read all file entries of a pak/zip. Entry names normalized to `/`.
 pub fn read_entries(path: &Path) -> Result<Vec<PakEntry>> {
     read_entries_filtered(path, |_| true)

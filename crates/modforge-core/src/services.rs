@@ -709,7 +709,7 @@ fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str,
 fn scan_entries(
     source: String,
     names: &[String],
-    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+    mut read: impl FnMut(&str) -> std::result::Result<Vec<u8>, String>,
 ) -> PakScanReport {
     let mut report = PakScanReport {
         source,
@@ -723,12 +723,15 @@ fn scan_entries(
             });
             continue;
         }
-        let Some(data) = read(name) else {
-            report.failed.push(PakScanFailure {
-                name: name.clone(),
-                reason: "could not read entry".to_owned(),
-            });
-            continue;
+        let data = match read(name) {
+            Ok(data) => data,
+            Err(reason) => {
+                report.failed.push(PakScanFailure {
+                    name: name.clone(),
+                    reason: format!("could not read entry: {reason}"),
+                });
+                continue;
+            }
         };
         match classify_entry(name, &data) {
             Ok((kind, items)) => {
@@ -771,11 +774,21 @@ fn scan_one_pak(pak: &Path, root: &Path) -> PakScanReport {
         .map(String::as_str)
         .filter(|name| !is_obvious_binary(name))
         .collect();
-    let entries: std::collections::HashMap<String, Vec<u8>> =
-        read_entries_filtered(pak, |name| candidates.contains(name))
-            .map(|entries| entries.into_iter().map(|e| (e.name, e.data)).collect())
-            .unwrap_or_default();
-    scan_entries(source, &names, |name| entries.get(name).cloned())
+    let mut entries: std::collections::HashMap<String, std::result::Result<Vec<u8>, String>> =
+        std::collections::HashMap::new();
+    let _ = crate::pak::read_entries_each(
+        pak,
+        |name| candidates.contains(name),
+        |name, result| {
+            entries.insert(name.to_owned(), result.map_err(|e| e.to_string()));
+        },
+    );
+    scan_entries(source, &names, |name| {
+        entries
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Err("entry missing from pak index".to_owned()))
+    })
 }
 
 /// Scan every `.pak` under `root` recursively, plus loose files,
@@ -813,7 +826,10 @@ pub fn scan_all_paks(root: &Path, on_report: &mut dyn FnMut(&PakScanReport)) -> 
         let by_name: std::collections::HashMap<&str, &PathBuf> =
             names.iter().map(String::as_str).zip(loose.iter()).collect();
         let report = scan_entries("(loose files)".to_owned(), &names, |name| {
-            by_name.get(name).and_then(|path| std::fs::read(path).ok())
+            by_name
+                .get(name)
+                .ok_or_else(|| "missing loose file".to_owned())
+                .and_then(|path| std::fs::read(path).map_err(|e| e.to_string()))
         });
         emit(report, &mut totals);
     }
