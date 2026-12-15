@@ -727,7 +727,10 @@ impl CfgDocument {
             CfgDuplicatePlacement::KeepChosenLine => keep_index,
             CfgDuplicatePlacement::KeepLastLine => last_index,
         };
-        if let Some(key_override) = resolution.key_override {
+        // A hand-typed key may carry stray spaces; they are not part
+        // of the name (the parser trims them too).
+        let key_override = resolution.key_override.map(str::trim);
+        if let Some(key_override) = key_override {
             if !valid_key(key_override) || !key_override.eq_ignore_ascii_case(key) {
                 return None;
             }
@@ -747,7 +750,7 @@ impl CfgDocument {
             comment: slot_comment,
         }) = self.lines.get_mut(survivor)
         {
-            if let Some(key_override) = resolution.key_override {
+            if let Some(key_override) = key_override {
                 *slot_key = key_override.to_owned();
             }
             *slot = value;
@@ -1397,7 +1400,7 @@ mod document_tests {
                 "r_VSync",
                 3,
                 CfgDuplicateResolution {
-                    key_override: Some("r_VSync"),
+                    key_override: Some(" r_VSync "),
                     value_override: Some("1"),
                     comment_override: Some(Some("old note / new note")),
                 },

@@ -3559,8 +3559,15 @@ impl App {
                                                     );
                                                     let key_untouched = old
                                                         .is_some_and(|old| decision.key == old.key);
+                                                    let value_untouched = old.is_some_and(
+                                                        |old| decision.value == old.value,
+                                                    );
                                                     decision.keep_index = occurrence.index;
-                                                    decision.value.clone_from(&occurrence.value);
+                                                    if value_untouched {
+                                                        decision
+                                                            .value
+                                                            .clone_from(&occurrence.value);
+                                                    }
                                                     if comment_untouched {
                                                         decision.comment = occurrence
                                                             .comment
@@ -3770,7 +3777,24 @@ impl App {
                                         decision.comment_others = true;
                                         decision.explicit = true;
                                     }
-                                    if ui.button("Apply this merge").clicked() {
+                                    let key_valid = decision
+                                        .key
+                                        .trim()
+                                        .eq_ignore_ascii_case(&group.key);
+                                    if !key_valid {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "merged key must stay {} (case can differ)",
+                                                group.key
+                                            ))
+                                            .color(CFG_RED)
+                                            .size(12.0),
+                                        );
+                                    }
+                                    if ui
+                                        .add_enabled(key_valid, egui::Button::new("Apply this merge"))
+                                        .clicked()
+                                    {
                                         action = Some(MergeAction::ApplyGroup(group.key.clone()));
                                     }
                                 });
@@ -3779,7 +3803,7 @@ impl App {
                     }
                 });
         });
-        let apply_keys: Vec<String> = match &action {
+        let mut apply_keys: Vec<String> = match &action {
             Some(MergeAction::ApplyGroup(key)) => vec![key.clone()],
             Some(MergeAction::ApplySame) => groups
                 .iter()
@@ -3801,6 +3825,25 @@ impl App {
             }
             None => Vec::new(),
         };
+        // A hand-edited key that no longer names its cvar must not
+        // silently skip that group (or clear every decision): stop
+        // the whole batch and say which keys to fix.
+        let invalid_keys: Vec<String> = apply_keys
+            .iter()
+            .filter(|key| {
+                self.config_merge_decisions
+                    .get(&key.to_ascii_lowercase())
+                    .is_some_and(|decision| !decision.key.trim().eq_ignore_ascii_case(key))
+            })
+            .cloned()
+            .collect();
+        if !invalid_keys.is_empty() {
+            self.warn(format!(
+                "Merged key must stay the same cvar (case can differ): {}",
+                invalid_keys.join(", ")
+            ));
+            apply_keys.clear();
+        }
         if !apply_keys.is_empty() {
             let mut changed_lines = 0usize;
             let mut merged_keys = 0usize;
