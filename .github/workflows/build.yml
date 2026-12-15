@@ -66,12 +66,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # base version (MAJOR.MINOR) comes from Cargo.toml [workspace.package];
-          # patch auto-increments from existing tags. Bump minor in Cargo.toml.
-          BASE=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+)\.[0-9]+.*"/\1/')
+          # Version comes from Cargo.toml [workspace.package]. Its patch is
+          # a floor (so a deliberate bump can skip a number), and the patch
+          # auto-increments past existing tags after that release.
+          CARGO_VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')
+          BASE=${CARGO_VERSION%.*}
+          CARGO_PATCH=${CARGO_VERSION##*.}
           git fetch --tags --force
           LAST=$(git tag -l "v${BASE}.*" | sed "s/^v${BASE}\.//" | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
-          N=$(( ${LAST:--1} + 1 ))
+          NEXT=$(( ${LAST:--1} + 1 ))
+          N=$CARGO_PATCH
+          if [ "$NEXT" -gt "$N" ]; then N=$NEXT; fi
           echo "version=${BASE}.${N}" >> "$GITHUB_OUTPUT"
           echo "tag=v${BASE}.${N}" >> "$GITHUB_OUTPUT"
           echo "Next release: v${BASE}.${N}"
