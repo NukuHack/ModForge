@@ -660,7 +660,7 @@ fn parse_json_lenient(data: &[u8]) -> std::result::Result<serde_json::Value, ser
                 return Err(first);
             };
             let mut cleaned = String::with_capacity(text.len());
-            let mut chars = text.chars().peekable();
+            let mut chars = text.chars();
             let mut in_string = false;
             let mut escaped = false;
             while let Some(c) = chars.next() {
@@ -683,13 +683,8 @@ fn parse_json_lenient(data: &[u8]) -> std::result::Result<serde_json::Value, ser
                     ',' => {
                         // look ahead past whitespace for ] or }
                         let mut lookahead = chars.clone();
-                        let next = loop {
-                            match lookahead.next() {
-                                Some(c) if c.is_whitespace() => continue,
-                                other => break other,
-                            }
-                        };
-                        if !matches!(next, Some(']') | Some('}')) {
+                        let next = lookahead.find(|c| !c.is_whitespace());
+                        if !matches!(next, Some(']' | '}')) {
                             cleaned.push(c);
                         }
                     }
