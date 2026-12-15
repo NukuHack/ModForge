@@ -95,16 +95,11 @@ def render(rows: list[dict]) -> str:
         "pub static API_FUNCTIONS: &[ApiFunction] = &[",
     ]
     for r in rows:
-        lines += [
-            "    ApiFunction {",
-            f"        table: {rust_str(r['table'])},",
-            f"        name: {rust_str(r['name'])},",
-            f"        signature: {rust_str(r['signature'])},",
-            f"        summary: {rust_str(r['summary'])},",
-            f"        confirmed: {str(r['confirmed']).lower()},",
-            f"        uses: {r['uses']},",
-            "    },",
-        ]
+        lines.append(
+            f"    ApiFunction::new({rust_str(r['table'])}, {rust_str(r['name'])}, "
+            f"{rust_str(r['signature'])}, {rust_str(r['summary'])}, "
+            f"{str(r['confirmed']).lower()}, {r['uses']}),"
+        )
     lines += ["];", END]
     return "\n".join(lines)
 
