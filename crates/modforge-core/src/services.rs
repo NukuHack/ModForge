@@ -557,15 +557,28 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) {
 
 // ── Icons ─────────────────────────────────────────────────────────────────
 
+/// Icon shown for placeholder icon ids (`0` / `replaceme`).
+pub const FALLBACK_ICON_ID: &str = "crime_investigation_icon";
+
 #[must_use]
 pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
+    index_icons_from_pak_mode(pak_path, true)
+}
+
+/// With `load_all` off, only the fallback icon is read out of the
+/// pak — scanning/keeping every UI texture in RAM is opt-in via the
+/// settings toggle.
+#[must_use]
+pub fn index_icons_from_pak_mode(pak_path: &Path, load_all: bool) -> Vec<Icon> {
     let pak_name = pak_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let Ok(entries) = read_entries_filtered(pak_path, |n| {
         let lo = n.to_lowercase();
-        crate::util::ends_with_ignore_case(&lo, ".dds") && lo.starts_with("libs/ui/textures")
+        crate::util::ends_with_ignore_case(&lo, ".dds")
+            && lo.starts_with("libs/ui/textures")
+            && (load_all || stem_of(&lo) == FALLBACK_ICON_ID)
     }) else {
         return Vec::new();
     };
@@ -581,6 +594,11 @@ pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
 
 #[must_use]
 pub fn load_mod_icons(data_dir: &Path) -> Vec<Icon> {
+    load_mod_icons_mode(data_dir, true)
+}
+
+#[must_use]
+pub fn load_mod_icons_mode(data_dir: &Path, load_all: bool) -> Vec<Icon> {
     let mut icons = Vec::new();
     if let Ok(rd) = std::fs::read_dir(data_dir) {
         let mut paks: Vec<PathBuf> = rd
@@ -593,7 +611,7 @@ pub fn load_mod_icons(data_dir: &Path) -> Vec<Icon> {
             .collect();
         paks.sort();
         for pak in paks {
-            icons.extend(index_icons_from_pak(&pak));
+            icons.extend(index_icons_from_pak_mode(&pak, load_all));
         }
     }
     icons
@@ -617,13 +635,13 @@ pub fn icon_rgba_by_id(
     mod_data: &ModData,
     game: &ModData,
 ) -> Option<crate::tex::codec::Rgba> {
-    // Placeholder ids mean "no icon". They used to fall back to the
-    // crime-investigation bunny, which made every buff look like it
-    // shared that one icon.
-    if raw == "0" || raw.eq_ignore_ascii_case("replaceme") {
-        return None;
-    }
-    let key = raw.to_lowercase();
+    // Placeholder ids (buffs carry them) fall back to the
+    // crime-investigation bunny — deliberate, nukuhack likes it.
+    let key = if raw == "0" || raw.eq_ignore_ascii_case("replaceme") {
+        FALLBACK_ICON_ID.to_owned()
+    } else {
+        raw.to_lowercase()
+    };
     let icon = mod_data.get_icon(&key).or_else(|| game.get_icon(&key))?;
     crate::tex::codec::decode_dds(&icon.data).ok()
 }
@@ -793,11 +811,16 @@ pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
 
 #[must_use]
 pub fn load_mod(mod_path: &Path) -> Option<ModData> {
+    load_mod_with_icon_loading(mod_path, true)
+}
+
+#[must_use]
+pub fn load_mod_with_icon_loading(mod_path: &Path, load_all_icons: bool) -> Option<ModData> {
     let mut mod_data = load_mod_manifest(mod_path)?;
     mod_data.config = load_mod_config(mod_path);
     mod_data.localizations = load_game_localizations(&mod_path.to_string_lossy());
     mod_data.items = load_items(&mod_path.join("Data"));
-    mod_data.icons = load_mod_icons(&mod_path.join("Data"));
+    mod_data.icons = load_mod_icons_mode(&mod_path.join("Data"), load_all_icons);
     Some(mod_data)
 }
 
@@ -1197,7 +1220,8 @@ impl Forge {
         self.game.items = load_items_inner(&Path::new(&game_dir).join("Data"), false);
         // Java passed the pak file to a directory scanner, so base icons
         // never loaded; index IPL_GameData.pak directly.
-        self.game.icons = index_icons_from_pak(&icons_pak(&game_dir));
+        self.game.icons =
+            index_icons_from_pak_mode(&icons_pak(&game_dir), self.user_config.load_all_icons);
     }
 
     pub fn scan_mods(&mut self) {
@@ -1217,7 +1241,9 @@ impl Forge {
             .collect();
         dirs.sort();
         for dir in dirs {
-            if let Some(mod_data) = load_mod(&dir) {
+            if let Some(mod_data) =
+                load_mod_with_icon_loading(&dir, self.user_config.load_all_icons)
+            {
                 if !self.mods.iter().any(|m| m.id == mod_data.id) {
                     self.mods.push(mod_data);
                 }

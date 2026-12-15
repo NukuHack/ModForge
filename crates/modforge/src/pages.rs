@@ -115,13 +115,29 @@ pub struct ScriptsState {
     pub new_entity_script: String,
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct SettingsForm {
     pub game_dir: String,
     pub user_name: String,
     pub nexus_dir: String,
     pub language: Language,
     pub auto_load: bool,
+    pub load_all_icons: bool,
+}
+
+impl Default for SettingsForm {
+    fn default() -> Self {
+        // mirror UserConfig defaults so an untouched form never
+        // silently flips a toggle off
+        SettingsForm {
+            game_dir: String::new(),
+            user_name: String::new(),
+            nexus_dir: String::new(),
+            language: Language::default(),
+            auto_load: true,
+            load_all_icons: true,
+        }
+    }
 }
 
 impl SettingsForm {
@@ -132,6 +148,7 @@ impl SettingsForm {
             nexus_dir: c.nexus_mods_dir.clone(),
             language: c.language,
             auto_load: c.auto_load_game_data,
+            load_all_icons: c.load_all_icons,
         }
     }
 }
@@ -2694,6 +2711,18 @@ impl App {
                     ui.checkbox(&mut self.settings.auto_load, &auto_label);
                     ui.label("");
                     ui.end_row();
+                    ui.label("");
+                    ui.checkbox(
+                        &mut self.settings.load_all_icons,
+                        "Load all icons (off: only the placeholder fallback icon)",
+                    )
+                    .on_hover_text(
+                        "Scanning every UI texture out of the game/mod paks and keeping \
+                         it in RAM. Turn off to save memory/startup time; items then \
+                         show no icon except the placeholder fallback.",
+                    );
+                    ui.label("");
+                    ui.end_row();
                     ui.label(self.t("ui_nexus_dir"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.nexus_dir)
@@ -2739,18 +2768,24 @@ impl App {
             .forge
             .as_ref()
             .is_some_and(|f| f.user_config.game_dir != self.settings.game_dir.trim());
+        let icons_changed = self
+            .forge
+            .as_ref()
+            .is_some_and(|f| f.user_config.load_all_icons != self.settings.load_all_icons);
         let forge = self.forge.as_mut().unwrap();
         forge.user_config.game_dir = self.settings.game_dir.trim().to_owned();
         forge.user_config.user_name = self.settings.user_name.trim().to_owned();
         forge.user_config.nexus_mods_dir = self.settings.nexus_dir.trim().to_owned();
         forge.user_config.language = self.settings.language;
         forge.user_config.auto_load_game_data = self.settings.auto_load;
+        forge.user_config.load_all_icons = self.settings.load_all_icons;
         let _ = forge.save_user_config();
         self.lang_choice = self.settings.language;
         let msg = self.t("ui_settings_saved");
         self.success(msg);
-        if game_dir_changed {
-            // loaded mods belong to the old install; reload everything
+        if game_dir_changed || icons_changed {
+            // loaded mods belong to the old install / icon set is
+            // stale; reload everything (also clears the icon cache)
             self.reload_all();
         }
     }

@@ -272,7 +272,11 @@ console/config documentation, with per-row cleanup.cfg/community-guide sources.
 
 ### Settings
 Game directory (or mods-only folder, see above), author name, UI language,
-auto-load game data on startup, Nexus mods folder, refresh. Author names the game
+auto-load game data on startup, Nexus mods folder, refresh. **Load all
+icons** scans every UI texture out of the game/mod paks and keeps it in RAM
+for the items list; turn it off to save memory/startup time, and only the
+placeholder fallback icon (the searching bunny shown for `0`/`replaceme`
+icon ids, e.g. buffs) is loaded. Author names the game
 reserves (Henry, Hans, …) are rejected here instead of at export time.
 
 ## Things that are true everywhere

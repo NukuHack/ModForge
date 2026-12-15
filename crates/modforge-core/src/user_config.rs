@@ -1,5 +1,6 @@
 //! `userconfig.json` in the config dir. Same keys/order as Java:
 //! gameDir, userName, nexusModsDir, language (ISO code), autoLoadGameData.
+//! `loadAllIcons` is a Rust-side addition (Java ignores unknown keys).
 
 use crate::language::Language;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,9 @@ pub struct UserConfig {
     pub nexus_mods_dir: String,
     pub language: Language,
     pub auto_load_game_data: bool,
+    /// Scan and keep every UI icon texture in RAM. Off loads only
+    /// the placeholder fallback icon.
+    pub load_all_icons: bool,
 }
 
 impl Default for UserConfig {
@@ -21,6 +25,7 @@ impl Default for UserConfig {
             nexus_mods_dir: String::new(),
             language: Language::ENGLISH,
             auto_load_game_data: true,
+            load_all_icons: true,
         }
     }
 }
@@ -65,6 +70,9 @@ impl UserConfig {
         if let Some(b) = obj.get("autoLoadGameData").and_then(|v| v.as_bool()) {
             cfg.auto_load_game_data = b;
         }
+        if let Some(b) = obj.get("loadAllIcons").and_then(|v| v.as_bool()) {
+            cfg.load_all_icons = b;
+        }
         cfg
     }
 
@@ -77,6 +85,7 @@ impl UserConfig {
         obj.insert("nexusModsDir".into(), self.nexus_mods_dir.clone().into());
         obj.insert("language".into(), self.language.iso_code().into());
         obj.insert("autoLoadGameData".into(), self.auto_load_game_data.into());
+        obj.insert("loadAllIcons".into(), self.load_all_icons.into());
         serde_json::Value::Object(obj).to_string()
     }
 
@@ -106,6 +115,7 @@ mod tests {
             user_name: "nukuhack".into(),
             language: Language::from_iso_code("hu").unwrap(),
             auto_load_game_data: false,
+            load_all_icons: false,
             ..Default::default()
         };
         assert!(cfg.save(&path));
@@ -120,6 +130,7 @@ mod tests {
         assert_eq!(cfg.game_dir, "");
         assert_eq!(cfg.language, Language::ENGLISH);
         assert!(cfg.auto_load_game_data);
+        assert!(cfg.load_all_icons);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
