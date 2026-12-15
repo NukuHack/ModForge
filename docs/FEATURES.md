@@ -63,4 +63,4 @@
 | Config (.cfg) | Comment-preserving cfg editor, known cvars incl. wh_sys_PreferredDB, sys_pakpriority |
 | Skin / Hiding Groups | Patch .skin vertex-color alpha hiding groups, batch folders, generate missing color chunk |
 | Merge Paks | Merge many paks into one; identical duplicates auto-merge, differing entries are conflicts resolved by picking the winning source |
-| Scripts (Lua) | Browse/edit mod Lua (loose + in-pak), syntax highlighting, API autocomplete (tables, methods, keywords, file identifiers), entry-point template, LoadScript + syntax checks |
+| Scripts (Lua) | Browse/edit mod Lua (loose + in-pak), syntax highlighting, API autocomplete (tables, methods, keywords, file identifiers), entry-point template, LoadScript + syntax checks, entity (.ent) list/edit/create with script picker and open/create-script jump |

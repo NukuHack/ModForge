@@ -104,6 +104,15 @@ pub struct ScriptsState {
     /// (cursor, prefix) the user dismissed with Esc; the popup stays
     /// hidden until either changes.
     pub completion_dismissed: Option<(usize, String)>,
+    /// Entities (.ent) tab of the Scripts page.
+    pub show_entities: bool,
+    pub entities: Vec<modforge_core::entities::EntityDef>,
+    pub entity_selected: Option<usize>,
+    pub entity_name: String,
+    pub entity_script: String,
+    pub entity_invisible: bool,
+    pub new_entity_name: String,
+    pub new_entity_script: String,
 }
 
 #[derive(Default, Clone)]
@@ -3130,14 +3139,30 @@ impl App {
             if ui.button("Reload").clicked() {
                 self.scripts_reload();
             }
-            if ui.button("New entry point").clicked() {
-                self.scripts_new_entry();
+            ui.separator();
+            if ui
+                .selectable_label(!self.scripts.show_entities, "Scripts")
+                .clicked()
+            {
+                self.scripts.show_entities = false;
             }
-            ui.add(
-                egui::TextEdit::singleline(&mut self.scripts.search)
-                    .hint_text("filter scripts")
-                    .desired_width(200.0),
-            );
+            if ui
+                .selectable_label(self.scripts.show_entities, "Entities (.ent)")
+                .clicked()
+            {
+                self.scripts.show_entities = true;
+            }
+            if !self.scripts.show_entities {
+                ui.separator();
+                if ui.button("New entry point").clicked() {
+                    self.scripts_new_entry();
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.scripts.search)
+                        .hint_text("filter scripts")
+                        .desired_width(200.0),
+                );
+            }
         });
         if selector != self.scripts.mod_index {
             self.scripts.mod_index = selector;
@@ -3153,6 +3178,10 @@ impl App {
                 None => return,
             }
         };
+        if self.scripts.show_entities {
+            self.entities_section(ui, &mod_id);
+            return;
+        }
         // checks
         let has_entry = self
             .scripts
@@ -3255,16 +3284,7 @@ impl App {
             });
         });
         if let Some(i) = open {
-            self.scripts.selected = Some(i);
-            match self.scripts.scripts[i].read() {
-                Ok(text) => {
-                    self.scripts.text = text;
-                    self.scripts.dirty = false;
-                    self.scripts.editor_cursor = None;
-                    self.scripts.completion_dismissed = None;
-                }
-                Err(e) => self.error(e.to_string()),
-            }
+            self.scripts_open(i);
         }
     }
 
@@ -3440,6 +3460,396 @@ impl App {
         clicked
     }
 
+    /// Entities (.ent) tab: list, edit, create, and jump to the Lua.
+    /// A script path that does not exist yet is a warning with a
+    /// "Create script" button, never a rejection — the .ent can be
+    /// made first and the Lua second, with made-up names throughout.
+    fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str) {
+        use modforge_core::entities::{default_script_path, normalize_script_path};
+        ui.label(
+            egui::RichText::new(
+                "Entity classes: Data/Entities/<Name>.ent points at a Lua class script. \
+                 Names and script paths can be made up — create the .ent first, the script after.",
+            )
+            .color(MUTED),
+        );
+        ui.add_space(6.0);
+        let entities = self.scripts.entities.clone();
+        let known: std::collections::HashSet<String> = self
+            .scripts
+            .scripts
+            .iter()
+            .map(|s| s.inner.to_lowercase())
+            .collect();
+        let mut select: Option<usize> = None;
+        let mut save = false;
+        let mut create = false;
+        let mut open_script = false;
+        let mut create_script = false;
+        let mut pick_for_edit = false;
+        let mut pick_for_new = false;
+        ui.horizontal_top(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("entities_list")
+                .max_width(340.0)
+                .max_height(560.0)
+                .show(ui, |ui| {
+                    for (i, ent) in entities.iter().enumerate() {
+                        let tag = match &ent.script {
+                            None => " (no script)",
+                            Some(script) if !known.contains(&script.to_lowercase()) => {
+                                " (script missing)"
+                            }
+                            Some(_) if ent.loose.is_none() => " (pak)",
+                            Some(_) => "",
+                        };
+                        let selected = self.scripts.entity_selected == Some(i);
+                        if ui
+                            .selectable_label(selected, format!("{}{tag}", ent.name))
+                            .clicked()
+                        {
+                            select = Some(i);
+                        }
+                    }
+                    if entities.is_empty() {
+                        ui.label(
+                            egui::RichText::new("No .ent entities in this mod yet").color(MUTED),
+                        );
+                    }
+                });
+            ui.vertical(|ui| {
+                if let Some(ent) = self.scripts.entity_selected.and_then(|i| entities.get(i)) {
+                    ui.label(egui::RichText::new(&ent.inner).monospace().color(MUTED));
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.scripts.entity_name)
+                                .desired_width(300.0),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Script");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.scripts.entity_script)
+                                .hint_text("Scripts/Entities/MyThing.lua (made-up is fine)")
+                                .desired_width(420.0),
+                        );
+                        if ui.button("Pick .lua…").clicked() {
+                            pick_for_edit = true;
+                        }
+                    });
+                    ui.checkbox(
+                        &mut self.scripts.entity_invisible,
+                        "Invisible (editor helper)",
+                    );
+                    for (attr, value) in &ent.extra_attrs {
+                        ui.label(
+                            egui::RichText::new(format!("{attr}=\"{value}\" (preserved)"))
+                                .color(MUTED)
+                                .size(12.0),
+                        );
+                    }
+                    let script = normalize_script_path(&self.scripts.entity_script);
+                    match &script {
+                        None => {
+                            ui.label(
+                                egui::RichText::new(
+                                    "No script — valid for area/volume-style entities.",
+                                )
+                                .color(MUTED),
+                            );
+                        }
+                        Some(script) if known.contains(&script.to_lowercase()) => {
+                            ui.label(egui::RichText::new("Script is in this mod.").color(SUCCESS));
+                        }
+                        Some(_) => {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Script not in this mod yet — save the .ent anyway, \
+                                     or create the script now.",
+                                )
+                                .color(WARNING),
+                            );
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if primary_button(ui, "Save .ent").clicked() {
+                            save = true;
+                        }
+                        if let Some(script) = &script {
+                            if known.contains(&script.to_lowercase()) {
+                                if ui.button("Open script").clicked() {
+                                    open_script = true;
+                                }
+                            } else if ui.button("Create script").clicked() {
+                                create_script = true;
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.separator();
+                }
+                ui.label(egui::RichText::new("New entity").strong().color(TEXT));
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.scripts.new_entity_name)
+                            .hint_text("MyThing")
+                            .desired_width(300.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Script");
+                    let hint = if self.scripts.new_entity_name.trim().is_empty() {
+                        "Scripts/Entities/MyThing.lua".to_owned()
+                    } else {
+                        default_script_path(self.scripts.new_entity_name.trim())
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.scripts.new_entity_script)
+                            .hint_text(hint)
+                            .desired_width(420.0),
+                    );
+                    if ui.button("Pick .lua…").clicked() {
+                        pick_for_new = true;
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Leave Script empty for the default path. The file does not \
+                         need to exist yet.",
+                    )
+                    .color(MUTED)
+                    .size(12.0),
+                );
+                if primary_button(ui, "Create .ent").clicked() {
+                    create = true;
+                }
+            });
+        });
+        if let Some(i) = select {
+            self.scripts.entity_selected = Some(i);
+            if let Some(ent) = self.scripts.entities.get(i) {
+                self.scripts.entity_name.clone_from(&ent.name);
+                self.scripts.entity_script = ent.script.clone().unwrap_or_default();
+                self.scripts.entity_invisible = ent.invisible;
+            }
+        }
+        if pick_for_edit {
+            if let Some(path) = self.pick_lua_script(mod_id) {
+                self.scripts.entity_script = path;
+            }
+        }
+        if pick_for_new {
+            if let Some(path) = self.pick_lua_script(mod_id) {
+                self.scripts.new_entity_script = path;
+            }
+        }
+        if save {
+            self.entity_save(mod_id);
+        }
+        if create {
+            self.entity_create(mod_id);
+        }
+        if open_script {
+            if let Some(script) = normalize_script_path(&self.scripts.entity_script) {
+                if !self.scripts_open_inner(&script) {
+                    self.warn(format!("{script} is not in this mod"));
+                }
+            }
+        }
+        if create_script {
+            self.entity_create_script(mod_id);
+        }
+    }
+
+    /// Optional file picker to connect an existing .lua: a file inside
+    /// the mod's Data folder becomes its inner path; a file elsewhere
+    /// becomes `Scripts/Entities/<file name>` (copy/create it there).
+    fn pick_lua_script(&mut self, mod_id: &str) -> Option<String> {
+        let forge = self.forge.as_ref().unwrap();
+        let data = mod_folder(&forge.user_config.game_dir, mod_id).join("Data");
+        let start = data.join("Scripts");
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Pick entity Lua script")
+            .add_filter("Lua scripts", &["lua"]);
+        if start.is_dir() {
+            dialog = dialog.set_directory(&start);
+        } else if data.is_dir() {
+            dialog = dialog.set_directory(&data);
+        }
+        let picked = dialog.pick_file()?;
+        if let Ok(rel) = picked.strip_prefix(&data) {
+            return modforge_core::entities::normalize_script_path(&rel.to_string_lossy());
+        }
+        let file_name = picked.file_name()?.to_string_lossy().into_owned();
+        self.warn(format!(
+            "Picked file is outside the mod's Data folder — using \
+             Scripts/Entities/{file_name}; copy it there or use Create script"
+        ));
+        modforge_core::entities::normalize_script_path(&format!("Scripts/Entities/{file_name}"))
+    }
+
+    fn entity_save(&mut self, mod_id: &str) {
+        use modforge_core::entities::{entity_name_valid, normalize_script_path};
+        let Some(selected) = self.scripts.entity_selected else {
+            return;
+        };
+        let Some(mut ent) = self.scripts.entities.get(selected).cloned() else {
+            return;
+        };
+        let name = self.scripts.entity_name.trim().to_owned();
+        if !entity_name_valid(&name) {
+            self.warn("Entity name is empty or contains path characters".to_owned());
+            return;
+        }
+        ent.name = name;
+        ent.script = if self.scripts.entity_script.trim().is_empty() {
+            None
+        } else {
+            let Some(script) = normalize_script_path(&self.scripts.entity_script) else {
+                self.warn("Script path escapes the mod (\"..\") — not saved".to_owned());
+                return;
+            };
+            Some(script)
+        };
+        ent.invisible = self.scripts.entity_invisible;
+        let forge = self.forge.as_ref().unwrap();
+        // loose .ent saves in place; pak .ent becomes a loose override
+        let dest = ent.loose.clone().unwrap_or_else(|| {
+            mod_folder(&forge.user_config.game_dir, mod_id)
+                .join("Data")
+                .join(&ent.inner)
+        });
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&dest, ent.render()) {
+            Ok(()) => {
+                self.success(format!("Saved {}", dest.display()));
+                let inner = ent.inner;
+                self.scripts_reload();
+                self.entity_reselect(&inner);
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    fn entity_create(&mut self, mod_id: &str) {
+        use modforge_core::entities::{
+            default_script_path, entity_name_valid, normalize_script_path, EntityDef,
+        };
+        let name = self.scripts.new_entity_name.trim().to_owned();
+        if !entity_name_valid(&name) {
+            self.warn("Give the entity a name without path characters".to_owned());
+            return;
+        }
+        let script_input = if self.scripts.new_entity_script.trim().is_empty() {
+            default_script_path(&name)
+        } else {
+            self.scripts.new_entity_script.clone()
+        };
+        let Some(script) = normalize_script_path(&script_input) else {
+            self.warn("Script path escapes the mod (\"..\") — not created".to_owned());
+            return;
+        };
+        let forge = self.forge.as_ref().unwrap();
+        let dest = mod_folder(&forge.user_config.game_dir, mod_id)
+            .join("Data/Entities")
+            .join(format!("{name}.ent"));
+        if dest.exists() {
+            self.warn(format!("{} already exists", dest.display()));
+            return;
+        }
+        let ent = EntityDef {
+            inner: format!("Entities/{name}.ent"),
+            loose: Some(dest.clone()),
+            pak: None,
+            name,
+            script: Some(script),
+            invisible: false,
+            extra_attrs: Vec::new(),
+        };
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&dest, ent.render()) {
+            Ok(()) => {
+                self.success(format!(
+                    "Created {} — script does not need to exist yet",
+                    dest.display()
+                ));
+                self.scripts.new_entity_name.clear();
+                self.scripts.new_entity_script.clear();
+                let inner = ent.inner;
+                self.scripts_reload();
+                self.scripts.show_entities = true;
+                self.entity_reselect(&inner);
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    /// Create the selected entity's Lua from the entity template and
+    /// open it in the script editor immediately.
+    fn entity_create_script(&mut self, mod_id: &str) {
+        use modforge_core::entities::{entity_script_template, normalize_script_path};
+        let Some(script) = normalize_script_path(&self.scripts.entity_script) else {
+            self.warn("No script path to create".to_owned());
+            return;
+        };
+        let forge = self.forge.as_ref().unwrap();
+        let dest = mod_folder(&forge.user_config.game_dir, mod_id)
+            .join("Data")
+            .join(&script);
+        if dest.exists() {
+            self.warn(format!("{} already exists", dest.display()));
+            return;
+        }
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let class = self.scripts.entity_name.trim().to_owned();
+        match std::fs::write(&dest, entity_script_template(&class)) {
+            Ok(()) => {
+                self.success(format!("Created {}", dest.display()));
+                // reload scripts but stay able to open the new file;
+                // scripts_reload clears selections, so reopen by path
+                let entity_inner = self
+                    .scripts
+                    .entity_selected
+                    .and_then(|i| self.scripts.entities.get(i))
+                    .map(|e| e.inner.clone());
+                self.scripts_reload();
+                if let Some(inner) = entity_inner {
+                    self.entity_reselect(&inner);
+                }
+                if !self.scripts_open_inner(&script) {
+                    self.warn(format!("Created {script} but could not open it"));
+                }
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    fn entity_reselect(&mut self, inner: &str) {
+        self.scripts.entity_selected = self
+            .scripts
+            .entities
+            .iter()
+            .position(|e| e.inner.eq_ignore_ascii_case(inner));
+        if let Some(ent) = self
+            .scripts
+            .entity_selected
+            .and_then(|i| self.scripts.entities.get(i))
+            .cloned()
+        {
+            self.scripts.entity_name = ent.name;
+            self.scripts.entity_script = ent.script.unwrap_or_default();
+            self.scripts.entity_invisible = ent.invisible;
+        }
+    }
+
     fn scripts_reload(&mut self) {
         let Some(index) = self.scripts.mod_index else {
             return;
@@ -3455,6 +3865,42 @@ impl App {
         self.scripts.dirty = false;
         self.scripts.editor_cursor = None;
         self.scripts.completion_dismissed = None;
+        self.scripts.entities = modforge_core::entities::collect_entities(&folder);
+        self.scripts.entity_selected = None;
+    }
+
+    /// Open a script in the editor by index into `scripts.scripts`.
+    fn scripts_open(&mut self, index: usize) {
+        let Some(script) = self.scripts.scripts.get(index).cloned() else {
+            return;
+        };
+        self.scripts.selected = Some(index);
+        self.scripts.show_entities = false;
+        match script.read() {
+            Ok(text) => {
+                self.scripts.text = text;
+                self.scripts.dirty = false;
+                self.scripts.editor_cursor = None;
+                self.scripts.completion_dismissed = None;
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    /// Open the script at an inner path (e.g. from an .ent) in the
+    /// editor. Returns false when the mod has no such script yet.
+    fn scripts_open_inner(&mut self, inner: &str) -> bool {
+        if let Some(i) = self
+            .scripts
+            .scripts
+            .iter()
+            .position(|s| s.inner.eq_ignore_ascii_case(inner))
+        {
+            self.scripts_open(i);
+            true
+        } else {
+            false
+        }
     }
 
     fn scripts_new_entry(&mut self) {

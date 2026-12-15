@@ -193,6 +193,17 @@ library, and identifiers defined in the current file. Arrow keys select,
 Tab/Enter accepts (functions get `()` with the cursor inside), Esc dismisses.
 No completion inside strings or comments.
 
+The *Entities (.ent)* tab lists entity class definitions
+(`Data/Entities/<Name>.ent`, loose or in a pak) and edits their `Name`,
+`Script` path and `Invisible` flag, preserving any other attributes. Names
+and script paths can be made up: create the `.ent` first and the Lua second,
+or connect an existing script with the optional file picker. A missing script
+is a warning with a *Create script* button (entity-class template, opened in
+the editor immediately), never a rejection; when the script exists, *Open
+script* jumps straight to editing it. No script at all is valid too, like
+vanilla's area/volume classes. Loose `.ent` files pack into `data.pak` on
+export like other loose Data files.
+
 *Why:* complex mods (e.g. mercenaries-style, 100+ Lua modules) are mostly code;
 the entry-point convention and load order are invisible until something breaks.
 

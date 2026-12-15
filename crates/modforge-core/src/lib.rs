@@ -22,6 +22,7 @@ pub mod catalog;
 pub mod cfg;
 pub mod conflicts;
 pub mod data_tables;
+pub mod entities;
 pub mod error;
 pub mod image;
 pub mod language;
