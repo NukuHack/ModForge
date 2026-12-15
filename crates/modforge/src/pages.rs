@@ -1399,7 +1399,22 @@ impl App {
                         } else {
                             value
                         };
-                        ui.label(egui::RichText::new(shown).size(13.0));
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(shown).size(13.0))
+                                .selectable(true),
+                        );
+                        if let modforge_core::model::AttrValue::XmlNode(node) = &attr.value {
+                            if node.descendant_count() > 3
+                                && ui
+                                    .small_button("Copy XML")
+                                    .on_hover_text(
+                                        "Copy the full nested XML tree (the preview is bounded)",
+                                    )
+                                    .clicked()
+                            {
+                                ui.ctx().copy_text(node.render(0));
+                            }
+                        }
                     });
                 }
             });

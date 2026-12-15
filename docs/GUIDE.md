@@ -106,7 +106,12 @@ rows per frame was the old bottleneck). Unknown table types still load as generi
 rows with their child XML preserved, so nothing is invisible. Validation uses the
 game's own `item.xsd` plus vanilla value ranges, GUID/name rules and duplicate
 checks. UUIDs are kept verbatim — the game is more forgiving than the UUID
-standard and some mods abuse that.
+standard and some mods abuse that. Nested XML attributes (a ClothingMaterial
+row can contain hundreds of nested `Material` nodes) get a bounded preview —
+name, a few scalar fields, child/descendant counts and the first child names —
+instead of inlining the whole tree; **Copy XML** copies the full tree, and the
+item editor shows nested nodes as collapsible sections with large trees closed
+by default.
 
 ### Item editor / STORM editor / Localisation editor
 Opened from Items/Lang. Typed attribute editing: enums become dropdowns with their

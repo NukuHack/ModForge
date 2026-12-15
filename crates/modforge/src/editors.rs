@@ -1049,17 +1049,39 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
 /// Callers place this inside horizontal layouts, and `ui.indent` panics
 /// there ("You can only indent vertical layouts"), so the whole editor
 /// runs inside its own vertical layout.
+///
+/// Nodes with children are collapsible, and large trees start closed:
+/// a ClothingMaterial `Material` node can contain hundreds of nested
+/// materials, and expanding every node into text fields each frame is
+/// both unreadable and slow. The header uses the bounded summary, so
+/// the shape of the tree is visible without opening it.
 fn xml_node_editor(ui: &mut egui::Ui, node: &mut XmlNode) -> bool {
+    xml_node_editor_at(ui, node, "root")
+}
+
+fn xml_node_editor_at(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> bool {
     let mut changed = false;
     ui.vertical(|ui| {
-        if xml_node_editor_inner(ui, node) {
-            changed = true;
+        if node.children.is_empty() {
+            if xml_node_editor_inner(ui, node, path) {
+                changed = true;
+            }
+        } else {
+            let default_open = node.descendant_count() <= 8;
+            egui::CollapsingHeader::new(node.summary())
+                .id_salt(("xmlnode", path))
+                .default_open(default_open)
+                .show(ui, |ui| {
+                    if xml_node_editor_inner(ui, node, path) {
+                        changed = true;
+                    }
+                });
         }
     });
     changed
 }
 
-fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode) -> bool {
+fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new("<").color(MUTED));
@@ -1109,11 +1131,11 @@ fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode) -> bool {
             }
         });
     }
-    ui.indent(("xmlnode", &node.tag), |ui| {
+    ui.indent(("xmlnode-children", path), |ui| {
         let mut remove_child: Option<usize> = None;
         for (i, child) in node.children.iter_mut().enumerate() {
             ui.horizontal_top(|ui| {
-                if xml_node_editor(ui, child) {
+                if xml_node_editor_at(ui, child, &format!("{path}/{i}")) {
                     changed = true;
                 }
                 if ui.small_button("✕").clicked() {
@@ -1139,7 +1161,7 @@ fn node_list_editor(ui: &mut egui::Ui, nodes: &mut Vec<XmlNode>, default_tag: &s
     for (i, node) in nodes.iter_mut().enumerate() {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                if xml_node_editor(ui, node) {
+                if xml_node_editor_at(ui, node, &format!("{default_tag}/{i}")) {
                     changed = true;
                 }
             });

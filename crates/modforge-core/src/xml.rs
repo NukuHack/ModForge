@@ -53,37 +53,106 @@ impl XmlNode {
         }
     }
 
-    /// Human-readable one-line summary of a parsed child element, e.g.
-    /// `soldier_bergov_5_02`, `armor_cuman_combat_level_2 (CombatLevel=0.5)`
-    /// or `longswordTraining (Amount=1)`. The `Name`/`Id` attribute is the
-    /// referenced thing itself, so it leads bare; the rest follow as
-    /// `key=value`. Nested children are summarised recursively.
+    #[must_use]
+    pub fn descendant_count(&self) -> usize {
+        self.children
+            .iter()
+            .map(|child| 1 + child.descendant_count())
+            .sum()
+    }
+
+    fn lead_name(&self) -> &str {
+        self.attrs
+            .iter()
+            .find(|(name, _)| matches!(name.as_str(), "Name" | "Id" | "id" | "name"))
+            .map_or(self.tag.as_str(), |(_, value)| value.as_str())
+    }
+
+    /// Human-readable, bounded one-line summary of a parsed child
+    /// element, e.g. `soldier_bergov_5_02`,
+    /// `armor_cuman_combat_level_2 (CombatLevel=0.5)` or
+    /// `Fur_short (TextureId=121, …) · 27 children · 312 descendants`.
+    ///
+    /// The `Name`/`Id` attribute is the referenced thing itself, so it
+    /// leads bare; other scalar attributes follow as `key=value`.
+    /// Small nested nodes are summarised recursively. Large trees
+    /// (ClothingMaterial `Material` nodes can contain hundreds of
+    /// nested materials) are deliberately *not* expanded: a preview
+    /// that inlines the whole tree is unreadable and expensive to
+    /// rebuild every frame. The full tree remains available in the
+    /// editor / XML copy.
     #[must_use]
     pub fn summary(&self) -> String {
+        const MAX_ATTRS: usize = 6;
+        const MAX_VALUE_CHARS: usize = 48;
+        const MAX_TEXT_CHARS: usize = 80;
+        const MAX_SUMMARY_CHARS: usize = 260;
+        fn truncate(text: &str, max: usize) -> String {
+            if text.chars().count() <= max {
+                text.to_owned()
+            } else {
+                format!("{}…", text.chars().take(max).collect::<String>())
+            }
+        }
+
         let mut parts: Vec<String> = Vec::new();
         let mut lead: Option<&str> = None;
-        for (n, v) in &self.attrs {
-            if n.starts_with('_') {
+        let mut hidden_attrs = 0usize;
+        for (name, value) in &self.attrs {
+            if name.starts_with('_') {
                 continue;
             }
-            if lead.is_none() && matches!(n.as_str(), "Name" | "Id" | "id" | "name") {
-                lead = Some(v);
+            if lead.is_none() && matches!(name.as_str(), "Name" | "Id" | "id" | "name") {
+                lead = Some(value);
+            } else if parts.len() < MAX_ATTRS {
+                parts.push(format!("{name}={}", truncate(value, MAX_VALUE_CHARS)));
             } else {
-                parts.push(format!("{n}={v}"));
+                hidden_attrs += 1;
             }
         }
         let mut out = lead.map_or_else(|| self.tag.clone(), str::to_owned);
+        if hidden_attrs > 0 {
+            parts.push(format!("+{hidden_attrs} attrs"));
+        }
         if !parts.is_empty() {
             let _ = write!(out, " ({})", parts.join(", "));
         }
         let text = self.text.trim();
         if !text.is_empty() {
-            let _ = write!(out, ": {text}");
+            let _ = write!(out, ": {}", truncate(text, MAX_TEXT_CHARS));
         }
-        for child in &self.children {
-            let _ = write!(out, " [{}: {}]", child.tag, child.summary());
+        if !self.children.is_empty() {
+            let descendants = self.descendant_count();
+            if descendants <= 3 {
+                for child in &self.children {
+                    let _ = write!(out, " [{}: {}]", child.tag, child.summary());
+                }
+            } else {
+                let child_label = if self.children.len() == 1 {
+                    "child"
+                } else {
+                    "children"
+                };
+                let _ = write!(
+                    out,
+                    " · {} {child_label} · {descendants} descendants",
+                    self.children.len()
+                );
+                let names: Vec<String> = self
+                    .children
+                    .iter()
+                    .take(3)
+                    .map(|child| truncate(child.lead_name(), 40))
+                    .collect();
+                if !names.is_empty() {
+                    let _ = write!(out, ": {}", names.join(", "));
+                    if self.children.len() > names.len() {
+                        out.push_str(", …");
+                    }
+                }
+            }
         }
-        out
+        truncate(&out, MAX_SUMMARY_CHARS)
     }
 
     /// Indented rendering, 2 spaces, leaf `<tag attrs />`.
@@ -266,5 +335,60 @@ mod tests {
             bytes.extend_from_slice(&u.to_le_bytes());
         }
         assert_eq!(parse(&bytes).unwrap().tag, "a");
+    }
+    #[test]
+    fn summary_is_bounded_for_huge_nested_materials() {
+        fn material(name: &str, children: Vec<XmlNode>) -> XmlNode {
+            let mut node = XmlNode::new("Material");
+            node.set_attr("Name", name);
+            node.set_attr("TextureId", "121");
+            node.set_attr("Specular", "#8E8E8E");
+            node.set_attr("GrimeDiffuse", "#332F2F");
+            node.set_attr("GrimeGloss", "0.65");
+            node.set_attr("ScratchTextureId", "14");
+            node.set_attr("ScratchSaturation", "0");
+            node.set_attr("ScratchBrightness", "1.03");
+            node.children = children;
+            node
+        }
+        // ClothingMaterial-shaped: one Material with many nested
+        // Materials, each with their own nested markings.
+        let children: Vec<XmlNode> = (0..27)
+            .map(|i| {
+                material(
+                    &format!("coat_{i}"),
+                    (0..4)
+                        .map(|j| material(&format!("coat_{i}_marking_{j}"), Vec::new()))
+                        .collect(),
+                )
+            })
+            .collect();
+        let root = material("Fur_short", children);
+        assert_eq!(root.descendant_count(), 27 + 27 * 4);
+        let summary = root.summary();
+        assert!(summary.chars().count() <= 261, "{summary}");
+        assert!(summary.starts_with("Fur_short (TextureId=121"), "{summary}");
+        assert!(summary.contains("+1 attrs"), "{summary}");
+        assert!(summary.contains("27 children"), "{summary}");
+        assert!(summary.contains("135 descendants"), "{summary}");
+        assert!(summary.contains("coat_0, coat_1, coat_2, …"), "{summary}");
+        assert!(!summary.contains("coat_26"), "{summary}");
+        assert!(!summary.contains("marking"), "{summary}");
+    }
+
+    #[test]
+    fn summary_keeps_small_nodes_readable() {
+        let mut leaf = XmlNode::new("PresetItem");
+        leaf.set_attr("Name", "longswordTraining");
+        leaf.set_attr("Amount", "1");
+        assert_eq!(leaf.summary(), "longswordTraining (Amount=1)");
+
+        let mut parent = XmlNode::new("Material");
+        parent.set_attr("Name", "Fur_dog_black");
+        parent.children = vec![leaf];
+        assert_eq!(
+            parent.summary(),
+            "Fur_dog_black [PresetItem: longswordTraining (Amount=1)]"
+        );
     }
 }
