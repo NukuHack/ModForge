@@ -55,6 +55,9 @@ ModForge tex convert path/to/Textures -r -o out/   # --png for PNG
 ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursive)
                                          # + loose files; per pak: parsed count,
                                          # items extracted, unparseable file names
+                                         # filters: --summary --failed-only
+                                         # --hide-skipped --grep TEXT --ext EXT
+                                         # --limit N (see --scan-paks --help)
 ModForge tex import path/to/Edited -r -o out/
 ModForge tex info rock_dif.dds
 ```

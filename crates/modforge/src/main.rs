@@ -91,11 +91,113 @@ fn load_icon() -> Option<egui::IconData> {
     })
 }
 
-/// `--scan-paks [path]`: load ALL paks under a Data/ tree (recursive,
-/// including ones normal loading ignores) plus loose files, printing
-/// after each pak how much parsed and naming what did not.
+/// `--scan-paks [path] [filters]`: load ALL paks under a Data/ tree
+/// (recursive, including ones normal loading ignores) plus loose
+/// files, printing after each pak how much parsed and naming what
+/// did not. Filters keep the multi-MB report readable:
+/// `--summary`, `--failed-only`, `--hide-skipped`, `--grep TEXT`,
+/// `--ext EXT`, `--limit N`.
+#[derive(Default)]
+struct ScanFilter {
+    summary: bool,
+    failed_only: bool,
+    hide_skipped: bool,
+    grep: Option<String>,
+    exts: Vec<String>,
+    limit: Option<usize>,
+}
+
+impl ScanFilter {
+    fn shows(&self, failure: &modforge_core::services::PakScanFailure) -> bool {
+        if self.hide_skipped && failure.reason.starts_with("skipped") {
+            return false;
+        }
+        if let Some(grep) = &self.grep {
+            let haystack = format!("{} {}", failure.name, failure.reason).to_lowercase();
+            if !haystack.contains(&grep.to_lowercase()) {
+                return false;
+            }
+        }
+        if !self.exts.is_empty() {
+            let file = failure.name.rsplit('/').next().unwrap_or(&failure.name);
+            let ext = file
+                .rfind('.')
+                .map_or("", |i| &file[i + 1..])
+                .to_ascii_lowercase();
+            if !self.exts.contains(&ext) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 fn scan_paks(args: &[String]) -> std::process::ExitCode {
-    let root = if let Some(path) = args.first() {
+    let mut filter = ScanFilter::default();
+    let mut path_arg: Option<String> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--summary" => filter.summary = true,
+            "--failed-only" => filter.failed_only = true,
+            "--hide-skipped" | "--no-skipped" => filter.hide_skipped = true,
+            "--grep" => {
+                if let Some(text) = iter.next() {
+                    filter.grep = Some(text.clone());
+                } else {
+                    eprintln!("error: --grep needs a text argument");
+                    return std::process::ExitCode::from(2);
+                }
+            }
+            "--ext" => {
+                if let Some(ext) = iter.next() {
+                    filter.exts.extend(
+                        ext.split(',')
+                            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                            .filter(|e| !e.is_empty()),
+                    );
+                } else {
+                    eprintln!("error: --ext needs an extension argument");
+                    return std::process::ExitCode::from(2);
+                }
+            }
+            "--limit" => {
+                if let Some(n) = iter.next().and_then(|n| n.parse::<usize>().ok()) {
+                    filter.limit = Some(n);
+                } else {
+                    eprintln!("error: --limit needs a number argument");
+                    return std::process::ExitCode::from(2);
+                }
+            }
+            "--help" | "-h" => {
+                println!(
+                    "ModForge --scan-paks [path] [filters]\n\n\
+                     Load every .pak under path (recursive, default: configured\n\
+                     game dir's Data/) plus loose files; report per pak.\n\n\
+                     FILTERS (display only, totals stay complete):\n  \
+                     --summary        one line per pak, no file names\n  \
+                     --failed-only    only paks with shown failures\n  \
+                     --hide-skipped   hide skipped binary/image/table files\n  \
+                     --grep TEXT      only failures whose name/reason contains TEXT\n  \
+                     --ext EXT[,EXT]  only failures with these extensions\n  \
+                     --limit N        at most N failure names per pak"
+                );
+                return std::process::ExitCode::SUCCESS;
+            }
+            other if other.starts_with("--") => {
+                eprintln!("error: unknown --scan-paks option '{other}' (try --scan-paks --help)");
+                return std::process::ExitCode::from(2);
+            }
+            other => {
+                if path_arg.is_some() {
+                    eprintln!("error: unexpected extra argument '{other}'");
+                    return std::process::ExitCode::from(2);
+                }
+                path_arg = Some(other.to_owned());
+            }
+        }
+    }
+    let root = if let Some(path) = path_arg {
         let path = std::path::PathBuf::from(path);
         // Accept a game dir as well as a Data/ dir (or any folder).
         let data = path.join("Data");
@@ -110,8 +212,8 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         );
         if config.game_dir.trim().is_empty() {
             eprintln!(
-                    "error: no game directory configured; pass a path: ModForge --scan-paks <game-or-Data-dir>"
-                );
+                "error: no game directory configured; pass a path: ModForge --scan-paks <game-or-Data-dir>"
+            );
             return std::process::ExitCode::from(2);
         }
         std::path::Path::new(&config.game_dir).join("Data")
@@ -122,13 +224,21 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
     }
     println!("Scanning all paks under {} (recursive)…", root.display());
     let totals = modforge_core::services::scan_all_paks(&root, &mut |report| {
+        let shown: Vec<_> = report
+            .failed
+            .iter()
+            .filter(|failure| filter.shows(failure))
+            .collect();
+        if filter.failed_only && shown.is_empty() {
+            return;
+        }
         let kinds: Vec<String> = report
             .by_kind
             .iter()
             .map(|(kind, count)| format!("{kind} {count}"))
             .collect();
         println!(
-            "\n{}: parsed {} of {} file(s){}{}",
+            "\n{}: parsed {} of {} file(s){}{}, could not parse {}",
             report.source,
             report.parsed,
             report.total(),
@@ -142,12 +252,26 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
             } else {
                 String::new()
             },
+            report.failed.len(),
         );
-        if !report.failed.is_empty() {
-            println!("  could not parse {} file(s):", report.failed.len());
-            for failure in &report.failed {
-                println!("    {} — {}", failure.name, failure.reason);
+        if filter.summary || shown.is_empty() {
+            return;
+        }
+        let limit = filter.limit.unwrap_or(usize::MAX);
+        println!(
+            "  could not parse {} file(s){}:",
+            shown.len(),
+            if shown.len() == report.failed.len() {
+                String::new()
+            } else {
+                format!(" shown of {}", report.failed.len())
             }
+        );
+        for failure in shown.iter().take(limit) {
+            println!("    {} — {}", failure.name, failure.reason);
+        }
+        if shown.len() > limit {
+            println!("    … and {} more (raise --limit)", shown.len() - limit);
         }
     });
     println!(
