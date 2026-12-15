@@ -16,10 +16,9 @@ pub fn is_zip_like(path: &Path) -> bool {
         return true;
     }
     let mut buf = [0u8; 4];
-    match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut buf)) {
-        Ok(()) => buf == *b"PK\x03\x04",
-        Err(_) => false,
-    }
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .is_ok_and(|()| buf == *b"PK\x03\x04")
 }
 
 pub struct PakEntry {
@@ -240,14 +239,13 @@ pub fn read_entries(path: &Path) -> Result<Vec<PakEntry>> {
 pub fn entry_names(path: &Path) -> Result<Vec<String>> {
     let file = std::fs::File::open(path)?;
     let zip = zip::ZipArchive::new(file)?;
-    let mut names = Vec::with_capacity(zip.len());
-    for name in zip.file_names() {
-        let name = name?;
-        if !name.ends_with('/') {
-            names.push(normalized(&name).into_owned());
-        }
-    }
-    Ok(names)
+    zip.file_names()
+        .map(|name| {
+            let name = name?;
+            Ok((!name.ends_with('/')).then(|| normalized(&name).into_owned()))
+        })
+        .filter_map(Result::transpose)
+        .collect()
 }
 
 fn zip_options() -> zip::write::SimpleFileOptions {
@@ -277,12 +275,10 @@ fn zip_options_for(name: &str) -> zip::write::SimpleFileOptions {
 }
 
 pub fn ensure_parent(path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    match path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => Ok(std::fs::create_dir_all(parent)?),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
@@ -315,16 +311,11 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
         zip.finish()?;
         Ok(())
     })();
-    match result {
-        Ok(()) => {
-            std::fs::rename(&tmp, dest)?;
-            Ok(())
-        }
-        Err(e) => {
+    result
+        .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+        })
+        .and_then(|()| Ok(std::fs::rename(&tmp, dest)?))
 }
 
 /// Pack a folder into a pak. `filter` receives the path relative to `src`
@@ -459,13 +450,11 @@ pub(crate) fn collect_mod_files<T>(
         |file: &Path, e: &str| file.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for file in &files {
-        if has_ext(file, ext) {
-            if let Ok(rel) = file.strip_prefix(&data) {
-                let inner = rel.to_string_lossy().replace('\\', "/");
-                if seen.insert(inner.to_lowercase()) {
-                    out.extend(loose(inner, file));
-                }
+    for file in files.iter().filter(|f| has_ext(f, ext)) {
+        if let Ok(rel) = file.strip_prefix(&data) {
+            let inner = rel.to_string_lossy().replace('\\', "/");
+            if seen.insert(inner.to_lowercase()) {
+                out.extend(loose(inner, file));
             }
         }
     }

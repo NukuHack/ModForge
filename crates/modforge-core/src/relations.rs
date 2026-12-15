@@ -84,16 +84,6 @@ fn tokens(value: &str) -> impl Iterator<Item = &str> {
         .filter(|t| !t.is_empty())
 }
 
-/// The connected bundle around `start` within `pool` (which should
-/// include `start`): everything reachable by following id references in
-/// either direction, so starting from a Perk also pulls in its
-/// PerkBuff and Buff. Capped to avoid pathological graphs.
-#[must_use]
-pub fn bundle(start: &ModItem, pool: &[ModItem]) -> Vec<ModItem> {
-    let refs: Vec<&ModItem> = pool.iter().collect();
-    bundle_refs(start, &refs).into_iter().cloned().collect()
-}
-
 /// Prebuilt relation index over a pool of items (positions into the
 /// caller's pool). Building it scans every attribute of every row —
 /// at base-game scale (~100k rows) that is the quarter-second hitch
@@ -140,11 +130,12 @@ impl RelationIndex {
 
     #[must_use]
     pub fn build<'a>(pool: impl IntoIterator<Item = &'a ModItem>) -> RelationIndex {
-        let mut index = RelationIndex::default();
-        for (pos, item) in pool.into_iter().enumerate() {
-            index.index_one(pos, item);
-        }
-        index
+        pool.into_iter()
+            .enumerate()
+            .fold(RelationIndex::default(), |mut index, (pos, item)| {
+                index.index_one(pos, item);
+                index
+            })
     }
 
     /// Parallel build over a borrowed pool (startup/first-open).
@@ -229,14 +220,9 @@ impl RelationIndex {
     /// references and rows directly referencing it.
     #[must_use]
     pub fn direct_positions(&self, start: usize, start_id: &str) -> Vec<usize> {
-        let mut out = vec![start];
         let mut seen = IndexSet::from([start]);
-        for pos in self.neighbours(start, start_id) {
-            if seen.insert(pos) {
-                out.push(pos);
-            }
-        }
-        out
+        seen.extend(self.neighbours(start, start_id));
+        seen.into_iter().collect()
     }
 
     /// Whole connected bundle around `start` (BFS both directions,
@@ -248,24 +234,22 @@ impl RelationIndex {
         start_id: &str,
         id_of: impl Fn(usize) -> String,
     ) -> Vec<usize> {
-        let mut out = vec![start];
         let mut seen = IndexSet::from([start]);
         let mut frontier = vec![(start, start_id.to_owned())];
         while let Some((pos, id)) = frontier.pop() {
-            if out.len() >= 50 {
+            if seen.len() >= 50 {
                 break;
             }
             for cand in self.neighbours(pos, &id) {
                 if seen.insert(cand) {
-                    out.push(cand);
                     frontier.push((cand, id_of(cand)));
-                    if out.len() >= 50 {
+                    if seen.len() >= 50 {
                         break;
                     }
                 }
             }
         }
-        out
+        seen.into_iter().collect()
     }
 }
 
@@ -334,12 +318,14 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> 
                 // rewrite id references (exact token match)
                 let mut changed = false;
                 let rewritten: Vec<String> = tokens(&value)
-                    .map(|t| match remap.get(t) {
-                        Some(new) => {
-                            changed = true;
-                            (*new).clone()
-                        }
-                        None => t.to_owned(),
+                    .map(|t| {
+                        remap.get(t).map_or_else(
+                            || t.to_owned(),
+                            |new| {
+                                changed = true;
+                                new.clone()
+                            },
+                        )
                     })
                     .collect();
                 if changed {
@@ -385,6 +371,11 @@ mod tests {
         *it.attributes_mut().unwrap() =
             attrs.iter().map(|(n, v)| Attribute::create(n, v)).collect();
         it
+    }
+
+    fn bundle(start: &ModItem, pool: &[ModItem]) -> Vec<ModItem> {
+        let refs: Vec<&ModItem> = pool.iter().collect();
+        bundle_refs(start, &refs).into_iter().cloned().collect()
     }
 
     const PERK: &str = "47a2cb9d-1932-4eba-aaf5-cd21f3a2ffe2";

@@ -29,11 +29,7 @@ impl XmlNode {
             .map(|(_, v)| v.as_str())
     }
     pub fn set_attr(&mut self, name: &str, value: impl Into<String>) {
-        if let Some(slot) = self.attrs.iter_mut().find(|(n, _)| n == name) {
-            slot.1 = value.into();
-        } else {
-            self.attrs.push((name.to_owned(), value.into()));
-        }
+        set_attr_in(&mut self.attrs, name, value.into());
     }
     #[must_use]
     pub fn child(&self, tag: &str) -> Option<&XmlNode> {
@@ -93,10 +89,9 @@ impl XmlNode {
             // char_indices().nth(max) is the start of char max+1:
             // present only when the text is actually too long, and
             // finding it never scans past max+1 chars.
-            match text.char_indices().nth(max) {
-                Some((idx, _)) => format!("{}…", &text[..idx]),
-                None => text.to_owned(),
-            }
+            text.char_indices()
+                .nth(max)
+                .map_or_else(|| text.to_owned(), |(idx, _)| format!("{}…", &text[..idx]))
         }
 
         let mut parts: Vec<String> = Vec::new();
@@ -132,15 +127,15 @@ impl XmlNode {
                     let _ = write!(out, " [{}]", child.summary());
                 }
             } else {
-                let child_label = if self.children.len() == 1 {
-                    "child"
-                } else {
-                    "children"
-                };
                 let _ = write!(
                     out,
-                    " · {} {child_label} · {descendants} descendants",
-                    self.children.len()
+                    " · {} {} · {descendants} descendants",
+                    self.children.len(),
+                    if self.children.len() == 1 {
+                        "child"
+                    } else {
+                        "children"
+                    }
                 );
                 let names: Vec<String> = self
                     .children
@@ -148,11 +143,9 @@ impl XmlNode {
                     .take(3)
                     .map(|child| truncate(child.lead_name(), 40))
                     .collect();
-                if !names.is_empty() {
-                    let _ = write!(out, ": {}", names.join(", "));
-                    if self.children.len() > names.len() {
-                        out.push_str(", …");
-                    }
+                let _ = write!(out, ": {}", names.join(", "));
+                if self.children.len() > names.len() {
+                    out.push_str(", …");
                 }
             }
         }
@@ -177,9 +170,7 @@ impl XmlNode {
                 out.push_str(text);
             }
         }
-        for _ in 0..depth {
-            out.push_str("  ");
-        }
+        out.push_str(&"  ".repeat(depth));
         out.push('<');
         out.push_str(&self.tag);
         for (n, v) in &self.attrs {
@@ -203,9 +194,7 @@ impl XmlNode {
         } else {
             out.push('\n');
             if !text.is_empty() {
-                for _ in 0..=depth {
-                    out.push_str("  ");
-                }
+                out.push_str(&"  ".repeat(depth + 1));
                 escaped(out, text);
                 out.push('\n');
             }
@@ -213,9 +202,7 @@ impl XmlNode {
                 c.render_into(out, depth + 1);
                 out.push('\n');
             }
-            for _ in 0..depth {
-                out.push_str("  ");
-            }
+            out.push_str(&"  ".repeat(depth));
         }
         out.push_str("</");
         out.push_str(&self.tag);
@@ -300,14 +287,15 @@ pub fn parse_str(text: &str) -> Option<XmlNode> {
                         ("apos", '\''),
                         ("nbsp", ' '),
                     ];
-                    if let Some((_, ch)) = ENTITIES.iter().find(|(n, _)| *n == name) {
-                        top.text.push(*ch);
-                    } else {
-                        match e.resolve_char_ref() {
-                            Ok(Some(ch)) => top.text.push(ch),
-                            _ => {
-                                let _ = write!(top.text, "&{name};");
-                            }
+                    let ch = ENTITIES
+                        .iter()
+                        .find(|(n, _)| *n == name)
+                        .map(|(_, ch)| *ch)
+                        .or_else(|| e.resolve_char_ref().ok().flatten());
+                    match ch {
+                        Some(ch) => top.text.push(ch),
+                        None => {
+                            let _ = write!(top.text, "&{name};");
                         }
                     }
                 }
@@ -322,10 +310,13 @@ pub fn parse_str(text: &str) -> Option<XmlNode> {
             Err(_) => return None,
         }
     }
-    if stack.is_empty() {
-        root
-    } else {
-        None
+    stack.is_empty().then_some(root).flatten()
+}
+
+pub(crate) fn set_attr_in(attrs: &mut Vec<(String, String)>, name: &str, value: String) {
+    match attrs.iter_mut().find(|(n, _)| n == name) {
+        Some(slot) => slot.1 = value,
+        None => attrs.push((name.to_owned(), value)),
     }
 }
 

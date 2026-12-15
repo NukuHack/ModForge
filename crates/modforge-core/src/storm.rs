@@ -29,11 +29,7 @@ impl StormRule {
         self.attr("comment")
     }
     pub fn set_attr(&mut self, key: &str, value: &str) {
-        if let Some(slot) = self.attrs.iter_mut().find(|(n, _)| n == key) {
-            slot.1 = value.to_owned();
-        } else {
-            self.attrs.push((key.to_owned(), value.to_owned()));
-        }
+        crate::xml::set_attr_in(&mut self.attrs, key, value.to_owned());
     }
 }
 
@@ -68,10 +64,7 @@ impl Storm {
     /// Malformed input -> empty Storm (never an error, like Java).
     #[must_use]
     pub fn parse_bytes(bytes: &[u8]) -> Storm {
-        match parse(bytes) {
-            Some(root) => Self::from_root(&root),
-            None => Storm::default(),
-        }
+        parse(bytes).map_or_else(Storm::default, |root| Self::from_root(&root))
     }
 
     pub fn from_root(root: &XmlNode) -> Storm {
@@ -251,16 +244,11 @@ impl Storm {
 }
 
 fn expand_task(task: &XmlNode) -> XmlNode {
-    let mut node = XmlNode {
-        tag: if task.tag.is_empty() {
-            "task".into()
-        } else {
-            task.tag.clone()
-        },
-        attrs: Vec::new(),
-        children: Vec::new(),
-        text: String::new(),
-    };
+    let mut node = XmlNode::new(if task.tag.is_empty() {
+        "task".to_owned()
+    } else {
+        task.tag.clone()
+    });
     for (name, value) in &task.attrs {
         if name == "sources" {
             for src in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {

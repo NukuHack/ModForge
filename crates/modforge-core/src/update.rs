@@ -38,11 +38,7 @@ pub fn parse_version(s: &str) -> Option<Vec<u64>> {
             break; // suffix like -rc1 ends the version
         }
     }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts)
-    }
+    (!parts.is_empty()).then_some(parts)
 }
 
 #[must_use]
@@ -112,17 +108,14 @@ pub fn check(
         return None;
     }
     let mut state = Properties::load(state_file);
-    let enabled = state
+    if !state
         .get("enabled")
-        .is_none_or(|v| v.eq_ignore_ascii_case("true"));
-    if !enabled {
+        .is_none_or(|v| v.eq_ignore_ascii_case("true"))
+    {
         return None;
     }
     let release = fetcher()?;
-    if !is_newer(&release.tag, current) {
-        return None;
-    }
-    if state.get("lastNotified") == Some(release.tag.as_str()) {
+    if !is_newer(&release.tag, current) || state.get("lastNotified") == Some(release.tag.as_str()) {
         return None;
     }
     state.set("lastNotified", release.tag.clone());

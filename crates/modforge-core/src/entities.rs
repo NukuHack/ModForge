@@ -84,10 +84,8 @@ impl EntityDef {
                 .iter()
                 .map(|(a, v)| (a.as_str(), Some(v.as_str()))),
         );
-        for (attr, value) in attrs {
-            if let Some(value) = value {
-                let _ = writeln!(out, "\t{attr}=\"{}\"", crate::util::escape_xml(value));
-            }
+        for (attr, value) in attrs.into_iter().filter_map(|(a, v)| v.map(|v| (a, v))) {
+            let _ = writeln!(out, "\t{attr}=\"{}\"", crate::util::escape_xml(value));
         }
         out.push_str("/>\n");
         out

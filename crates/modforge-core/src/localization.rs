@@ -18,10 +18,7 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
         return IndexMap::new();
     };
     let mut out = IndexMap::with_capacity(root.children.len());
-    for row in &root.children {
-        if row.tag != "Row" {
-            continue;
-        }
+    for row in root.children.iter().filter(|r| r.tag == "Row") {
         // First and third Cell, without collecting a Vec per row
         // (tens of thousands of rows per language).
         let mut cells = row.children.iter().filter(|c| c.tag == "Cell");
@@ -31,11 +28,10 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
             continue;
         };
         let key = key_cell.text.trim();
-        if key.is_empty() {
-            continue;
+        if !key.is_empty() {
+            // empty values are kept: a mod may blank a game string
+            out.insert(key.to_owned(), value_cell.text.clone());
         }
-        // empty values are kept: a mod may blank a game string
-        out.insert(key.to_owned(), value_cell.text.clone());
     }
     out
 }
@@ -90,16 +86,13 @@ pub fn load_localizations_for(
     game_dir: &str,
     langs: impl IntoIterator<Item = Language>,
 ) -> LangMap {
-    let mut out = LangMap::new();
     if game_dir.trim().is_empty() {
-        return out;
+        return LangMap::new();
     }
-    for lang in langs {
-        if let Some(map) = load_one_language(game_dir, lang) {
-            out.insert(lang, map);
-        }
-    }
-    out
+    langs
+        .into_iter()
+        .filter_map(|lang| load_one_language(game_dir, lang).map(|map| (lang, map)))
+        .collect()
 }
 
 /// One language's table from `<dir>/Localization/<Language>_xml.pak`.
@@ -126,17 +119,15 @@ pub fn resolve<'a>(
 ) -> Option<&'a str> {
     let key = key.trim();
     // mod, then base game, then both again in English
-    for (map, lang) in [
+    [
         (mod_map, lang),
         (Some(game_map), lang),
         (mod_map, Language::ENGLISH),
         (Some(game_map), Language::ENGLISH),
-    ] {
-        if let Some(v) = map.and_then(|m| m.get(&lang)).and_then(|m| m.get(key)) {
-            return Some(v);
-        }
-    }
-    None
+    ]
+    .into_iter()
+    .find_map(|(map, lang)| map.and_then(|m| m.get(&lang)).and_then(|m| m.get(key)))
+    .map(String::as_str)
 }
 
 // ── Bundled UI translations ───────────────────────────────────────────────
@@ -194,11 +185,12 @@ pub struct UiStrings {
 impl UiStrings {
     #[must_use]
     pub fn load() -> UiStrings {
-        let mut map = LangMap::new();
-        for (lang, text) in ui_sources() {
-            map.insert(lang, parse_table(text.as_bytes()));
+        UiStrings {
+            map: ui_sources()
+                .into_iter()
+                .map(|(lang, text)| (lang, parse_table(text.as_bytes())))
+                .collect(),
         }
-        UiStrings { map }
     }
 
     /// Configured language -> English -> raw key. `{0}`/`{1}` substitution

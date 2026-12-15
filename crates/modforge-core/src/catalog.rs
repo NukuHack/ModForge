@@ -153,16 +153,10 @@ impl ItemCatalog {
         for row in &classes.children {
             let Some(id) = row.attr("Id") else { continue };
             let guid = id.to_lowercase();
-            let mut attrs = IndexMap::with_capacity(row.attrs.len());
-            for (n, v) in &row.attrs {
-                attrs.insert(n.clone(), v.clone());
-            }
+            let attrs: IndexMap<String, String> = row.attrs.iter().cloned().collect();
             let name = row.attr("Name").unwrap_or("").to_owned();
             // extend schema with attributes vanilla uses but XSD omits
-            let specs = match self.schemas.get_mut(&row.tag) {
-                Some(specs) => specs,
-                None => self.schemas.entry(row.tag.clone()).or_default(),
-            };
+            let specs = self.schemas.entry(row.tag.clone()).or_default();
             for attr_name in attrs.keys() {
                 if !specs.iter().any(|s| &s.name == attr_name) {
                     specs.push(AttrSpec {
@@ -176,17 +170,12 @@ impl ItemCatalog {
                     .entry(name.to_lowercase())
                     .or_insert_with(|| guid.clone());
             }
-            if !self.by_guid.contains_key(&guid) {
-                self.by_guid.insert(
-                    guid.clone(),
-                    VanillaItem {
-                        guid,
-                        tag: row.tag.clone(),
-                        name,
-                        attrs,
-                    },
-                );
-            }
+            self.by_guid.entry(guid.clone()).or_insert(VanillaItem {
+                guid,
+                tag: row.tag.clone(),
+                name,
+                attrs,
+            });
         }
     }
 
@@ -267,26 +256,23 @@ pub struct FieldInfo {
 
 #[must_use]
 pub fn field_info(attribute: &str) -> FieldInfo {
-    for entry in FIELD_INFO {
-        if entry.attribute == attribute {
-            return FieldInfo {
-                label: entry.label,
-                group: entry.group,
-                help: entry.help,
-                scale: entry.scale,
-                unit: entry.unit,
-            };
-        }
-    }
-    // label falls back to the attribute name itself; leak is avoided by
-    // using a thread-local-free approach: callers use label_or(attribute).
-    FieldInfo {
-        label: "",
-        group: "Other",
-        help: "",
-        scale: 1.0,
-        unit: "",
-    }
+    // label falls back to the attribute name itself via label_or(attribute)
+    FIELD_INFO.iter().find(|e| e.attribute == attribute).map_or(
+        FieldInfo {
+            label: "",
+            group: "Other",
+            help: "",
+            scale: 1.0,
+            unit: "",
+        },
+        |e| FieldInfo {
+            label: e.label,
+            group: e.group,
+            help: e.help,
+            scale: e.scale,
+            unit: e.unit,
+        },
+    )
 }
 
 impl FieldInfo {
@@ -353,13 +339,11 @@ fn is_canonical_guid(s: &str) -> bool {
 }
 
 fn is_ncname(s: &str) -> bool {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
-        _ => return false,
-    }
     s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 fn fmt_bound(d: f64) -> String {
@@ -408,29 +392,24 @@ pub fn validate_item(
         ));
     }
     match catalog.item(&guid) {
-        Some(vanilla) => {
-            if vanilla.tag != tag {
+        Some(vanilla) if vanilla.tag != tag => issues.push(Issue::error(
+            "Override",
+            format!("The original item is a {}, not a {tag}.", vanilla.tag),
+            Some("Id"),
+        )),
+        None if !name.is_empty() => {
+            if let Some(clash) = catalog.by_name(&name) {
                 issues.push(Issue::error(
-                    "Override",
-                    format!("The original item is a {}, not a {tag}.", vanilla.tag),
-                    Some("Id"),
+                    "Name",
+                    format!(
+                        "Internal name '{name}' is already used by the vanilla item {}.",
+                        clash.guid
+                    ),
+                    Some("Name"),
                 ));
             }
         }
-        None => {
-            if let Some(clash) = catalog.by_name(&name) {
-                if !name.is_empty() {
-                    issues.push(Issue::error(
-                        "Name",
-                        format!(
-                            "Internal name '{name}' is already used by the vanilla item {}.",
-                            clash.guid
-                        ),
-                        Some("Name"),
-                    ));
-                }
-            }
-        }
+        _ => {}
     }
     for attr in attrs.keys() {
         if !schema.iter().any(|s| &s.name == attr) {
@@ -443,16 +422,13 @@ pub fn validate_item(
             ));
         }
     }
-    for spec in schema {
-        if spec.required {
-            let value = attrs.get(&spec.name).map_or("", |s| s.trim());
-            if value.is_empty() {
-                issues.push(Issue::error(
-                    "Required",
-                    format!("Required attribute '{}' is missing.", spec.name),
-                    Some(&spec.name),
-                ));
-            }
+    for spec in schema.iter().filter(|s| s.required) {
+        if attrs.get(&spec.name).map_or("", |s| s.trim()).is_empty() {
+            issues.push(Issue::error(
+                "Required",
+                format!("Required attribute '{}' is missing.", spec.name),
+                Some(&spec.name),
+            ));
         }
     }
     for (attr, value) in attrs {

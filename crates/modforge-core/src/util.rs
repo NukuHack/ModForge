@@ -36,10 +36,9 @@ pub fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
 #[must_use]
 pub fn capital_start(s: &str) -> String {
     let mut chars = s.chars();
-    match chars.next() {
-        None => String::new(),
-        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
-    }
+    chars.next().map_or_else(String::new, |c| {
+        c.to_uppercase().collect::<String>() + chars.as_str()
+    })
 }
 
 #[must_use]
@@ -82,22 +81,19 @@ pub fn unescape_xml(s: &str) -> String {
 #[must_use]
 pub fn stem_of(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
-    match name.rfind('.') {
-        Some(i) if i > 0 => &name[..i],
-        _ => name,
-    }
+    name.rfind('.')
+        .filter(|&i| i > 0)
+        .map_or(name, |i| &name[..i])
 }
 
 /// `<stem>__<id>.xml`, or `<stem>.xml` when `base`.
 #[must_use]
 pub fn mod_xml_file(file_name: &str, mod_id: &str, base: bool) -> String {
-    let stem = if let Some(i) = file_name.find("__") {
-        &file_name[..i]
-    } else if let Some(s) = file_name.strip_suffix(".xml") {
-        s
-    } else {
-        file_name
-    };
+    let stem = file_name
+        .find("__")
+        .map(|i| &file_name[..i])
+        .or_else(|| file_name.strip_suffix(".xml"))
+        .unwrap_or(file_name);
     if base {
         format!("{stem}.xml")
     } else {
@@ -201,8 +197,7 @@ pub fn format_double(d: f64) -> String {
     if d == d.round() && d.abs() < 9.007_199_254_740_992e15 {
         return format!("{}", d.round() as i64);
     }
-    let s = format!("{d}");
-    s
+    format!("{d}")
 }
 
 /// Buff-param values keep Java's `25.0` style.
@@ -269,12 +264,21 @@ pub fn random_letters(n: usize) -> String {
 }
 
 /// `yyyy-MM-dd` for today (UTC; only used as a mod's created-on default).
+fn now_civil() -> ((i64, u32, u32), i64, std::time::Duration) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() as i64;
+    (
+        civil_from_days(secs.div_euclid(86_400)),
+        secs.rem_euclid(86_400),
+        now,
+    )
+}
+
 #[must_use]
 pub fn today() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    let ((y, m, d), _, _) = now_civil();
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -282,12 +286,7 @@ pub fn today() -> String {
 /// Java used local time; the names only need to sort and be unique.
 #[must_use]
 pub fn timestamp(millis: bool) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = now.as_secs() as i64;
-    let (y, mo, d) = civil_from_days(secs.div_euclid(86_400));
-    let tod = secs.rem_euclid(86_400);
+    let ((y, mo, d), tod, now) = now_civil();
     let base = format!(
         "{y:04}{mo:02}{d:02}-{:02}{:02}{:02}",
         tod / 3600,
@@ -318,11 +317,7 @@ pub const fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// Human timestamp for reports: `yyyy-MM-dd HH:mm:ss` UTC.
 #[must_use]
 pub fn datetime_string() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let (y, mo, d) = civil_from_days(secs.div_euclid(86_400));
-    let tod = secs.rem_euclid(86_400);
+    let ((y, mo, d), tod, _) = now_civil();
     format!(
         "{y:04}-{mo:02}-{d:02} {:02}:{:02}:{:02}",
         tod / 3600,

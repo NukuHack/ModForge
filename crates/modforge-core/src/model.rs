@@ -67,17 +67,10 @@ impl ItemEntry {
     /// values joined with `+` for join tables.
     #[must_use]
     pub fn id_of(&self, element: &XmlNode) -> String {
-        if !self.id_key.contains('+') {
-            return element.attr(self.id_key).unwrap_or("").to_owned();
-        }
-        let mut out = String::new();
-        for (i, k) in self.id_keys().enumerate() {
-            if i > 0 {
-                out.push('+');
-            }
-            out.push_str(element.attr(k).unwrap_or(""));
-        }
-        out
+        self.id_keys()
+            .map(|k| element.attr(k).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("+")
     }
     /// File-handler types keep their whole document (storm, weapon classes).
     #[must_use]
@@ -185,18 +178,12 @@ impl BuffParam {
     /// segments are preserved verbatim instead of dropped.
     #[must_use]
     pub fn parse_list(value: &str) -> Vec<BuffParam> {
-        let mut out = Vec::new();
-        for part in value.split(',') {
-            let trimmed = part.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            match Self::parse_one(trimmed) {
-                Some(p) => out.push(p),
-                None => out.push(BuffParam::Flag(trimmed.to_owned())),
-            }
-        }
-        out
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| Self::parse_one(t).unwrap_or_else(|| BuffParam::Flag(t.to_owned())))
+            .collect()
     }
     fn parse_one(part: &str) -> Option<BuffParam> {
         let chars: Vec<char> = part.chars().collect();
@@ -293,27 +280,17 @@ impl AttrValue {
             AttrValue::Bool(b) => b.to_string(),
             AttrValue::Double(d) => format_double(*d),
             AttrValue::Enum(_, _, v) => v.to_string(),
-            AttrValue::List(items, sep) => {
-                let mut out =
-                    String::with_capacity(items.iter().map(|s| s.len() + 1).sum::<usize>());
-                for item in items.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                    if !out.is_empty() {
-                        out.push(*sep);
-                    }
-                    out.push_str(item);
-                }
-                out
-            }
-            AttrValue::BuffParams(params) => {
-                let mut out = String::new();
-                for (i, param) in params.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&param.serialize());
-                }
-                out
-            }
+            AttrValue::List(items, sep) => items
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(&sep.to_string()),
+            AttrValue::BuffParams(params) => params
+                .iter()
+                .map(BuffParam::serialize)
+                .collect::<Vec<_>>()
+                .join(","),
             AttrValue::Str(s) | AttrValue::Uuid(s) => s.clone(),
             AttrValue::XmlNode(n) => n.render(1),
         }
@@ -539,11 +516,12 @@ impl Attribute {
                 // already says the tag, don't repeat it.
                 let base = self.name.split('[').next().unwrap_or(self.name);
                 if base == node.tag {
-                    if let Some(rest) = summary.strip_prefix(&node.tag) {
-                        let rest = rest.trim_start();
-                        if !rest.is_empty() {
-                            return rest.to_owned();
-                        }
+                    if let Some(rest) = summary
+                        .strip_prefix(&node.tag)
+                        .map(str::trim_start)
+                        .filter(|r| !r.is_empty())
+                    {
+                        return rest.to_owned();
                     }
                 }
                 summary
@@ -608,17 +586,11 @@ impl ItemPath {
     #[must_use]
     pub fn pak_stem(&self) -> Option<&str> {
         let pak = self.pak()?;
-        Some(match pak.rfind('.') {
-            Some(d) if d > 0 => &pak[..d],
-            _ => pak,
-        })
+        Some(pak.rfind('.').filter(|&d| d > 0).map_or(pak, |d| &pak[..d]))
     }
     #[must_use]
     pub fn file_name(&self) -> &str {
-        match self.inner.rfind('/') {
-            Some(i) => &self.inner[i + 1..],
-            None => self.inner,
-        }
+        self.inner.rsplit('/').next().unwrap_or(self.inner)
     }
     pub fn set_pak(&mut self, pak: Option<&str>) {
         self.pak = pak.filter(|p| !p.trim().is_empty()).map(intern);
@@ -641,21 +613,16 @@ impl std::fmt::Display for ItemPath {
     }
 }
 
-impl From<&str> for ItemPath {
-    fn from(text: &str) -> ItemPath {
-        ItemPath::parse(text)
-    }
+macro_rules! item_path_from {
+    ($($ty:ty),*) => {$(
+        impl From<$ty> for ItemPath {
+            fn from(text: $ty) -> ItemPath {
+                ItemPath::parse(&text)
+            }
+        }
+    )*};
 }
-impl From<String> for ItemPath {
-    fn from(text: String) -> ItemPath {
-        ItemPath::parse(&text)
-    }
-}
-impl From<&String> for ItemPath {
-    fn from(text: &String) -> ItemPath {
-        ItemPath::parse(text)
-    }
-}
+item_path_from!(&str, String, &String);
 
 #[derive(Debug, Clone)]
 pub struct ModItem {
@@ -925,14 +892,13 @@ impl ModData {
     pub fn add_item(&mut self, item: ModItem) {
         // Same class+id already present: update it (re-adding an edited
         // item must not duplicate it or silently drop the edits).
-        if let Some(slot) = self
+        match self
             .items
             .iter_mut()
             .find(|i| i.entry.class == item.entry.class && i.id == item.id)
         {
-            *slot = item;
-        } else {
-            self.items.push(item);
+            Some(slot) => *slot = item,
+            None => self.items.push(item),
         }
     }
     /// Batch [`add_item`](Self::add_item): one index build instead of a

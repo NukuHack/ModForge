@@ -60,7 +60,7 @@ impl SkinFile {
         let mut chunks = Vec::new();
         for i in 0..chunk_count as usize {
             let at = table_offset as usize + i * 16;
-            let chunk = Chunk {
+            let mut chunk = Chunk {
                 chunk_type: read_i16(data, at)?,
                 version: read_i16(data, at + 2)?,
                 id: read_i32(data, at + 4)?,
@@ -76,10 +76,8 @@ impl SkinFile {
             let payload = data
                 .get(start..end)
                 .ok_or_else(|| Error::msg("skin chunk outside file"))?;
-            chunks.push(Chunk {
-                data: payload.to_vec(),
-                ..chunk
-            });
+            chunk.data = payload.to_vec();
+            chunks.push(chunk);
         }
         if !chunks.iter().any(|c| c.chunk_type == CHUNK_MESH) {
             return Err(Error::msg("could not find mesh chunk"));
@@ -104,10 +102,10 @@ impl SkinFile {
     #[must_use]
     pub fn hiding_groups(&self) -> Option<u8> {
         let (_, colors_id) = self.mesh_info().ok()?;
-        if colors_id == 0 {
-            return None;
-        }
-        let chunk = self.chunks.iter().find(|c| c.id == colors_id)?;
+        let chunk = self
+            .chunks
+            .iter()
+            .find(|c| colors_id != 0 && c.id == colors_id)?;
         let first = read_u32(&chunk.data, 24).ok()?;
         u8::try_from(first >> 24).ok()
     }
@@ -204,22 +202,15 @@ impl SkinFile {
 /// i.e. its bit is cleared (matches the original editor).
 #[must_use]
 pub fn groups_to_alpha(groups: [bool; 8]) -> u8 {
-    let mut alpha = 0xFFu8;
-    for (i, hidden) in groups.iter().enumerate() {
-        if *hidden {
-            alpha &= !(1 << i);
-        }
-    }
-    alpha
+    groups.iter().enumerate().fold(
+        0xFFu8,
+        |a, (i, hidden)| if *hidden { a & !(1 << i) } else { a },
+    )
 }
 
 #[must_use]
 pub fn alpha_to_groups(alpha: u8) -> [bool; 8] {
-    let mut groups = [false; 8];
-    for (i, group) in groups.iter_mut().enumerate() {
-        *group = alpha & (1 << i) == 0;
-    }
-    groups
+    std::array::from_fn(|i| alpha & (1 << i) == 0)
 }
 
 #[cfg(test)]

@@ -26,10 +26,10 @@ impl Properties {
     /// Missing/corrupt file -> empty (every Java loader behaved this way).
     #[must_use]
     pub fn load(path: &Path) -> Properties {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Properties::parse(&text).unwrap_or_default(),
-            Err(_) => Properties::default(),
-        }
+        std::fs::read_to_string(path).map_or_else(
+            |_| Properties::default(),
+            |text| Properties::parse(&text).unwrap_or_default(),
+        )
     }
 
     #[must_use]
@@ -70,14 +70,14 @@ impl Properties {
             out.push_str(comment);
             out.push('\n');
         }
-        out.push('#');
-        out.push_str(&crate::util::datetime_string());
-        out.push('\n');
+        let _ = writeln!(out, "#{}", crate::util::datetime_string());
         for (k, v) in &self.map {
-            out.push_str(&escape_common(k, true));
-            out.push('=');
-            out.push_str(&escape_common(v, false));
-            out.push('\n');
+            let _ = writeln!(
+                out,
+                "{}={}",
+                escape_common(k, true),
+                escape_common(v, false)
+            );
         }
         out
     }
@@ -132,14 +132,15 @@ fn parse_line(line: &str, map: &mut IndexMap<String, String>) -> Option<()> {
             i += 1;
         }
     }
-    while i < chars.len() && matches!(chars[i], ' ' | '\t' | '\x0c') {
-        i += 1;
-    }
-    if i < chars.len() && (chars[i] == '=' || chars[i] == ':') {
-        i += 1;
+    let skip_ws = |mut i: usize| {
         while i < chars.len() && matches!(chars[i], ' ' | '\t' | '\x0c') {
             i += 1;
         }
+        i
+    };
+    i = skip_ws(i);
+    if i < chars.len() && (chars[i] == '=' || chars[i] == ':') {
+        i = skip_ws(i + 1);
     }
     let mut value = String::new();
     while i < chars.len() {
@@ -159,10 +160,10 @@ fn parse_line(line: &str, map: &mut IndexMap<String, String>) -> Option<()> {
 fn unescape(chars: &[char], start: usize) -> Option<(char, usize)> {
     let c = *chars.get(start + 1)?;
     let simple = match c {
-        't' => Some('\t'),
-        'n' => Some('\n'),
-        'r' => Some('\r'),
-        'f' => Some('\x0c'),
+        't' => '\t',
+        'n' => '\n',
+        'r' => '\r',
+        'f' => '\x0c',
         'u' => {
             let hex: String = chars.get(start + 2..start + 6)?.iter().collect();
             let code = u32::from_str_radix(&hex, 16).ok()?;
@@ -180,9 +181,9 @@ fn unescape(chars: &[char], start: usize) -> Option<(char, usize)> {
             }
             return Some((char::from_u32(code)?, start + 6));
         }
-        _ => Some(c),
+        _ => c,
     };
-    simple.map(|ch| (ch, start + 2))
+    Some((simple, start + 2))
 }
 
 fn escape_common(s: &str, is_key: bool) -> String {

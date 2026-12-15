@@ -37,10 +37,15 @@ fn steam_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
         let home = PathBuf::from(home);
-        roots.push(home.join(".steam/steam"));
-        roots.push(home.join(".local/share/Steam"));
-        roots.push(home.join("Library/Application Support/Steam"));
-        roots.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
+        roots.extend(
+            [
+                ".steam/steam",
+                ".local/share/Steam",
+                "Library/Application Support/Steam",
+                ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+            ]
+            .map(|rel| home.join(rel)),
+        );
     }
     #[cfg(target_os = "windows")]
     {
@@ -69,12 +74,13 @@ pub fn detect_game_dir() -> Option<PathBuf> {
         let acf = lib
             .join("steamapps")
             .join(format!("appmanifest_{KCD2_APP_ID}.acf"));
-        if let Ok(text) = std::fs::read_to_string(&acf) {
-            if let Some(install) = parse_install_dir(&text) {
-                let dir = lib.join("steamapps/common").join(install);
-                if dir.join("Data").is_dir() {
-                    return Some(dir);
-                }
+        let install = std::fs::read_to_string(&acf)
+            .ok()
+            .and_then(|text| parse_install_dir(&text));
+        if let Some(install) = install {
+            let dir = lib.join("steamapps/common").join(install);
+            if dir.join("Data").is_dir() {
+                return Some(dir);
             }
         }
     }
@@ -87,14 +93,11 @@ mod tests {
 
     #[test]
     fn parses_vdf_and_acf() {
-        let vdf = "\"libraryfolders\"\n{\n \"0\" { \"path\" \"C:\\\\Program Files (x86)\\\\Steam\" }\n \"1\" { \"path\" \"D:\\\\SteamLibrary\" }\n}";
-        // note: real vdf puts path on its own line; both forms covered below
         let vdf2 = "\"0\"\n{\n\t\"path\"\t\t\"D:\\\\SteamLibrary\"\n}";
         assert_eq!(
             parse_library_paths(vdf2),
             vec![PathBuf::from("D:\\SteamLibrary")]
         );
-        let _ = vdf;
         let acf = "\"AppState\"\n{\n\t\"appid\"\t\t\"1771300\"\n\t\"installdir\"\t\t\"KingdomComeDeliverance2\"\n}";
         assert_eq!(
             parse_install_dir(acf).as_deref(),

@@ -13,12 +13,9 @@ use std::path::{Path, PathBuf};
 /// Game rule: `^[a-z][a-z_]{0,63}$` — lowercase letters + underscore, no digits.
 #[must_use]
 pub fn mod_id_valid(id: &str) -> bool {
-    let mut chars = id.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_lowercase() => {}
-        _ => return false,
-    }
-    id.len() <= 64 && id.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+    id.len() <= 64
+        && id.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && id.chars().all(|c| c.is_ascii_lowercase() || c == '_')
 }
 
 #[must_use]
@@ -34,17 +31,13 @@ pub fn slugify(name: &str) -> String {
             last_underscore = true;
         }
     }
-    while out.ends_with('_') {
-        out.pop();
-    }
+    let mut out = out.trim_end_matches('_').to_owned();
     out.truncate(64);
-    while out.ends_with('_') {
-        out.pop();
-    }
+    let out = out.trim_end_matches('_');
     if out.is_empty() {
-        "my_mod".to_owned()
+        "my_mod".into()
     } else {
-        out
+        out.into()
     }
 }
 
@@ -171,17 +164,20 @@ pub fn game_dir_problems(dir: &str) -> Vec<&'static str> {
     if dir.trim().is_empty() || !path.is_dir() {
         return vec!["ui_gamedir_missing"];
     }
-    let mut problems = Vec::new();
-    if !path.join("Data").is_dir() {
-        problems.push("ui_gamedir_no_data");
-    }
-    if !path.join("Localization").is_dir() {
-        problems.push("ui_gamedir_no_localization");
-    }
-    if !path.join("Data").join("Tables.pak").is_file() {
-        problems.push("ui_gamedir_no_tables");
-    }
-    problems
+    [
+        (!path.join("Data").is_dir(), "ui_gamedir_no_data"),
+        (
+            !path.join("Localization").is_dir(),
+            "ui_gamedir_no_localization",
+        ),
+        (
+            !path.join("Data/Tables.pak").is_file(),
+            "ui_gamedir_no_tables",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(bad, key)| bad.then_some(key))
+    .collect()
 }
 
 #[must_use]
@@ -228,13 +224,13 @@ impl LoadoutSlot {
     ];
     #[must_use]
     pub const fn label(self) -> &'static str {
-        match self {
-            LoadoutSlot::Save1 => "Savefile 1",
-            LoadoutSlot::Save2 => "Savefile 2",
-            LoadoutSlot::Save3 => "Savefile 3",
-            LoadoutSlot::Save4 => "Savefile 4",
-            LoadoutSlot::Save5 => "Savefile 5",
-        }
+        [
+            "Savefile 1",
+            "Savefile 2",
+            "Savefile 3",
+            "Savefile 4",
+            "Savefile 5",
+        ][self as usize]
     }
     const fn index(self) -> usize {
         self as usize
@@ -256,11 +252,8 @@ impl Loadouts {
         &self.slots[slot.index()]
     }
     pub fn add(&mut self, slot: LoadoutSlot, id: &str) -> bool {
-        if id.trim().is_empty() {
-            return false;
-        }
         let list = &mut self.slots[slot.index()];
-        if list.iter().any(|x| x == id) {
+        if id.trim().is_empty() || list.iter().any(|x| x == id) {
             return false;
         }
         list.push(id.to_owned());
@@ -322,12 +315,10 @@ pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<PathBuf> {
         let _ = std::fs::copy(&target, mods_dir.join("mod_order.txt.bak"));
     }
     if ids.is_empty() {
-        match std::fs::remove_file(&target) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        return Ok(target);
+        return match std::fs::remove_file(&target) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(target),
+        };
     }
     let existing = std::fs::read_to_string(&target).unwrap_or_default();
     let mut lines: Vec<String> = Vec::new();
@@ -386,17 +377,16 @@ pub fn aggregate_buff_params(
 ) -> Vec<BuffParamSum> {
     let mut out: Vec<BuffParamSum> = Vec::new();
     for (key, operation, value) in params {
-        if let Some(slot) = out
+        match out
             .iter_mut()
             .find(|s| s.key == key && s.operation == operation)
         {
-            slot.value += value;
-        } else {
-            out.push(BuffParamSum {
+            Some(slot) => slot.value += value,
+            None => out.push(BuffParamSum {
                 key,
                 operation,
                 value,
-            });
+            }),
         }
     }
     out
@@ -446,17 +436,22 @@ pub fn trash_move(mods_root: &Path, mod_dir: &Path, trash_root: &Path) -> Result
     Ok(target)
 }
 
-#[must_use]
-pub fn trash_list(trash_root: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = match std::fs::read_dir(trash_root) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_dir())
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+fn sorted_subdirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root).map_or_else(
+        |_| Vec::new(),
+        |rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_dir())
+                .collect()
+        },
+    );
     dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     dirs
+}
+
+#[must_use]
+pub fn trash_list(trash_root: &Path) -> Vec<PathBuf> {
+    sorted_subdirs(trash_root)
 }
 
 #[must_use]
@@ -466,7 +461,6 @@ pub fn trash_original_name(entry: &Path) -> String {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     // strip _yyyyMMdd-HHmmss(-n)?
-    let bytes = name.as_bytes();
     if name.len() > 16 && name.is_char_boundary(name.len() - 16) {
         let tail = &name[name.len() - 16..];
         let ok = tail.starts_with('_')
@@ -486,7 +480,6 @@ pub fn trash_original_name(entry: &Path) -> String {
             }
         }
     }
-    let _ = bytes;
     name
 }
 
@@ -517,26 +510,17 @@ fn safe_backup_id(mod_id: &str) -> String {
         })
         .collect();
     // Java let ".." through; keep the backup inside the root.
-    let cleaned = cleaned.trim_matches('.').to_owned();
+    let cleaned = cleaned.trim_matches('.');
     if cleaned.is_empty() {
-        "mod".to_owned()
+        "mod".into()
     } else {
-        cleaned
+        cleaned.into()
     }
 }
 
 #[must_use]
 pub fn backup_list(backup_root: &Path, mod_id: &str) -> Vec<PathBuf> {
-    let dir = backup_root.join(safe_backup_id(mod_id));
-    let mut dirs: Vec<PathBuf> = match std::fs::read_dir(&dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_dir())
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-    dirs
+    sorted_subdirs(&backup_root.join(safe_backup_id(mod_id)))
 }
 
 /// Copy the mod's paks + manifest + cfg (not `_stage`) into
@@ -611,17 +595,20 @@ pub fn starting_inventory_sidecar(mod_dir: &Path) -> PathBuf {
     mod_dir.join("modforge-starting-items.txt")
 }
 
+#[must_use]
 pub fn starting_inventory_read(mod_dir: &Path) -> Vec<String> {
-    match std::fs::read_to_string(starting_inventory_sidecar(mod_dir)) {
-        Ok(text) => crate::util::sorted_unique(
-            text.lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-        ),
-        Err(_) => Vec::new(),
-    }
+    std::fs::read_to_string(starting_inventory_sidecar(mod_dir)).map_or_else(
+        |_| Vec::new(),
+        |text| {
+            crate::util::sorted_unique(
+                text.lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        },
+    )
 }
 
 fn trimmed_names(names: &[String]) -> Vec<&str> {

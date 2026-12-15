@@ -7,15 +7,8 @@ use crate::language::Language;
 use std::path::PathBuf;
 
 pub fn home_dir() -> PathBuf {
-    if cfg!(windows) {
-        std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-    } else {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-    }
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).map(PathBuf::from).unwrap_or_default()
 }
 
 #[must_use]
@@ -38,12 +31,9 @@ pub fn config_dir_for(
     match os {
         "windows" => match appdata {
             Some(a) if !a.trim().is_empty() => PathBuf::from(a).join("ModForge"),
-            _ => home.join("AppData").join("Roaming").join("ModForge"),
+            _ => home.join("AppData/Roaming/ModForge"),
         },
-        "macos" => home
-            .join("Library")
-            .join("Application Support")
-            .join("ModForge"),
+        "macos" => home.join("Library/Application Support/ModForge"),
         _ => match xdg {
             Some(x) if !x.trim().is_empty() => PathBuf::from(x).join("modforge"),
             _ => home.join(".config").join("modforge"),
@@ -62,22 +52,21 @@ pub fn data_dir(game: &str) -> PathBuf {
 #[must_use]
 pub fn is_mods_only_workspace(game: &str) -> bool {
     let root = PathBuf::from(game);
-    if root.join("Data").is_dir() || root.join("Mods").is_dir() {
-        return false;
-    }
-    let Ok(rd) = std::fs::read_dir(&root) else {
-        return false;
-    };
-    rd.filter_map(|e| e.ok().map(|e| e.path()))
-        .any(|p| p.is_dir() && p.join("mod.manifest").is_file())
+    !root.join("Data").is_dir()
+        && !root.join("Mods").is_dir()
+        && std::fs::read_dir(&root).is_ok_and(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .any(|p| p.is_dir() && p.join("mod.manifest").is_file())
+        })
 }
 
 #[must_use]
 pub fn mods_dir(game: &str) -> PathBuf {
+    let root = PathBuf::from(game);
     if is_mods_only_workspace(game) {
-        PathBuf::from(game)
+        root
     } else {
-        PathBuf::from(game).join("Mods")
+        root.join("Mods")
     }
 }
 #[must_use]

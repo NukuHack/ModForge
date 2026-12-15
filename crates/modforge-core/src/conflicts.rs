@@ -133,10 +133,8 @@ fn scan_inner(
             if folder_lo == "ptf" || folder_lo.starts_with("ptf_") || folder_lo.ends_with("_ptf") {
                 continue;
             }
-            if let Some(only) = only_folders {
-                if !only.contains(&folder) {
-                    continue;
-                }
+            if only_folders.is_some_and(|only| !only.contains(&folder)) {
+                continue;
             }
             let mut files = Vec::new();
             collect_files(&mod_dir, &mut files);
@@ -163,6 +161,18 @@ fn scan_inner(
                 .collect();
             let paks = crate::util::sorted_unique(paks);
             let mut mod_index: Option<usize> = None;
+            macro_rules! mod_idx {
+                () => {
+                    *mod_index.get_or_insert_with(|| {
+                        mods.push(ModRef {
+                            source: *source,
+                            folder: folder.clone(),
+                            name: resolve_name(*source, &folder, &mod_dir),
+                        });
+                        mods.len() - 1
+                    })
+                };
+            }
             for pak in paks {
                 let entries = match entry_names(&pak) {
                     Ok(e) => e,
@@ -208,14 +218,7 @@ fn scan_inner(
                 if normalized.is_empty() {
                     continue;
                 }
-                let idx = *mod_index.get_or_insert_with(|| {
-                    mods.push(ModRef {
-                        source: *source,
-                        folder: folder.clone(),
-                        name: resolve_name(*source, &folder, &mod_dir),
-                    });
-                    mods.len() - 1
-                });
+                let idx = mod_idx!();
                 let stem = pak
                     .file_stem()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -236,14 +239,7 @@ fn scan_inner(
                 let Some(entry) = loose_entry(&rel) else {
                     continue;
                 };
-                let idx = *mod_index.get_or_insert_with(|| {
-                    mods.push(ModRef {
-                        source: *source,
-                        folder: folder.clone(),
-                        name: resolve_name(*source, &folder, &mod_dir),
-                    });
-                    mods.len() - 1
-                });
+                let idx = mod_idx!();
                 by_file.entry(entry).or_default().insert(idx);
             }
         }
@@ -296,18 +292,12 @@ fn scan_inner(
 /// the game would not load it loose (root files, staging, patch tables
 /// which merge instead of conflicting, the paks themselves).
 fn loose_entry(rel_lower: &str) -> Option<String> {
-    if crate::util::ends_with_ignore_case(rel_lower, ".pak") || rel_lower.contains("/_stage/") {
-        return None;
-    }
-    let entry = if rel_lower.starts_with("data/") || rel_lower.starts_with("localization/") {
-        rel_lower.to_owned()
-    } else {
-        return None;
-    };
-    if entry.is_empty() || is_patch_table(&entry) {
-        return None;
-    }
-    Some(entry)
+    let mounted = rel_lower.starts_with("data/") || rel_lower.starts_with("localization/");
+    (mounted
+        && !crate::util::ends_with_ignore_case(rel_lower, ".pak")
+        && !rel_lower.contains("/_stage/")
+        && !is_patch_table(rel_lower))
+    .then(|| rel_lower.to_owned())
 }
 
 fn is_patch_table(normalized_entry: &str) -> bool {
@@ -346,9 +336,7 @@ impl ConflictReport {
         }
         let conflicting_files: usize = by_mods.values().map(Vec::len).sum();
         let mut groups: Vec<(Vec<String>, Vec<String>)> = by_mods.into_iter().collect();
-        for (_, files) in &mut groups {
-            files.sort();
-        }
+        groups.iter_mut().for_each(|(_, files)| files.sort());
         groups.sort_by(|a, b| {
             b.1.len()
                 .cmp(&a.1.len())
@@ -380,11 +368,12 @@ impl ConflictReport {
         if self.groups.is_empty() {
             out.push_str("No conflicts detected.\n\nScanned mods:\n");
             for m in &self.all_mods {
-                let _ = write!(out, "  - {m}");
-                if self.whitelist.contains(m) {
-                    out.push_str("  (whitelisted)");
-                }
-                out.push('\n');
+                let tag = if self.whitelist.contains(m) {
+                    "  (whitelisted)"
+                } else {
+                    ""
+                };
+                let _ = writeln!(out, "  - {m}{tag}");
             }
             return out;
         }
@@ -427,19 +416,18 @@ impl Default for ConflictPrefs {
 impl ConflictPrefs {
     pub fn load(path: &Path) -> Self {
         let props = Properties::load(path);
-        let mut prefs = ConflictPrefs::default();
-        if let Some(w) = props.get("whitelist") {
-            prefs.whitelist = w
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
+        ConflictPrefs {
+            whitelist: props.get("whitelist").map_or_else(BTreeSet::new, |w| {
+                w.lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            }),
+            lookup_workshop_names: props
+                .get("lookupWorkshopNames")
+                .is_none_or(|v| v.eq_ignore_ascii_case("true")),
         }
-        if let Some(v) = props.get("lookupWorkshopNames") {
-            prefs.lookup_workshop_names = v.eq_ignore_ascii_case("true");
-        }
-        prefs
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         let mut props = Properties::default();

@@ -12,18 +12,13 @@ use std::path::{Path, PathBuf};
 const MAX_ENTRIES: usize = 200_000;
 const MAX_EXPANDED: u64 = 8 * 1024 * 1024 * 1024;
 
+#[derive(Default)]
 struct Guard {
     entries: usize,
     bytes: u64,
 }
 
 impl Guard {
-    const fn new() -> Self {
-        Guard {
-            entries: 0,
-            bytes: 0,
-        }
-    }
     fn entry(&mut self, name: &str, staging: &Path) -> Result<Option<PathBuf>> {
         self.entries += 1;
         if self.entries > MAX_ENTRIES {
@@ -162,10 +157,7 @@ fn install_inner(archive: &Path, mods_dir: &Path, staging: &Path) -> Result<Vec<
             }
             Ok(())
         })();
-        if let Err(e) = copy_result {
-            delete_tree_quiet(&fresh);
-            return Err(e);
-        }
+        copy_result.inspect_err(|_| delete_tree_quiet(&fresh))?;
         let backup = mods_dir.join(format!(".install-old-{}", random_string(12)));
         let had_dest = dest.exists();
         if had_dest {
@@ -208,8 +200,7 @@ fn collect_roots(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > 3 {
         return;
     }
-    let has_manifest = find_manifest(dir, true).is_some();
-    if has_manifest {
+    if find_manifest(dir, true).is_some() {
         out.push(dir.to_path_buf());
     }
     if depth == 3 {
@@ -241,7 +232,7 @@ pub fn safe_name(name: &str) -> String {
         .collect();
     let cleaned = cleaned.trim().trim_start_matches('.').trim().to_owned();
     if cleaned.is_empty() {
-        "mod".to_owned()
+        "mod".into()
     } else {
         cleaned
     }
@@ -254,17 +245,18 @@ pub fn archive_stem(archive: &Path) -> String {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let lo = name.to_lowercase();
-    for ext in [".tar.gz", ".tgz", ".tar", ".zip", ".7z", ".rar", ".gz"] {
-        if lo.ends_with(ext) {
-            return name[..name.len() - ext.len()].to_string();
-        }
-    }
-    name
+    [".tar.gz", ".tgz", ".tar", ".zip", ".7z", ".rar", ".gz"]
+        .iter()
+        .find(|ext| lo.ends_with(**ext))
+        .map_or_else(
+            || name.clone(),
+            |ext| name[..name.len() - ext.len()].to_owned(),
+        )
 }
 
 fn extract(archive: &Path, staging: &Path) -> Result<()> {
     let (head, head_len) = read_head(&mut std::fs::File::open(archive)?)?;
-    let mut guard = Guard::new();
+    let mut guard = Guard::default();
     if head_len >= 2 && &head[..2] == b"PK" {
         extract_zip(archive, staging, &mut guard)
     } else if head_len >= 2 && head[..2] == [0x1F, 0x8B] {
@@ -353,20 +345,19 @@ fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
         if entry.is_directory {
             return Ok(true);
         }
-        match guard.entry(&entry.name, staging) {
-            Ok(Some(target)) => {
-                if let Err(e) = guard.write_reader(&target, data) {
-                    failure = Some(e);
-                    return Ok(false);
-                }
-            }
-            Ok(None) => {}
+        let written = guard
+            .entry(&entry.name, staging)
+            .and_then(|target| match target {
+                Some(target) => guard.write_reader(&target, data),
+                None => Ok(()),
+            });
+        match written {
+            Ok(()) => Ok(true),
             Err(e) => {
                 failure = Some(e);
-                return Ok(false);
+                Ok(false)
             }
         }
-        Ok(true)
     });
     if let Some(e) = failure {
         return Err(e);

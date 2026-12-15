@@ -412,23 +412,9 @@ fn defined_identifiers(source: &str) -> (Vec<String>, Vec<(String, String)>) {
                 // t.f = ... / top-level x = ...
                 if next_byte(end) == Some(b'=')
                     && bytes.get(end + 1) != Some(&b'=')
-                    && prev_byte(start) != Some(b'.')
-                    && prev_byte(start) != Some(b':')
+                    && matches!(prev_byte(start), None | Some(b'\n'))
                 {
-                    let at_line_start = bytes[..start]
-                        .iter()
-                        .rev()
-                        .take_while(|c| **c == b' ' || **c == b'\t')
-                        .count()
-                        == start
-                        || bytes[..start]
-                            .iter()
-                            .rev()
-                            .find(|c| **c != b' ' && **c != b'\t')
-                            .is_some_and(|c| *c == b'\n');
-                    if at_line_start {
-                        push_bare(name);
-                    }
+                    push_bare(name);
                 }
                 if prev_byte(start) == Some(b'.') {
                     if let Some(&(_, _, receiver)) = idx.checked_sub(1).and_then(|p| tokens.get(p))
@@ -451,9 +437,8 @@ fn defined_identifiers(source: &str) -> (Vec<String>, Vec<(String, String)>) {
 /// completes to itself.
 fn match_score(name: &str, prefix: &str) -> Option<u8> {
     if name == prefix {
-        return None;
-    }
-    if name.starts_with(prefix) {
+        None
+    } else if name.starts_with(prefix) {
         Some(0)
     } else if name.len() >= prefix.len() && name[..prefix.len()].eq_ignore_ascii_case(prefix) {
         Some(1)
@@ -661,15 +646,11 @@ pub fn completions(source: &str, cursor: usize) -> Option<Completions> {
     };
 
     items.truncate(MAX_COMPLETIONS);
-    if items.is_empty() {
-        None
-    } else {
-        Some(Completions {
-            replace_start: start,
-            prefix: prefix.to_owned(),
-            items,
-        })
-    }
+    (!items.is_empty()).then_some(Completions {
+        replace_start: start,
+        prefix: prefix.to_owned(),
+        items,
+    })
 }
 
 /// Accept a completion: replace the typed prefix in `source` and return
@@ -693,11 +674,7 @@ pub fn apply_completion(
         return after_name + 1;
     }
     source.insert_str(after_name, "()");
-    if item.takes_args {
-        after_name + 1
-    } else {
-        after_name + 2
-    }
+    after_name + if item.takes_args { 1 } else { 2 }
 }
 
 /// Starter entry-point script for a new mod.

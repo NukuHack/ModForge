@@ -6,7 +6,7 @@ use crate::cfg::{load_game_config, load_mod_config};
 use crate::error::Result;
 use crate::language::Language;
 use crate::localization::{
-    load_game_localizations, load_localizations_for, load_one_language, write_table, LangMap,
+    load_game_localizations, load_localizations_for, load_one_language, write_table,
 };
 use crate::model::{AttrValue, Attribute, Icon, ItemEntry, ItemPath, ModData, ModItem};
 use crate::mods::{export_backup, starting_inventory_read, starting_inventory_write_table};
@@ -123,10 +123,7 @@ fn index_tree_node(node: &XmlNode) -> XmlNode {
 }
 
 fn strip_index(tag: &str) -> &str {
-    match tag.find('[') {
-        Some(i) => &tag[..i],
-        None => tag,
-    }
+    tag.split('[').next().unwrap_or(tag)
 }
 
 fn deindex_tree_node(node: &XmlNode) -> XmlNode {
@@ -408,15 +405,11 @@ fn load_pak_items(pak: &Path, include_generic: bool) -> Vec<ModItem> {
 #[must_use]
 pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
     let inner = src.path.inner();
-    let (parent, name) = match inner.rfind('/') {
-        Some(i) => (Some(&inner[..i]), &inner[i + 1..]),
-        None => (None, inner),
-    };
+    let (parent, name) = inner
+        .rfind('/')
+        .map_or((None, inner), |i| (Some(&inner[..i]), &inner[i + 1..]));
     let xml_file = mod_xml_file(name, &target_mod.id, true);
-    let new_inner = match parent {
-        Some(p) => format!("{p}/{xml_file}"),
-        None => xml_file,
-    };
+    let new_inner = parent.map_or_else(|| xml_file.clone(), |p| format!("{p}/{xml_file}"));
     let mut copy = src.clone();
     copy.path = src.path.with_inner(&new_inner);
     copy
@@ -429,10 +422,9 @@ pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
 pub fn output_file(game_dir: &str, item_path: &ItemPath, mod_id: &str) -> PathBuf {
     let pak_stem = item_path.pak_stem().unwrap_or(mod_id).to_owned();
     let inner = item_path.inner();
-    let (dir_suffix, file_name) = match inner.rfind('/') {
-        Some(i) => (&inner[..i], &inner[i + 1..]),
-        None => ("", inner),
-    };
+    let (dir_suffix, file_name) = inner
+        .rfind('/')
+        .map_or(("", inner), |i| (&inner[..i], &inner[i + 1..]));
     let file_name = if file_name.trim().is_empty() {
         "apple.txt"
     } else {
@@ -708,10 +700,9 @@ const BINARY_EXTENSIONS: &[&str] = &[
 
 fn extension_of(name: &str) -> &str {
     let file = name.rsplit('/').next().unwrap_or(name);
-    match file.rfind('.') {
-        Some(i) if i > 0 => &file[i + 1..],
-        _ => "",
-    }
+    file.rfind('.')
+        .filter(|&i| i > 0)
+        .map_or("", |i| &file[i + 1..])
 }
 
 /// Obvious binary payload: skipped without decompression, still
@@ -734,12 +725,8 @@ fn is_obvious_binary(name: &str) -> bool {
 }
 
 fn decode_text(data: &[u8]) -> Option<String> {
-    let text = crate::xml::decode_bytes(data)?;
     // NULs mean it was never text, whatever the extension claimed.
-    if text.contains('\0') {
-        return None;
-    }
-    Some(text)
+    crate::xml::decode_bytes(data).filter(|t| !t.contains('\0'))
 }
 
 /// Game JSON allows trailing commas (all three Animations/*.json
@@ -1023,15 +1010,15 @@ pub fn index_icons_from_pak_mode(pak_path: &Path, load_all: bool) -> Vec<Icon> {
 
 #[must_use]
 pub fn load_mod_icons_mode(data_dir: &Path, load_all: bool) -> Vec<Icon> {
-    let mut icons = Vec::new();
-    for pak in sorted_dir_entries(data_dir).into_iter().filter(|p| {
-        p.is_file()
-            && p.extension()
-                .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("pak"))
-    }) {
-        icons.extend(index_icons_from_pak_mode(&pak, load_all));
-    }
-    icons
+    sorted_dir_entries(data_dir)
+        .into_iter()
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("pak"))
+        })
+        .flat_map(|pak| index_icons_from_pak_mode(&pak, load_all))
+        .collect()
 }
 
 /// Decode an icon by id alone, so list rows never need to clone the
@@ -1171,13 +1158,14 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> bool {
 }
 
 fn create_from_path(mod_path: &Path) -> ModData {
-    match mod_path.file_name() {
-        Some(name) => {
-            let name = name.to_string_lossy().into_owned();
-            ModData::new(&name, &name, "", "", "", "")
-        }
-        None => ModData::new(&format!("mod_{}", random_string(8)), "", "", "", "", ""),
-    }
+    let (id, name) = mod_path.file_name().map_or_else(
+        || (format!("mod_{}", random_string(8)), String::new()),
+        |n| {
+            let name = n.to_string_lossy().into_owned();
+            (name.clone(), name)
+        },
+    );
+    ModData::new(&id, &name, "", "", "", "")
 }
 
 /// None when a manifest exists but its modid is blank.
@@ -1187,21 +1175,15 @@ pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
     if !manifest.exists() {
         return Some(create_from_path(mod_path));
     }
-    match std::fs::read(&manifest)
-        .ok()
-        .and_then(|b| parse_manifest(&b))
-    {
-        Some(mod_data) => {
-            if crate::mods::mod_id_valid(&mod_data.id) {
-                Some(mod_data)
-            } else {
-                // invalid/hostile id (e.g. ../): fall back to folder name
-                // so save/export/delete stay inside Mods/
-                Some(create_from_path(mod_path))
-            }
-        }
-        None => Some(create_from_path(mod_path)),
-    }
+    // invalid/hostile id (e.g. ../): fall back to folder name
+    // so save/export/delete stay inside Mods/
+    Some(
+        std::fs::read(&manifest)
+            .ok()
+            .and_then(|b| parse_manifest(&b))
+            .filter(|m| crate::mods::mod_id_valid(&m.id))
+            .unwrap_or_else(|| create_from_path(mod_path)),
+    )
 }
 
 #[must_use]
@@ -1284,10 +1266,7 @@ fn prune_stale_exported_paks(
 }
 
 fn write_mod_localization(mod_data: &ModData, game_dir: &str) {
-    for (lang, entries) in &mod_data.localizations {
-        if entries.is_empty() {
-            continue;
-        }
+    for (lang, entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
         let path = loc_export(game_dir, *lang, &mod_data.id);
         let _ = write_table(entries, &path);
         // game >= 1.3 inner name: <language>_xml__<modid>.xml
@@ -1549,12 +1528,12 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
         if catalog.and_then(|c| c.schema(tag)).is_none() {
             continue;
         }
-        let mut attrs: IndexMap<String, String> = IndexMap::new();
-        for attr in item.attributes() {
-            if !matches!(attr.value, AttrValue::XmlNode(_)) {
-                attrs.insert(attr.name.to_owned(), attr.serialize());
-            }
-        }
+        let mut attrs: IndexMap<String, String> = item
+            .attributes()
+            .iter()
+            .filter(|a| !matches!(a.value, AttrValue::XmlNode(_)))
+            .map(|a| (a.name.to_owned(), a.serialize()))
+            .collect();
         if !item.entry.id_key.contains('+') {
             attrs
                 .entry(item.entry.id_key.to_owned())
@@ -1676,19 +1655,6 @@ impl Forge {
     #[must_use]
     pub fn text(&self, key: &str, args: &[&str]) -> String {
         self.ui.get(self.user_config.language, key, args)
-    }
-
-    pub fn resolve_local(
-        &self,
-        mod_index: Option<usize>,
-        lang: Language,
-        key: &str,
-    ) -> Option<String> {
-        let mod_map: Option<&LangMap> = mod_index
-            .and_then(|i| self.mods.get(i))
-            .map(|m| &m.localizations);
-        crate::localization::resolve(key, lang, mod_map, &self.game.localizations)
-            .map(str::to_owned)
     }
 }
 
