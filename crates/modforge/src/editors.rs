@@ -604,6 +604,7 @@ impl App {
                 ui.set_width(320.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
+                    .min_scrolled_height(320.0)
                     .max_height(560.0)
                     .id_salt("storm_rules")
                     .show(ui, |ui| {
@@ -654,7 +655,11 @@ impl App {
             let editor = self.storm_editor.as_ref().unwrap();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .max_height(260.0)
+                // min_scrolled_height is the floor when the page layout
+                // squeezes the area (default 64 = 4-5 lines); the page
+                // itself scrolls, so reserving ~12 lines is fine
+                .min_scrolled_height(180.0)
+                .max_height(520.0)
                 .id_salt("storm_xml")
                 .show(ui, |ui| {
                     ui.label(

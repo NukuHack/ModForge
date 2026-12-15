@@ -1033,6 +1033,7 @@ impl App {
                     let mut clicked: Option<ModItem> = None;
                     egui::ScrollArea::vertical()
                         .id_salt("items_list")
+                        .min_scrolled_height(320.0)
                         .auto_shrink([false, false])
                         .max_height(560.0)
                         .show_rows(ui, 24.0, row_count, |ui, range| {
@@ -1197,6 +1198,7 @@ impl App {
         // instead of jumping with the widest visible row.
         egui::ScrollArea::vertical()
             .id_salt("item_detail")
+            .min_scrolled_height(320.0)
             .auto_shrink([false, false])
             .max_height(560.0)
             .show(ui, |ui| {
@@ -1488,6 +1490,7 @@ impl App {
                 ui.set_width(list_width);
                 egui::ScrollArea::vertical()
                     .id_salt("lang_list")
+                    .min_scrolled_height(320.0)
                     .auto_shrink([false, false])
                     .max_height(560.0)
                     .show(ui, |ui| {
@@ -2645,6 +2648,7 @@ impl App {
         let mut play: Option<PathBuf> = None;
         egui::ScrollArea::vertical()
             .id_salt("audio_list")
+            .min_scrolled_height(320.0)
             .auto_shrink([false, false])
             .max_height(560.0)
             .show_rows(ui, 24.0, files.len(), |ui, range| {
@@ -3295,6 +3299,7 @@ impl App {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .id_salt("scripts_list")
+                .min_scrolled_height(320.0)
                 .max_width(340.0)
                 .max_height(560.0)
                 .show(ui, |ui| {
@@ -3560,6 +3565,7 @@ impl App {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .id_salt("entities_list")
+                .min_scrolled_height(320.0)
                 .max_width(340.0)
                 .max_height(560.0)
                 .show(ui, |ui| {
