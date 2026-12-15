@@ -608,8 +608,8 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "tbl", "bin", "dat", "cache", "bak", // audio / video
     "ogg", "mp3", "wav", "bk2", "mp4", "webm", "usm", "fsb", "bank",
     // meshes / animation / engine binary
-    "cgf", "cga", "chr", "skin", "anm", "caf", "mesh", "mtl", "img", "swf", "gfx",
-    // executables / libraries / fonts
+    "cgf", "cgfm", "cga", "cax", "chr", "skin", "anm", "caf", "dba", "mesh", "img", "swf", "gfx",
+    "node", "vgo", // executables / libraries / fonts
     "exe", "dll", "so", "dylib", "ttf", "otf", "woff", "woff2",
     // archives inside archives
     "pak", "zip", "rar", "7z",
@@ -629,7 +629,14 @@ fn extension_of(name: &str) -> String {
 fn is_obvious_binary(name: &str) -> bool {
     let ext = extension_of(name);
     ext == "a"
-        || (!ext.is_empty() && ext.bytes().all(|b| b.is_ascii_digit()))
+        // split-DDS parts: .1 .2 … and alpha parts .1a .2a …
+        || (!ext.is_empty()
+            && ext
+                .strip_suffix('a')
+                .unwrap_or(&ext)
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            && ext.bytes().next().is_some_and(|b| b.is_ascii_digit()))
         || BINARY_EXTENSIONS.contains(&ext.as_str())
 }
 
@@ -646,7 +653,8 @@ fn decode_text(data: &[u8]) -> Option<String> {
 fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str, usize), String> {
     let ext = extension_of(name);
     match ext.as_str() {
-        "xml" | "ent" | "manifest" | "ui" => {
+        // .mtl material files are XML too (5k+ of them in the game)
+        "xml" | "ent" | "manifest" | "ui" | "mtl" => {
             let root = parse(data).ok_or("XML parse failed")?;
             let mut items = Vec::new();
             let mut seen = SeenItems::new();
@@ -1595,6 +1603,12 @@ mod tests {
                 ("tables/items.tbl".to_owned(), vec![0u8; 16]),
                 ("notes".to_owned(), b"plain text, no extension".to_vec()),
                 ("blob".to_owned(), vec![0u8, 1, 2, 3]),
+                (
+                    "mat/rock.mtl".to_owned(),
+                    br#"<Material Name="rock"/>"#.to_vec(),
+                ),
+                ("anim/idle.dba".to_owned(), vec![0u8; 16]),
+                ("tex/icon.dds.1a".to_owned(), vec![0u8; 16]),
             ],
         )
         .unwrap();
@@ -1607,9 +1621,9 @@ mod tests {
         assert_eq!(reports.len(), 2);
         let pak = &reports[0];
         assert_eq!(pak.source, "sub/mixed.pak");
-        assert_eq!(pak.parsed, 3, "{pak:?}"); // xml + lua + extensionless text
+        assert_eq!(pak.parsed, 4, "{pak:?}"); // xml + lua + mtl + extensionless text
         assert_eq!(pak.items, 1);
-        assert_eq!(pak.failed.len(), 5, "{pak:?}");
+        assert_eq!(pak.failed.len(), 7, "{pak:?}");
         let failed_names: Vec<&str> = pak.failed.iter().map(|f| f.name.as_str()).collect();
         assert!(failed_names.contains(&"broken.xml"));
         assert!(failed_names.contains(&"tex/icon.dds"));
@@ -1621,8 +1635,8 @@ mod tests {
         assert_eq!(loose.parsed, 1);
         assert_eq!(loose.failed.len(), 1);
         assert_eq!(totals.sources, 2);
-        assert_eq!(totals.parsed, 4);
-        assert_eq!(totals.failed, 6);
+        assert_eq!(totals.parsed, 5);
+        assert_eq!(totals.failed, 8);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
