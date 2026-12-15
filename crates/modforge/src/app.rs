@@ -207,6 +207,12 @@ pub struct App {
     pub tx: Sender<JobMsg>,
     pub rx: Receiver<JobMsg>,
     pub busy: Option<String>,
+    /// Central-panel size from the current frame. Pages live inside a
+    /// vertical ScrollArea (whose content height is not the viewport),
+    /// so list heights derive from this instead of fixed caps that
+    /// ignored window resizes.
+    pub page_width: f32,
+    pub page_height: f32,
 
     // mods / mod edit
     pub edit_mod: Option<usize>,
@@ -263,6 +269,10 @@ pub struct App {
     pub config_add_comments: bool,
     pub config_dump: Vec<modforge_core::cfg::DumpedCvar>,
     pub config_dump_path: Option<PathBuf>,
+    pub config_merge_open: bool,
+    pub config_merge_decisions:
+        std::collections::HashMap<String, crate::pages::ConfigDuplicateDecision>,
+    pub config_merge_expanded: std::collections::HashSet<usize>,
     // archive / convert / kcd
     pub archive: crate::pages::ArchiveState,
     pub kcd: KcdPrefs,
@@ -301,6 +311,8 @@ impl App {
             tx,
             rx,
             busy: None,
+            page_width: 1100.0,
+            page_height: 760.0,
             edit_mod: None,
             unexported: Default::default(),
             close_state: CloseState::Open,
@@ -344,6 +356,9 @@ impl App {
             config_add_comments: true,
             config_dump: Vec::new(),
             config_dump_path: None,
+            config_merge_open: false,
+            config_merge_decisions: Default::default(),
+            config_merge_expanded: Default::default(),
             archive: Default::default(),
             kcd: KcdPrefs::default(),
             kcd_log: Vec::new(),
@@ -812,6 +827,7 @@ impl eframe::App for App {
                 Page::Mods => Some("mod_search"),
                 Page::Items => Some("item_search"),
                 Page::Lang => Some("lang_search"),
+                Page::Config => Some("config_search"),
                 _ => None,
             };
             if let Some(id) = id {
@@ -858,6 +874,8 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::same(16)),
             )
             .show(ui, |ui| {
+                self.page_width = ui.available_width();
+                self.page_height = ui.available_height();
                 egui::ScrollArea::vertical()
                     .id_salt("page")
                     .auto_shrink([false, false])

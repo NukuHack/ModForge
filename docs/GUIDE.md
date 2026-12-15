@@ -238,6 +238,14 @@ exact game build.
 Duplicate active keys are highlighted red in both the file and the catalog.
 Cvar names are case-insensitive and the last assignment wins, so **Clear
 duplicates** removes the earlier, shadowed lines and keeps the effective one.
+**Merge duplicates…** is the careful version, git-diff style: one hunk per
+duplicated key showing only the competing lines (green `+` survivor, red `−`
+others), with ±2 context lines on demand for the surrounding comments. Pick
+the surviving line, optionally hand-edit the merged value, choose whether it
+stays on its own line or moves to the last line's position, and delete or
+comment out the rest. Same-value duplicates are marked obvious and apply in
+bulk; differing values need an explicit pick, and nothing changes until an
+Apply button is pressed.
 Commented-out settings are amber and can be enabled in place; settings parked
 inside a `/* … */` block stay parked, and enabling one inserts an active copy
 after the block. Empty values, unknown keys and soft value warnings are flagged
@@ -267,6 +275,13 @@ auto-load game data on startup, Nexus mods folder, refresh. Author names the gam
 reserves (Henry, Hans, …) are rejected here instead of at export time.
 
 ## Things that are true everywhere
+
+- **Pages use the window.** Main lists (Items, Localisation, Config, Scripts,
+  Audio, Loadouts, STORM rules) size from the current viewport instead of
+  fixed pixel caps, and Config rows/cards span the available width, so
+  resizing the window actually gives the content room. Search/filter fields
+  (Mods, Items, Localisation, Config, catalog, Scripts, Audio) have an ✕
+  clear button when they contain text; Ctrl+F focuses the page search.
 
 - **Nothing is written until export/apply.** Editing happens in memory; closing
   with unexported changes asks first. Export keeps rollback copies.

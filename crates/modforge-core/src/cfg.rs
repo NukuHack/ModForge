@@ -359,6 +359,35 @@ impl CfgLine {
             CfgLine::Bind { .. } | CfgLine::Raw(_) => None,
         }
     }
+    /// The line as it is written to the file (no trailing newline).
+    #[must_use]
+    pub fn render(&self) -> String {
+        match self {
+            CfgLine::Raw(text) => text.clone(),
+            CfgLine::Setting {
+                key,
+                value,
+                comment,
+            } => match comment {
+                Some(c) if c.starts_with("//") || c.starts_with("--") => {
+                    format!("{key}={value} {c}")
+                }
+                Some(c) => format!("{key}={value} ; {c}"),
+                None => format!("{key}={value}"),
+            },
+            CfgLine::Bind {
+                key,
+                command,
+                comment,
+            } => match comment {
+                Some(c) if c.starts_with("//") || c.starts_with("--") => {
+                    format!("bind {key} {command} {c}")
+                }
+                Some(c) => format!("bind {key} {command} ; {c}"),
+                None => format!("bind {key} {command}"),
+            },
+        }
+    }
     #[must_use]
     pub fn is_empty_value(&self) -> bool {
         matches!(self, CfgLine::Setting { value, .. } if value.trim().is_empty())
@@ -385,6 +414,44 @@ pub struct CfgSummary {
     pub empty_values: usize,
     pub commented_settings: usize,
     pub binds: usize,
+}
+
+/// One occurrence of a duplicated key, for the merge view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CfgDuplicateOccurrence {
+    pub index: usize,
+    pub key: String,
+    pub value: String,
+    pub comment: Option<String>,
+    /// The last occurrence: the one the game actually uses today.
+    pub effective: bool,
+}
+
+/// All active occurrences of one duplicated key (case-insensitive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CfgDuplicateGroup {
+    /// Key as written on the effective (last) occurrence.
+    pub key: String,
+    pub occurrences: Vec<CfgDuplicateOccurrence>,
+    /// Every occurrence has the same value: merging is obvious.
+    pub same_value: bool,
+}
+
+/// Where the surviving assignment ends up after a duplicate merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CfgDuplicatePlacement {
+    /// Keep the chosen line where it is; remove/comment the others.
+    KeepChosenLine,
+    /// Keep the last line's position (and key spelling), but take the
+    /// chosen occurrence's value/comment: a changed line, git-style.
+    KeepLastLine,
+}
+
+/// What happens to the non-surviving occurrences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CfgDuplicateOthers {
+    Delete,
+    CommentOut,
 }
 
 /// A cfg file as an editable document: comments, blank lines and order
@@ -569,6 +636,120 @@ impl CfgDocument {
         self.lines.retain(|_| keep.next().unwrap_or(true));
         before - self.lines.len()
     }
+    /// Duplicate groups in first-occurrence order, for the merge view.
+    #[must_use]
+    pub fn duplicate_groups(&self) -> Vec<CfgDuplicateGroup> {
+        let mut order: Vec<String> = Vec::new();
+        let mut groups: BTreeMap<String, Vec<CfgDuplicateOccurrence>> = BTreeMap::new();
+        for (index, line) in self.lines.iter().enumerate() {
+            if let CfgLine::Setting {
+                key,
+                value,
+                comment,
+            } = line
+            {
+                let lower = key.to_ascii_lowercase();
+                if !groups.contains_key(&lower) {
+                    order.push(lower.clone());
+                }
+                groups
+                    .entry(lower)
+                    .or_default()
+                    .push(CfgDuplicateOccurrence {
+                        index,
+                        key: key.clone(),
+                        value: value.clone(),
+                        comment: comment.clone(),
+                        effective: false,
+                    });
+            }
+        }
+        let mut out = Vec::new();
+        for lower in order {
+            let mut occurrences = groups.remove(&lower).unwrap_or_default();
+            if occurrences.len() < 2 {
+                continue;
+            }
+            if let Some(last) = occurrences.last_mut() {
+                last.effective = true;
+            }
+            let same_value = occurrences
+                .windows(2)
+                .all(|pair| pair[0].value.trim() == pair[1].value.trim());
+            let key = occurrences
+                .last()
+                .map_or_else(String::new, |occurrence| occurrence.key.clone());
+            out.push(CfgDuplicateGroup {
+                key,
+                occurrences,
+                same_value,
+            });
+        }
+        out
+    }
+
+    /// Resolve one duplicate group git-diff style: `keep_index` is the
+    /// chosen occurrence, `value_override` optionally replaces its
+    /// value (a hand-merged value), `placement` decides which line
+    /// survives, and `others` deletes or comments out the rest.
+    /// Returns the number of lines removed/commented, or `None` when
+    /// the choice no longer matches the document (stale indices after
+    /// an edit) — callers refresh instead of guessing.
+    pub fn resolve_duplicate(
+        &mut self,
+        key: &str,
+        keep_index: usize,
+        value_override: Option<&str>,
+        placement: CfgDuplicatePlacement,
+        others: CfgDuplicateOthers,
+    ) -> Option<usize> {
+        let group = self
+            .duplicate_groups()
+            .into_iter()
+            .find(|group| group.key.eq_ignore_ascii_case(key))?;
+        let chosen = group
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.index == keep_index)?;
+        let last_index = group.occurrences.last()?.index;
+        let survivor = match placement {
+            CfgDuplicatePlacement::KeepChosenLine => keep_index,
+            CfgDuplicatePlacement::KeepLastLine => last_index,
+        };
+        let value = value_override.map_or_else(|| chosen.value.clone(), str::to_owned);
+        let comment = chosen.comment.clone();
+        if let Some(CfgLine::Setting {
+            value: slot,
+            comment: slot_comment,
+            ..
+        }) = self.lines.get_mut(survivor)
+        {
+            *slot = value;
+            *slot_comment = comment;
+        } else {
+            return None;
+        }
+        let mut changed = 0usize;
+        // Walk backwards so deletions do not shift pending indices.
+        for occurrence in group.occurrences.iter().rev() {
+            if occurrence.index == survivor {
+                continue;
+            }
+            match others {
+                CfgDuplicateOthers::Delete => {
+                    self.lines.remove(occurrence.index);
+                }
+                CfgDuplicateOthers::CommentOut => {
+                    if !self.comment_out(occurrence.index) {
+                        return None;
+                    }
+                }
+            }
+            changed += 1;
+        }
+        Some(changed)
+    }
+
     /// Comment out a setting/bind in place. Returns false for raw lines.
     pub fn comment_out(&mut self, index: usize) -> bool {
         let Some(line) = self.lines.get(index).cloned() else {
@@ -642,31 +823,7 @@ impl CfgDocument {
 impl std::fmt::Display for CfgDocument {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for line in &self.lines {
-            match line {
-                CfgLine::Raw(text) => writeln!(f, "{text}")?,
-                CfgLine::Setting {
-                    key,
-                    value,
-                    comment,
-                } => match comment {
-                    Some(c) if c.starts_with("//") || c.starts_with("--") => {
-                        writeln!(f, "{key}={value} {c}")?;
-                    }
-                    Some(c) => writeln!(f, "{key}={value} ; {c}")?,
-                    None => writeln!(f, "{key}={value}")?,
-                },
-                CfgLine::Bind {
-                    key,
-                    command,
-                    comment,
-                } => match comment {
-                    Some(c) if c.starts_with("//") || c.starts_with("--") => {
-                        writeln!(f, "bind {key} {command} {c}")?;
-                    }
-                    Some(c) => writeln!(f, "bind {key} {command} ; {c}")?,
-                    None => writeln!(f, "bind {key} {command}")?,
-                },
-            }
+            writeln!(f, "{}", line.render())?;
         }
         Ok(())
     }
@@ -1115,6 +1272,74 @@ mod document_tests {
         assert_eq!(cfg.get("R_VSYNC").map(String::as_str), Some("1"));
         assert!(!cfg.contains_key("old"));
         assert_eq!(cfg.get("r_MotionBlur").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn duplicate_groups_and_git_style_resolution() {
+        let text = "; header\n\
+                    r_VSync = 0 ; old note\n\
+                    sys_MaxFPS = 60\n\
+                    R_VSYNC = 1 ; new note\n\
+                    e_Shadows = 2\n\
+                    e_Shadows = 2\n";
+        let doc = CfgDocument::parse(text);
+        let groups = doc.duplicate_groups();
+        assert_eq!(groups.len(), 2);
+        let vsync = &groups[0];
+        assert_eq!(vsync.key, "R_VSYNC");
+        assert!(!vsync.same_value);
+        assert_eq!(vsync.occurrences.len(), 2);
+        assert!(!vsync.occurrences[0].effective);
+        assert!(vsync.occurrences[1].effective);
+        assert!(groups[1].same_value, "same value is obvious");
+
+        // Keep the earlier line in place, delete the effective one.
+        let mut doc = CfgDocument::parse(text);
+        assert_eq!(
+            doc.resolve_duplicate(
+                "r_vsync",
+                1,
+                None,
+                CfgDuplicatePlacement::KeepChosenLine,
+                CfgDuplicateOthers::Delete,
+            ),
+            Some(1)
+        );
+        assert_eq!(doc.get("r_VSync"), Some("0"));
+        assert!(doc.to_string().contains("r_VSync=0 ; old note"));
+        assert!(!doc.to_string().contains("R_VSYNC=1"));
+
+        // Move the earlier value/comment to the last line, comment
+        // out the earlier occurrence instead of deleting it.
+        let mut doc = CfgDocument::parse(text);
+        assert_eq!(
+            doc.resolve_duplicate(
+                "r_VSync",
+                1,
+                Some("2"),
+                CfgDuplicatePlacement::KeepLastLine,
+                CfgDuplicateOthers::CommentOut,
+            ),
+            Some(1)
+        );
+        let out = doc.to_string();
+        assert!(out.contains(";r_VSync=0 ; old note"), "{out}");
+        assert!(out.contains("R_VSYNC=2 ; old note"), "{out}");
+        assert_eq!(doc.get("r_VSync"), Some("2"));
+
+        // Stale choices are rejected, not guessed.
+        let mut doc = CfgDocument::parse(text);
+        assert_eq!(
+            doc.resolve_duplicate(
+                "r_VSync",
+                2,
+                None,
+                CfgDuplicatePlacement::KeepChosenLine,
+                CfgDuplicateOthers::Delete,
+            ),
+            None
+        );
+        assert_eq!(doc.to_string(), CfgDocument::parse(text).to_string());
     }
 
     #[test]

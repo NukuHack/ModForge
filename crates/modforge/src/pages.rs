@@ -144,6 +144,42 @@ pub struct ArchiveState {
     pub done_output: Option<PathBuf>,
 }
 
+/// One duplicate-merge decision in the cfg editor: which occurrence
+/// survives, where it ends up, and what happens to the others.
+#[derive(Clone)]
+pub struct ConfigDuplicateDecision {
+    pub keep_index: usize,
+    pub use_last_position: bool,
+    pub comment_others: bool,
+    pub value: String,
+    /// True once the user explicitly chose (same-value groups are
+    /// obvious and count as resolved without a click).
+    pub explicit: bool,
+}
+
+/// Search/filter text field with an ✕ clear button (shown only when
+/// there is text to clear). Returns true when the text changed.
+pub fn search_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    id_source: Option<&str>,
+) -> bool {
+    let mut edit = egui::TextEdit::singleline(text)
+        .hint_text(hint.to_owned())
+        .desired_width(width);
+    if let Some(id) = id_source {
+        edit = edit.id_source(id.to_owned());
+    }
+    let edited = ui.add(edit).changed();
+    let cleared = !text.is_empty() && ui.small_button("✕").on_hover_text("Clear search").clicked();
+    if cleared {
+        text.clear();
+    }
+    edited || cleared
+}
+
 pub fn header(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).size(22.0).strong().color(TEXT));
     ui.add_space(8.0);
@@ -155,6 +191,9 @@ pub fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
         .corner_radius(10.0)
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
+            // Cards span the available width instead of hugging their
+            // widest child at whatever the default window size was.
+            ui.set_min_width(ui.available_width());
             if !title.is_empty() {
                 ui.label(egui::RichText::new(title).size(16.0).strong().color(ACCENT));
                 ui.add_space(8.0);
@@ -283,6 +322,13 @@ fn cfg_format_number(n: f64) -> String {
 }
 
 impl App {
+    /// Height for a page's main list: the viewport minus the chrome
+    /// above it, with a floor for small windows. Replaces fixed caps
+    /// (560px etc.) that made tall windows scroll for no reason.
+    pub fn page_list_height(&self, reserved: f32) -> f32 {
+        (self.page_height - reserved).max(340.0)
+    }
+
     pub fn page_ui(&mut self, ui: &mut egui::Ui) {
         match self.page {
             Page::Home => self.home_page(ui),
@@ -431,12 +477,7 @@ impl App {
         });
         ui.add_space(8.0);
         let hint = self.t("ui_search_all");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.mod_search)
-                .id_source("mod_search")
-                .hint_text(hint)
-                .desired_width(280.0),
-        );
+        search_field(ui, &mut self.mod_search, &hint, 280.0, Some("mod_search"));
         ui.add_space(8.0);
         let user = self.forge.as_ref().unwrap().user_config.user_name.clone();
         let mods: Vec<(usize, String, String, String, String)> = self
@@ -1095,12 +1136,7 @@ impl App {
                     }
                 });
             let hint = self.t("ui_search_all");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.item_search)
-                    .id_source("item_search")
-                    .hint_text(hint)
-                    .desired_width(260.0),
-            );
+            search_field(ui, &mut self.item_search, &hint, 260.0, Some("item_search"));
         });
         ui.add_space(8.0);
         let items = self.filtered_item_indices();
@@ -1120,7 +1156,7 @@ impl App {
                         .id_salt("items_list")
                         .min_scrolled_height(320.0)
                         .auto_shrink([false, false])
-                        .max_height(560.0)
+                        .max_height(self.page_list_height(150.0))
                         .show_rows(ui, 24.0, row_count, |ui, range| {
                             for &idx in &items[range] {
                                 // clone only the visible row (bounded),
@@ -1285,7 +1321,7 @@ impl App {
             .id_salt("item_detail")
             .min_scrolled_height(320.0)
             .auto_shrink([false, false])
-            .max_height(560.0)
+            .max_height(self.page_list_height(210.0))
             .show(ui, |ui| {
                 ui.group(|ui| {
                     ui.label(egui::RichText::new("Actions").strong().color(ACCENT));
@@ -1575,12 +1611,7 @@ impl App {
                     }
                 });
             let hint = self.t("ui_search_keys_or_values");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.lang_search)
-                    .id_source("lang_search")
-                    .hint_text(hint)
-                    .desired_width(240.0),
-            );
+            search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
         });
         ui.add_space(8.0);
         let entries = self.lang_entries();
@@ -1604,7 +1635,7 @@ impl App {
                     .id_salt("lang_list")
                     .min_scrolled_height(320.0)
                     .auto_shrink([false, false])
-                    .max_height(560.0)
+                    .max_height(self.page_list_height(150.0))
                     .show_rows(ui, 22.0, entries.len(), |ui, range| {
                         for idx in range {
                             let (key, _value, attr, item) = &entries[idx];
@@ -2190,7 +2221,7 @@ impl App {
             .collect();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(300.0);
+                ui.set_width((self.page_width * 0.34).clamp(300.0, 560.0));
                 ui.label(
                     egui::RichText::new(self.t("ui_loadout_available"))
                         .strong()
@@ -2198,7 +2229,7 @@ impl App {
                 );
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .max_height(340.0)
+                    .max_height(self.page_list_height(260.0))
                     .id_salt("loadout_avail")
                     .show(ui, |ui| {
                         for (id, name) in &available {
@@ -2238,7 +2269,7 @@ impl App {
                 }
             });
             ui.vertical(|ui| {
-                ui.set_width(300.0);
+                ui.set_width((self.page_width * 0.34).clamp(300.0, 560.0));
                 ui.label(
                     egui::RichText::new(self.t("ui_loadout_active"))
                         .strong()
@@ -2246,7 +2277,7 @@ impl App {
                 );
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .max_height(340.0)
+                    .max_height(self.page_list_height(260.0))
                     .id_salt("loadout_active")
                     .show(ui, |ui| {
                         for id in &active {
@@ -2422,7 +2453,7 @@ impl App {
             egui::ScrollArea::vertical()
                 .id_salt("merge_preview")
                 .auto_shrink([false, false])
-                .max_height(480.0)
+                .max_height(self.page_list_height(300.0))
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(&self.conflict_text)
@@ -2724,11 +2755,7 @@ impl App {
                 }
                 self.audio.playing = None;
             }
-            ui.add(
-                egui::TextEdit::singleline(&mut self.audio.search)
-                    .hint_text("filter")
-                    .desired_width(220.0),
-            );
+            search_field(ui, &mut self.audio.search, "filter", 220.0, None);
         });
         if let Some(dir) = &self.audio.dir {
             ui.label(
@@ -2755,7 +2782,7 @@ impl App {
             .id_salt("audio_list")
             .min_scrolled_height(320.0)
             .auto_shrink([false, false])
-            .max_height(560.0)
+            .max_height(self.page_list_height(170.0))
             .show_rows(ui, 24.0, files.len(), |ui, range| {
                 for file in &files[range] {
                     ui.horizontal(|ui| {
@@ -2908,6 +2935,8 @@ impl App {
                         self.config_dirty = false;
                         self.config_selected = None;
                         self.config_selected_catalog = None;
+                        self.config_merge_decisions.clear();
+                        self.config_merge_expanded.clear();
                     }
                 }
             }
@@ -2961,6 +2990,19 @@ impl App {
                     CFG_RED,
                 );
                 if ui
+                    .button(if self.config_merge_open {
+                        "Hide duplicate merge"
+                    } else {
+                        "Merge duplicates…"
+                    })
+                    .on_hover_text(
+                        "Git-diff style merge: pick the surviving line/value per key, with context",
+                    )
+                    .clicked()
+                {
+                    self.config_merge_open = !self.config_merge_open;
+                }
+                if ui
                     .button("Clear duplicates (keep last)")
                     .on_hover_text(
                         "Remove every earlier duplicate assignment. The last assignment is the effective one.",
@@ -3004,12 +3046,17 @@ impl App {
                 );
             }
         });
+        if self.config_merge_open {
+            self.config_duplicate_merge(ui, &doc);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Filter file:");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.config_search)
-                    .hint_text("key, value, comment, description…")
-                    .desired_width(280.0),
+            search_field(
+                ui,
+                &mut self.config_search,
+                "key, value, comment, description…",
+                320.0,
+                Some("config_search"),
             );
             ui.checkbox(&mut self.config_issues_only, "Issues only");
             ui.checkbox(&mut self.config_duplicates_only, "Duplicates only");
@@ -3056,12 +3103,20 @@ impl App {
         let mut action: Option<RowAction> = None;
         let mut changed = false;
         let selected = self.config_selected;
+        // Full-width rows: field widths scale with the window instead
+        // of the old fixed 250/150/240 that left half a wide screen
+        // empty and squeezed comments.
+        let page_width = self.page_width;
+        let key_width = (page_width * 0.26).clamp(220.0, 440.0);
+        let value_width = (page_width * 0.14).clamp(120.0, 280.0);
+        let comment_width = (page_width - key_width - value_width - 300.0).clamp(180.0, 980.0);
+        let config_list_height = self.page_list_height(330.0);
         if let Some(doc) = &mut self.config_doc {
             egui::ScrollArea::vertical()
                 .id_salt("config_lines")
                 .auto_shrink([false, false])
                 .min_scrolled_height(320.0)
-                .max_height(520.0)
+                .max_height(config_list_height)
                 .show_rows(ui, 30.0, filtered.len(), |ui, range| {
                     for &i in &filtered[range] {
                         let a = &analysis[i];
@@ -3106,7 +3161,7 @@ impl App {
                                             if ui
                                                 .add(
                                                     egui::TextEdit::singleline(key)
-                                                        .desired_width(250.0)
+                                                        .desired_width(key_width)
                                                         .text_color(key_color),
                                                 )
                                                 .changed()
@@ -3123,7 +3178,7 @@ impl App {
                                             if ui
                                                 .add(
                                                     egui::TextEdit::singleline(value)
-                                                        .desired_width(150.0)
+                                                        .desired_width(value_width)
                                                         .text_color(value_color),
                                                 )
                                                 .changed()
@@ -3136,7 +3191,7 @@ impl App {
                                                 .add(
                                                     egui::TextEdit::singleline(&mut c)
                                                         .hint_text("; comment")
-                                                        .desired_width(240.0),
+                                                        .desired_width(comment_width),
                                                 )
                                                 .changed()
                                             {
@@ -3228,7 +3283,7 @@ impl App {
                                             if ui
                                                 .add(
                                                     egui::TextEdit::singleline(text)
-                                                        .desired_width(620.0)
+                                                        .desired_width((page_width - 190.0).clamp(420.0, 1800.0))
                                                         .text_color(color),
                                                 )
                                                 .changed()
@@ -3332,6 +3387,357 @@ impl App {
         });
         self.config_details(ui);
         self.config_catalog(ui);
+    }
+
+    /// Git-diff style duplicate merge: one hunk per duplicated key,
+    /// only the competing lines shown (plus ±2 context lines on
+    /// demand), pick the survivor/value/placement, delete or comment
+    /// out the rest. Same-value groups are obvious and apply in bulk.
+    fn config_duplicate_merge(&mut self, ui: &mut egui::Ui, doc: &modforge_core::cfg::CfgDocument) {
+        use modforge_core::cfg::{CfgDuplicateOthers, CfgDuplicatePlacement};
+        let groups = doc.duplicate_groups();
+        if groups.is_empty() {
+            ui.label(egui::RichText::new("No duplicates left.").color(SUCCESS));
+            return;
+        }
+        // Seed decisions: effective (last) line, same-value groups
+        // count as resolved, differing groups need an explicit pick.
+        for group in &groups {
+            let lower = group.key.to_ascii_lowercase();
+            let effective = group.occurrences.last().unwrap();
+            let decision = self.config_merge_decisions.entry(lower).or_insert_with(|| {
+                ConfigDuplicateDecision {
+                    keep_index: effective.index,
+                    use_last_position: false,
+                    comment_others: false,
+                    value: effective.value.clone(),
+                    explicit: group.same_value,
+                }
+            });
+            if !group
+                .occurrences
+                .iter()
+                .any(|occurrence| occurrence.index == decision.keep_index)
+            {
+                decision.keep_index = effective.index;
+                decision.value.clone_from(&effective.value);
+                decision.explicit = group.same_value;
+            }
+        }
+        let same_count = groups.iter().filter(|group| group.same_value).count();
+        let resolved_count = groups
+            .iter()
+            .filter(|group| {
+                self.config_merge_decisions
+                    .get(&group.key.to_ascii_lowercase())
+                    .is_some_and(|decision| decision.explicit)
+            })
+            .count();
+        #[derive(Clone)]
+        enum MergeAction {
+            ApplyGroup(String),
+            ApplySame,
+            ApplyResolved,
+            Close,
+        }
+        let mut action: Option<MergeAction> = None;
+        card(ui, "Merge duplicates", |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Pick the surviving line per key (green +), the rest are deleted or \
+                     commented out (red −). Expand ± context to see the surrounding \
+                     comments. Same-value duplicates are obvious; differing values need \
+                     your pick. Nothing is applied until you press an Apply button.",
+                )
+                .color(MUTED)
+                .size(12.0),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if same_count > 0
+                    && ui
+                        .button(format!("Apply same-value merges ({same_count})"))
+                        .clicked()
+                {
+                    action = Some(MergeAction::ApplySame);
+                }
+                if resolved_count > 0
+                    && ui
+                        .button(format!("Apply resolved merges ({resolved_count})"))
+                        .clicked()
+                {
+                    action = Some(MergeAction::ApplyResolved);
+                }
+                if ui.button("Close").clicked() {
+                    action = Some(MergeAction::Close);
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("config_duplicate_merge")
+                .auto_shrink([false, false])
+                .max_height(self.page_list_height(430.0))
+                .show(ui, |ui| {
+                    for group in &groups {
+                        let lower = group.key.to_ascii_lowercase();
+                        let Some(decision) = self.config_merge_decisions.get_mut(&lower) else {
+                            continue;
+                        };
+                        egui::Frame::new()
+                            .fill(TITLEBAR)
+                            .corner_radius(8.0)
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&group.key)
+                                            .strong()
+                                            .color(ACCENT)
+                                            .monospace(),
+                                    );
+                                    if group.same_value {
+                                        cfg_badge(ui, "same value · obvious", SUCCESS);
+                                    } else {
+                                        cfg_badge(ui, "values differ · pick one", CFG_RED);
+                                    }
+                                    cfg_badge(
+                                        ui,
+                                        &format!("{} lines", group.occurrences.len()),
+                                        MUTED,
+                                    );
+                                    if decision.explicit {
+                                        cfg_badge(ui, "resolved", SUCCESS);
+                                    }
+                                });
+                                for occurrence in &group.occurrences {
+                                    let selected = decision.keep_index == occurrence.index;
+                                    let (sign, color, fill) = if selected {
+                                        (
+                                            "+",
+                                            SUCCESS,
+                                            egui::Color32::from_rgba_unmultiplied(80, 220, 120, 26),
+                                        )
+                                    } else {
+                                        (
+                                            "−",
+                                            CFG_RED,
+                                            egui::Color32::from_rgba_unmultiplied(255, 60, 60, 24),
+                                        )
+                                    };
+                                    egui::Frame::new()
+                                        .fill(fill)
+                                        .corner_radius(4.0)
+                                        .inner_margin(egui::Margin::symmetric(6, 3))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.horizontal_wrapped(|ui| {
+                                                if ui.radio(selected, "Keep").clicked() && !selected
+                                                {
+                                                    decision.keep_index = occurrence.index;
+                                                    decision.value.clone_from(&occurrence.value);
+                                                    decision.explicit = true;
+                                                }
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "{sign} {}: {}={}",
+                                                        occurrence.index + 1,
+                                                        occurrence.key,
+                                                        occurrence.value
+                                                    ))
+                                                    .color(color)
+                                                    .monospace(),
+                                                );
+                                                if let Some(comment) = &occurrence.comment {
+                                                    ui.label(
+                                                        egui::RichText::new(format!("; {comment}"))
+                                                            .color(MUTED)
+                                                            .size(12.0),
+                                                    );
+                                                }
+                                                if occurrence.effective {
+                                                    cfg_badge(ui, "effective now", ACCENT);
+                                                }
+                                                let expanded = self
+                                                    .config_merge_expanded
+                                                    .contains(&occurrence.index);
+                                                if ui
+                                                    .small_button(if expanded {
+                                                        "− context"
+                                                    } else {
+                                                        "± context"
+                                                    })
+                                                    .on_hover_text(
+                                                        "Show 2 lines before/after (comments)",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    if expanded {
+                                                        self.config_merge_expanded
+                                                            .remove(&occurrence.index);
+                                                    } else {
+                                                        self.config_merge_expanded
+                                                            .insert(occurrence.index);
+                                                    }
+                                                }
+                                            });
+                                            if self
+                                                .config_merge_expanded
+                                                .contains(&occurrence.index)
+                                            {
+                                                let start = occurrence.index.saturating_sub(2);
+                                                let end =
+                                                    (occurrence.index + 3).min(doc.lines.len());
+                                                for (context_index, context_line) in doc
+                                                    .lines
+                                                    .iter()
+                                                    .enumerate()
+                                                    .skip(start)
+                                                    .take(end - start)
+                                                {
+                                                    let is_occurrence =
+                                                        context_index == occurrence.index;
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "  {:>4} │ {}",
+                                                            context_index + 1,
+                                                            context_line.render()
+                                                        ))
+                                                        .color(if is_occurrence {
+                                                            color
+                                                        } else {
+                                                            MUTED
+                                                        })
+                                                        .monospace()
+                                                        .size(12.0),
+                                                    );
+                                                }
+                                            }
+                                        });
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Merged value:");
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut decision.value)
+                                                .desired_width(180.0),
+                                        )
+                                        .changed()
+                                    {
+                                        decision.explicit = true;
+                                    }
+                                    if ui
+                                        .radio(!decision.use_last_position, "Keep chosen line here")
+                                        .clicked()
+                                    {
+                                        decision.use_last_position = false;
+                                        decision.explicit = true;
+                                    }
+                                    if ui
+                                        .radio(
+                                            decision.use_last_position,
+                                            "Move value to last line",
+                                        )
+                                        .clicked()
+                                    {
+                                        decision.use_last_position = true;
+                                        decision.explicit = true;
+                                    }
+                                    if ui
+                                        .radio(!decision.comment_others, "Delete others")
+                                        .clicked()
+                                    {
+                                        decision.comment_others = false;
+                                        decision.explicit = true;
+                                    }
+                                    if ui
+                                        .radio(decision.comment_others, "Comment out others")
+                                        .clicked()
+                                    {
+                                        decision.comment_others = true;
+                                        decision.explicit = true;
+                                    }
+                                    if ui.button("Apply this merge").clicked() {
+                                        action = Some(MergeAction::ApplyGroup(group.key.clone()));
+                                    }
+                                });
+                            });
+                        ui.add_space(8.0);
+                    }
+                });
+        });
+        let apply_keys: Vec<String> = match &action {
+            Some(MergeAction::ApplyGroup(key)) => vec![key.clone()],
+            Some(MergeAction::ApplySame) => groups
+                .iter()
+                .filter(|group| group.same_value)
+                .map(|group| group.key.clone())
+                .collect(),
+            Some(MergeAction::ApplyResolved) => groups
+                .iter()
+                .filter(|group| {
+                    self.config_merge_decisions
+                        .get(&group.key.to_ascii_lowercase())
+                        .is_some_and(|decision| decision.explicit)
+                })
+                .map(|group| group.key.clone())
+                .collect(),
+            Some(MergeAction::Close) => {
+                self.config_merge_open = false;
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        if !apply_keys.is_empty() {
+            let mut changed_lines = 0usize;
+            let mut merged_keys = 0usize;
+            // Reverse order: deleting later lines cannot shift the
+            // indices of earlier groups still to be applied.
+            for key in apply_keys.iter().rev() {
+                let Some(decision) = self
+                    .config_merge_decisions
+                    .get(&key.to_ascii_lowercase())
+                    .cloned()
+                else {
+                    continue;
+                };
+                let placement = if decision.use_last_position {
+                    CfgDuplicatePlacement::KeepLastLine
+                } else {
+                    CfgDuplicatePlacement::KeepChosenLine
+                };
+                let others = if decision.comment_others {
+                    CfgDuplicateOthers::CommentOut
+                } else {
+                    CfgDuplicateOthers::Delete
+                };
+                if let Some(doc) = &mut self.config_doc {
+                    if let Some(changed) = doc.resolve_duplicate(
+                        key,
+                        decision.keep_index,
+                        Some(&decision.value),
+                        placement,
+                        others,
+                    ) {
+                        changed_lines += changed;
+                        merged_keys += 1;
+                    }
+                }
+            }
+            if merged_keys > 0 {
+                self.config_dirty = true;
+                self.config_selected = None;
+                self.config_merge_decisions.clear();
+                self.config_merge_expanded.clear();
+                self.success(format!(
+                    "Merged {merged_keys} duplicate key(s), {changed_lines} line(s) removed/commented"
+                ));
+            } else {
+                self.warn(
+                    "Duplicate merge no longer matches the file — reopen the merge view".to_owned(),
+                );
+                self.config_merge_decisions.clear();
+                self.config_merge_expanded.clear();
+            }
+        }
     }
 
     fn config_details(&mut self, ui: &mut egui::Ui) {
@@ -3729,10 +4135,12 @@ impl App {
         categories[1..].sort();
         ui.horizontal_wrapped(|ui| {
             ui.label("Search catalog:");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.config_catalog_search)
-                    .hint_text("key, category, description…")
-                    .desired_width(300.0),
+            search_field(
+                ui,
+                &mut self.config_catalog_search,
+                "key, category, description…",
+                320.0,
+                Some("config_catalog_search"),
             );
             egui::ComboBox::from_id_salt("config_catalog_category")
                 .selected_text(self.config_catalog_category.clone())
@@ -3833,11 +4241,12 @@ impl App {
         }
         let mut action: Option<CatalogAction> = None;
         let selected_catalog = self.config_selected_catalog.clone();
+        let description_width = (self.page_width * 0.46).clamp(260.0, 980.0);
         egui::ScrollArea::vertical()
             .id_salt("config_catalog")
             .auto_shrink([false, false])
             .min_scrolled_height(240.0)
-            .max_height(420.0)
+            .max_height(self.page_list_height(300.0))
             .show_rows(ui, 28.0, entries.len(), |ui, range| {
                 for entry in &entries[range] {
                     let lower = entry.key.to_ascii_lowercase();
@@ -3874,11 +4283,16 @@ impl App {
                                 }
                                 cfg_badge(ui, &entry.category, MUTED);
                                 cfg_badge(ui, &entry.kind, SUCCESS);
-                                ui.label(
-                                    egui::RichText::new(&entry.description)
-                                        .color(MUTED)
-                                        .size(12.0),
-                                );
+                                ui.add_sized(
+                                    [description_width, 18.0],
+                                    egui::Label::new(
+                                        egui::RichText::new(&entry.description)
+                                            .color(MUTED)
+                                            .size(12.0),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&entry.description);
                                 if present > 0 {
                                     cfg_badge(
                                         ui,
@@ -3938,6 +4352,8 @@ impl App {
         self.config_dirty = false;
         self.config_selected = None;
         self.config_selected_catalog = None;
+        self.config_merge_decisions.clear();
+        self.config_merge_expanded.clear();
     }
 
     fn save_config(&mut self) {
@@ -4181,7 +4597,7 @@ impl App {
             egui::ScrollArea::vertical()
                 .id_salt("conflict_keys")
                 .auto_shrink([false, false])
-                .max_height(320.0)
+                .max_height(self.page_list_height(320.0))
                 .show(ui, |ui| {
                     for key in &conflict_keys {
                         let display = plan
@@ -4288,11 +4704,7 @@ impl App {
                 if ui.button("New entry point").clicked() {
                     self.scripts_new_entry();
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.scripts.search)
-                        .hint_text("filter scripts")
-                        .desired_width(200.0),
-                );
+                search_field(ui, &mut self.scripts.search, "filter scripts", 200.0, None);
             }
         });
         if selector != self.scripts.mod_index {
@@ -4360,8 +4772,8 @@ impl App {
                 .auto_shrink([false, false])
                 .id_salt("scripts_list")
                 .min_scrolled_height(320.0)
-                .max_width(340.0)
-                .max_height(560.0)
+                .max_width((self.page_width * 0.30).clamp(300.0, 520.0))
+                .max_height(self.page_list_height(190.0))
                 .show(ui, |ui| {
                     for (i, script) in self.scripts.scripts.iter().enumerate() {
                         if !needle.is_empty() && !script.inner.to_lowercase().contains(&needle) {
@@ -4626,8 +5038,8 @@ impl App {
                 .auto_shrink([false, false])
                 .id_salt("entities_list")
                 .min_scrolled_height(320.0)
-                .max_width(340.0)
-                .max_height(560.0)
+                .max_width((self.page_width * 0.30).clamp(300.0, 520.0))
+                .max_height(self.page_list_height(190.0))
                 .show(ui, |ui| {
                     for (i, ent) in entities.iter().enumerate() {
                         let tag = match &ent.script {
