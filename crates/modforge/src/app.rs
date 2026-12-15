@@ -183,6 +183,16 @@ pub struct BundleKey {
     pub id: String,
 }
 
+/// One entry in the item navigation history: which mod (None = base
+/// game), which class, which id. Stored by mod id, not index, so it
+/// survives rescans and restarts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemHistoryEntry {
+    pub mod_id: Option<String>,
+    pub class: String,
+    pub id: String,
+}
+
 pub struct App {
     pub forge: Option<Forge>,
     pub page: Page,
@@ -206,6 +216,8 @@ pub struct App {
     pub item_type_filter: Option<&'static modforge_core::model::ItemEntry>,
     pub item_search: String,
     pub selected_item: Option<ModItem>,
+    pub item_history: Vec<ItemHistoryEntry>,
+    pub item_history_pos: Option<usize>,
     pub icon_cache: std::collections::HashMap<(Option<usize>, String), egui::TextureHandle>,
     /// Bumped whenever item data may have changed; cache keys include it
     /// so stale filter/bundle results are unrepresentable.
@@ -280,6 +292,8 @@ impl App {
             item_type_filter: None,
             item_search: String::new(),
             selected_item: None,
+            item_history: Vec::new(),
+            item_history_pos: None,
             icon_cache: Default::default(),
             items_generation: 0,
             filter_cache: None,
@@ -451,6 +465,161 @@ impl App {
         self.remap_after_rescan(&old);
     }
 
+    // ── Item navigation history ──────────────────────────────────────
+    // Append-only log of every item ever selected (list click or Related
+    // jump), persisted in the config dir. It is never cleared: entries
+    // are only dropped when their mod (or the item itself) no longer
+    // exists. Mouse side buttons / Alt+arrows walk the log.
+
+    fn item_history_path(&self) -> Option<PathBuf> {
+        self.forge
+            .as_ref()
+            .map(|f| f.config_dir.join("item-history.txt"))
+    }
+
+    pub fn load_item_history(&mut self) {
+        let Some(path) = self.item_history_path() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let mut lines = text.lines();
+        let pos = lines
+            .next()
+            .and_then(|l| l.strip_prefix("pos\t"))
+            .and_then(|n| n.parse::<usize>().ok());
+        self.item_history = lines
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let mod_id = parts.next()?;
+                let class = parts.next()?;
+                let id = parts.next()?;
+                if class.is_empty() || id.is_empty() {
+                    return None;
+                }
+                Some(ItemHistoryEntry {
+                    mod_id: (!mod_id.is_empty()).then(|| mod_id.to_owned()),
+                    class: class.to_owned(),
+                    id: id.to_owned(),
+                })
+            })
+            .collect();
+        self.item_history_pos = pos.filter(|&p| p < self.item_history.len());
+    }
+
+    fn save_item_history(&self) {
+        let Some(path) = self.item_history_path() else {
+            return;
+        };
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+        let mut out = format!("pos\t{}\n", self.item_history_pos.unwrap_or(0));
+        for e in &self.item_history {
+            let _ = writeln!(
+                out,
+                "{}\t{}\t{}",
+                clean(e.mod_id.as_deref().unwrap_or("")),
+                clean(&e.class),
+                clean(&e.id)
+            );
+        }
+        let _ = modforge_core::util::write_atomic(&path, out.as_bytes());
+    }
+
+    /// Select an item and record it in the history log (consecutive
+    /// duplicates collapse). All user-driven selection goes through here.
+    pub fn select_item(&mut self, item: ModItem) {
+        let mod_id = self.item_source.and_then(|i| {
+            self.forge
+                .as_ref()
+                .and_then(|f| f.mods.get(i))
+                .map(|m| m.id.clone())
+        });
+        let entry = ItemHistoryEntry {
+            mod_id,
+            class: item.entry.class.to_owned(),
+            id: item.id.clone(),
+        };
+        self.selected_item = Some(item);
+        if self.item_history.last() != Some(&entry) {
+            self.item_history.push(entry);
+            // "never clear" — but bound the file at a generous 10k
+            // entries so it cannot grow without limit over years.
+            if self.item_history.len() > 10_000 {
+                let excess = self.item_history.len() - 10_000;
+                self.item_history.drain(..excess);
+            }
+        }
+        self.item_history_pos = Some(self.item_history.len() - 1);
+        self.save_item_history();
+    }
+
+    /// Walk the history log by `delta` (-1 back, +1 forward), skipping
+    /// and dropping entries whose mod/item is gone.
+    pub fn navigate_item_history(&mut self, delta: isize) {
+        if self.item_history.is_empty() {
+            return;
+        }
+        let mut pos = match self.item_history_pos {
+            Some(p) => p as isize + delta,
+            None if delta < 0 => self.item_history.len() as isize - 1,
+            None => return,
+        };
+        while pos >= 0 && (pos as usize) < self.item_history.len() {
+            let entry = self.item_history[pos as usize].clone();
+            match self.resolve_history_entry(&entry) {
+                Ok(Some((source, item))) => {
+                    self.item_source = source;
+                    self.selected_item = Some(item);
+                    self.item_history_pos = Some(pos as usize);
+                    self.save_item_history();
+                    return;
+                }
+                Err(()) => return, // data not loaded yet; keep everything
+                Ok(None) => {
+                    // mod deleted or item gone: the only way an entry
+                    // ever leaves the log
+                    self.item_history.remove(pos as usize);
+                    if delta > 0 {
+                        // next entry shifted into this slot
+                        continue;
+                    }
+                    pos -= 1;
+                }
+            }
+        }
+        self.item_history_pos = if self.item_history.is_empty() {
+            None
+        } else {
+            Some(pos.clamp(0, self.item_history.len() as isize - 1) as usize)
+        };
+        self.save_item_history();
+    }
+
+    /// `Ok(Some)` = resolved, `Ok(None)` = mod/item gone (drop the
+    /// entry), `Err` = data not loaded yet (keep, don't navigate).
+    fn resolve_history_entry(
+        &self,
+        entry: &ItemHistoryEntry,
+    ) -> Result<Option<(Option<usize>, ModItem)>, ()> {
+        let forge = self.forge.as_ref().ok_or(())?;
+        let (source, data) = match &entry.mod_id {
+            None => (None, &forge.game),
+            Some(mod_id) => match forge.mods.iter().position(|m| &m.id == mod_id) {
+                Some(idx) => (Some(idx), &forge.mods[idx]),
+                None => return Ok(None),
+            },
+        };
+        if data.items.is_empty() {
+            return Err(());
+        }
+        Ok(data
+            .items
+            .iter()
+            .find(|i| i.entry.class == entry.class && i.id == entry.id)
+            .map(|i| (source, i.clone())))
+    }
+
     fn on_forge_ready(&mut self, forge: Forge, ctx: &egui::Context) {
         self.items_generation = self.items_generation.wrapping_add(1);
         self.icon_cache.clear();
@@ -464,6 +633,7 @@ impl App {
         self.recent =
             modforge_core::mods::RecentMods::load(&forge.config_dir.join("recent-mods.properties"));
         self.forge = Some(forge);
+        self.load_item_history();
         // update check in background
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -633,6 +803,23 @@ impl eframe::App for App {
         }
         if esc && self.modal.is_none() && self.page != Page::Home {
             self.navigate_back();
+        }
+        // Item history: mouse side buttons (Extra1 = back, Extra2 =
+        // forward) and Alt+Left/Right, on the Items page.
+        if self.page == Page::Items && self.modal.is_none() {
+            let (back, forward) = ctx.input(|i| {
+                (
+                    i.pointer.button_pressed(egui::PointerButton::Extra1)
+                        || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)),
+                    i.pointer.button_pressed(egui::PointerButton::Extra2)
+                        || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight)),
+                )
+            });
+            if back {
+                self.navigate_item_history(-1);
+            } else if forward {
+                self.navigate_item_history(1);
+            }
         }
         if self.forge.is_none() {
             splash(ui);

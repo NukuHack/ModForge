@@ -25,20 +25,45 @@ pub fn is_uuid(s: &str) -> bool {
 }
 
 /// Ids `item` references through known reference attributes (or any
-/// attribute whose value token is a UUID).
-fn referenced_ids(item: &ModItem) -> impl Iterator<Item = &str> {
-    item.attributes().iter().flat_map(|a| {
+/// attribute whose value token is a UUID), plus parsed child elements
+/// that name another row: `ClothingPresetRef`, `InventoryPresetRef`,
+/// `WeaponPresetRef`, `PresetItem`, … all carry the target in `Name`.
+fn referenced_ids(item: &ModItem) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for a in item.attributes() {
         let known = REF_ATTRS.contains(&a.name);
-        let value = match &a.value {
+        match &a.value {
             // unknown attributes only matter if they can hold a UUID token
-            AttrValue::Str(v) | AttrValue::Uuid(v) if known || v.len() >= 36 => Some(v.as_str()),
-            _ => None,
-        };
-        value
-            .into_iter()
-            .flat_map(tokens)
-            .filter(move |t| known || is_uuid(t))
-    })
+            AttrValue::Str(v) | AttrValue::Uuid(v) if known || v.len() >= 36 => {
+                out.extend(tokens(v).filter(|t| known || is_uuid(t)));
+            }
+            AttrValue::XmlNode(node) => collect_node_refs(node, &mut out),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn collect_node_refs<'a>(node: &'a crate::xml::XmlNode, out: &mut Vec<&'a str>) {
+    for (name, value) in &node.attrs {
+        if matches!(name.as_str(), "Name" | "Id" | "id") && !value.trim().is_empty() {
+            out.push(value.trim());
+        }
+    }
+    for child in &node.children {
+        collect_node_refs(child, out);
+    }
+}
+
+fn rewrite_node_refs(node: &mut crate::xml::XmlNode, remap: &HashMap<String, String>) {
+    for (_, value) in &mut node.attrs {
+        if let Some(new) = remap.get(value.trim()) {
+            *value = new.clone();
+        }
+    }
+    for child in &mut node.children {
+        rewrite_node_refs(child, remap);
+    }
 }
 
 fn tokens(value: &str) -> impl Iterator<Item = &str> {
@@ -83,7 +108,9 @@ pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModI
             break;
         }
         // forward: rows cur references; backward: rows referencing cur
-        let forward = referenced_ids(cur).flat_map(|id| by_id.get(id).into_iter().flatten());
+        let forward = referenced_ids(cur)
+            .into_iter()
+            .flat_map(|id| by_id.get(id).into_iter().flatten());
         let backward = referrers.get(cur.id.as_str()).into_iter().flatten();
         for cand in forward.chain(backward) {
             if out.len() >= 50 {
@@ -138,6 +165,10 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> 
                 copy.id.clone_from(new_id);
             }
             for attr in copy.attributes_mut().into_iter().flatten() {
+                if let AttrValue::XmlNode(node) = &mut attr.value {
+                    rewrite_node_refs(node, &remap);
+                    continue;
+                }
                 let value = attr.serialize();
                 // rewrite id references (exact token match)
                 let mut changed = false;
@@ -238,6 +269,85 @@ mod tests {
         assert_eq!(
             perk.attr_string("perk_name").as_deref(),
             Some("Enthusiast_copy")
+        );
+    }
+    #[test]
+    fn preset_child_refs_join_bundle_and_clone_rewrites_them() {
+        // InventoryPreset rows reference other presets/items through
+        // parsed child elements, not plain attributes.
+        let mut preset = item(
+            "InventoryPreset",
+            "clothes_cuman_combatLevel_tro",
+            &[
+                ("Name", "clothes_cuman_combatLevel_tro"),
+                ("Mode", "OneChild"),
+            ],
+        );
+        let node = |tag: &str, attrs: &[(&str, &str)]| {
+            let mut n = crate::xml::XmlNode::new(tag);
+            n.attrs = attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            n
+        };
+        preset.attributes_mut().unwrap().extend([
+            Attribute::new(
+                "InventoryPresetRef[0]",
+                AttrValue::XmlNode(node(
+                    "InventoryPresetRef",
+                    &[
+                        ("Name", "armor_cuman_combat_level_2"),
+                        ("CombatLevel", "0.5"),
+                    ],
+                )),
+            ),
+            Attribute::new(
+                "PresetItem",
+                AttrValue::XmlNode(node(
+                    "PresetItem",
+                    &[("Name", "longswordTraining"), ("Amount", "1")],
+                )),
+            ),
+        ]);
+        // summaries are what the details pane / Copy all show
+        assert_eq!(
+            preset.attributes()[2].display_value(),
+            "armor_cuman_combat_level_2 (CombatLevel=0.5)"
+        );
+        assert_eq!(
+            preset.attributes()[3].display_value(),
+            "longswordTraining (Amount=1)"
+        );
+        let pool = vec![
+            preset,
+            item(
+                "InventoryPreset",
+                "armor_cuman_combat_level_2",
+                &[("Name", "armor_cuman_combat_level_2")],
+            ),
+            item(
+                "ItemAlias",
+                "longswordTraining",
+                &[("Id", "longswordTraining")],
+            ),
+            item("InventoryPreset", "unrelated", &[("Name", "unrelated")]),
+        ];
+        let b = bundle(&pool[0], &pool);
+        assert_eq!(b.len(), 3, "preset + referenced preset + preset item");
+        let taken: HashSet<String> = pool.iter().map(|i| i.id.clone()).collect();
+        let cloned = clone_bundle(&b, &taken);
+        let copy = cloned
+            .iter()
+            .find(|i| i.id == "clothes_cuman_combatLevel_tro_copy")
+            .unwrap();
+        assert_eq!(
+            copy.attributes()[2].display_value(),
+            "armor_cuman_combat_level_2_copy (CombatLevel=0.5)"
+        );
+        assert_eq!(
+            copy.attributes()[3].display_value(),
+            "longswordTraining_copy (Amount=1)"
         );
     }
 }

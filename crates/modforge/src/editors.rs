@@ -926,7 +926,26 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
             }
             AttrValue::XmlNode(node) => {
                 ui.vertical(|ui| {
-                    if xml_node_editor(ui, node) {
+                    if node.children.is_empty() && node.text.trim().is_empty() {
+                        // Leaf reference element (ClothingPresetRef,
+                        // PresetItem, …): edit its fields directly —
+                        // Name is the target, the rest are parameters.
+                        for (name, value) in &mut node.attrs {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("{name}:"))
+                                        .color(MUTED)
+                                        .size(12.0),
+                                );
+                                if ui
+                                    .add(egui::TextEdit::singleline(value).desired_width(300.0))
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                        }
+                    } else if xml_node_editor(ui, node) {
                         changed = true;
                     }
                 });

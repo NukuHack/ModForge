@@ -53,6 +53,39 @@ impl XmlNode {
         }
     }
 
+    /// Human-readable one-line summary of a parsed child element, e.g.
+    /// `soldier_bergov_5_02`, `armor_cuman_combat_level_2 (CombatLevel=0.5)`
+    /// or `longswordTraining (Amount=1)`. The `Name`/`Id` attribute is the
+    /// referenced thing itself, so it leads bare; the rest follow as
+    /// `key=value`. Nested children are summarised recursively.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let mut lead: Option<&str> = None;
+        for (n, v) in &self.attrs {
+            if n.starts_with('_') {
+                continue;
+            }
+            if lead.is_none() && matches!(n.as_str(), "Name" | "Id" | "id" | "name") {
+                lead = Some(v);
+            } else {
+                parts.push(format!("{n}={v}"));
+            }
+        }
+        let mut out = lead.map_or_else(|| self.tag.clone(), str::to_owned);
+        if !parts.is_empty() {
+            let _ = write!(out, " ({})", parts.join(", "));
+        }
+        let text = self.text.trim();
+        if !text.is_empty() {
+            let _ = write!(out, ": {text}");
+        }
+        for child in &self.children {
+            let _ = write!(out, " [{}: {}]", child.tag, child.summary());
+        }
+        out
+    }
+
     /// Indented rendering, 2 spaces, leaf `<tag attrs />`.
     /// Attribute values and text are escaped (Java's `XmlNode` did not escape
     /// attributes; that produced broken XML, fixed here).

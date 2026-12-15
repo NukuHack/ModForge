@@ -952,6 +952,34 @@ impl App {
     fn items_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_items"));
         ui.horizontal(|ui| {
+            // item history (also mouse side buttons / Alt+arrows)
+            let pos = self.item_history_pos;
+            let can_back = pos.is_some_and(|p| p > 0);
+            let can_forward =
+                pos.is_some_and(|p| p + 1 < self.item_history.len());
+            if ui
+                .add_enabled(can_back, egui::Button::new("◀"))
+                .on_hover_text("Previous item (mouse back button / Alt+Left)")
+                .clicked()
+            {
+                self.navigate_item_history(-1);
+            }
+            if ui
+                .add_enabled(can_forward, egui::Button::new("▶"))
+                .on_hover_text("Next item (mouse forward button / Alt+Right)")
+                .clicked()
+            {
+                self.navigate_item_history(1);
+            }
+            if let Some(p) = pos {
+                ui.label(
+                    egui::RichText::new(format!("{}/{}", p + 1, self.item_history.len()))
+                        .color(MUTED)
+                        .size(11.0),
+                )
+                .on_hover_text("Item history — kept across restarts, entries only drop when their mod is deleted");
+            }
+            ui.separator();
             ui.label(self.t("ui_mod"));
             let mut source = self.item_source;
             self.mod_selector(ui, "items_mod", &mut source, true);
@@ -1036,7 +1064,7 @@ impl App {
                             }
                         });
                     if let Some(item) = clicked {
-                        self.selected_item = Some(item);
+                        self.select_item(item);
                     }
                 }
             });
@@ -1256,6 +1284,20 @@ impl App {
                         }
                     });
                 }
+                // STORM items have no attribute rows; show the document
+                // XML where an ordinary item's data would be.
+                if let Some(storm) = item.storm() {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("XML preview").strong().color(ACCENT));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(storm.serialize())
+                                .monospace()
+                                .size(12.0),
+                        )
+                        .selectable(true),
+                    );
+                }
                 ui.add_space(8.0);
                 for attr in item.attributes() {
                     ui.horizontal_wrapped(|ui| {
@@ -1264,7 +1306,7 @@ impl App {
                                 .color(ACCENT)
                                 .size(13.0),
                         );
-                        let value = attr.serialize();
+                        let value = attr.display_value();
                         let shown = if value.chars().count() > 300 {
                             format!("{}…", value.chars().take(300).collect::<String>())
                         } else {
@@ -1275,7 +1317,7 @@ impl App {
                 }
             });
         if let Some(target) = jump {
-            self.selected_item = Some(target);
+            self.select_item(target);
         }
     }
 

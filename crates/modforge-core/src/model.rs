@@ -490,6 +490,17 @@ impl Attribute {
     pub fn serialize(&self) -> String {
         self.value.serialize()
     }
+
+    /// What a human should see: like `serialize`, except a parsed child
+    /// element (preset refs, `PresetItem`, …) shows its summary instead
+    /// of raw XML.
+    #[must_use]
+    pub fn display_value(&self) -> String {
+        match &self.value {
+            AttrValue::XmlNode(node) => node.summary(),
+            _ => self.value.serialize(),
+        }
+    }
 }
 
 /// What an item *is*: a table row with attributes, or a STORM document.
@@ -771,7 +782,7 @@ impl ModItem {
         if !self.attributes().is_empty() {
             out.push_str("\nAttributes:\n");
             for a in self.attributes() {
-                let _ = writeln!(out, "  • {}: {}", a.name, a.serialize());
+                let _ = writeln!(out, "  • {}: {}", a.name, a.display_value());
             }
         }
         out
