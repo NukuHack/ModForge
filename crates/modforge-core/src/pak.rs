@@ -43,12 +43,45 @@ const MAX_PAK_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Read file entries of a pak/zip whose normalized name passes `keep`
 /// (filtering happens before decompression). Sizes are capped so a crafted
 /// pak in Mods/ cannot OOM the app during a scan.
-pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
-    let file = std::fs::File::open(path)?;
-    let mut zip = zip::ZipArchive::new(file)?;
+fn open_pak(path: &Path) -> Result<zip::ZipArchive<std::fs::File>> {
+    let zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     if zip.len() > MAX_PAK_ENTRIES {
         return Err(Error::msg("pak has too many entries"));
     }
+    Ok(zip)
+}
+
+/// Read one entry's bytes, capped. `Ok(None)` = over the cap (the
+/// caller words the error / skip); zero-size entries never touch the
+/// deflate stream (some shipped ones are incomplete).
+fn read_capped(entry: &mut zip::read::ZipFile<'_, std::fs::File>) -> Result<Option<Vec<u8>>> {
+    if entry.size() == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    if entry.size() > MAX_PAK_ENTRY_BYTES {
+        return Ok(None);
+    }
+    let mut data = Vec::with_capacity((entry.size() as usize).min(1 << 20));
+    let read = entry
+        .by_ref()
+        .take(MAX_PAK_ENTRY_BYTES + 1)
+        .read_to_end(&mut data)?;
+    Ok((read as u64 <= MAX_PAK_ENTRY_BYTES).then_some(data))
+}
+
+/// Entry name with `\` normalized to `/`, allocating only when a
+/// backslash is actually present (filtered-out entries in a pak
+/// scan otherwise each pay for a copy that is thrown away).
+fn normalized(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains('\\') {
+        std::borrow::Cow::Owned(name.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    }
+}
+
+pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
+    let mut zip = open_pak(path)?;
     let mut out = Vec::new();
     let mut total: u64 = 0;
     for i in 0..zip.len() {
@@ -56,29 +89,16 @@ pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name()?.replace('\\', "/");
+        let raw_name = entry.name()?;
+        let name = normalized(&raw_name);
         if !keep(&name) {
             continue;
         }
-        if entry.size() > MAX_PAK_ENTRY_BYTES {
+        let name = name.into_owned();
+        let Some(data) = read_capped(&mut entry)? else {
             return Err(Error::msg(format!("pak entry too large: {name}")));
-        }
-        if entry.size() == 0 {
-            out.push(PakEntry {
-                name,
-                data: Vec::new(),
-            });
-            continue;
-        }
-        let mut data = Vec::new();
-        let read = entry
-            .by_ref()
-            .take(MAX_PAK_ENTRY_BYTES + 1)
-            .read_to_end(&mut data)?;
-        if read as u64 > MAX_PAK_ENTRY_BYTES {
-            return Err(Error::msg(format!("pak entry too large: {name}")));
-        }
-        total += read as u64;
+        };
+        total += data.len() as u64;
         if total > MAX_PAK_TOTAL_BYTES {
             return Err(Error::msg("pak expands beyond the allowed size"));
         }
@@ -98,16 +118,10 @@ where
     T: Send,
     F: Fn(&str, &[u8]) -> T + Sync,
 {
-    let Ok(file) = std::fs::File::open(path) else {
+    let Ok(mut zip) = open_pak(path) else {
         return Vec::new();
     };
-    let Ok(mut zip) = zip::ZipArchive::new(file) else {
-        return Vec::new();
-    };
-    if zip.len() > MAX_PAK_ENTRIES {
-        return Vec::new();
-    }
-    let mut wanted: Vec<(usize, String)> = Vec::new();
+    let mut wanted: Vec<(usize, String)> = Vec::with_capacity(zip.len().min(8192));
     for i in 0..zip.len() {
         let Ok(entry) = zip.by_index_raw(i) else {
             continue;
@@ -115,10 +129,10 @@ where
         if entry.is_dir() {
             continue;
         }
-        let Ok(name) = entry.name() else { continue };
-        let name = name.replace('\\', "/");
+        let Ok(raw_name) = entry.name() else { continue };
+        let name = normalized(&raw_name);
         if keep(&name) && entry.size() <= MAX_PAK_ENTRY_BYTES {
-            wanted.push((i, name));
+            wanted.push((i, name.into_owned()));
         }
     }
     drop(zip);
@@ -137,10 +151,7 @@ where
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
-                let Ok(file) = std::fs::File::open(path) else {
-                    return;
-                };
-                let Ok(mut zip) = zip::ZipArchive::new(file) else {
+                let Ok(mut zip) = open_pak(path) else {
                     return;
                 };
                 loop {
@@ -148,19 +159,10 @@ where
                     let Some((index, name)) = wanted.get(slot) else {
                         return;
                     };
-                    let data = (|| {
-                        let mut entry = zip.by_index(*index).ok()?;
-                        if entry.size() == 0 {
-                            return Some(Vec::new());
-                        }
-                        let mut data = Vec::with_capacity(entry.size() as usize);
-                        entry
-                            .by_ref()
-                            .take(MAX_PAK_ENTRY_BYTES + 1)
-                            .read_to_end(&mut data)
-                            .ok()?;
-                        (data.len() as u64 <= MAX_PAK_ENTRY_BYTES).then_some(data)
-                    })();
+                    let data = zip
+                        .by_index(*index)
+                        .ok()
+                        .and_then(|mut entry| read_capped(&mut entry).ok().flatten());
                     if let Some(data) = data {
                         *slots[slot].lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(map(name, &data));
@@ -187,11 +189,7 @@ pub fn read_entries_each(
     keep: impl Fn(&str) -> bool,
     mut on_entry: impl FnMut(&str, Option<Result<Vec<u8>>>),
 ) -> Result<()> {
-    let file = std::fs::File::open(path)?;
-    let mut zip = zip::ZipArchive::new(file)?;
-    if zip.len() > MAX_PAK_ENTRIES {
-        return Err(Error::msg("pak has too many entries"));
-    }
+    let mut zip = open_pak(path)?;
     for i in 0..zip.len() {
         let mut entry = match zip.by_index(i) {
             Ok(entry) => entry,
@@ -203,44 +201,31 @@ pub fn read_entries_each(
         if entry.is_dir() {
             continue;
         }
-        let name = match entry.name() {
-            Ok(name) => name.replace('\\', "/"),
+        let raw_name = match entry.name() {
+            Ok(name) => name,
             Err(e) => {
                 on_entry("(unreadable entry)", Some(Err(Error::from(e))));
                 continue;
             }
         };
+        let name = normalized(&raw_name);
         if !keep(&name) {
             on_entry(&name, None);
             continue;
         }
-        if entry.size() == 0 {
-            on_entry(&name, Some(Ok(Vec::new())));
-            continue;
-        }
-        if entry.size() > MAX_PAK_ENTRY_BYTES {
-            on_entry(
-                &name,
-                Some(Err(Error::msg(format!(
-                    "pak entry too large: {} bytes",
-                    entry.size()
-                )))),
-            );
-            continue;
-        }
-        let mut data = Vec::new();
-        let result = entry
-            .by_ref()
-            .take(MAX_PAK_ENTRY_BYTES + 1)
-            .read_to_end(&mut data)
-            .map_err(Error::from)
-            .and_then(|read| {
-                if read as u64 > MAX_PAK_ENTRY_BYTES {
-                    Err(Error::msg("pak entry too large"))
-                } else {
-                    Ok(data)
-                }
-            });
+        // Owned from here: reading the entry needs &mut entry,
+        // which the borrowed name would block.
+        let name = name.into_owned();
+        // distinct messages kept: declared size vs actually read
+        let declared = entry.size();
+        let result = match read_capped(&mut entry) {
+            Ok(Some(data)) => Ok(data),
+            Ok(None) if declared > MAX_PAK_ENTRY_BYTES => {
+                Err(Error::msg(format!("pak entry too large: {declared} bytes")))
+            }
+            Ok(None) => Err(Error::msg("pak entry too large")),
+            Err(e) => Err(e),
+        };
         on_entry(&name, Some(result));
     }
     Ok(())
@@ -255,11 +240,11 @@ pub fn read_entries(path: &Path) -> Result<Vec<PakEntry>> {
 pub fn entry_names(path: &Path) -> Result<Vec<String>> {
     let file = std::fs::File::open(path)?;
     let zip = zip::ZipArchive::new(file)?;
-    let mut names = Vec::new();
+    let mut names = Vec::with_capacity(zip.len());
     for name in zip.file_names() {
         let name = name?;
         if !name.ends_with('/') {
-            names.push(name.replace('\\', "/"));
+            names.push(normalized(&name).into_owned());
         }
     }
     Ok(names)
@@ -276,8 +261,9 @@ fn zip_options() -> zip::write::SimpleFileOptions {
 /// streams these from the pak; deflating breaks seeking).
 #[must_use]
 pub fn stored_uncompressed(name: &str) -> bool {
-    let lo = name.to_lowercase();
-    [".ogg", ".bk2", ".mp3"].iter().any(|ext| lo.ends_with(ext))
+    [".ogg", ".bk2", ".mp3"]
+        .iter()
+        .any(|ext| crate::util::ends_with_ignore_case(name, ext))
 }
 
 fn zip_options_for(name: &str) -> zip::write::SimpleFileOptions {
@@ -346,7 +332,7 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
 /// itself is excluded when inside `src`.
 pub fn pack_folder(src: &Path, dest: &Path, filter: impl Fn(&str) -> bool) -> Result<()> {
     let mut files = Vec::new();
-    collect_files(src, src, &mut files)?;
+    collect_files(src, &mut files);
     let dest_abs = absolute(dest);
     let mut entries = Vec::new();
     for file in files {
@@ -431,25 +417,74 @@ pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
     any.then_some(out)
 }
 
-pub fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    let _ = root;
-    let mut entries: Vec<PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
-        Err(_) => return Ok(()),
+/// Every file under `dir`, recursively, sorted per directory.
+/// Unreadable directories are skipped, never an error.
+pub fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
     };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
     for path in entries {
-        let ft = match std::fs::symlink_metadata(&path) {
-            Ok(m) => m.file_type(),
-            Err(_) => continue,
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
         };
+        let ft = meta.file_type();
         if ft.is_dir() {
-            collect_files(root, &path, out)?;
+            collect_files(&path, out);
         } else if ft.is_file() || ft.is_symlink() {
             out.push(path);
         }
     }
-    Ok(())
+}
+
+/// Shared loose+pak collector (Lua scripts, `.ent` entities): loose
+/// `Data/**.<ext>` first, then entries of top-level `Data/*.pak`,
+/// loose winning on duplicate inner paths (case-insensitive). The
+/// inner path is marked seen *before* the loose callback runs, so a
+/// loose file that fails to parse still shadows the pak version.
+/// The pak callback gets each pak once with its wanted entry names,
+/// so callers can batch-read instead of reopening per entry.
+pub(crate) fn collect_mod_files<T>(
+    mod_folder: &Path,
+    ext: &str,
+    mut loose: impl FnMut(String, &Path) -> Option<T>,
+    mut pak: impl FnMut(&Path, Vec<String>) -> Vec<T>,
+) -> Vec<T> {
+    let data = mod_folder.join("Data");
+    let mut files = Vec::new();
+    collect_files(&data, &mut files);
+    let files = crate::util::sorted_unique(files);
+    let has_ext =
+        |file: &Path, e: &str| file.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for file in &files {
+        if has_ext(file, ext) {
+            if let Ok(rel) = file.strip_prefix(&data) {
+                let inner = rel.to_string_lossy().replace('\\', "/");
+                if seen.insert(inner.to_lowercase()) {
+                    out.extend(loose(inner, file));
+                }
+            }
+        }
+    }
+    let dotted = format!(".{ext}");
+    for file in &files {
+        if has_ext(file, "pak") && file.parent() == Some(data.as_path()) {
+            if let Ok(names) = entry_names(file) {
+                let wanted: Vec<String> = names
+                    .into_iter()
+                    .filter(|name| crate::util::ends_with_ignore_case(name, &dotted))
+                    .filter(|name| seen.insert(name.to_lowercase()))
+                    .collect();
+                if !wanted.is_empty() {
+                    out.extend(pak(file, wanted));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[must_use]
@@ -480,7 +515,7 @@ pub fn delete_tree_quiet(path: &Path) {
 
 pub fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
     let mut files = Vec::new();
-    collect_files(src, src, &mut files)?;
+    collect_files(src, &mut files);
     for file in files {
         let rel = file.strip_prefix(src).unwrap_or(&file);
         let target = dest.join(rel);
@@ -504,8 +539,7 @@ mod tests {
 
     #[test]
     fn pack_unpack_round_trip() {
-        let dir = std::env::temp_dir().join(format!("modforge-pak-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::util::temp_dir("pak");
         let src = dir.join("src");
         std::fs::create_dir_all(src.join("Libs/Tables")).unwrap();
         std::fs::write(src.join("Libs/Tables/item__x.xml"), "<a/>").unwrap();
@@ -676,9 +710,7 @@ mod merge_tests {
 
     #[test]
     fn merge_conflicts_need_resolution() {
-        let dir = std::env::temp_dir().join(format!("modforge-merge-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::util::temp_dir("merge");
         let a = dir.join("a.pak");
         let b = dir.join("b.pak");
         write_pak(

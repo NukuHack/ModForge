@@ -32,6 +32,7 @@ pub struct ApiFunction {
 }
 
 impl ApiFunction {
+    #[must_use]
     pub const fn new(
         table: &'static str,
         name: &'static str,

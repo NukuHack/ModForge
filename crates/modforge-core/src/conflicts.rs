@@ -139,12 +139,7 @@ fn scan_inner(
                 }
             }
             let mut files = Vec::new();
-            if collect_files(&mod_dir, &mod_dir, &mut files).is_err() {
-                result
-                    .warnings
-                    .push(format!("Cannot read {}: unreadable", mod_dir.display()));
-                continue;
-            }
+            collect_files(&mod_dir, &mut files);
             // only paks the game actually mounts: Mods/<mod>/Data/*.pak and
             // Mods/<mod>/Localization/*.pak (not _stage, backups, nested)
             let paks: Vec<PathBuf> = files
@@ -232,7 +227,7 @@ fn scan_inner(
             }
             // loose files outside paks (roadmap: loose-file conflicts)
             let mut loose: Vec<PathBuf> = Vec::new();
-            let _ = collect_files(&mod_dir, &mod_dir, &mut loose);
+            collect_files(&mod_dir, &mut loose);
             for file in loose {
                 let Ok(rel) = file.strip_prefix(&mod_dir) else {
                     continue;
@@ -557,12 +552,7 @@ mod tests {
     use super::*;
     use crate::pak::write_pak;
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("modforge-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::util::temp_dir as temp;
 
     #[test]
     fn scan_conflicts() {

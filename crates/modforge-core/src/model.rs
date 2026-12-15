@@ -67,10 +67,17 @@ impl ItemEntry {
     /// values joined with `+` for join tables.
     #[must_use]
     pub fn id_of(&self, element: &XmlNode) -> String {
-        self.id_keys()
-            .map(|k| element.attr(k).unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("+")
+        if !self.id_key.contains('+') {
+            return element.attr(self.id_key).unwrap_or("").to_owned();
+        }
+        let mut out = String::new();
+        for (i, k) in self.id_keys().enumerate() {
+            if i > 0 {
+                out.push('+');
+            }
+            out.push_str(element.attr(k).unwrap_or(""));
+        }
+        out
     }
     /// File-handler types keep their whole document (storm, weapon classes).
     #[must_use]
@@ -81,19 +88,20 @@ impl ItemEntry {
 
 #[must_use]
 pub fn display_name(class: &str) -> String {
-    let chars: Vec<char> = class.chars().collect();
-    let mut out = String::new();
-    for i in 0..chars.len() {
-        if i > 0 {
-            let (prev, cur) = (chars[i - 1], chars[i]);
-            let next_lower = chars.get(i + 1).is_some_and(|c| c.is_lowercase());
+    let mut out = String::with_capacity(class.len() + 4);
+    let mut prev: Option<char> = None;
+    let mut chars = class.chars().peekable();
+    while let Some(cur) = chars.next() {
+        if let Some(prev) = prev {
+            let next_lower = chars.peek().is_some_and(|c| c.is_lowercase());
             if (prev.is_lowercase() && cur.is_uppercase())
                 || (prev.is_uppercase() && cur.is_uppercase() && next_lower)
             {
                 out.push(' ');
             }
         }
-        out.push(chars[i]);
+        out.push(cur);
+        prev = Some(cur);
     }
     out
 }
@@ -285,17 +293,27 @@ impl AttrValue {
             AttrValue::Bool(b) => b.to_string(),
             AttrValue::Double(d) => format_double(*d),
             AttrValue::Enum(_, _, v) => v.to_string(),
-            AttrValue::List(items, sep) => items
-                .iter()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(&sep.to_string()),
-            AttrValue::BuffParams(params) => params
-                .iter()
-                .map(|p| p.serialize())
-                .collect::<Vec<_>>()
-                .join(","),
+            AttrValue::List(items, sep) => {
+                let mut out =
+                    String::with_capacity(items.iter().map(|s| s.len() + 1).sum::<usize>());
+                for item in items.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    if !out.is_empty() {
+                        out.push(*sep);
+                    }
+                    out.push_str(item);
+                }
+                out
+            }
+            AttrValue::BuffParams(params) => {
+                let mut out = String::new();
+                for (i, param) in params.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&param.serialize());
+                }
+                out
+            }
             AttrValue::Str(s) | AttrValue::Uuid(s) => s.clone(),
             AttrValue::XmlNode(n) => n.render(1),
         }
@@ -319,13 +337,12 @@ pub struct Attribute {
 /// user-typed per keystroke must not be interned on every change.)
 #[must_use]
 pub fn intern(text: &str) -> &'static str {
-    use std::collections::HashMap;
     // Thread-local first: parallel table loading interns the same
     // attribute names millions of times; even a shared RwLock read
     // per attribute serializes cores.
     thread_local! {
-        static CACHE: std::cell::RefCell<HashMap<String, &'static str>> =
-            std::cell::RefCell::new(HashMap::new());
+        static CACHE: std::cell::RefCell<IndexMap<String, &'static str>> =
+            std::cell::RefCell::new(IndexMap::new());
     }
     if let Some(s) = CACHE.with(|c| c.borrow().get(text).copied()) {
         return s;
@@ -338,10 +355,10 @@ pub fn intern(text: &str) -> &'static str {
 }
 
 fn intern_global(text: &str) -> &'static str {
-    use std::collections::HashSet;
+    use indexmap::IndexSet;
     use std::sync::{OnceLock, RwLock};
-    static POOL: OnceLock<RwLock<HashSet<&'static str>>> = OnceLock::new();
-    let pool = POOL.get_or_init(|| RwLock::new(HashSet::new()));
+    static POOL: OnceLock<RwLock<IndexSet<&'static str>>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| RwLock::new(IndexSet::new()));
     // read-mostly: after warmup nearly every intern is a shared read,
     // so parallel table loading doesn't serialize on this lock
     if let Some(s) = pool.read().unwrap_or_else(|e| e.into_inner()).get(text) {
@@ -753,16 +770,29 @@ impl ModItem {
     /// filtering/rendering thousands of rows per frame.
     #[must_use]
     pub fn display_label_ref(&self) -> &str {
-        for name in ["perk_name", "buff_name", "Name", "name", "item_name"] {
-            if let Some(attr) = self.find_attr_exact(name) {
-                if let AttrValue::Str(v) | AttrValue::Uuid(v) = &attr.value {
-                    if !v.trim().is_empty() {
-                        return v;
-                    }
+        // One pass over the attributes (filtering scans every row):
+        // remember the first occurrence of each label name, in
+        // priority order, then pick the first usable one.
+        const NAMES: [&str; 5] = ["perk_name", "buff_name", "Name", "name", "item_name"];
+        let mut found: [Option<Option<&str>>; 5] = [None; 5];
+        for attr in self.attributes() {
+            if let Some(slot) = NAMES.iter().position(|n| *n == attr.name) {
+                if found[slot].is_none() {
+                    found[slot] = Some(match &attr.value {
+                        AttrValue::Str(v) | AttrValue::Uuid(v) if !v.trim().is_empty() => {
+                            Some(v.as_str())
+                        }
+                        _ => None,
+                    });
                 }
             }
         }
-        &self.id
+        found
+            .into_iter()
+            .flatten()
+            .flatten()
+            .next()
+            .unwrap_or(&self.id)
     }
     /// Human label: `perk_name`/`buff_name`/`Name`/… when present, else id.
     #[must_use]
@@ -791,14 +821,14 @@ impl ModItem {
     /// including `StringName` child elements (menu/tutorial tables).
     #[must_use]
     pub fn lang_keys(&self) -> Vec<(&'static str, String)> {
-        fn collect(node: &XmlNode, out: &mut Vec<String>) {
+        fn collect(node: &XmlNode, attr_name: &'static str, out: &mut Vec<(&'static str, String)>) {
             if let Some(key) = node.attr("StringName") {
                 if !key.trim().is_empty() {
-                    out.push(key.trim().to_owned());
+                    out.push((attr_name, key.trim().to_owned()));
                 }
             }
             for child in &node.children {
-                collect(child, out);
+                collect(child, attr_name, out);
             }
         }
         let mut out = Vec::new();
@@ -807,11 +837,7 @@ impl ModItem {
                 AttrValue::Str(v) if LANG_ATTR_HINTS.contains(&attr.name) => {
                     out.push((attr.name, v.clone()));
                 }
-                AttrValue::XmlNode(node) => {
-                    let mut keys = Vec::new();
-                    collect(node, &mut keys);
-                    out.extend(keys.into_iter().map(|k| (attr.name, k)));
-                }
+                AttrValue::XmlNode(node) => collect(node, attr.name, &mut out),
                 _ => {}
             }
         }
@@ -913,8 +939,7 @@ impl ModData {
     /// linear scan per item (importing/cloning thousands of rows into a
     /// mod was O(n^2)).
     pub fn add_items(&mut self, items: impl IntoIterator<Item = ModItem>) {
-        use std::collections::HashMap;
-        let mut index: HashMap<(&'static str, String), usize> = self
+        let mut index: IndexMap<(&'static str, String), usize> = self
             .items
             .iter()
             .enumerate()

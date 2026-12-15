@@ -90,10 +90,12 @@ impl XmlNode {
         const MAX_TEXT_CHARS: usize = 80;
         const MAX_SUMMARY_CHARS: usize = 260;
         fn truncate(text: &str, max: usize) -> String {
-            if text.chars().count() <= max {
-                text.to_owned()
-            } else {
-                format!("{}…", text.chars().take(max).collect::<String>())
+            // char_indices().nth(max) is the start of char max+1:
+            // present only when the text is actually too long, and
+            // finding it never scans past max+1 chars.
+            match text.char_indices().nth(max) {
+                Some((idx, _)) => format!("{}…", &text[..idx]),
+                None => text.to_owned(),
             }
         }
 
@@ -162,36 +164,62 @@ impl XmlNode {
     /// attributes; that produced broken XML, fixed here).
     #[must_use]
     pub fn render(&self, depth: usize) -> String {
-        let indent = "  ".repeat(depth);
-        let mut attrs = String::new();
+        let mut out = String::new();
+        self.render_into(&mut out, depth);
+        out
+    }
+
+    fn render_into(&self, out: &mut String, depth: usize) {
+        fn escaped(out: &mut String, text: &str) {
+            if text.contains(['&', '<', '>', '"', '\'']) {
+                out.push_str(&escape_xml(text));
+            } else {
+                out.push_str(text);
+            }
+        }
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
+        out.push('<');
+        out.push_str(&self.tag);
         for (n, v) in &self.attrs {
             if n.starts_with('_') {
                 continue;
             }
-            let _ = write!(attrs, " {n}=\"{}\"", escape_xml(v));
+            out.push(' ');
+            out.push_str(n);
+            out.push_str("=\"");
+            escaped(out, v);
+            out.push('"');
         }
         let text = self.text.trim();
         if self.children.is_empty() && text.is_empty() {
-            return format!("{indent}<{}{attrs} />", self.tag);
+            out.push_str(" />");
+            return;
         }
+        out.push('>');
         if self.children.is_empty() {
-            return format!(
-                "{indent}<{}{attrs}>{}</{}>",
-                self.tag,
-                escape_xml(text),
-                self.tag
-            );
-        }
-        let mut out = format!("{indent}<{}{attrs}>\n", self.tag);
-        if !text.is_empty() {
-            let _ = writeln!(out, "{}  {}", indent, escape_xml(text));
-        }
-        for c in &self.children {
-            out.push_str(&c.render(depth + 1));
+            escaped(out, text);
+        } else {
             out.push('\n');
+            if !text.is_empty() {
+                for _ in 0..=depth {
+                    out.push_str("  ");
+                }
+                escaped(out, text);
+                out.push('\n');
+            }
+            for c in &self.children {
+                c.render_into(out, depth + 1);
+                out.push('\n');
+            }
+            for _ in 0..depth {
+                out.push_str("  ");
+            }
         }
-        let _ = write!(out, "{indent}</{}>", self.tag);
-        out
+        out.push_str("</");
+        out.push_str(&self.tag);
+        out.push('>');
     }
 }
 
@@ -219,8 +247,16 @@ pub fn decode_bytes(bytes: &[u8]) -> Option<String> {
 /// numeric character references.
 #[must_use]
 pub fn parse(bytes: &[u8]) -> Option<XmlNode> {
-    let text = decode_bytes(bytes)?;
-    parse_str(&text)
+    // UTF-8 (the overwhelmingly common case) parses straight from
+    // the borrowed bytes; only UTF-16 needs an owned decode. This
+    // saves a full copy of every XML file at load.
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return parse_str(std::str::from_utf8(rest).ok()?);
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return parse_str(&decode_bytes(bytes)?);
+    }
+    parse_str(std::str::from_utf8(bytes).ok()?)
 }
 
 #[must_use]
@@ -303,6 +339,10 @@ fn attach(stack: &mut [XmlNode], root: &mut Option<XmlNode>, node: XmlNode) {
 
 fn node_from(e: &quick_xml::events::BytesStart) -> Option<XmlNode> {
     let mut node = XmlNode::new(e.name().as_ref().to_owned());
+    // Rough attribute count from the raw tag (`=` per attribute,
+    // plus any inside values): avoids Vec regrowth on wide rows.
+    node.attrs
+        .reserve(e.bytes().filter(|b| *b == b'=').count().min(64));
     for attr in e.attributes() {
         let attr = attr.ok()?;
         let name = attr.key.as_ref().to_owned();

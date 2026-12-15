@@ -7,7 +7,6 @@ use crate::pak::read_entries;
 use crate::util::parse_double;
 use crate::xml::parse;
 use indexmap::IndexMap;
-use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default)]
@@ -32,8 +31,18 @@ pub struct VanillaItem {
 #[derive(Debug, Default)]
 pub struct ItemCatalog {
     schemas: IndexMap<String, Vec<AttrSpec>>,
-    by_guid: HashMap<String, VanillaItem>,
-    by_name: HashMap<String, String>, // lowercased name -> guid
+    by_guid: IndexMap<String, VanillaItem>,
+    by_name: IndexMap<String, String>, // lowercased name -> guid
+}
+
+/// Lookup in a lowercase-keyed map without allocating when the
+/// key is already lowercase (the common case for GUIDs).
+fn get_lower<'a, V>(map: &'a IndexMap<String, V>, key: &str) -> Option<&'a V> {
+    if key.chars().any(char::is_uppercase) {
+        map.get(&key.to_lowercase())
+    } else {
+        map.get(key)
+    }
 }
 
 impl ItemCatalog {
@@ -46,10 +55,17 @@ impl ItemCatalog {
             )));
         }
         let entries = read_entries(&pak_path)?;
-        let normalized = |n: &str| n.replace('\\', "/").to_lowercase();
+        // Case/slash-insensitive path compare without allocating a
+        // normalized copy of every entry name in the pak.
+        let path_eq = |n: &str, target: &str| {
+            n.len() == target.len()
+                && n.bytes()
+                    .zip(target.bytes())
+                    .all(|(a, b)| a == b'\\' && b == b'/' || a.eq_ignore_ascii_case(&b))
+        };
         let xsd = entries
             .iter()
-            .find(|e| normalized(&e.name) == "libs/tables/item/item.xsd")
+            .find(|e| path_eq(&e.name, "libs/tables/item/item.xsd"))
             .ok_or_else(|| Error::msg("item.xsd is missing from Tables.pak"))?;
         let mut catalog = ItemCatalog::default();
         catalog.parse_xsd(&xsd.data)?;
@@ -57,14 +73,20 @@ impl ItemCatalog {
         let mut tables: Vec<&crate::pak::PakEntry> = entries
             .iter()
             .filter(|e| {
-                let n = normalized(&e.name);
-                if !n.starts_with("libs/tables/item/")
-                    || !crate::util::ends_with_ignore_case(&n, ".xml")
+                let n = &e.name;
+                const PREFIX: &str = "libs/tables/item/";
+                if n.len() <= PREFIX.len()
+                    || !path_eq(&n[..PREFIX.len()], PREFIX)
+                    || !crate::util::ends_with_ignore_case(n, ".xml")
                 {
                     return false;
                 }
-                let stem = n.rsplit('/').next().unwrap_or("").trim_end_matches(".xml");
-                stem == "item" || stem.starts_with("item__")
+                let file = n.rsplit(['/', '\\']).next().unwrap_or("");
+                let stem = &file[..file.len() - 4];
+                stem.eq_ignore_ascii_case("item")
+                    || stem
+                        .get(..6)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("item__"))
             })
             .collect();
         tables.sort_by(|a, b| a.name.cmp(&b.name));
@@ -131,13 +153,16 @@ impl ItemCatalog {
         for row in &classes.children {
             let Some(id) = row.attr("Id") else { continue };
             let guid = id.to_lowercase();
-            let mut attrs = IndexMap::new();
+            let mut attrs = IndexMap::with_capacity(row.attrs.len());
             for (n, v) in &row.attrs {
                 attrs.insert(n.clone(), v.clone());
             }
             let name = row.attr("Name").unwrap_or("").to_owned();
             // extend schema with attributes vanilla uses but XSD omits
-            let specs = self.schemas.entry(row.tag.clone()).or_default();
+            let specs = match self.schemas.get_mut(&row.tag) {
+                Some(specs) => specs,
+                None => self.schemas.entry(row.tag.clone()).or_default(),
+            };
             for attr_name in attrs.keys() {
                 if !specs.iter().any(|s| &s.name == attr_name) {
                     specs.push(AttrSpec {
@@ -151,27 +176,46 @@ impl ItemCatalog {
                     .entry(name.to_lowercase())
                     .or_insert_with(|| guid.clone());
             }
-            self.by_guid.entry(guid.clone()).or_insert(VanillaItem {
-                guid,
-                tag: row.tag.clone(),
-                name,
-                attrs,
-            });
+            if !self.by_guid.contains_key(&guid) {
+                self.by_guid.insert(
+                    guid.clone(),
+                    VanillaItem {
+                        guid,
+                        tag: row.tag.clone(),
+                        name,
+                        attrs,
+                    },
+                );
+            }
         }
     }
 
     fn infer_numeric(&mut self) {
-        // collect observed values per (tag, attr)
-        let mut observed: std::collections::BTreeMap<(String, String), Vec<String>> =
-            std::collections::BTreeMap::new();
+        // One pass aggregating (lo, hi, is_float, all_numeric) per
+        // (tag, attr); no observed-value lists are materialized.
+        // Items stay guid-sorted so float min/max see a stable order.
+        let mut agg: IndexMap<(&str, &str), (f64, f64, bool, bool)> = IndexMap::new();
         let mut items: Vec<&VanillaItem> = self.by_guid.values().collect();
         items.sort_by(|a, b| a.guid.cmp(&b.guid));
         for item in items {
             for (n, v) in &item.attrs {
-                observed
-                    .entry((item.tag.clone(), n.clone()))
-                    .or_default()
-                    .push(v.clone());
+                let entry = agg.entry((item.tag.as_str(), n.as_str())).or_insert((
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    false,
+                    true,
+                ));
+                if !entry.3 {
+                    continue;
+                }
+                match parse_double(v) {
+                    Some(d) if d.is_finite() => {
+                        entry.0 = entry.0.min(d);
+                        entry.1 = entry.1.max(d);
+                        entry.2 |= v.contains('.') || v.contains('e') || v.contains('E');
+                    }
+                    _ => entry.3 = false,
+                }
             }
         }
         for (tag, specs) in &mut self.schemas {
@@ -179,29 +223,12 @@ impl ItemCatalog {
                 if spec.xsd_type == "boolean" {
                     continue;
                 }
-                let Some(values) = observed.get(&(tag.clone(), spec.name.clone())) else {
+                let Some(&(lo, hi, is_float, all_numeric)) =
+                    agg.get(&(tag.as_str(), spec.name.as_str()))
+                else {
                     continue;
                 };
-                let mut lo = f64::INFINITY;
-                let mut hi = f64::NEG_INFINITY;
-                let mut is_float = false;
-                let mut all_numeric = true;
-                for v in values {
-                    match parse_double(v) {
-                        Some(d) if d.is_finite() => {
-                            lo = lo.min(d);
-                            hi = hi.max(d);
-                            if v.contains('.') || v.contains('e') || v.contains('E') {
-                                is_float = true;
-                            }
-                        }
-                        _ => {
-                            all_numeric = false;
-                            break;
-                        }
-                    }
-                }
-                if all_numeric && !values.is_empty() {
+                if all_numeric {
                     spec.numeric = Some(if is_float { "float" } else { "int" });
                     spec.lo = Some(lo);
                     spec.hi = Some(hi);
@@ -212,13 +239,11 @@ impl ItemCatalog {
 
     #[must_use]
     pub fn item(&self, guid: &str) -> Option<&VanillaItem> {
-        self.by_guid.get(&guid.to_lowercase())
+        get_lower(&self.by_guid, guid)
     }
     #[must_use]
     pub fn by_name(&self, name: &str) -> Option<&VanillaItem> {
-        self.by_name
-            .get(&name.to_lowercase())
-            .and_then(|g| self.by_guid.get(g))
+        get_lower(&self.by_name, name).and_then(|g| self.by_guid.get(g))
     }
     pub fn schema(&self, tag: &str) -> Option<&[AttrSpec]> {
         self.schemas.get(tag).map(Vec::as_slice)
@@ -502,8 +527,8 @@ pub fn validate_item(
 #[must_use]
 pub fn validate_mod(items: &[(String, IndexMap<String, String>)]) -> Vec<Issue> {
     let mut issues = Vec::new();
-    let mut guids: HashMap<String, String> = HashMap::new();
-    let mut names: HashMap<String, String> = HashMap::new();
+    let mut guids: IndexMap<String, String> = IndexMap::with_capacity(items.len());
+    let mut names: IndexMap<String, String> = IndexMap::with_capacity(items.len());
     for (_tag, attrs) in items {
         let guid = attrs.get("Id").cloned().unwrap_or_default();
         let name = attrs.get("Name").cloned().unwrap_or_default();
@@ -539,8 +564,7 @@ mod tests {
     use crate::pak::write_pak;
 
     fn fixture_catalog() -> (std::path::PathBuf, ItemCatalog) {
-        let dir = std::env::temp_dir().join(format!("modforge-catalog-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::util::temp_dir("catalog");
         std::fs::create_dir_all(dir.join("Data")).unwrap();
         let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
           <xs:element name="database"><xs:complexType/></xs:element>

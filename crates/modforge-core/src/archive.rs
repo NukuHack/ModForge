@@ -41,15 +41,12 @@ impl Guard {
         }
     }
     fn write(&mut self, target: &Path, data: &[u8]) -> Result<()> {
-        self.bytes += data.len() as u64;
-        if self.bytes > MAX_EXPANDED {
+        // pre-check keeps the error before any file is created;
+        // write_reader does the counting
+        if self.bytes + data.len() as u64 > MAX_EXPANDED {
             return Err(Error::msg("Archive expands beyond the allowed size"));
         }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(target, data)?;
-        Ok(())
+        self.write_reader(target, &mut &data[..])
     }
     fn write_reader(&mut self, target: &Path, reader: &mut dyn Read) -> Result<()> {
         if let Some(parent) = target.parent() {
@@ -70,6 +67,35 @@ impl Guard {
         }
         Ok(())
     }
+}
+
+/// The `mod.manifest` entry of a folder, any casing. With
+/// `require_file`, a directory of that name does not count.
+fn find_manifest(dir: &Path, require_file: bool) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .find_map(|e| {
+            let path = e.path();
+            (e.file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("mod.manifest")
+                && (!require_file || path.is_file()))
+            .then_some(path)
+        })
+}
+
+/// Read up to 512 head bytes for format sniffing.
+fn read_head(reader: &mut dyn Read) -> Result<([u8; 512], usize)> {
+    let mut head = [0u8; 512];
+    let mut n = 0;
+    while n < head.len() {
+        match reader.read(&mut head[n..])? {
+            0 => break,
+            m => n += m,
+        }
+    }
+    Ok((head, n))
 }
 
 /// Install one archive into `mods_dir`; returns placed folder names.
@@ -93,12 +119,7 @@ fn install_inner(archive: &Path, mods_dir: &Path, staging: &Path) -> Result<Vec<
     let mut placed = Vec::new();
     for root in roots {
         // Folder must equal modid: scan/edit/export address Mods/<modid>.
-        let manifest_path = std::fs::read_dir(&root).ok().and_then(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path())).find(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("mod.manifest"))
-            })
-        });
+        let manifest_path = find_manifest(&root, false);
         let modid = manifest_path
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())
@@ -187,14 +208,7 @@ fn collect_roots(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > 3 {
         return;
     }
-    let has_manifest = std::fs::read_dir(dir).is_ok_and(|rd| {
-        rd.filter_map(|e| e.ok()).any(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case("mod.manifest")
-                && e.path().is_file()
-        })
-    });
+    let has_manifest = find_manifest(dir, true).is_some();
     if has_manifest {
         out.push(dir.to_path_buf());
     }
@@ -249,18 +263,7 @@ pub fn archive_stem(archive: &Path) -> String {
 }
 
 fn extract(archive: &Path, staging: &Path) -> Result<()> {
-    let mut head = [0u8; 512];
-    let head_len = {
-        let mut f = std::fs::File::open(archive)?;
-        let mut n = 0;
-        while n < head.len() {
-            match f.read(&mut head[n..])? {
-                0 => break,
-                m => n += m,
-            }
-        }
-        n
-    };
+    let (head, head_len) = read_head(&mut std::fs::File::open(archive)?)?;
     let mut guard = Guard::new();
     if head_len >= 2 && &head[..2] == b"PK" {
         extract_zip(archive, staging, &mut guard)
@@ -326,14 +329,7 @@ fn extract_tar<R: Read>(reader: R, staging: &Path, guard: &mut Guard) -> Result<
 fn extract_gzip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
     let file = std::fs::File::open(archive)?;
     let mut decoder = flate2::read::GzDecoder::new(file);
-    let mut head = [0u8; 512];
-    let mut n = 0;
-    while n < head.len() {
-        match decoder.read(&mut head[n..])? {
-            0 => break,
-            m => n += m,
-        }
-    }
+    let (head, n) = read_head(&mut decoder)?;
     let is_tar = n > 262 && &head[257..262] == b"ustar";
     let chained = std::io::Cursor::new(head[..n].to_vec()).chain(decoder);
     if is_tar {
@@ -379,9 +375,10 @@ fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
 }
 
 fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
+    let rar_err = |e| Error::msg(format!("Cannot read RAR archive: {e}"));
     let mut open = unrar::Archive::new(archive)
         .open_for_processing()
-        .map_err(|e| Error::msg(format!("Cannot read RAR archive: {e}")))?;
+        .map_err(rar_err)?;
     loop {
         let Some(header) = open
             .read_header()
@@ -393,15 +390,11 @@ fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         let name = entry.filename.to_string_lossy().into_owned();
         let is_dir = entry.is_directory();
         if is_dir {
-            open = header
-                .skip()
-                .map_err(|e| Error::msg(format!("Cannot read RAR archive: {e}")))?;
+            open = header.skip().map_err(rar_err)?;
             continue;
         }
         let target = guard.entry(&name, staging)?;
-        let (data, rest) = header
-            .read()
-            .map_err(|e| Error::msg(format!("Cannot read RAR archive: {e}")))?;
+        let (data, rest) = header.read().map_err(rar_err)?;
         open = rest;
         if let Some(target) = target {
             guard.write(&target, &data)?;
@@ -415,12 +408,7 @@ mod tests {
     use super::*;
     use std::io::Write as _;
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("modforge-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::util::temp_dir as temp;
 
     fn make_zip(path: &Path, entries: &[(&str, &str)]) {
         let file = std::fs::File::create(path).unwrap();

@@ -148,57 +148,28 @@ pub fn entity_name_valid(name: &str) -> bool {
 /// Unparseable files are skipped, not fatal.
 #[must_use]
 pub fn collect_entities(mod_folder: &Path) -> Vec<EntityDef> {
-    let data = mod_folder.join("Data");
-    let mut entities: Vec<EntityDef> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut files = Vec::new();
-    let _ = crate::pak::collect_files(&data, &data, &mut files);
-    let files = crate::util::sorted_unique(files);
-    let has_ext = |file: &PathBuf, ext: &str| {
-        file.extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-    };
-    for file in &files {
-        if has_ext(file, "ent") {
-            if let Ok(rel) = file.strip_prefix(&data) {
-                let inner = rel.to_string_lossy().replace('\\', "/");
-                if seen.insert(inner.to_lowercase()) {
-                    if let Ok(text) = std::fs::read_to_string(file) {
-                        if let Some(def) = EntityDef::parse(&text, inner, Some(file.clone()), None)
-                        {
-                            entities.push(def);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for file in &files {
-        if has_ext(file, "pak") && file.parent() == Some(data.as_path()) {
-            if let Ok(names) = crate::pak::entry_names(file) {
-                let wanted: Vec<String> = names
-                    .into_iter()
-                    .filter(|name| crate::util::ends_with_ignore_case(name, ".ent"))
-                    .filter(|name| seen.insert(name.to_lowercase()))
-                    .collect();
-                if wanted.is_empty() {
-                    continue;
-                }
-                if let Ok(entries) = crate::pak::read_entries_filtered(file, |name| {
-                    wanted.iter().any(|w| w.eq_ignore_ascii_case(name))
-                }) {
-                    for entry in entries {
-                        let text = String::from_utf8_lossy(&entry.data);
-                        if let Some(def) =
-                            EntityDef::parse(&text, entry.name.clone(), None, Some(file.clone()))
-                        {
-                            entities.push(def);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let mut entities = crate::pak::collect_mod_files(
+        mod_folder,
+        "ent",
+        |inner, file| {
+            let text = std::fs::read_to_string(file).ok()?;
+            EntityDef::parse(&text, inner, Some(file.to_path_buf()), None)
+        },
+        |pak, wanted| {
+            let Ok(entries) = crate::pak::read_entries_filtered(pak, |name| {
+                wanted.iter().any(|w| w.eq_ignore_ascii_case(name))
+            }) else {
+                return Vec::new();
+            };
+            entries
+                .into_iter()
+                .filter_map(|entry| {
+                    let text = String::from_utf8_lossy(&entry.data);
+                    EntityDef::parse(&text, entry.name, None, Some(pak.to_path_buf()))
+                })
+                .collect()
+        },
+    );
     entities.sort_by_key(|e| e.name.to_lowercase());
     entities
 }
@@ -321,8 +292,7 @@ mod tests {
 
     #[test]
     fn collect_loose_and_pak_entities() {
-        let dir = std::env::temp_dir().join(format!("modforge-ent-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::util::temp_dir("ent");
         let ent_dir = dir.join("Data/Entities");
         std::fs::create_dir_all(&ent_dir).unwrap();
         std::fs::write(

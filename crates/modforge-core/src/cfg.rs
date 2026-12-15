@@ -303,9 +303,7 @@ mod tests {
         );
         assert_eq!(cfg.get("foo").map(String::as_str), Some("baz"));
         assert_eq!(cfg.len(), 2);
-        let dir = std::env::temp_dir().join(format!("modforge-cfg-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::util::temp_dir("cfg");
         std::fs::write(dir.join("mod.cfg"), "; keep me\nfoo = old\n").unwrap();
         let mut cfg = Config::new();
         cfg.insert("foo".into(), "new".into());
@@ -452,6 +450,33 @@ pub struct CfgDocument {
     pub lines: Vec<CfgLine>,
 }
 
+/// A line as a typed setting/bind, inline comment attached.
+/// `setting_first` preserves each caller's historic precedence
+/// (document parse tries bind first, enabling a commented line
+/// tries setting first).
+fn parse_typed_line(line: &str, setting_first: bool) -> Option<CfgLine> {
+    let comment = || comment_text(line.trim());
+    let setting = || {
+        parse_setting(line).map(|(key, value)| CfgLine::Setting {
+            key,
+            value,
+            comment: comment(),
+        })
+    };
+    let bind = || {
+        parse_bind(line).map(|(key, command)| CfgLine::Bind {
+            key,
+            command,
+            comment: comment(),
+        })
+    };
+    if setting_first {
+        setting().or_else(bind)
+    } else {
+        bind().or_else(setting)
+    }
+}
+
 impl CfgDocument {
     #[must_use]
     pub fn parse(text: &str) -> CfgDocument {
@@ -462,21 +487,9 @@ impl CfgDocument {
                 lines.push(CfgLine::Raw(line.to_owned()));
                 continue;
             }
-            if let Some((key, command)) = parse_bind(line) {
-                lines.push(CfgLine::Bind {
-                    key,
-                    command,
-                    comment: comment_text(line.trim()),
-                });
-            } else if let Some((key, value)) = parse_setting(line) {
-                lines.push(CfgLine::Setting {
-                    key,
-                    value,
-                    comment: comment_text(line.trim()),
-                });
-            } else {
-                lines.push(CfgLine::Raw(line.to_owned()));
-            }
+            lines.push(
+                parse_typed_line(line, false).unwrap_or_else(|| CfgLine::Raw(line.to_owned())),
+            );
         }
         CfgDocument { lines }
     }
@@ -780,36 +793,13 @@ impl CfgDocument {
         };
         let analysis = self.analysis();
         let in_block = analysis.get(index).is_some_and(|a| a.in_block_comment);
+        // Preserve the inline comment: `;key=value ; note` and
+        // `;key=value // note` must come back with `note` intact
+        // (it is part of the inner line parse_typed_line reads).
         let typed = if in_block {
-            if let Some((key, value)) = parse_setting(text.trim()) {
-                Some(CfgLine::Setting {
-                    key,
-                    value,
-                    comment: comment_text(text.trim()),
-                })
-            } else {
-                parse_bind(text.trim()).map(|(key, command)| CfgLine::Bind {
-                    key,
-                    command,
-                    comment: comment_text(text.trim()),
-                })
-            }
-        } else if let Some((key, value)) = commented_setting(&text) {
-            // Preserve the inline comment: `;key=value ; note` and
-            // `;key=value // note` must come back with `note` intact.
-            let comment = strip_comment_marker(&text).and_then(comment_text);
-            Some(CfgLine::Setting {
-                key,
-                value,
-                comment,
-            })
+            parse_typed_line(text.trim(), true)
         } else {
-            let comment = strip_comment_marker(&text).and_then(comment_text);
-            commented_bind(&text).map(|(key, command)| CfgLine::Bind {
-                key,
-                command,
-                comment,
-            })
+            strip_comment_marker(&text).and_then(|inner| parse_typed_line(inner, true))
         };
         let Some(typed) = typed else {
             return false;

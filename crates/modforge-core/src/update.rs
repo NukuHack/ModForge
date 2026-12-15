@@ -152,9 +152,7 @@ mod tests {
 
     #[test]
     fn notify_once_and_opt_out() {
-        let dir = std::env::temp_dir().join(format!("modforge-update-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::util::temp_dir("update");
         let state = dir.join("update-check.properties");
         let fetcher = || {
             Some(Release {

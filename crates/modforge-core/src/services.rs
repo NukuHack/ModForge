@@ -34,11 +34,15 @@ fn item_from_element(
     entry: &'static ItemEntry,
     source_path: &ItemPath,
 ) -> ModItem {
-    let mut attributes: Vec<Attribute> = element
-        .attrs
-        .iter()
-        .map(|(n, v)| Attribute::create(n, v))
-        .collect();
+    let mut attributes: Vec<Attribute> = Vec::with_capacity(
+        element.attrs.len()
+            + if entry.is_tree {
+                element.children.len()
+            } else {
+                0
+            },
+    );
+    attributes.extend(element.attrs.iter().map(|(n, v)| Attribute::create(n, v)));
     if entry.is_tree {
         attributes.extend(tree_child_attributes(element));
     }
@@ -47,20 +51,44 @@ fn item_from_element(
 
 /// Child names with `[i]` suffixes on duplicate sibling tags.
 fn indexed_child_names(children: &[XmlNode]) -> Vec<String> {
-    let mut counts: IndexMap<&str, usize> = IndexMap::new();
-    for child in children {
-        *counts.entry(child.tag.as_str()).or_default() += 1;
+    // Small sibling lists (the common case) count linearly instead
+    // of building a hash map; wide lists use one map holding
+    // (total, seen-so-far) instead of two.
+    if children.len() <= 8 {
+        let mut seen: Vec<(&str, usize)> = Vec::new();
+        return children
+            .iter()
+            .map(|child| {
+                let total = children.iter().filter(|c| c.tag == child.tag).count();
+                if total == 1 {
+                    child.tag.clone()
+                } else {
+                    let idx = if let Some(idx) = seen.iter().position(|(t, _)| *t == child.tag) {
+                        idx
+                    } else {
+                        seen.push((child.tag.as_str(), 0));
+                        seen.len() - 1
+                    };
+                    let name = format!("{}[{}]", child.tag, seen[idx].1);
+                    seen[idx].1 += 1;
+                    name
+                }
+            })
+            .collect();
     }
-    let mut seen: IndexMap<&str, usize> = IndexMap::new();
+    let mut counts: IndexMap<&str, (usize, usize)> = IndexMap::new();
+    for child in children {
+        counts.entry(child.tag.as_str()).or_default().0 += 1;
+    }
     children
         .iter()
         .map(|child| {
-            if counts[child.tag.as_str()] == 1 {
+            let (total, seen) = counts.entry(child.tag.as_str()).or_default();
+            if *total == 1 {
                 child.tag.clone()
             } else {
-                let e = seen.entry(child.tag.as_str()).or_default();
-                let name = format!("{}[{}]", child.tag, *e);
-                *e += 1;
+                let name = format!("{}[{}]", child.tag, *seen);
+                *seen += 1;
                 name
             }
         })
@@ -126,7 +154,7 @@ fn generic_entry(
         .attrs
         .iter()
         .map(|(n, _)| n.as_str())
-        .find(|n| n.to_lowercase().ends_with("id"))
+        .find(|n| n.is_ascii() && crate::util::ends_with_ignore_case(n, "id"))
         .or_else(|| element.attrs.first().map(|(n, _)| n.as_str()))
         .unwrap_or("name")
         .to_owned();
@@ -165,7 +193,7 @@ pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModIt
     }
 }
 
-type SeenItems = std::collections::HashSet<(&'static str, String, ItemPath)>;
+type SeenItems = indexmap::IndexSet<(&'static str, String, ItemPath)>;
 
 fn push_unique(sink: &mut Vec<ModItem>, seen: &mut SeenItems, item: ModItem) {
     // HashSet dedupe: `sink.contains` per row made loading O(n^2).
@@ -256,13 +284,14 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
     let paks: Vec<PathBuf> = sorted_dir_entries(data_dir)
         .into_iter()
         .filter(|p| {
-            let name = p
-                .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
+            let name = p.file_name().map(|n| n.to_string_lossy());
             p.is_file()
-                && crate::util::ends_with_ignore_case(&name, ".pak")
-                && !IGNORED_PAKS.contains(&name.as_str())
+                && name.as_deref().is_some_and(|name| {
+                    crate::util::ends_with_ignore_case(name, ".pak")
+                        && !IGNORED_PAKS
+                            .iter()
+                            .any(|ignored| name.eq_ignore_ascii_case(ignored))
+                })
         })
         .collect();
     // Paks in parallel too: Tables.pak dominates, but IPL/DLC paks
@@ -297,8 +326,16 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
             })
             .collect()
     };
-    let mut items = Vec::new();
-    let mut seen = SeenItems::new();
+    merge_item_parts(parts)
+}
+
+/// Merge per-pak/per-entry item lists in order, dropping exact
+/// duplicates. Capacities are reserved up front: at base-game
+/// scale the merge Vec/set otherwise regrow through ~73k rows.
+fn merge_item_parts(parts: Vec<Vec<ModItem>>) -> Vec<ModItem> {
+    let total: usize = parts.iter().map(Vec::len).sum();
+    let mut items = Vec::with_capacity(total);
+    let mut seen = SeenItems::with_capacity(total);
     for part in parts {
         for item in part {
             push_unique(&mut items, &mut seen, item);
@@ -315,14 +352,22 @@ fn base_game_table_entry(name: &str) -> bool {
     if name.len() < 4 || !name[name.len() - 4..].eq_ignore_ascii_case(".xml") {
         return false;
     }
-    let lower = name.to_lowercase();
-    if lower.contains("libs/tables/") || lower.contains("libs/storm/") {
+    if crate::util::contains_ignore_case(name, "libs/tables/")
+        || crate::util::contains_ignore_case(name, "libs/storm/")
+    {
         return true;
     }
-    let stem = stem_of(&lower);
-    ItemEntry::all()
-        .iter()
-        .any(|entry| entry.file_name.eq_ignore_ascii_case(stem))
+    // Registered file stems, lowercased once: the old code
+    // lowercased the whole entry path and linearly scanned all
+    // 185 registry entries for every XML name in every pak.
+    static STEMS: std::sync::OnceLock<indexmap::IndexSet<String>> = std::sync::OnceLock::new();
+    let stems = STEMS.get_or_init(|| {
+        ItemEntry::all()
+            .iter()
+            .map(|entry| entry.file_name.to_ascii_lowercase())
+            .collect()
+    });
+    stems.contains(&stem_of(name).to_ascii_lowercase())
 }
 
 /// Parse one pak's XML tables: decompress+parse fused in parallel
@@ -356,14 +401,7 @@ fn load_pak_items(pak: &Path, include_generic: bool) -> Vec<ModItem> {
             items
         },
     );
-    let mut items = Vec::new();
-    let mut seen = SeenItems::new();
-    for part in parts {
-        for item in part {
-            push_unique(&mut items, &mut seen, item);
-        }
-    }
-    items
+    merge_item_parts(parts)
 }
 
 /// Deep-copy an item into another mod (path filename becomes base form).
@@ -430,7 +468,10 @@ fn item_element(item: &ModItem) -> XmlNode {
 }
 
 /// US-ASCII encode like the Java transformer: non-ASCII -> numeric entities.
-fn to_us_ascii(xml: &str) -> String {
+fn to_us_ascii(xml: &str) -> std::borrow::Cow<'_, str> {
+    if xml.is_ascii() {
+        return std::borrow::Cow::Borrowed(xml);
+    }
     let mut out = String::with_capacity(xml.len());
     for c in xml.chars() {
         if c.is_ascii() {
@@ -439,7 +480,7 @@ fn to_us_ascii(xml: &str) -> String {
             let _ = write!(out, "&#{};", c as u32);
         }
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> {
@@ -492,8 +533,9 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
     };
     // Index existing rows by (parent, tag, id) once: scanning the
     // group per item is O(n^2) on thousand-row tables (soul, role).
-    let mut index: std::collections::HashMap<(String, String, String), (usize, usize)> =
-        std::collections::HashMap::new();
+    let existing_rows: usize = root.children.iter().map(|g| g.children.len()).sum();
+    let mut index: IndexMap<(String, String, String), (usize, usize)> =
+        IndexMap::with_capacity(existing_rows + items.len());
     for (gi, group) in root.children.iter().enumerate() {
         for (ci, child) in group.children.iter().enumerate() {
             if let Some(entry) = ItemEntry::by_xml_obj_name(&child.tag) {
@@ -520,12 +562,8 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
         };
         let new_el = item_element(item);
         let id_val = entry.id_of(&new_el);
-        let key = (
-            entry.parent_name.to_owned(),
-            new_el.tag.clone(),
-            id_val.clone(),
-        );
-        let existing = if id_val.trim_matches('+').trim().is_empty() {
+        let key = (entry.parent_name.to_owned(), new_el.tag.clone(), id_val);
+        let existing = if key.2.trim_matches('+').trim().is_empty() {
             None
         } else {
             index.get(&key).copied()
@@ -668,11 +706,11 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "pak", "zip", "rar", "7z",
 ];
 
-fn extension_of(name: &str) -> String {
+fn extension_of(name: &str) -> &str {
     let file = name.rsplit('/').next().unwrap_or(name);
     match file.rfind('.') {
-        Some(i) if i > 0 => file[i + 1..].to_ascii_lowercase(),
-        _ => String::new(),
+        Some(i) if i > 0 => &file[i + 1..],
+        _ => "",
     }
 }
 
@@ -681,16 +719,18 @@ fn extension_of(name: &str) -> String {
 /// count too.
 fn is_obvious_binary(name: &str) -> bool {
     let ext = extension_of(name);
-    ext == "a"
+    ext.eq_ignore_ascii_case("a")
         // split-DDS parts: .1 .2 … and alpha parts .1a .2a …
         || (!ext.is_empty()
             && ext
-                .strip_suffix('a')
-                .unwrap_or(&ext)
+                .strip_suffix(['a', 'A'])
+                .unwrap_or(ext)
                 .bytes()
                 .all(|b| b.is_ascii_digit())
             && ext.bytes().next().is_some_and(|b| b.is_ascii_digit()))
-        || BINARY_EXTENSIONS.contains(&ext.as_str())
+        || BINARY_EXTENSIONS
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
 }
 
 fn decode_text(data: &[u8]) -> Option<String> {
@@ -751,8 +791,13 @@ fn parse_json_lenient(data: &[u8]) -> std::result::Result<serde_json::Value, ser
 
 /// Try to parse one entry. Ok((kind, items extracted)) or Err(reason).
 fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str, usize), String> {
-    let ext = extension_of(name);
-    match ext.as_str() {
+    let raw_ext = extension_of(name);
+    let ext = if raw_ext.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(raw_ext.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(raw_ext)
+    };
+    match ext.as_ref() {
         // .mtl material files are XML too (5k+ of them in the game)
         "xml" | "ent" | "manifest" | "ui" | "mtl" => {
             let root = parse(data).ok_or("XML parse failed")?;
@@ -899,11 +944,11 @@ pub fn scan_all_paks(root: &Path, on_report: &mut dyn FnMut(&PakScanReport)) -> 
         return totals;
     }
     let mut files = Vec::new();
-    let _ = crate::pak::collect_files(root, root, &mut files);
+    crate::pak::collect_files(root, &mut files);
     files.sort();
     let (paks, loose): (Vec<PathBuf>, Vec<PathBuf>) = files
         .into_iter()
-        .partition(|p| extension_of(&p.to_string_lossy()) == "pak");
+        .partition(|p| extension_of(&p.to_string_lossy()).eq_ignore_ascii_case("pak"));
     let mut totals = PakScanTotals::default();
     let mut emit = |report: PakScanReport, totals: &mut PakScanTotals| {
         totals.sources += 1;
@@ -961,10 +1006,10 @@ pub fn index_icons_from_pak_mode(pak_path: &Path, load_all: bool) -> Vec<Icon> {
     map_entries_parallel(
         pak_path,
         |n| {
-            let lo = n.to_lowercase();
-            crate::util::ends_with_ignore_case(&lo, ".dds")
-                && lo.starts_with("libs/ui/textures")
-                && (load_all || stem_of(&lo) == FALLBACK_ICON_ID)
+            crate::util::ends_with_ignore_case(n, ".dds")
+                && n.get(.."libs/ui/textures".len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case("libs/ui/textures"))
+                && (load_all || stem_of(n).eq_ignore_ascii_case(FALLBACK_ICON_ID))
         },
         |name, data| Icon {
             path: ItemPath::new(Some(&pak_name), name),
@@ -1283,6 +1328,25 @@ fn create_mod_paks(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     Ok(exported)
 }
 
+/// Pack `folder` to `dest` and record `dest` as exported.
+fn pack_recorded(
+    folder: &Path,
+    dest: PathBuf,
+    filter: impl Fn(&str) -> bool,
+    exported: &mut Vec<PathBuf>,
+) -> Result<()> {
+    pack_folder(folder, &dest, filter)?;
+    exported.push(dest);
+    Ok(())
+}
+
+/// Any file under `dir` (recursive) matching `pred`.
+fn any_file(dir: &Path, pred: impl Fn(&Path) -> bool) -> bool {
+    let mut files = Vec::new();
+    crate::pak::collect_files(dir, &mut files);
+    files.iter().any(|f| pred(f))
+}
+
 fn pack_localization(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     let mut exported = Vec::new();
     if mod_data.localizations.is_empty() {
@@ -1299,9 +1363,8 @@ fn pack_localization(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>>
         let folder = mod_local_dir(game_dir, &mod_data.id).join(format!("{}_xml", lang.pak_stem()));
         if folder.is_dir() {
             let dest = PathBuf::from(format!("{}.pak", folder.display()));
-            pack_folder(&folder, &dest, |_| true)?;
+            pack_recorded(&folder, dest, |_| true, &mut exported)?;
             let _ = delete_recursively(&folder);
-            exported.push(dest);
         }
     }
     Ok(exported)
@@ -1336,21 +1399,22 @@ fn pack_voiceovers(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
         }
     }
     for (lang, dialog) in sources {
-        let mut files = Vec::new();
-        let _ = crate::pak::collect_files(&dialog, &dialog, &mut files);
-        if !files
-            .iter()
-            .any(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogg")))
-        {
+        if !any_file(&dialog, |f| {
+            f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogg"))
+        }) {
             continue;
         }
         let dest = local.join(format!("{}.pak", lang.pak_stem()));
         let parent = dialog.parent().unwrap_or(&local).to_path_buf();
-        pack_folder(&parent, &dest, |rel| {
-            let lo = rel.to_lowercase();
-            lo.starts_with("dialog/") && crate::util::ends_with_ignore_case(&lo, ".ogg")
-        })?;
-        exported.push(dest);
+        pack_recorded(
+            &parent,
+            dest,
+            |rel| {
+                let lo = rel.to_lowercase();
+                lo.starts_with("dialog/") && crate::util::ends_with_ignore_case(&lo, ".ogg")
+            },
+            &mut exported,
+        )?;
     }
     Ok(exported)
 }
@@ -1369,36 +1433,32 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
             && !crate::util::ends_with_ignore_case(&lo, ".pak")
             && !lo.starts_with("libs/tables/")
     };
-    let mut files = Vec::new();
-    let _ = crate::pak::collect_files(&data, &data, &mut files);
-    let has_loose = files.iter().any(|f| {
+    let has_loose = any_file(&data, |f| {
         f.strip_prefix(&data)
-            .map(|r| loose(&r.to_string_lossy().replace('\\', "/")))
-            .unwrap_or(false)
+            .is_ok_and(|r| loose(&r.to_string_lossy().replace('\\', "/")))
     });
     if !has_loose {
         return Ok(Vec::new());
     }
-    let dest = data.join("data.pak");
-    pack_folder(&data, &dest, loose)?;
-    Ok(vec![dest])
+    let mut exported = Vec::new();
+    pack_recorded(&data, data.join("data.pak"), loose, &mut exported)?;
+    Ok(exported)
 }
 
 /// Official-tool parity ("Create mod tables"): diff modified full tables
 /// against reference (base-game) rows; return only new/changed rows.
 #[must_use]
 pub fn diff_table_rows(modified: &[ModItem], reference: &[ModItem]) -> Vec<ModItem> {
-    use std::collections::HashMap;
-    let fingerprint = |item: &ModItem| -> Vec<(String, String)> {
-        let mut attrs: Vec<(String, String)> = item
+    let fingerprint = |item: &ModItem| -> Vec<(&'static str, String)> {
+        let mut attrs: Vec<(&'static str, String)> = item
             .attributes()
             .iter()
-            .map(|a| (a.name.to_owned(), a.serialize()))
+            .map(|a| (a.name, a.serialize()))
             .collect();
         attrs.sort();
         attrs
     };
-    let reference_map: HashMap<(&'static str, &str), Vec<(String, String)>> = reference
+    let reference_map: IndexMap<(&'static str, &str), Vec<(&'static str, String)>> = reference
         .iter()
         .map(|i| ((i.entry.class, i.id.as_str()), fingerprint(i)))
         .collect();
@@ -1419,7 +1479,7 @@ pub fn diff_table_rows(modified: &[ModItem], reference: &[ModItem]) -> Vec<ModIt
 pub fn load_modified_tables(folder: &Path) -> Vec<ModItem> {
     let mut items = Vec::new();
     let mut files = Vec::new();
-    let _ = crate::pak::collect_files(folder, folder, &mut files);
+    crate::pak::collect_files(folder, &mut files);
     files.sort();
     let mut pak_dirs = std::collections::HashSet::new();
     for file in files {
@@ -1637,6 +1697,18 @@ mod tests {
     use super::*;
     use crate::pak::read_entries;
 
+    fn my_mod() -> ModData {
+        ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01")
+    }
+
+    /// (temp root, created game dir inside it)
+    fn game_fixture(name: &str) -> (PathBuf, PathBuf) {
+        let dir = crate::util::temp_dir(name);
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        (dir, game)
+    }
+
     #[test]
     fn read_items_table_and_storm() {
         let xml = r#"<database><perks version="1">
@@ -1667,8 +1739,7 @@ mod tests {
 
     #[test]
     fn scan_all_paks_recursive_reports_parsed_and_failed() {
-        let dir = std::env::temp_dir().join(format!("modforge-scanpaks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::util::temp_dir("scanpaks");
         let data = dir.join("Data");
         std::fs::create_dir_all(data.join("sub")).unwrap();
         // pak in a subfolder (recursive), mixed content
@@ -1734,11 +1805,8 @@ mod tests {
 
     #[test]
     fn storm_filename_untouched_on_write() {
-        let dir = std::env::temp_dir().join(format!("modforge-stormname-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let game = dir.join("game");
-        std::fs::create_dir_all(&game).unwrap();
-        let mut m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+        let (dir, game) = game_fixture("stormname");
+        let mut m = my_mod();
         let entry = ItemEntry::by_class("Storm").unwrap();
         let mut item = ModItem::new(entry, "s1", "x.pak:Libs/Storm/my__custom_storm.xml");
         item.body = crate::model::ItemBody::Storm(Storm::default());
@@ -1768,11 +1836,8 @@ mod tests {
         assert_eq!(items[0].id, "alchemy");
         assert_eq!(items[0].entry.parent_name, "skills");
         assert!(items[0].attributes().iter().any(|a| a.name == "perk_ref"));
-        let dir = std::env::temp_dir().join(format!("modforge-generic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let game = dir.join("game");
-        std::fs::create_dir_all(&game).unwrap();
-        let mut m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+        let (dir, game) = game_fixture("generic");
+        let mut m = my_mod();
         m.items = items;
         write_mod_items(&m, &game.to_string_lossy());
         let staged = game.join("Mods/my_mod/Data/_stage/Tables/Libs/Tables/rpg/skill__my_mod.xml");
@@ -1800,11 +1865,8 @@ mod tests {
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].id, "1+10");
         assert_eq!(items[1].id, "1+11");
-        let dir = std::env::temp_dir().join(format!("modforge-composite-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let game = dir.join("game");
-        std::fs::create_dir_all(&game).unwrap();
-        let mut m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+        let (dir, game) = game_fixture("composite");
+        let mut m = my_mod();
         m.items = items;
         write_mod_items(&m, &game.to_string_lossy());
         // writing again replaces by composite key, not appends
@@ -1859,12 +1921,10 @@ mod tests {
 
     #[test]
     fn export_end_to_end() {
-        let dir = std::env::temp_dir().join(format!("modforge-export-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let game = dir.join("game");
+        let (dir, game) = game_fixture("export");
         let config = dir.join("config");
         std::fs::create_dir_all(game.join("Mods/my_mod")).unwrap();
-        let mut m = ModData::new("my_mod", "My Mod", "", "me", "1.0", "2026-01-01");
+        let mut m = my_mod();
         let entry = ItemEntry::by_class("MiscItem").unwrap();
         let mut item = ModItem::new(
             entry,

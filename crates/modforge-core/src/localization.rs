@@ -14,23 +14,28 @@ pub type LangMap = BTreeMap<Language, IndexMap<String, String>>;
 
 #[must_use]
 pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
-    let mut out = IndexMap::new();
-    let Some(root) = parse(bytes) else { return out };
+    let Some(root) = parse(bytes) else {
+        return IndexMap::new();
+    };
+    let mut out = IndexMap::with_capacity(root.children.len());
     for row in &root.children {
         if row.tag != "Row" {
             continue;
         }
-        let cells: Vec<&crate::xml::XmlNode> =
-            row.children.iter().filter(|c| c.tag == "Cell").collect();
-        if cells.len() < 3 {
+        // First and third Cell, without collecting a Vec per row
+        // (tens of thousands of rows per language).
+        let mut cells = row.children.iter().filter(|c| c.tag == "Cell");
+        let (Some(key_cell), Some(_), Some(value_cell)) =
+            (cells.next(), cells.next(), cells.next())
+        else {
             continue;
-        }
-        let key = cells[0].text.trim();
+        };
+        let key = key_cell.text.trim();
         if key.is_empty() {
             continue;
         }
         // empty values are kept: a mod may blank a game string
-        out.insert(key.to_owned(), cells[2].text.clone());
+        out.insert(key.to_owned(), value_cell.text.clone());
     }
     out
 }
@@ -41,15 +46,25 @@ pub fn render_table(entries: &IndexMap<String, String>) -> String {
         .iter()
         .filter(|(k, _)| !k.trim().is_empty())
         .collect();
-    sorted.sort_by(|a, b| a.0.cmp(b.0));
-    let mut out = String::from("<Table>\n");
+    sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut out =
+        String::with_capacity(sorted.iter().map(|(k, v)| k.len() * 2 + v.len() + 64).sum());
+    out.push_str("<Table>\n");
     for (key, value) in sorted {
-        let _ =
-            write!(out,
+        fn esc(t: &str) -> std::borrow::Cow<'_, str> {
+            // escape_xml allocates even when nothing needs escaping
+            if t.contains(['&', '<', '>', '"', '\'']) {
+                std::borrow::Cow::Owned(escape_xml(t))
+            } else {
+                std::borrow::Cow::Borrowed(t)
+            }
+        }
+        let _ = write!(
+            out,
             "  <Row>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n  </Row>\n",
-            escape_xml(key),
-            escape_xml(key),
-            escape_xml(value)
+            esc(key),
+            esc(key),
+            esc(value)
         );
     }
     out.push_str("</Table>");
@@ -199,6 +214,9 @@ impl UiStrings {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| self.map.get(&Language::ENGLISH).and_then(|m| m.get(key)))
             .map_or(key, String::as_str);
+        if !raw.contains("''") && !raw.contains('{') {
+            return raw.to_owned();
+        }
         let mut out = raw.replace("''", "'");
         for (i, arg) in args.iter().enumerate() {
             out = out.replace(&format!("{{{i}}}"), arg);

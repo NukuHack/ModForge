@@ -122,8 +122,7 @@ mod tests {
 
     #[test]
     fn mods_only_workspace_resolution() {
-        let dir = std::env::temp_dir().join(format!("modforge-ws-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::util::temp_dir("ws");
         // folder full of mods, no game install
         std::fs::create_dir_all(dir.join("my_mod")).unwrap();
         std::fs::write(dir.join("my_mod/mod.manifest"), "<kcd_mod/>").unwrap();

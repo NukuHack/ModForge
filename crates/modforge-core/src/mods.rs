@@ -92,7 +92,7 @@ pub fn pak_fingerprint(mod_dir: &Path) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut files = Vec::new();
-    let _ = crate::pak::collect_files(mod_dir, mod_dir, &mut files);
+    crate::pak::collect_files(mod_dir, &mut files);
     files.sort();
     for f in files {
         if !f
@@ -551,7 +551,7 @@ pub fn export_backup(
         return Ok(None);
     }
     let mut files = Vec::new();
-    crate::pak::collect_files(mod_dir, mod_dir, &mut files)?;
+    crate::pak::collect_files(mod_dir, &mut files);
     let wanted: Vec<PathBuf> = files
         .into_iter()
         .filter(|f| {
@@ -689,12 +689,7 @@ pub fn starting_inventory_write_table(
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("modforge-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::util::temp_dir as temp;
 
     #[test]
     fn ids() {

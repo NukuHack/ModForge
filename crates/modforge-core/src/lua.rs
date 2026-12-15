@@ -44,50 +44,27 @@ impl LuaScript {
 /// inside `Data/*.pak` (loose wins on duplicate inner paths).
 #[must_use]
 pub fn collect_scripts(mod_folder: &Path) -> Vec<LuaScript> {
-    let data = mod_folder.join("Data");
-    let mut scripts: Vec<LuaScript> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut files = Vec::new();
-    let _ = crate::pak::collect_files(&data, &data, &mut files);
-    files.sort();
-    for file in &files {
-        if file
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("lua"))
-        {
-            if let Ok(rel) = file.strip_prefix(&data) {
-                let inner = rel.to_string_lossy().replace('\\', "/");
-                if seen.insert(inner.to_lowercase()) {
-                    scripts.push(LuaScript {
-                        inner,
-                        loose: Some(file.clone()),
-                        pak: None,
-                    });
-                }
-            }
-        }
-    }
-    for file in &files {
-        if file
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("pak"))
-            && file.parent() == Some(data.as_path())
-        {
-            if let Ok(names) = crate::pak::entry_names(file) {
-                for name in names {
-                    if crate::util::ends_with_ignore_case(&name, ".lua")
-                        && seen.insert(name.to_lowercase())
-                    {
-                        scripts.push(LuaScript {
-                            inner: name,
-                            loose: None,
-                            pak: Some(file.clone()),
-                        });
-                    }
-                }
-            }
-        }
-    }
+    let mut scripts = crate::pak::collect_mod_files(
+        mod_folder,
+        "lua",
+        |inner, file| {
+            Some(LuaScript {
+                inner,
+                loose: Some(file.to_path_buf()),
+                pak: None,
+            })
+        },
+        |pak, names| {
+            names
+                .into_iter()
+                .map(|inner| LuaScript {
+                    inner,
+                    loose: None,
+                    pak: Some(pak.to_path_buf()),
+                })
+                .collect()
+        },
+    );
     scripts.sort_by_key(|s| s.inner.to_lowercase());
     scripts
 }
@@ -279,54 +256,59 @@ fn long_bracket_close(source: &str, from: usize, level: usize) -> Option<usize> 
         .map(|end| from + end + close.len())
 }
 
+/// If a string/comment/long-bracket starts at `i`, skip it within
+/// `limit`: `Ok(next)` = closed, resume at `next`; `Err(resume)` =
+/// unterminated within the limit (resume is where a full-file scan
+/// picks up again: after the newline that ended a string, else the
+/// limit). `None` = no such construct at `i`.
+fn skip_string_or_comment(source: &str, i: usize, limit: usize) -> Option<Result<usize, usize>> {
+    let bytes = source.as_bytes();
+    match bytes[i] {
+        b'-' if bytes.get(i + 1) == Some(&b'-') => {
+            if let Some((level, open_end)) = long_bracket_open(bytes, i + 2) {
+                Some(match long_bracket_close(source, open_end, level) {
+                    Some(end) if end <= limit => Ok(end),
+                    _ => Err(limit),
+                })
+            } else {
+                Some(match source[i..limit].find('\n') {
+                    Some(nl) => Ok(i + nl + 1),
+                    None => Err(limit),
+                })
+            }
+        }
+        quote @ (b'"' | b'\'') => {
+            let mut j = i + 1;
+            while j < limit {
+                match bytes[j] {
+                    b'\\' => j += 1,
+                    b'\n' => return Some(Err(j + 1)),
+                    c if c == quote => return Some(Ok(j + 1)),
+                    _ => {}
+                }
+                j += 1;
+            }
+            Some(Err(limit))
+        }
+        b'[' => long_bracket_open(bytes, i).map(|(level, open_end)| {
+            match long_bracket_close(source, open_end, level) {
+                Some(end) if end <= limit => Ok(end),
+                _ => Err(limit),
+            }
+        }),
+        _ => None,
+    }
+}
+
 /// True when `source[..cursor]` ends inside a string or comment, where
 /// completing identifiers makes no sense.
 fn in_string_or_comment(source: &str, cursor: usize) -> bool {
-    let bytes = source.as_bytes();
     let mut i = 0;
     while i < cursor {
-        match bytes[i] {
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                if let Some((level, open_end)) = long_bracket_open(bytes, i + 2) {
-                    match long_bracket_close(source, open_end, level) {
-                        Some(end) if end <= cursor => i = end,
-                        _ => return true,
-                    }
-                } else {
-                    match source[i..cursor].find('\n') {
-                        Some(nl) => i += nl + 1,
-                        None => return true,
-                    }
-                }
-            }
-            quote @ (b'"' | b'\'') => {
-                i += 1;
-                let mut closed = false;
-                while i < cursor {
-                    match bytes[i] {
-                        b'\\' => i += 1,
-                        b'\n' => break,
-                        c if c == quote => {
-                            closed = true;
-                            break;
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                if !closed {
-                    return true;
-                }
-                i += 1;
-            }
-            b'[' => match long_bracket_open(bytes, i) {
-                Some((level, open_end)) => match long_bracket_close(source, open_end, level) {
-                    Some(end) if end <= cursor => i = end,
-                    _ => return true,
-                },
-                None => i += 1,
-            },
-            _ => i += 1,
+        match skip_string_or_comment(source, i, cursor) {
+            Some(Ok(next)) => i = next,
+            Some(Err(_)) => return true,
+            None => i += 1,
         }
     }
     false
@@ -338,40 +320,16 @@ fn ident_tokens(source: &str) -> Vec<(usize, usize, &str)> {
     let mut tokens = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        match bytes[i] {
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                if let Some((level, open_end)) = long_bracket_open(bytes, i + 2) {
-                    i = long_bracket_close(source, open_end, level).unwrap_or(bytes.len());
-                } else {
-                    while i < bytes.len() && bytes[i] != b'\n' {
-                        i += 1;
-                    }
-                }
-            }
-            quote @ (b'"' | b'\'') => {
+        if let Some(skipped) = skip_string_or_comment(source, i, bytes.len()) {
+            i = skipped.unwrap_or_else(|resume| resume);
+        } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && is_ident_byte(bytes[i]) {
                 i += 1;
-                while i < bytes.len() && bytes[i] != quote && bytes[i] != b'\n' {
-                    if bytes[i] == b'\\' {
-                        i += 1;
-                    }
-                    i += 1;
-                }
-                i = (i + 1).min(bytes.len());
             }
-            b'[' => match long_bracket_open(bytes, i) {
-                Some((level, open_end)) => {
-                    i = long_bracket_close(source, open_end, level).unwrap_or(bytes.len());
-                }
-                None => i += 1,
-            },
-            c if c.is_ascii_alphabetic() || c == b'_' => {
-                let start = i;
-                while i < bytes.len() && is_ident_byte(bytes[i]) {
-                    i += 1;
-                }
-                tokens.push((start, i, &source[start..i]));
-            }
-            _ => i += 1,
+            tokens.push((start, i, &source[start..i]));
+        } else {
+            i += 1;
         }
     }
     tokens
@@ -909,8 +867,7 @@ mod tests {
 
     #[test]
     fn collect_loose_and_pak_scripts() {
-        let dir = std::env::temp_dir().join(format!("modforge-lua-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::util::temp_dir("lua");
         let scripts_dir = dir.join("Data/Scripts/Mods");
         std::fs::create_dir_all(&scripts_dir).unwrap();
         std::fs::write(scripts_dir.join("my_mod.lua"), "-- entry").unwrap();

@@ -6,7 +6,9 @@
 //! internal references rewritten.
 
 use crate::model::{AttrValue, ModItem};
-use std::collections::{HashMap, HashSet};
+use indexmap::{IndexMap, IndexSet};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Attribute names known to reference another row's id.
 const REF_ATTRS: &[&str] = &[
@@ -31,7 +33,8 @@ pub fn is_uuid(s: &str) -> bool {
 fn referenced_ids(item: &ModItem) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
     for a in item.attributes() {
-        let known = REF_ATTRS.contains(&a.name) || a.name.to_lowercase().contains("preset");
+        let known =
+            REF_ATTRS.contains(&a.name) || crate::util::contains_ignore_case(a.name, "preset");
         match &a.value {
             // unknown attributes only matter if they can hold a UUID token
             AttrValue::Str(v) | AttrValue::Uuid(v) if known || v.len() >= 36 => {
@@ -63,7 +66,7 @@ fn collect_node_refs<'a>(node: &'a crate::xml::XmlNode, out: &mut Vec<&'a str>) 
     }
 }
 
-fn rewrite_node_refs(node: &mut crate::xml::XmlNode, remap: &HashMap<String, String>) {
+fn rewrite_node_refs(node: &mut crate::xml::XmlNode, remap: &IndexMap<String, String>) {
     for (_, value) in &mut node.attrs {
         if let Some(new) = remap.get(value.trim()) {
             *value = new.clone();
@@ -98,27 +101,39 @@ pub fn bundle(start: &ModItem, pool: &[ModItem]) -> Vec<ModItem> {
 /// generation and reuses it for every selection.
 #[derive(Debug, Default)]
 pub struct RelationIndex {
-    by_id: HashMap<String, Vec<usize>>,
-    referrers: HashMap<String, Vec<usize>>,
-    refs: Vec<Vec<String>>,
-    position: HashMap<(&'static str, String), usize>,
+    by_id: IndexMap<String, Vec<usize>>,
+    referrers: IndexMap<Arc<str>, Vec<usize>>,
+    refs: Vec<Vec<Arc<str>>>,
+    classes: Vec<&'static str>,
 }
 
 impl RelationIndex {
+    fn with_capacity(rows: usize) -> RelationIndex {
+        RelationIndex {
+            by_id: IndexMap::with_capacity(rows),
+            referrers: IndexMap::new(),
+            refs: Vec::with_capacity(rows),
+            classes: Vec::with_capacity(rows),
+        }
+    }
+
     fn index_one(&mut self, pos: usize, item: &ModItem) {
         self.by_id.entry(item.id.clone()).or_default().push(pos);
-        self.position
-            .entry((item.entry.class, item.id.clone()))
-            .or_insert(pos);
+        self.classes.push(item.entry.class);
         // A row's own single id attribute is not a reference to
         // itself; composite-key parts are references to other rows.
-        let refs: Vec<String> = referenced_ids(item)
+        // Arc<str>: the same allocation keys `referrers` and sits in
+        // `refs`, instead of cloning the target id twice.
+        let refs: Vec<Arc<str>> = referenced_ids(item)
             .into_iter()
             .filter(|id| item.entry.id_key.contains('+') || *id != item.id)
-            .map(str::to_owned)
+            .map(Arc::from)
             .collect();
         for target in &refs {
-            self.referrers.entry(target.clone()).or_default().push(pos);
+            self.referrers
+                .entry(Arc::clone(target))
+                .or_default()
+                .push(pos);
         }
         self.refs.push(refs);
     }
@@ -149,7 +164,7 @@ impl RelationIndex {
                 .enumerate()
                 .map(|(ci, chunk)| {
                     scope.spawn(move || {
-                        let mut index = RelationIndex::default();
+                        let mut index = RelationIndex::with_capacity(chunk.len());
                         for (off, item) in chunk.iter().enumerate() {
                             // Offset by the full chunk size: the last
                             // chunk is short, and its own length would
@@ -165,11 +180,7 @@ impl RelationIndex {
                 .map(|h| h.join().unwrap_or_default())
                 .collect()
         });
-        let mut out = RelationIndex::default();
-        #[allow(
-            clippy::iter_over_hash_type,
-            reason = "merge order across keys does not matter; per-key order is chunk order"
-        )]
+        let mut out = RelationIndex::with_capacity(pool.len());
         for part in parts {
             for (id, positions) in part.by_id {
                 out.by_id.entry(id).or_default().extend(positions);
@@ -177,10 +188,8 @@ impl RelationIndex {
             for (id, positions) in part.referrers {
                 out.referrers.entry(id).or_default().extend(positions);
             }
-            for (key, pos) in part.position {
-                out.position.entry(key).or_insert(pos);
-            }
             out.refs.extend(part.refs);
+            out.classes.extend(part.classes);
         }
         out
     }
@@ -188,7 +197,14 @@ impl RelationIndex {
     /// Pool position of a row, if present.
     #[must_use]
     pub fn position_of(&self, class: &str, id: &str) -> Option<usize> {
-        self.position.get(&(class, id.to_owned())).copied()
+        // by_id + the per-position class table replaces a second
+        // (class, id) map: one less id clone per row at build, and
+        // no owned key allocation per lookup.
+        self.by_id
+            .get(id)?
+            .iter()
+            .copied()
+            .find(|&pos| self.classes.get(pos) == Some(&class))
     }
 
     /// Positions of rows whose id is exactly `id` (clickable
@@ -204,7 +220,7 @@ impl RelationIndex {
             .get(pos)
             .into_iter()
             .flatten()
-            .flat_map(|target| self.by_id.get(target).into_iter().flatten().copied());
+            .flat_map(|target| self.by_id.get(&**target).into_iter().flatten().copied());
         let backward = self.referrers.get(id).into_iter().flatten().copied();
         forward.chain(backward)
     }
@@ -214,7 +230,7 @@ impl RelationIndex {
     #[must_use]
     pub fn direct_positions(&self, start: usize, start_id: &str) -> Vec<usize> {
         let mut out = vec![start];
-        let mut seen = HashSet::from([start]);
+        let mut seen = IndexSet::from([start]);
         for pos in self.neighbours(start, start_id) {
             if seen.insert(pos) {
                 out.push(pos);
@@ -233,7 +249,7 @@ impl RelationIndex {
         id_of: impl Fn(usize) -> String,
     ) -> Vec<usize> {
         let mut out = vec![start];
-        let mut seen = HashSet::from([start]);
+        let mut seen = IndexSet::from([start]);
         let mut frontier = vec![(start, start_id.to_owned())];
         while let Some((pos, id)) = frontier.pop() {
             if out.len() >= 50 {
@@ -257,7 +273,7 @@ impl RelationIndex {
 /// GUI caches [`RelationIndex`] instead.
 #[must_use]
 pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModItem> {
-    let index = RelationIndex::build(pool.iter().copied());
+    let index = RelationIndex::build_parallel(pool);
     let Some(start_pos) = index.position_of(start.entry.class, &start.id) else {
         return vec![start];
     };
@@ -274,8 +290,8 @@ pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModI
 /// `perk_name`/`buff_name`-style name attributes (suffixed `_copy`).
 #[must_use]
 pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> {
-    let mut used: HashSet<String> = taken.clone();
-    let mut remap: HashMap<String, String> = HashMap::new();
+    let mut used: IndexSet<String> = taken.iter().cloned().collect();
+    let mut remap: IndexMap<String, String> = IndexMap::new();
     for item in items {
         // Composite-key join rows have no id of their own: their
         // identity is the referenced ids, rewritten below.
