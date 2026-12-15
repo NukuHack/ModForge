@@ -52,6 +52,9 @@ The same binary is a texture converter CLI:
 
 ```sh
 ModForge tex convert path/to/Textures -r -o out/   # --png for PNG
+ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursive)
+                                         # + loose files; per pak: parsed count,
+                                         # items extracted, unparseable file names
 ModForge tex import path/to/Edited -r -o out/
 ModForge tex info rock_dif.dds
 ```

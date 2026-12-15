@@ -555,6 +555,263 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) {
     }
 }
 
+// ── Full pak scan (`--scan-paks`) ─────────────────────────────────────────
+//
+// Load *every* pak under a Data/ tree (recursive — Data has folders),
+// including the ones normal item loading ignores (scripts, animations,
+// sounds, …), plus loose files, and report per pak what parsed and
+// what did not. Obvious binary payloads (textures, images, .tbl,
+// audio, meshes, …) are skipped without decompressing them but still
+// counted as not parsed; everything else is really fed to a parser:
+// XML/.ent through the XML parser (counting extracted items), JSON
+// through serde_json, and any other text (Lua, cfg, …) through the
+// text decoder with a binary sniff for unknown extensions.
+
+/// One file the scan could not parse (or deliberately skipped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PakScanFailure {
+    pub name: String,
+    pub reason: String,
+}
+
+/// Per-pak (or loose-files) scan outcome.
+#[derive(Debug, Clone, Default)]
+pub struct PakScanReport {
+    pub source: String,
+    pub parsed: usize,
+    /// Items extracted from parsed XML tables/documents.
+    pub items: usize,
+    pub by_kind: std::collections::BTreeMap<&'static str, usize>,
+    pub failed: Vec<PakScanFailure>,
+}
+
+impl PakScanReport {
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.parsed + self.failed.len()
+    }
+}
+
+/// Totals across a whole scan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PakScanTotals {
+    pub sources: usize,
+    pub parsed: usize,
+    pub items: usize,
+    pub failed: usize,
+}
+
+const BINARY_EXTENSIONS: &[&str] = &[
+    // textures / images
+    "dds", "png", "jpg", "jpeg", "tga", "bmp", "webp", "gif", "ico", "tif", "tiff", "psd",
+    // binary tables / data
+    "tbl", "bin", "dat", "cache", "bak", // audio / video
+    "ogg", "mp3", "wav", "bk2", "mp4", "webm", "usm", "fsb", "bank",
+    // meshes / animation / engine binary
+    "cgf", "cga", "chr", "skin", "anm", "caf", "mesh", "mtl", "img", "swf", "gfx",
+    // executables / libraries / fonts
+    "exe", "dll", "so", "dylib", "ttf", "otf", "woff", "woff2",
+    // archives inside archives
+    "pak", "zip", "rar", "7z",
+];
+
+fn extension_of(name: &str) -> String {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    match file.rfind('.') {
+        Some(i) if i > 0 => file[i + 1..].to_ascii_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// Obvious binary payload: skipped without decompression, still
+/// counted as not parsed. Split-DDS parts (`.1`, `.2`, …, `.a`)
+/// count too.
+fn is_obvious_binary(name: &str) -> bool {
+    let ext = extension_of(name);
+    ext == "a"
+        || (!ext.is_empty() && ext.bytes().all(|b| b.is_ascii_digit()))
+        || BINARY_EXTENSIONS.contains(&ext.as_str())
+}
+
+fn decode_text(data: &[u8]) -> Option<String> {
+    let text = crate::xml::decode_bytes(data)?;
+    // NULs mean it was never text, whatever the extension claimed.
+    if text.contains('\0') {
+        return None;
+    }
+    Some(text)
+}
+
+/// Try to parse one entry. Ok((kind, items extracted)) or Err(reason).
+fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str, usize), String> {
+    let ext = extension_of(name);
+    match ext.as_str() {
+        "xml" | "ent" | "manifest" | "ui" => {
+            let root = parse(data).ok_or("XML parse failed")?;
+            let mut items = Vec::new();
+            let mut seen = SeenItems::new();
+            read_items_from_xml_inner(
+                data,
+                &ItemPath::new(None, name),
+                &mut items,
+                &mut seen,
+                true,
+            );
+            let _ = root;
+            Ok((if ext == "ent" { "ent" } else { "xml" }, items.len()))
+        }
+        "json" => serde_json::from_slice::<serde_json::Value>(data)
+            .map(|_| ("json", 0))
+            .map_err(|e| format!("JSON parse failed: {e}")),
+        "lua" => decode_text(data)
+            .map(|_| ("lua", 0))
+            .ok_or_else(|| "not valid text".to_owned()),
+        "cfg" | "ini" => decode_text(data)
+            .map(|text| {
+                let _ = crate::cfg::CfgDocument::parse(&text);
+                ("cfg", 0)
+            })
+            .ok_or_else(|| "not valid text".to_owned()),
+        "txt" | "md" | "csv" | "tsv" | "html" | "htm" | "css" | "js" | "properties" | "log" => {
+            decode_text(data)
+                .map(|_| ("text", 0))
+                .ok_or_else(|| "not valid text".to_owned())
+        }
+        _ => {
+            // Unknown or no extension: really try. Sniff the content.
+            let Some(text) = decode_text(data) else {
+                return Err("binary content".to_owned());
+            };
+            let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+            if trimmed.starts_with('<') {
+                return parse(data)
+                    .map(|_| ("xml", 0))
+                    .ok_or_else(|| "XML parse failed".to_owned());
+            }
+            if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                return serde_json::from_str::<serde_json::Value>(&text)
+                    .map(|_| ("json", 0))
+                    .map_err(|e| format!("JSON parse failed: {e}"));
+            }
+            Ok(("text", 0))
+        }
+    }
+}
+
+fn scan_entries(
+    source: String,
+    names: &[String],
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> PakScanReport {
+    let mut report = PakScanReport {
+        source,
+        ..PakScanReport::default()
+    };
+    for name in names {
+        if is_obvious_binary(name) {
+            report.failed.push(PakScanFailure {
+                name: name.clone(),
+                reason: "skipped (binary/image/table)".to_owned(),
+            });
+            continue;
+        }
+        let Some(data) = read(name) else {
+            report.failed.push(PakScanFailure {
+                name: name.clone(),
+                reason: "could not read entry".to_owned(),
+            });
+            continue;
+        };
+        match classify_entry(name, &data) {
+            Ok((kind, items)) => {
+                report.parsed += 1;
+                report.items += items;
+                *report.by_kind.entry(kind).or_default() += 1;
+            }
+            Err(reason) => report.failed.push(PakScanFailure {
+                name: name.clone(),
+                reason,
+            }),
+        }
+    }
+    report
+}
+
+fn scan_one_pak(pak: &Path, root: &Path) -> PakScanReport {
+    let source = pak
+        .strip_prefix(root)
+        .unwrap_or(pak)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let names = match crate::pak::entry_names(pak) {
+        Ok(names) => names,
+        Err(e) => {
+            return PakScanReport {
+                source,
+                failed: vec![PakScanFailure {
+                    name: "(whole pak)".to_owned(),
+                    reason: format!("could not open pak: {e}"),
+                }],
+                ..PakScanReport::default()
+            };
+        }
+    };
+    // Decompress only parse candidates; binary payloads are counted
+    // from the name list alone, so sounds/textures paks stay cheap.
+    let candidates: std::collections::HashSet<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !is_obvious_binary(name))
+        .collect();
+    let entries: std::collections::HashMap<String, Vec<u8>> =
+        read_entries_filtered(pak, |name| candidates.contains(name))
+            .map(|entries| entries.into_iter().map(|e| (e.name, e.data)).collect())
+            .unwrap_or_default();
+    scan_entries(source, &names, |name| entries.get(name).cloned())
+}
+
+/// Scan every `.pak` under `root` recursively, plus loose files,
+/// calling `on_report` after each pak so callers can print progress
+/// as it goes. Returns totals.
+pub fn scan_all_paks(root: &Path, on_report: &mut dyn FnMut(&PakScanReport)) -> PakScanTotals {
+    let mut files = Vec::new();
+    let _ = crate::pak::collect_files(root, root, &mut files);
+    files.sort();
+    let (paks, loose): (Vec<PathBuf>, Vec<PathBuf>) = files
+        .into_iter()
+        .partition(|p| extension_of(&p.to_string_lossy()) == "pak");
+    let mut totals = PakScanTotals::default();
+    let mut emit = |report: PakScanReport, totals: &mut PakScanTotals| {
+        totals.sources += 1;
+        totals.parsed += report.parsed;
+        totals.items += report.items;
+        totals.failed += report.failed.len();
+        on_report(&report);
+    };
+    for pak in &paks {
+        let report = scan_one_pak(pak, root);
+        emit(report, &mut totals);
+    }
+    if !loose.is_empty() {
+        let names: Vec<String> = loose
+            .iter()
+            .map(|p| {
+                p.strip_prefix(root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        let by_name: std::collections::HashMap<&str, &PathBuf> =
+            names.iter().map(String::as_str).zip(loose.iter()).collect();
+        let report = scan_entries("(loose files)".to_owned(), &names, |name| {
+            by_name.get(name).and_then(|path| std::fs::read(path).ok())
+        });
+        emit(report, &mut totals);
+    }
+    totals
+}
+
 // ── Icons ─────────────────────────────────────────────────────────────────
 
 /// Icon shown for placeholder icon ids (`0` / `replaceme`).
@@ -1314,6 +1571,59 @@ mod tests {
         read_items_from_xml(storm.as_bytes(), "x.pak:storm.xml", &mut items);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].storm().unwrap().rules.len(), 1);
+    }
+
+    #[test]
+    fn scan_all_paks_recursive_reports_parsed_and_failed() {
+        let dir = std::env::temp_dir().join(format!("modforge-scanpaks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("Data");
+        std::fs::create_dir_all(data.join("sub")).unwrap();
+        // pak in a subfolder (recursive), mixed content
+        crate::pak::write_pak(
+            &data.join("sub/mixed.pak"),
+            &[
+                (
+                    "Libs/Tables/perk.xml".to_owned(),
+                    br#"<database><perks><perk perk_id="p1" perk_name="P"/></perks></database>"#
+                        .to_vec(),
+                ),
+                ("Scripts/main.lua".to_owned(), b"print('hi')".to_vec()),
+                ("broken.xml".to_owned(), b"<database><unclosed>".to_vec()),
+                ("tex/icon.dds".to_owned(), vec![0u8; 16]),
+                ("tex/icon.dds.1".to_owned(), vec![0u8; 16]),
+                ("tables/items.tbl".to_owned(), vec![0u8; 16]),
+                ("notes".to_owned(), b"plain text, no extension".to_vec()),
+                ("blob".to_owned(), vec![0u8, 1, 2, 3]),
+            ],
+        )
+        .unwrap();
+        // loose files next to the paks
+        std::fs::write(data.join("user.cfg"), "sys_MaxFPS=60\n").unwrap();
+        std::fs::write(data.join("pic.png"), [0u8; 8]).unwrap();
+
+        let mut reports = Vec::new();
+        let totals = scan_all_paks(&data, &mut |report| reports.push(report.clone()));
+        assert_eq!(reports.len(), 2);
+        let pak = &reports[0];
+        assert_eq!(pak.source, "sub/mixed.pak");
+        assert_eq!(pak.parsed, 3, "{pak:?}"); // xml + lua + extensionless text
+        assert_eq!(pak.items, 1);
+        assert_eq!(pak.failed.len(), 5, "{pak:?}");
+        let failed_names: Vec<&str> = pak.failed.iter().map(|f| f.name.as_str()).collect();
+        assert!(failed_names.contains(&"broken.xml"));
+        assert!(failed_names.contains(&"tex/icon.dds"));
+        assert!(failed_names.contains(&"tex/icon.dds.1"));
+        assert!(failed_names.contains(&"tables/items.tbl"));
+        assert!(failed_names.contains(&"blob"));
+        let loose = &reports[1];
+        assert_eq!(loose.source, "(loose files)");
+        assert_eq!(loose.parsed, 1);
+        assert_eq!(loose.failed.len(), 1);
+        assert_eq!(totals.sources, 2);
+        assert_eq!(totals.parsed, 4);
+        assert_eq!(totals.failed, 6);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
