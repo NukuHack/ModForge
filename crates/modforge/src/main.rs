@@ -218,11 +218,19 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         }
         std::path::Path::new(&config.game_dir).join("Data")
     };
-    if !root.is_dir() {
-        eprintln!("error: not a directory: {}", root.display());
+    if !root.is_dir() && !root.is_file() {
+        eprintln!("error: not a directory or pak file: {}", root.display());
         return std::process::ExitCode::from(2);
     }
-    println!("Scanning all paks under {} (recursive)…", root.display());
+    println!(
+        "Scanning {} {}…",
+        if root.is_file() {
+            "pak"
+        } else {
+            "all paks under"
+        },
+        root.display()
+    );
     let totals = modforge_core::services::scan_all_paks(&root, &mut |report| {
         let shown: Vec<_> = report
             .failed

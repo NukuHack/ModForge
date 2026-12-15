@@ -795,6 +795,20 @@ fn scan_one_pak(pak: &Path, root: &Path) -> PakScanReport {
 /// calling `on_report` after each pak so callers can print progress
 /// as it goes. Returns totals.
 pub fn scan_all_paks(root: &Path, on_report: &mut dyn FnMut(&PakScanReport)) -> PakScanTotals {
+    // A single .pak file scans just itself (re-checking one pak from
+    // a full report without rescanning the whole Data/ tree).
+    if root.is_file() {
+        let parent = root.parent().unwrap_or(root);
+        let report = scan_one_pak(root, parent);
+        let totals = PakScanTotals {
+            sources: 1,
+            parsed: report.parsed,
+            items: report.items,
+            failed: report.failed.len(),
+        };
+        on_report(&report);
+        return totals;
+    }
     let mut files = Vec::new();
     let _ = crate::pak::collect_files(root, root, &mut files);
     files.sort();
