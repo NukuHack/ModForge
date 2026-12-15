@@ -609,7 +609,7 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "ogg", "mp3", "wav", "bk2", "mp4", "webm", "usm", "fsb", "bank",
     // meshes / animation / engine binary
     "cgf", "cgfm", "cga", "cax", "chr", "skin", "anm", "caf", "dba", "mesh", "img", "swf", "gfx",
-    "node", "vgo", // executables / libraries / fonts
+    // executables / libraries / fonts
     "exe", "dll", "so", "dylib", "ttf", "otf", "woff", "woff2",
     // archives inside archives
     "pak", "zip", "rar", "7z",
@@ -649,6 +649,58 @@ fn decode_text(data: &[u8]) -> Option<String> {
     Some(text)
 }
 
+/// Game JSON allows trailing commas (all three Animations/*.json
+/// use them); strip commas directly before `]`/`}` outside strings,
+/// then parse strictly.
+fn parse_json_lenient(data: &[u8]) -> std::result::Result<serde_json::Value, serde_json::Error> {
+    match serde_json::from_slice(data) {
+        Ok(value) => Ok(value),
+        Err(first) => {
+            let Some(text) = decode_text(data) else {
+                return Err(first);
+            };
+            let mut cleaned = String::with_capacity(text.len());
+            let mut chars = text.chars().peekable();
+            let mut in_string = false;
+            let mut escaped = false;
+            while let Some(c) = chars.next() {
+                if in_string {
+                    cleaned.push(c);
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        in_string = false;
+                    }
+                    continue;
+                }
+                match c {
+                    '"' => {
+                        in_string = true;
+                        cleaned.push(c);
+                    }
+                    ',' => {
+                        // look ahead past whitespace for ] or }
+                        let mut lookahead = chars.clone();
+                        let next = loop {
+                            match lookahead.next() {
+                                Some(c) if c.is_whitespace() => continue,
+                                other => break other,
+                            }
+                        };
+                        if !matches!(next, Some(']') | Some('}')) {
+                            cleaned.push(c);
+                        }
+                    }
+                    _ => cleaned.push(c),
+                }
+            }
+            serde_json::from_str(&cleaned)
+        }
+    }
+}
+
 /// Try to parse one entry. Ok((kind, items extracted)) or Err(reason).
 fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str, usize), String> {
     let ext = extension_of(name);
@@ -668,7 +720,7 @@ fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str,
             let _ = root;
             Ok((if ext == "ent" { "ent" } else { "xml" }, items.len()))
         }
-        "json" => serde_json::from_slice::<serde_json::Value>(data)
+        "json" => parse_json_lenient(data)
             .map(|_| ("json", 0))
             .map_err(|e| format!("JSON parse failed: {e}")),
         "lua" => decode_text(data)
@@ -697,7 +749,7 @@ fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str,
                     .ok_or_else(|| "XML parse failed".to_owned());
             }
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                return serde_json::from_str::<serde_json::Value>(&text)
+                return parse_json_lenient(data)
                     .map(|_| ("json", 0))
                     .map_err(|e| format!("JSON parse failed: {e}"));
             }
@@ -1663,6 +1715,14 @@ mod tests {
                 ),
                 ("anim/idle.dba".to_owned(), vec![0u8; 16]),
                 ("tex/icon.dds.1a".to_owned(), vec![0u8; 16]),
+                (
+                    "Animations/presets.json".to_owned(),
+                    br#"{"a": [1, 2,], "b": "x,]",}"#.to_vec(),
+                ),
+                (
+                    "Libs/FlowNodes/CameraShake.node".to_owned(),
+                    br#"<Node name="CameraShake"/>"#.to_vec(),
+                ),
             ],
         )
         .unwrap();
@@ -1675,7 +1735,7 @@ mod tests {
         assert_eq!(reports.len(), 2);
         let pak = &reports[0];
         assert_eq!(pak.source, "sub/mixed.pak");
-        assert_eq!(pak.parsed, 4, "{pak:?}"); // xml + lua + mtl + extensionless text
+        assert_eq!(pak.parsed, 6, "{pak:?}"); // xml + lua + mtl + json + node + extensionless
         assert_eq!(pak.items, 1);
         assert_eq!(pak.failed.len(), 7, "{pak:?}");
         let failed_names: Vec<&str> = pak.failed.iter().map(|f| f.name.as_str()).collect();
@@ -1689,7 +1749,7 @@ mod tests {
         assert_eq!(loose.parsed, 1);
         assert_eq!(loose.failed.len(), 1);
         assert_eq!(totals.sources, 2);
-        assert_eq!(totals.parsed, 5);
+        assert_eq!(totals.parsed, 7);
         assert_eq!(totals.failed, 8);
         let _ = std::fs::remove_dir_all(&dir);
     }
