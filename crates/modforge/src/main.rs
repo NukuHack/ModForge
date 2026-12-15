@@ -89,7 +89,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn load_icon() -> Option<egui::IconData> {
-    let bytes = include_bytes!("../../../assets/icons/modforge.png");
+    let bytes = include_bytes!("../../../assets/icons/modforge-256.png");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
     let (width, height) = img.dimensions();
     Some(egui::IconData {
@@ -97,6 +97,17 @@ fn load_icon() -> Option<egui::IconData> {
         width,
         height,
     })
+}
+
+fn usage_error(msg: &str) -> std::process::ExitCode {
+    eprintln!("error: {msg}");
+    std::process::ExitCode::from(2)
+}
+
+fn load_config() -> (std::path::PathBuf, modforge_core::user_config::UserConfig) {
+    let path = modforge_core::user_config::UserConfig::path_in(&modforge_core::paths::config_dir());
+    let config = modforge_core::user_config::UserConfig::load(&path);
+    (path, config)
 }
 
 /// `--scan-paks [path] [filters]`: load ALL paks under a Data/ tree
@@ -153,8 +164,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                 if let Some(text) = iter.next() {
                     filter.grep = Some(text.clone());
                 } else {
-                    eprintln!("error: --grep needs a text argument");
-                    return std::process::ExitCode::from(2);
+                    return usage_error("--grep needs a text argument");
                 }
             }
             "--ext" => {
@@ -165,16 +175,14 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                             .filter(|e| !e.is_empty()),
                     );
                 } else {
-                    eprintln!("error: --ext needs an extension argument");
-                    return std::process::ExitCode::from(2);
+                    return usage_error("--ext needs an extension argument");
                 }
             }
             "--limit" => {
                 if let Some(n) = iter.next().and_then(|n| n.parse::<usize>().ok()) {
                     filter.limit = Some(n);
                 } else {
-                    eprintln!("error: --limit needs a number argument");
-                    return std::process::ExitCode::from(2);
+                    return usage_error("--limit needs a number argument");
                 }
             }
             "--help" | "-h" => {
@@ -193,13 +201,13 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                 return std::process::ExitCode::SUCCESS;
             }
             other if other.starts_with("--") => {
-                eprintln!("error: unknown --scan-paks option '{other}' (try --scan-paks --help)");
-                return std::process::ExitCode::from(2);
+                return usage_error(&format!(
+                    "unknown --scan-paks option '{other}' (try --scan-paks --help)"
+                ));
             }
             other => {
                 if path_arg.is_some() {
-                    eprintln!("error: unexpected extra argument '{other}'");
-                    return std::process::ExitCode::from(2);
+                    return usage_error(&format!("unexpected extra argument '{other}'"));
                 }
                 path_arg = Some(other.to_owned());
             }
@@ -215,20 +223,16 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
             path
         }
     } else {
-        let config = modforge_core::user_config::UserConfig::load(
-            &modforge_core::user_config::UserConfig::path_in(&modforge_core::paths::config_dir()),
-        );
+        let (_, config) = load_config();
         if config.game_dir.trim().is_empty() {
-            eprintln!(
-                "error: no game directory configured; pass a path: ModForge --scan-paks <game-or-Data-dir>"
+            return usage_error(
+                "no game directory configured; pass a path: ModForge --scan-paks <game-or-Data-dir>",
             );
-            return std::process::ExitCode::from(2);
         }
         std::path::Path::new(&config.game_dir).join("Data")
     };
     if !root.is_dir() && !root.is_file() {
-        eprintln!("error: not a directory or pak file: {}", root.display());
-        return std::process::ExitCode::from(2);
+        return usage_error(&format!("not a directory or pak file: {}", root.display()));
     }
     println!(
         "Scanning {} {}…",
@@ -299,8 +303,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
 
 /// `--settings`: print current settings and the keys `--set` takes.
 fn show_settings() -> std::process::ExitCode {
-    let path = modforge_core::user_config::UserConfig::path_in(&modforge_core::paths::config_dir());
-    let config = modforge_core::user_config::UserConfig::load(&path);
+    let (path, config) = load_config();
     println!("Settings ({})", path.display());
     for (key, value) in config.settings() {
         println!("  {key}={value}");
@@ -318,10 +321,7 @@ fn set_setting(args: &[String]) -> std::process::ExitCode {
     let (key, value) = match args {
         [pair] => match pair.split_once('=') {
             Some((k, v)) if !k.trim().is_empty() => (k.trim().to_owned(), v.to_owned()),
-            _ => {
-                eprintln!("error: expected KEY=VALUE (see: ModForge --settings)");
-                return std::process::ExitCode::from(2);
-            }
+            _ => return usage_error("expected KEY=VALUE (see: ModForge --settings)"),
         },
         [key, value] => (key.clone(), value.clone()),
         _ => {
@@ -329,8 +329,7 @@ fn set_setting(args: &[String]) -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    let path = modforge_core::user_config::UserConfig::path_in(&modforge_core::paths::config_dir());
-    let mut config = modforge_core::user_config::UserConfig::load(&path);
+    let (path, mut config) = load_config();
     match config.set_setting(&key, &value) {
         Ok(canonical) => {
             if config.save(&path) {
@@ -341,9 +340,6 @@ fn set_setting(args: &[String]) -> std::process::ExitCode {
                 std::process::ExitCode::FAILURE
             }
         }
-        Err(e) => {
-            eprintln!("error: {e}");
-            std::process::ExitCode::from(2)
-        }
+        Err(e) => usage_error(&e),
     }
 }

@@ -73,15 +73,21 @@ impl EntityDef {
     pub fn render(&self) -> String {
         use std::fmt::Write as _;
         let mut out = String::from("<Entity\n");
-        let _ = writeln!(out, "\tName=\"{}\"", crate::util::escape_xml(&self.name));
-        if let Some(script) = &self.script {
-            let _ = writeln!(out, "\tScript=\"{}\"", crate::util::escape_xml(script));
-        }
-        if self.invisible {
-            out.push_str("\tInvisible=\"1\"\n");
-        }
-        for (attr, value) in &self.extra_attrs {
-            let _ = writeln!(out, "\t{attr}=\"{}\"", crate::util::escape_xml(value));
+        let attrs = [
+            ("Name", Some(self.name.as_str())),
+            ("Script", self.script.as_deref()),
+        ]
+        .into_iter()
+        .chain(self.invisible.then_some(("Invisible", Some("1"))))
+        .chain(
+            self.extra_attrs
+                .iter()
+                .map(|(a, v)| (a.as_str(), Some(v.as_str()))),
+        );
+        for (attr, value) in attrs {
+            if let Some(value) = value {
+                let _ = writeln!(out, "\t{attr}=\"{}\"", crate::util::escape_xml(value));
+            }
         }
         out.push_str("/>\n");
         out
@@ -147,12 +153,13 @@ pub fn collect_entities(mod_folder: &Path) -> Vec<EntityDef> {
     let mut seen = std::collections::HashSet::new();
     let mut files = Vec::new();
     let _ = crate::pak::collect_files(&data, &data, &mut files);
-    files.sort();
+    let files = crate::util::sorted_unique(files);
+    let has_ext = |file: &PathBuf, ext: &str| {
+        file.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    };
     for file in &files {
-        if file
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("ent"))
-        {
+        if has_ext(file, "ent") {
             if let Ok(rel) = file.strip_prefix(&data) {
                 let inner = rel.to_string_lossy().replace('\\', "/");
                 if seen.insert(inner.to_lowercase()) {
@@ -167,11 +174,7 @@ pub fn collect_entities(mod_folder: &Path) -> Vec<EntityDef> {
         }
     }
     for file in &files {
-        if file
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("pak"))
-            && file.parent() == Some(data.as_path())
-        {
+        if has_ext(file, "pak") && file.parent() == Some(data.as_path()) {
             if let Ok(names) = crate::pak::entry_names(file) {
                 let wanted: Vec<String> = names
                     .into_iter()

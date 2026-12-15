@@ -105,26 +105,29 @@ pub struct RelationIndex {
 }
 
 impl RelationIndex {
+    fn index_one(&mut self, pos: usize, item: &ModItem) {
+        self.by_id.entry(item.id.clone()).or_default().push(pos);
+        self.position
+            .entry((item.entry.class, item.id.clone()))
+            .or_insert(pos);
+        // A row's own single id attribute is not a reference to
+        // itself; composite-key parts are references to other rows.
+        let refs: Vec<String> = referenced_ids(item)
+            .into_iter()
+            .filter(|id| item.entry.id_key.contains('+') || *id != item.id)
+            .map(str::to_owned)
+            .collect();
+        for target in &refs {
+            self.referrers.entry(target.clone()).or_default().push(pos);
+        }
+        self.refs.push(refs);
+    }
+
     #[must_use]
     pub fn build<'a>(pool: impl IntoIterator<Item = &'a ModItem>) -> RelationIndex {
         let mut index = RelationIndex::default();
         for (pos, item) in pool.into_iter().enumerate() {
-            index.by_id.entry(item.id.clone()).or_default().push(pos);
-            index
-                .position
-                .entry((item.entry.class, item.id.clone()))
-                .or_insert(pos);
-            // A row's own single id attribute is not a reference to
-            // itself; composite-key parts are references to other rows.
-            let refs: Vec<String> = referenced_ids(item)
-                .into_iter()
-                .filter(|id| item.entry.id_key.contains('+') || *id != item.id)
-                .map(str::to_owned)
-                .collect();
-            for target in &refs {
-                index.referrers.entry(target.clone()).or_default().push(pos);
-            }
-            index.refs.push(refs);
+            index.index_one(pos, item);
         }
         index
     }
@@ -151,21 +154,7 @@ impl RelationIndex {
                             // Offset by the full chunk size: the last
                             // chunk is short, and its own length would
                             // shift every position in it.
-                            let pos = ci * chunk_size + off;
-                            index.by_id.entry(item.id.clone()).or_default().push(pos);
-                            index
-                                .position
-                                .entry((item.entry.class, item.id.clone()))
-                                .or_insert(pos);
-                            let refs: Vec<String> = referenced_ids(item)
-                                .into_iter()
-                                .filter(|id| item.entry.id_key.contains('+') || *id != item.id)
-                                .map(str::to_owned)
-                                .collect();
-                            for target in &refs {
-                                index.referrers.entry(target.clone()).or_default().push(pos);
-                            }
-                            index.refs.push(refs);
+                            index.index_one(ci * chunk_size + off, item);
                         }
                         index
                     })

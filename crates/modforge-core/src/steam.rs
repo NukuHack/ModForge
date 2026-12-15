@@ -6,42 +6,31 @@ use std::path::PathBuf;
 
 pub const KCD2_APP_ID: u32 = 1_771_300;
 
+/// `"key"  "value"` on a trimmed line -> the value.
+fn quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let rest = line.trim().strip_prefix(key)?;
+    let start = rest.find('"')? + 1;
+    let end = rest[start..].find('"')?;
+    Some(&rest[start..start + end])
+}
+
 /// Extract `"path"  "..."` values from libraryfolders.vdf content.
 #[must_use]
 pub fn parse_library_paths(vdf: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for line in vdf.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("\"path\"") {
-            if let Some(start) = rest.find('"') {
-                if let Some(end) = rest[start + 1..].find('"') {
-                    let raw = &rest[start + 1..start + 1 + end];
-                    // vdf escapes backslashes on Windows
-                    out.push(PathBuf::from(raw.replace("\\\\", "\\")));
-                }
-            }
-        }
-    }
-    out
+    vdf.lines()
+        .filter_map(|line| quoted_value(line, "\"path\""))
+        // vdf escapes backslashes on Windows
+        .map(|raw| PathBuf::from(raw.replace("\\\\", "\\")))
+        .collect()
 }
 
 /// Extract `"installdir"  "..."` from an appmanifest .acf.
 #[must_use]
 pub fn parse_install_dir(acf: &str) -> Option<String> {
-    for line in acf.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("\"installdir\"") {
-            if let Some(start) = rest.find('"') {
-                if let Some(end) = rest[start + 1..].find('"') {
-                    let dir = &rest[start + 1..start + 1 + end];
-                    if !dir.is_empty() && !dir.contains(['/', '\\']) && dir != ".." {
-                        return Some(dir.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    None
+    acf.lines()
+        .filter_map(|line| quoted_value(line, "\"installdir\""))
+        .find(|dir| !dir.is_empty() && !dir.contains(['/', '\\']) && *dir != "..")
+        .map(str::to_owned)
 }
 
 fn steam_roots() -> Vec<PathBuf> {
@@ -75,8 +64,7 @@ pub fn detect_game_dir() -> Option<PathBuf> {
             libraries.extend(parse_library_paths(&text));
         }
     }
-    libraries.sort();
-    libraries.dedup();
+    let libraries = crate::util::sorted_unique(libraries);
     for lib in libraries {
         let acf = lib
             .join("steamapps")

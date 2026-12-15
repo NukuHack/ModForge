@@ -74,38 +74,21 @@ impl Properties {
         out.push_str(&crate::util::datetime_string());
         out.push('\n');
         for (k, v) in &self.map {
-            out.push_str(&escape_key(k));
+            out.push_str(&escape_common(k, true));
             out.push('=');
-            out.push_str(&escape_value(v));
+            out.push_str(&escape_common(v, false));
             out.push('\n');
         }
         out
     }
 
     pub fn save(&self, path: &Path, comment: &str) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
         crate::util::write_atomic(path, self.store(comment).as_bytes())
     }
 
-    /// Write via `<file>.tmp` + replace (loadouts/conflict prefs did this).
+    /// Same atomic write (kept name: loadouts/conflict prefs call it).
     pub fn save_atomic(&self, path: &Path, comment: &str) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        let tmp = path.with_extension(format!(
-            "{}.tmp",
-            path.extension()
-                .map(|e| e.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        ));
-        std::fs::write(&tmp, self.store(comment))?;
-        replace_file(&tmp, path)
+        self.save(path, comment)
     }
 }
 
@@ -223,13 +206,6 @@ fn escape_common(s: &str, is_key: bool) -> String {
         }
     }
     out
-}
-
-fn escape_key(s: &str) -> String {
-    escape_common(s, true)
-}
-fn escape_value(s: &str) -> String {
-    escape_common(s, false)
 }
 
 #[cfg(test)]

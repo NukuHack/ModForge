@@ -180,8 +180,6 @@ pub struct BundleKey {
     pub id: String,
 }
 
-/// One localization browser row: key, value, referencing attribute
-/// name, referencing item.
 /// One localization row: key, value, and every referencing item as
 /// (attribute name, class, label, id) for the Related section.
 pub type LangRow = (String, String, Vec<(String, &'static str, String, String)>);
@@ -417,6 +415,73 @@ impl App {
     pub fn error(&mut self, text: String) {
         self.toast(ToastKind::Error, text);
     }
+    /// Keyed toasts: translate then toast in one call (the two-step
+    /// form exists only where arguments borrow `self`).
+    pub fn info_key(&mut self, key: &str, args: &[&str]) {
+        let msg = self.tf(key, args);
+        self.info(msg);
+    }
+    pub fn success_key(&mut self, key: &str, args: &[&str]) {
+        let msg = self.tf(key, args);
+        self.success(msg);
+    }
+    pub fn warn_key(&mut self, key: &str, args: &[&str]) {
+        let msg = self.tf(key, args);
+        self.warn(msg);
+    }
+    pub fn error_key(&mut self, key: &str, args: &[&str]) {
+        let msg = self.tf(key, args);
+        self.error(msg);
+    }
+
+    /// Set the busy label and run `job` on a thread with a sender
+    /// for its result message.
+    pub fn spawn_job(&mut self, busy_key: &str, job: impl FnOnce(Sender<JobMsg>) + Send + 'static) {
+        self.busy = Some(self.t(busy_key));
+        let tx = self.tx.clone();
+        std::thread::spawn(move || job(tx));
+    }
+
+    /// Configured game dir, or warn (loadout wording) and None.
+    pub fn game_dir_or_warn(&mut self) -> Option<String> {
+        let game_dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
+        if game_dir.trim().is_empty() {
+            self.warn_key("ui_loadout_no_gamedir", &[]);
+            None
+        } else {
+            Some(game_dir)
+        }
+    }
+
+    /// Create parent dirs, write `contents`, toast success/error.
+    pub fn write_file_toast(
+        &mut self,
+        dest: &Path,
+        contents: impl AsRef<[u8]>,
+        success_msg: String,
+    ) -> bool {
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(dest, contents) {
+            Ok(()) => {
+                self.success(success_msg);
+                true
+            }
+            Err(e) => {
+                self.error(e.to_string());
+                false
+            }
+        }
+    }
+
+    pub fn confirm(&mut self, title: String, body: String, action: ConfirmAction) {
+        self.modal = Some(Modal::Confirm {
+            title,
+            body,
+            action,
+        });
+    }
 
     pub fn navigate(&mut self, page: Page) {
         if page == self.page {
@@ -425,8 +490,7 @@ impl App {
         self.source_page = self.page;
         self.page = page;
         let title = self.t(page.title_key());
-        let msg = self.tf("ui_navigate_page", &[&title]);
-        self.info(msg);
+        self.info_key("ui_navigate_page", &[&title]);
     }
 
     pub fn navigate_back(&mut self) {
@@ -436,11 +500,8 @@ impl App {
         if dirty {
             let title = self.t("ui_unsaved_changes_title");
             let body = self.t("ui_discard_changes_confirm");
-            self.modal = Some(Modal::Confirm {
-                title,
-                body,
-                action: ConfirmAction::DiscardAndGo(self.source_page),
-            });
+            let action = ConfirmAction::DiscardAndGo(self.source_page);
+            self.confirm(title, body, action);
         } else {
             let target = self.source_page;
             self.navigate(target);
@@ -732,12 +793,10 @@ impl App {
                 JobMsg::Installed(placed, errors) => {
                     self.busy = None;
                     for name in &placed {
-                        let msg = self.tf("ui_mod_installed", &[name]);
-                        self.success(msg);
+                        self.success_key("ui_mod_installed", &[name]);
                     }
                     for e in &errors {
-                        let msg = self.tf("ui_mod_install_failed", &[e]);
-                        self.error(msg);
+                        self.error_key("ui_mod_install_failed", &[e]);
                     }
                     if !placed.is_empty() {
                         self.rescan_mods();
@@ -749,8 +808,7 @@ impl App {
                         self.error(error);
                     } else {
                         self.unexported.remove(&name);
-                        let msg = self.tf("ui_mod_exported", &[&name]);
-                        self.success(msg);
+                        self.success_key("ui_mod_exported", &[&name]);
                     }
                     if let Some(version) = bumped {
                         if let Some(forge) = &mut self.forge {
@@ -761,8 +819,7 @@ impl App {
                         if self.edit_mod.is_some() {
                             self.mod_form.version = version.clone();
                         }
-                        let msg = self.tf("ui_version_bumped", &[&version]);
-                        self.info(msg);
+                        self.info_key("ui_version_bumped", &[&version]);
                     }
                 }
                 JobMsg::ConflictScan(scan) => {
@@ -793,14 +850,12 @@ impl App {
                     self.busy = None;
                     self.kcd_log = lines;
                     if ok {
-                        let msg = self.t("ui_kcd_success_message");
-                        self.success(msg);
+                        self.success_key("ui_kcd_success_message", &[]);
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                             egui::UserAttentionType::Informational,
                         ));
                     } else {
-                        let msg = self.tf("ui_kcd_failed_message", &[""]);
-                        self.error(msg);
+                        self.error_key("ui_kcd_failed_message", &[""]);
                     }
                 }
             }
@@ -843,11 +898,7 @@ impl eframe::App for App {
             if self.modal.is_none() {
                 let title = self.t("ui_unsaved_changes_title");
                 let body = self.t("ui_discard_changes_confirm");
-                self.modal = Some(Modal::Confirm {
-                    title,
-                    body,
-                    action: ConfirmAction::QuitAnyway,
-                });
+                self.confirm(title, body, ConfirmAction::QuitAnyway);
             }
         }
         // QOL shortcuts: Ctrl/Cmd+F focuses the page search, Esc goes back
@@ -1044,6 +1095,52 @@ impl App {
         }
     }
 
+    /// OK/Cancel (or Add/Cancel) row shared by every modal:
+    /// Some(true) = confirm clicked, Some(false) = cancel.
+    fn modal_buttons(&self, ui: &mut egui::Ui, ok_label: &str) -> Option<bool> {
+        let mut clicked = None;
+        ui.horizontal(|ui| {
+            if ui.button(ok_label).clicked() {
+                clicked = Some(true);
+            }
+            if ui.button(self.t("ui_cancel")).clicked() {
+                clicked = Some(false);
+            }
+        });
+        clicked
+    }
+
+    fn modal_scroll(
+        ui: &mut egui::Ui,
+        id_salt: &'static str,
+        max_height: f32,
+        body: impl FnOnce(&mut egui::Ui),
+    ) {
+        egui::ScrollArea::vertical()
+            .id_salt(id_salt)
+            .auto_shrink([false, false])
+            .max_height(max_height)
+            .show(ui, body);
+    }
+
+    /// Mod picker ComboBox for the add-to-mod modals.
+    fn modal_mod_combo(&self, ui: &mut egui::Ui, id_salt: &'static str, selected: &mut usize) {
+        let names: Vec<String> = self
+            .forge
+            .as_ref()
+            .map(|f| f.mods.iter().map(|m| m.name.clone()).collect())
+            .unwrap_or_default();
+        let mut sel = *selected;
+        egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(names.get(sel).cloned().unwrap_or_default())
+            .show_ui(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut sel, i, name);
+                }
+            });
+        *selected = sel;
+    }
+
     fn modal_ui(&mut self, ctx: &egui::Context) {
         let Some(mut modal) = self.modal.take() else {
             return;
@@ -1081,26 +1178,21 @@ impl App {
                         ui.add_space(8.0);
                         ui.label(body.as_str());
                         ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() {
+                        match self.modal_buttons(ui, "OK") {
+                            Some(true) => {
                                 action = Some(a.clone());
                                 close = true;
                             }
-                            if ui.button(self.t("ui_cancel")).clicked() {
-                                close = true;
-                            }
-                        });
+                            Some(false) => close = true,
+                            None => {}
+                        }
                     }
                     Modal::Message { title, body } => {
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("modal_message")
-                            .auto_shrink([false, false])
-                            .max_height(300.0)
-                            .show(ui, |ui| {
-                                ui.label(body.as_str());
-                            });
+                        Self::modal_scroll(ui, "modal_message", 300.0, |ui| {
+                            ui.label(body.as_str());
+                        });
                         ui.add_space(14.0);
                         if ui.button("OK").clicked() {
                             close = true;
@@ -1110,30 +1202,17 @@ impl App {
                         ui.heading(self.t("ui_add_to_mod_title"));
                         ui.label(self.t("ui_add_to_mod_prompt"));
                         ui.add_space(8.0);
-                        let names: Vec<String> = self
-                            .forge
-                            .as_ref()
-                            .map(|f| f.mods.iter().map(|m| m.name.clone()).collect())
-                            .unwrap_or_default();
-                        let mut sel = *selected;
-                        egui::ComboBox::from_id_salt("add_to_mod")
-                            .selected_text(names.get(sel).cloned().unwrap_or_default())
-                            .show_ui(ui, |ui| {
-                                for (i, name) in names.iter().enumerate() {
-                                    ui.selectable_value(&mut sel, i, name);
-                                }
-                            });
-                        *selected = sel;
+                        self.modal_mod_combo(ui, "add_to_mod", selected);
+                        let sel = *selected;
                         ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if ui.button(self.t("ui_add")).clicked() {
+                        match self.modal_buttons(ui, &self.t("ui_add")) {
+                            Some(true) => {
                                 add_to_mod = Some(((**item).clone(), sel));
                                 close = true;
                             }
-                            if ui.button(self.t("ui_cancel")).clicked() {
-                                close = true;
-                            }
-                        });
+                            Some(false) => close = true,
+                            None => {}
+                        }
                     }
                     Modal::AddBundleToMod {
                         items,
@@ -1145,78 +1224,56 @@ impl App {
                             ui.label(format!("{} · {}", it.entry.class, it.display_label()));
                         }
                         ui.add_space(8.0);
-                        let names: Vec<String> = self
-                            .forge
-                            .as_ref()
-                            .map(|f| f.mods.iter().map(|m| m.name.clone()).collect())
-                            .unwrap_or_default();
-                        let mut sel = *selected;
-                        egui::ComboBox::from_id_salt("add_bundle_to_mod")
-                            .selected_text(names.get(sel).cloned().unwrap_or_default())
-                            .show_ui(ui, |ui| {
-                                for (i, name) in names.iter().enumerate() {
-                                    ui.selectable_value(&mut sel, i, name);
-                                }
-                            });
-                        *selected = sel;
+                        self.modal_mod_combo(ui, "add_bundle_to_mod", selected);
+                        let sel = *selected;
                         ui.checkbox(new_ids, "Assign new random ids (recommended)");
                         ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if ui.button(self.t("ui_add")).clicked() {
+                        match self.modal_buttons(ui, &self.t("ui_add")) {
+                            Some(true) => {
                                 add_bundle = Some((items.clone(), sel, *new_ids));
                                 close = true;
                             }
-                            if ui.button(self.t("ui_cancel")).clicked() {
-                                close = true;
-                            }
-                        });
+                            Some(false) => close = true,
+                            None => {}
+                        }
                     }
                     Modal::RestoreMod { entries, selected } => {
                         ui.heading(self.t("ui_mod_restore"));
                         ui.label(self.t("ui_mod_restore_pick"));
                         ui.add_space(8.0);
                         let mut sel = *selected;
-                        egui::ScrollArea::vertical()
-                            .id_salt("modal_restore")
-                            .auto_shrink([false, false])
-                            .max_height(240.0)
-                            .show(ui, |ui| {
-                                for (i, entry) in entries.iter().enumerate() {
-                                    let name = entry
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().into_owned())
-                                        .unwrap_or_default();
-                                    ui.selectable_value(&mut sel, i, name);
-                                }
-                            });
+                        Self::modal_scroll(ui, "modal_restore", 240.0, |ui| {
+                            for (i, entry) in entries.iter().enumerate() {
+                                let name = entry
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                ui.selectable_value(&mut sel, i, name);
+                            }
+                        });
                         *selected = sel;
                         ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() {
+                        match self.modal_buttons(ui, "OK") {
+                            Some(true) => {
                                 restore = entries.get(sel).cloned();
                                 close = true;
                             }
-                            if ui.button(self.t("ui_cancel")).clicked() {
-                                close = true;
-                            }
-                        });
+                            Some(false) => close = true,
+                            None => {}
+                        }
                     }
                     Modal::Whitelist { entries } => {
                         ui.heading(self.t("ui_conflicts_whitelist"));
                         ui.label(self.t("ui_conflicts_whitelist_help"));
                         ui.add_space(8.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("modal_whitelist")
-                            .auto_shrink([false, false])
-                            .max_height(280.0)
-                            .show(ui, |ui| {
-                                for (label, selected) in entries.iter_mut() {
-                                    ui.checkbox(selected, label.as_str());
-                                }
-                            });
+                        Self::modal_scroll(ui, "modal_whitelist", 280.0, |ui| {
+                            for (label, selected) in entries.iter_mut() {
+                                ui.checkbox(selected, label.as_str());
+                            }
+                        });
                         ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() {
+                        match self.modal_buttons(ui, "OK") {
+                            Some(true) => {
                                 whitelist = Some(
                                     entries
                                         .iter()
@@ -1226,10 +1283,9 @@ impl App {
                                 );
                                 close = true;
                             }
-                            if ui.button(self.t("ui_cancel")).clicked() {
-                                close = true;
-                            }
-                        });
+                            Some(false) => close = true,
+                            None => {}
+                        }
                     }
                     Modal::UpdateAvailable(release) => {
                         ui.heading(self.t("ui_update_title"));
@@ -1239,15 +1295,14 @@ impl App {
                             &[&release.tag, modforge_core::update::app_version()],
                         ));
                         ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() {
+                        match self.modal_buttons(ui, "OK") {
+                            Some(true) => {
                                 open_url = Some(release.url.clone());
                                 close = true;
                             }
-                            if ui.button(self.t("ui_cancel")).clicked() {
-                                close = true;
-                            }
-                        });
+                            Some(false) => close = true,
+                            None => {}
+                        }
                     }
                     Modal::ExportCheck {
                         mod_index,
@@ -1268,23 +1323,18 @@ impl App {
                         };
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("modal_about")
-                            .auto_shrink([false, false])
-                            .max_height(300.0)
-                            .show(ui, |ui| {
-                                ui.label(body.as_str());
-                            });
+                        Self::modal_scroll(ui, "modal_about", 300.0, |ui| {
+                            ui.label(body.as_str());
+                        });
                         ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() {
+                        match self.modal_buttons(ui, "OK") {
+                            Some(true) => {
                                 export_anyway = Some(*mod_index);
                                 close = true;
                             }
-                            if ui.button(self.t("ui_cancel")).clicked() {
-                                close = true;
-                            }
-                        });
+                            Some(false) => close = true,
+                            None => {}
+                        }
                     }
                 }
             });
@@ -1335,8 +1385,7 @@ impl App {
                     }
                 }
                 self.selected_item = None;
-                let msg = self.tf("ui_item_deleted", &[&item.id]);
-                self.success(msg);
+                self.success_key("ui_item_deleted", &[&item.id]);
             }
             ConfirmAction::DeleteStormRule(index) => {
                 if let Some(editor) = &mut self.storm_editor {
@@ -1364,8 +1413,7 @@ impl App {
     pub fn add_bundle_to_mod(&mut self, items: &[ModItem], mod_index: usize, new_ids: bool) {
         let Some(forge) = &self.forge else { return };
         let Some(target) = forge.mods.get(mod_index) else {
-            let msg = self.t("ui_select_mod_first");
-            self.warn(msg);
+            self.warn_key("ui_select_mod_first", &[]);
             return;
         };
         let target_id = target.id.clone();
@@ -1400,8 +1448,7 @@ impl App {
     pub fn add_item_to_mod(&mut self, item: &ModItem, mod_index: usize) {
         let Some(forge) = &mut self.forge else { return };
         let Some(target) = forge.mods.get(mod_index) else {
-            let msg = self.t("ui_select_mod_first");
-            self.warn(msg);
+            self.warn_key("ui_select_mod_first", &[]);
             return;
         };
         let copy = modforge_core::services::deep_copy_item(item, target);
@@ -1410,8 +1457,7 @@ impl App {
             m.add_item(copy);
         }
         self.mark_unexported(mod_index);
-        let msg = self.tf("ui_item_added_to_mod", &[&name]);
-        self.success(msg);
+        self.success_key("ui_item_added_to_mod", &[&name]);
     }
 }
 

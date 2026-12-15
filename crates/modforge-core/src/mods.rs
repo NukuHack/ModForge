@@ -2,8 +2,8 @@
 //! starting inventory. Ported from `backend/mods/*`.
 
 use crate::error::{Error, Result};
-use crate::pak::{copy_tree, delete_tree_quiet, move_tree};
-use crate::props::{replace_file, Properties};
+use crate::pak::{delete_tree_quiet, move_tree};
+use crate::props::Properties;
 use crate::util::{escape_xml, random_letters, timestamp, XML_HEADER};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -287,15 +287,6 @@ impl Loadouts {
         list.swap(i, j as usize);
         true
     }
-    pub fn prune(&mut self, known: &[String]) -> usize {
-        let mut removed = 0;
-        for list in &mut self.slots {
-            let before = list.len();
-            list.retain(|id| known.contains(id));
-            removed += before - list.len();
-        }
-        removed
-    }
     #[must_use]
     pub fn load(path: &Path) -> Loadouts {
         let mut out = Loadouts::new();
@@ -358,9 +349,7 @@ pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<PathBuf> {
             lines.push(t.to_owned());
         }
     }
-    let tmp = mods_dir.join("mod_order.txt.tmp");
-    std::fs::write(&tmp, lines.join("\n") + "\n")?;
-    replace_file(&tmp, &target)?;
+    crate::util::write_atomic(&target, (lines.join("\n") + "\n").as_bytes())?;
     Ok(target)
 }
 
@@ -381,9 +370,7 @@ pub fn enable_in_mod_order(mods_dir: &Path, id: &str) -> Result<()> {
     }
     content.push_str(id);
     content.push('\n');
-    let tmp = mods_dir.join("mod_order.txt.tmp");
-    std::fs::write(&tmp, content)?;
-    replace_file(&tmp, &target)
+    crate::util::write_atomic(&target, content.as_bytes())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -605,9 +592,7 @@ pub fn export_backup(
     for file in &wanted {
         let rel = file.strip_prefix(mod_dir).unwrap_or(file);
         let target = dest.join(rel);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        crate::pak::ensure_parent(&target)?;
         std::fs::copy(file, &target)?;
     }
     for old in backup_list(backup_root, mod_id)
@@ -628,48 +613,40 @@ pub fn starting_inventory_sidecar(mod_dir: &Path) -> PathBuf {
 
 pub fn starting_inventory_read(mod_dir: &Path) -> Vec<String> {
     match std::fs::read_to_string(starting_inventory_sidecar(mod_dir)) {
-        Ok(text) => {
-            let mut names: Vec<String> = text
-                .lines()
+        Ok(text) => crate::util::sorted_unique(
+            text.lines()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
-                .collect();
-            names.sort();
-            names.dedup();
-            names
-        }
+                .collect(),
+        ),
         Err(_) => Vec::new(),
     }
 }
 
+fn trimmed_names(names: &[String]) -> Vec<&str> {
+    crate::util::sorted_unique(
+        names
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    )
+}
+
 pub fn starting_inventory_write(mod_dir: &Path, names: &[String]) -> Result<()> {
     let path = starting_inventory_sidecar(mod_dir);
-    let mut names: Vec<&str> = names
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    names.sort();
-    names.dedup();
+    let names = trimmed_names(names);
     if names.is_empty() {
         let _ = std::fs::remove_file(&path);
         return Ok(());
     }
-    std::fs::create_dir_all(mod_dir)?;
-    std::fs::write(&path, names.join("\n") + "\n")?;
-    Ok(())
+    crate::util::write_atomic(&path, (names.join("\n") + "\n").as_bytes())
 }
 
 #[must_use]
 pub fn starting_inventory_xml(names: &[String]) -> Option<String> {
-    let mut names: Vec<&str> = names
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    names.sort();
-    names.dedup();
+    let names = trimmed_names(names);
     if names.is_empty() {
         return None;
     }
@@ -699,20 +676,13 @@ pub fn starting_inventory_write_table(
     let path = pak_root
         .join("Libs/Tables/item")
         .join(format!("InventoryPreset__{mod_id}.xml"));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     // US-ASCII like Java: non-ASCII becomes '?'
     let ascii: String = xml
         .chars()
         .map(|c| if c.is_ascii() { c } else { '?' })
         .collect();
-    std::fs::write(&path, ascii)?;
+    crate::util::write_atomic(&path, ascii.as_bytes())?;
     Ok(true)
-}
-
-pub fn copy_mod_tree(src: &Path, dest: &Path) -> Result<()> {
-    copy_tree(src, dest)
 }
 
 #[cfg(test)]

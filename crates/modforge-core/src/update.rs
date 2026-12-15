@@ -25,7 +25,8 @@ pub struct Release {
 
 #[must_use]
 pub fn parse_version(s: &str) -> Option<Vec<u64>> {
-    let s = s.trim().strip_prefix('v').unwrap_or_else(|| s.trim());
+    let s = s.trim();
+    let s = s.strip_prefix('v').unwrap_or(s);
     let mut parts = Vec::new();
     for part in s.split('.').take(4) {
         let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -49,16 +50,11 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     let (Some(a), Some(b)) = (parse_version(candidate), parse_version(current)) else {
         return false;
     };
-    for i in 0..a.len().max(b.len()) {
-        let (x, y) = (
-            a.get(i).copied().unwrap_or(0),
-            b.get(i).copied().unwrap_or(0),
-        );
-        if x != y {
-            return x > y;
-        }
+    fn pad(v: &[u64], len: usize) -> impl Iterator<Item = u64> + '_ {
+        v.iter().copied().chain(std::iter::repeat(0)).take(len)
     }
-    false
+    let len = a.len().max(b.len());
+    pad(&a, len).cmp(pad(&b, len)) == std::cmp::Ordering::Greater
 }
 
 pub fn parse_github_release(json: &str) -> Option<Release> {

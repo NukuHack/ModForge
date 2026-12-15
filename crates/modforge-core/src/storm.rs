@@ -25,10 +25,6 @@ impl StormRule {
         self.attr("name")
     }
     #[must_use]
-    pub fn mode(&self) -> &str {
-        self.attr("mode")
-    }
-    #[must_use]
     pub fn comment(&self) -> &str {
         self.attr("comment")
     }
@@ -69,19 +65,6 @@ pub struct StormExtras {
 }
 
 impl Storm {
-    #[must_use]
-    pub fn is_loaded(&self) -> bool {
-        !self.rules.is_empty()
-            || !self.tasks.is_empty()
-            || !self.custom_selectors.is_empty()
-            || !self.custom_operations.is_empty()
-            || !self.common_sources.is_empty()
-            || !self.extra.sections.is_empty()
-            || !self.extra.common.is_empty()
-            || !self.extra.tasks.is_empty()
-            || !self.extra.rules.is_empty()
-    }
-
     /// Malformed input -> empty Storm (never an error, like Java).
     #[must_use]
     pub fn parse_bytes(bytes: &[u8]) -> Storm {
@@ -208,55 +191,54 @@ impl Storm {
                 root.set_attr(name, value.clone());
             }
         }
-        if !self.common_sources.is_empty() || !self.extra.common.is_empty() {
-            let mut common = XmlNode::new("common");
-            for src in &self.common_sources {
-                let mut n = XmlNode::new("source");
-                n.set_attr("path", src.clone());
-                common.children.push(n);
+        // A section is emitted when it has modelled or preserved
+        // children; preserved extras ride after the modelled ones.
+        let mut push_section = |tag: &str, children: Vec<XmlNode>, extra: &[XmlNode]| {
+            if !children.is_empty() || !extra.is_empty() {
+                let mut section = XmlNode::new(tag);
+                section.children = children;
+                section.children.extend(extra.iter().cloned());
+                root.children.push(section);
             }
-            common.children.extend(self.extra.common.iter().cloned());
-            root.children.push(common);
-        }
-        if !self.tasks.is_empty() || !self.extra.tasks.is_empty() {
-            let mut tasks = XmlNode::new("tasks");
-            for task in &self.tasks {
-                tasks.children.push(expand_task(task));
-            }
-            tasks.children.extend(self.extra.tasks.iter().cloned());
-            root.children.push(tasks);
-        }
-        if !self.custom_selectors.is_empty() {
-            let mut s = XmlNode::new("customSelectors");
-            s.children = self.custom_selectors.clone();
-            root.children.push(s);
-        }
-        if !self.custom_operations.is_empty() {
-            let mut s = XmlNode::new("customOperations");
-            s.children = self.custom_operations.clone();
-            root.children.push(s);
-        }
-        if !self.rules.is_empty() || !self.extra.rules.is_empty() {
-            let mut rules = XmlNode::new("rules");
-            for rule in &self.rules {
-                let mut node = XmlNode {
-                    tag: "rule".to_owned(),
-                    attrs: rule.attrs.clone(),
-                    children: Vec::new(),
-                    text: String::new(),
-                };
-                let mut selectors = XmlNode::new("selectors");
-                selectors.children = rule.selectors.clone();
-                let mut operations = XmlNode::new("operations");
-                operations.children = rule.operations.clone();
-                node.children.push(selectors);
-                node.children.push(operations);
-                node.children.extend(rule.extra.iter().cloned());
-                rules.children.push(node);
-            }
-            rules.children.extend(self.extra.rules.iter().cloned());
-            root.children.push(rules);
-        }
+        };
+        push_section(
+            "common",
+            self.common_sources
+                .iter()
+                .map(|src| {
+                    let mut n = XmlNode::new("source");
+                    n.set_attr("path", src.clone());
+                    n
+                })
+                .collect(),
+            &self.extra.common,
+        );
+        push_section(
+            "tasks",
+            self.tasks.iter().map(expand_task).collect(),
+            &self.extra.tasks,
+        );
+        push_section("customSelectors", self.custom_selectors.clone(), &[]);
+        push_section("customOperations", self.custom_operations.clone(), &[]);
+        push_section(
+            "rules",
+            self.rules
+                .iter()
+                .map(|rule| {
+                    let mut selectors = XmlNode::new("selectors");
+                    selectors.children = rule.selectors.clone();
+                    let mut operations = XmlNode::new("operations");
+                    operations.children = rule.operations.clone();
+                    XmlNode {
+                        tag: "rule".to_owned(),
+                        attrs: rule.attrs.clone(),
+                        children: [vec![selectors, operations], rule.extra.clone()].concat(),
+                        text: String::new(),
+                    }
+                })
+                .collect(),
+            &self.extra.rules,
+        );
         root.children.extend(self.extra.sections.iter().cloned());
         root
     }
@@ -347,6 +329,5 @@ mod tests {
         // Stable: re-parsing the output serializes identically.
         let again = Storm::parse_bytes(out.as_bytes());
         assert_eq!(again.serialize(), out);
-        assert!(again.is_loaded());
     }
 }

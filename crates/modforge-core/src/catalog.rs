@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::path::Path;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AttrSpec {
     pub name: String,
     pub xsd_type: String,
@@ -27,7 +27,6 @@ pub struct VanillaItem {
     pub tag: String,
     pub name: String,
     pub attrs: IndexMap<String, String>,
-    pub source_table: String,
 }
 
 #[derive(Debug, Default)]
@@ -112,9 +111,7 @@ impl ItemCatalog {
                         .trim_start_matches("xs:")
                         .to_owned(),
                     required: attr.attr("use") == Some("required"),
-                    numeric: None,
-                    lo: None,
-                    hi: None,
+                    ..AttrSpec::default()
                 });
             }
             if !specs.is_empty() {
@@ -131,12 +128,6 @@ impl ItemCatalog {
         let Some(classes) = root.children.iter().find(|c| c.tag == "ItemClasses") else {
             return;
         };
-        let source = table
-            .name
-            .rsplit('/')
-            .next()
-            .unwrap_or(&table.name)
-            .to_owned();
         for row in &classes.children {
             let Some(id) = row.attr("Id") else { continue };
             let guid = id.to_lowercase();
@@ -151,11 +142,7 @@ impl ItemCatalog {
                 if !specs.iter().any(|s| &s.name == attr_name) {
                     specs.push(AttrSpec {
                         name: attr_name.clone(),
-                        xsd_type: String::new(),
-                        required: false,
-                        numeric: None,
-                        lo: None,
-                        hi: None,
+                        ..AttrSpec::default()
                     });
                 }
             }
@@ -169,7 +156,6 @@ impl ItemCatalog {
                 tag: row.tag.clone(),
                 name,
                 attrs,
-                source_table: source.clone(),
             });
         }
     }
@@ -241,9 +227,6 @@ impl ItemCatalog {
     pub fn size(&self) -> usize {
         self.by_guid.len()
     }
-    pub fn types(&self) -> Vec<&str> {
-        self.schemas.keys().map(String::as_str).collect()
-    }
 }
 
 // ── FieldInfo ─────────────────────────────────────────────────────────────
@@ -256,18 +239,6 @@ pub struct FieldInfo {
     pub scale: f64,
     pub unit: &'static str,
 }
-
-pub const GROUP_ORDER: &[&str] = &[
-    "Combat",
-    "Protection",
-    "Consumable",
-    "Requirements",
-    "Durability",
-    "Economy",
-    "Appearance",
-    "Model & Visuals",
-    "Other",
-];
 
 #[must_use]
 pub fn field_info(attribute: &str) -> FieldInfo {
@@ -305,42 +276,6 @@ impl FieldInfo {
             self.label
         }
     }
-    #[must_use]
-    pub fn to_display(&self, stored: &str) -> String {
-        if self.scale == 1.0 {
-            return stored.to_owned();
-        }
-        match parse_double(stored) {
-            Some(d) => trim_scaled(d / self.scale),
-            None => stored.to_owned(),
-        }
-    }
-    #[must_use]
-    pub fn to_stored(&self, shown: &str) -> String {
-        if self.scale == 1.0 {
-            return shown.to_owned();
-        }
-        match parse_double(shown) {
-            Some(d) => trim_scaled(d * self.scale),
-            None => shown.to_owned(),
-        }
-    }
-}
-
-fn trim_scaled(d: f64) -> String {
-    if d == d.round() && d.abs() < 9e15 {
-        return format!("{}", d as i64);
-    }
-    // BigDecimal scale 6 HALF_UP, trailing zeros stripped
-    let rounded = (d * 1e6).round() / 1e6;
-    let mut s = format!("{rounded:.6}");
-    while s.contains('.') && s.ends_with('0') {
-        s.pop();
-    }
-    if s.ends_with('.') {
-        s.pop();
-    }
-    s
 }
 
 // ── Validator ─────────────────────────────────────────────────────────────
@@ -360,21 +295,19 @@ pub struct Issue {
 }
 
 impl Issue {
-    fn error(check: &str, message: String, attribute: Option<&str>) -> Self {
+    fn new(severity: Severity, check: &str, message: String, attribute: Option<&str>) -> Self {
         Issue {
-            severity: Severity::Error,
+            severity,
             check: check.to_owned(),
             message,
             attribute: attribute.map(str::to_owned),
         }
     }
+    fn error(check: &str, message: String, attribute: Option<&str>) -> Self {
+        Self::new(Severity::Error, check, message, attribute)
+    }
     fn warning(check: &str, message: String, attribute: Option<&str>) -> Self {
-        Issue {
-            severity: Severity::Warning,
-            check: check.to_owned(),
-            message,
-            attribute: attribute.map(str::to_owned),
-        }
+        Self::new(Severity::Warning, check, message, attribute)
     }
 }
 
@@ -532,23 +465,20 @@ pub fn validate_item(
                         ));
                     }
                     if let (Some(lo), Some(hi)) = (spec.lo, spec.hi) {
-                        if d > hi {
-                            issues.push(Issue::warning(
-                                "Balance",
-                                format!(
-                                    "{label} {} is above the highest vanilla value ({}).",
-                                    fmt_bound(d),
-                                    fmt_bound(hi)
-                                ),
-                                Some(attr),
-                            ));
+                        let bound = if d > hi {
+                            Some(("above the highest", hi))
                         } else if d < lo {
+                            Some(("below the lowest", lo))
+                        } else {
+                            None
+                        };
+                        if let Some((where_, bound)) = bound {
                             issues.push(Issue::warning(
                                 "Balance",
                                 format!(
-                                    "{label} {} is below the lowest vanilla value ({}).",
+                                    "{label} {} is {where_} vanilla value ({}).",
                                     fmt_bound(d),
-                                    fmt_bound(lo)
+                                    fmt_bound(bound)
                                 ),
                                 Some(attr),
                             ));
@@ -681,9 +611,7 @@ mod tests {
 
     #[test]
     fn field_info_price_scale() {
-        let price = field_info("Price");
-        assert_eq!(price.to_display("1500"), "150");
-        assert_eq!(price.to_stored("150.5"), "1505");
+        assert_eq!(field_info("Price").scale, 10.0);
         assert_eq!(field_info("Whatever").label_or("Whatever"), "Whatever");
     }
 }

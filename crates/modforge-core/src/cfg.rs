@@ -38,19 +38,18 @@ fn split_comment(s: &str) -> (&str, Option<(&str, CommentMarker)>) {
             b';' if !in_single && !in_double => {
                 return (&s[..i], Some((&s[i + 1..], CommentMarker::Semicolon)));
             }
-            b'/' if !in_single
-                && !in_double
-                && bytes.get(i + 1) == Some(&b'/')
-                && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t')) =>
+            b'/' | b'-'
+                if !in_single
+                    && !in_double
+                    && bytes.get(i + 1) == Some(&bytes[i])
+                    && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t')) =>
             {
-                return (&s[..i], Some((&s[i + 2..], CommentMarker::Slashes)));
-            }
-            b'-' if !in_single
-                && !in_double
-                && bytes.get(i + 1) == Some(&b'-')
-                && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t')) =>
-            {
-                return (&s[..i], Some((&s[i + 2..], CommentMarker::Dashes)));
+                let marker = if bytes[i] == b'/' {
+                    CommentMarker::Slashes
+                } else {
+                    CommentMarker::Dashes
+                };
+                return (&s[..i], Some((&s[i + 2..], marker)));
             }
             _ => {}
         }
@@ -62,14 +61,11 @@ fn split_comment(s: &str) -> (&str, Option<(&str, CommentMarker)>) {
 fn comment_text(s: &str) -> Option<String> {
     split_comment(s).1.and_then(|(c, marker)| {
         let c = c.trim();
-        if c.is_empty() {
-            None
-        } else if marker == CommentMarker::Slashes {
-            Some(format!("// {c}"))
-        } else if marker == CommentMarker::Dashes {
-            Some(format!("-- {c}"))
-        } else {
-            Some(c.to_owned())
+        match (c.is_empty(), marker) {
+            (true, _) => None,
+            (_, CommentMarker::Slashes) => Some(format!("// {c}")),
+            (_, CommentMarker::Dashes) => Some(format!("-- {c}")),
+            (_, CommentMarker::Semicolon) => Some(c.to_owned()),
         }
     })
 }
@@ -113,10 +109,6 @@ fn parse_setting(line: &str) -> Option<(String, String)> {
         return None;
     }
     Some((key.to_owned(), value.to_owned()))
-}
-
-fn parse_line(line: &str) -> Option<(String, String)> {
-    parse_setting(line)
 }
 
 /// Parse `bind <key> <command…>` into key and command.
@@ -194,7 +186,7 @@ pub fn parse_config(text: &str) -> Config {
         }
         // Java crashed on malformed lines; skipping is the sane fix.
         // Cvar names are case-insensitive and the last assignment wins.
-        if let Some((k, v)) = parse_line(line) {
+        if let Some((k, v)) = parse_setting(line) {
             if let Some(old) = map
                 .keys()
                 .find(|existing| existing.eq_ignore_ascii_case(&k))
@@ -230,11 +222,6 @@ pub fn load_game_config(game_dir: &str) -> Config {
 #[must_use]
 pub fn load_mod_config(mod_path: &Path) -> Config {
     load_config_file(&mod_path.join("mod.cfg"))
-}
-
-#[must_use]
-pub fn config_to_string(config: &Config) -> String {
-    config.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
 }
 
 /// Save `<dir>/mod.cfg`, preserving comment blocks that preceded each key.
@@ -289,7 +276,7 @@ fn parse_comments(path: &Path) -> IndexMap<String, Vec<String>> {
         let s = line.trim();
         if is_comment_line(s) {
             pending.push(s.to_owned());
-        } else if let Some((k, _)) = parse_line(line) {
+        } else if let Some((k, _)) = parse_setting(line) {
             if !pending.is_empty() {
                 out.insert(k, std::mem::take(&mut pending));
             }
@@ -361,30 +348,23 @@ impl CfgLine {
     /// The line as it is written to the file (no trailing newline).
     #[must_use]
     pub fn render(&self) -> String {
-        match self {
-            CfgLine::Raw(text) => text.clone(),
+        let (base, comment) = match self {
+            CfgLine::Raw(text) => return text.clone(),
             CfgLine::Setting {
                 key,
                 value,
                 comment,
-            } => match comment {
-                Some(c) if c.starts_with("//") || c.starts_with("--") => {
-                    format!("{key}={value} {c}")
-                }
-                Some(c) => format!("{key}={value} ; {c}"),
-                None => format!("{key}={value}"),
-            },
+            } => (format!("{key}={value}"), comment),
             CfgLine::Bind {
                 key,
                 command,
                 comment,
-            } => match comment {
-                Some(c) if c.starts_with("//") || c.starts_with("--") => {
-                    format!("bind {key} {command} {c}")
-                }
-                Some(c) => format!("bind {key} {command} ; {c}"),
-                None => format!("bind {key} {command}"),
-            },
+            } => (format!("bind {key} {command}"), comment),
+        };
+        match comment {
+            Some(c) if c.starts_with("//") || c.starts_with("--") => format!("{base} {c}"),
+            Some(c) => format!("{base} ; {c}"),
+            None => base,
         }
     }
     #[must_use]
@@ -488,7 +468,7 @@ impl CfgDocument {
                     command,
                     comment: comment_text(line.trim()),
                 });
-            } else if let Some((key, value)) = parse_line(line) {
+            } else if let Some((key, value)) = parse_setting(line) {
                 lines.push(CfgLine::Setting {
                     key,
                     value,
@@ -506,9 +486,6 @@ impl CfgDocument {
             .map_or_else(|_| CfgDocument::default(), |text| CfgDocument::parse(&text))
     }
     pub fn save(&self, path: &Path) -> crate::error::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         crate::util::write_atomic(path, self.to_string().as_bytes())
     }
     /// Effective value: cvar names are case-insensitive and the last
@@ -954,34 +931,37 @@ impl CvarInfo {
     #[must_use]
     pub fn detail_lines(&self) -> Vec<String> {
         let mut lines = vec![self.description.clone()];
-        if !self.documented_values.is_empty() {
-            lines.push(format!(
+        let mut push = |line: Option<String>| {
+            if let Some(line) = line {
+                lines.push(line);
+            }
+        };
+        push((!self.documented_values.is_empty()).then(|| {
+            format!(
                 "Documented values: {}",
                 format_choices(&self.documented_values)
-            ));
-        }
-        if !self.suggested_values.is_empty() {
-            lines.push(format!(
+            )
+        }));
+        push((!self.suggested_values.is_empty()).then(|| {
+            format!(
                 "Suggested values (not a complete list): {}",
                 format_choices(&self.suggested_values)
-            ));
-        }
-        if let Some((min, max)) = self.suggested_range {
-            lines.push(format!(
+            )
+        }));
+        push(self.suggested_range.map(|(min, max)| {
+            format!(
                 "Suggested range: {}–{} (guide guidance, not a hard limit)",
                 format_number(min),
                 format_number(max)
-            ));
-        }
-        if let Some(default) = &self.default_value {
-            lines.push(format!("Default: {default}"));
-        }
-        if let Some(example) = &self.example {
-            lines.push(format!("Example in cleanup.cfg: {example}"));
-        }
-        if !self.notes.is_empty() {
-            lines.push(self.notes.clone());
-        }
+            )
+        }));
+        push(self.default_value.as_ref().map(|d| format!("Default: {d}")));
+        push(
+            self.example
+                .as_ref()
+                .map(|e| format!("Example in cleanup.cfg: {e}")),
+        );
+        push((!self.notes.is_empty()).then(|| self.notes.clone()));
         lines.push(format!("Source: {}", self.source));
         lines
     }

@@ -12,6 +12,8 @@ pub struct XmlNode {
     pub text: String,
 }
 
+const LEAD_ATTRS: &[&str] = &["StringName", "Name", "Id", "id", "name"];
+
 impl XmlNode {
     pub fn new(tag: impl Into<String>) -> Self {
         XmlNode {
@@ -64,7 +66,7 @@ impl XmlNode {
     fn lead_name(&self) -> &str {
         self.attrs
             .iter()
-            .find(|(name, _)| matches!(name.as_str(), "StringName" | "Name" | "Id" | "id" | "name"))
+            .find(|(name, _)| LEAD_ATTRS.contains(&name.as_str()))
             .map_or(self.tag.as_str(), |(_, value)| value.as_str())
     }
 
@@ -102,9 +104,7 @@ impl XmlNode {
             if name.starts_with('_') {
                 continue;
             }
-            if lead.is_none()
-                && matches!(name.as_str(), "StringName" | "Name" | "Id" | "id" | "name")
-            {
+            if lead.is_none() && LEAD_ATTRS.contains(&name.as_str()) {
                 lead = Some(value);
             } else if parts.len() < MAX_ATTRS {
                 parts.push(format!("{name}={}", truncate(value, MAX_VALUE_CHARS)));
@@ -200,19 +200,15 @@ pub fn decode_bytes(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8(rest.to_vec()).ok();
     }
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        return String::from_utf16(&units).ok();
+    let utf16 = |rest: &[u8], from: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|c| from([c[0], c[1]])).collect();
+        String::from_utf16(&units).ok()
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, u16::from_le_bytes);
     }
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-            .collect();
-        return String::from_utf16(&units).ok();
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, u16::from_be_bytes);
     }
     String::from_utf8(bytes.to_vec()).ok()
 }
@@ -260,19 +256,23 @@ pub fn parse_str(text: &str) -> Option<XmlNode> {
                 if let Some(top) = stack.last_mut() {
                     // quick-xml splits &lt; etc. into separate events
                     let name: &str = &e;
-                    match name {
-                        "lt" => top.text.push('<'),
-                        "gt" => top.text.push('>'),
-                        "amp" => top.text.push('&'),
-                        "quot" => top.text.push('"'),
-                        "apos" => top.text.push('\''),
-                        "nbsp" => top.text.push(' '),
-                        _ => match e.resolve_char_ref() {
+                    const ENTITIES: &[(&str, char)] = &[
+                        ("lt", '<'),
+                        ("gt", '>'),
+                        ("amp", '&'),
+                        ("quot", '"'),
+                        ("apos", '\''),
+                        ("nbsp", ' '),
+                    ];
+                    if let Some((_, ch)) = ENTITIES.iter().find(|(n, _)| *n == name) {
+                        top.text.push(*ch);
+                    } else {
+                        match e.resolve_char_ref() {
                             Ok(Some(ch)) => top.text.push(ch),
                             _ => {
                                 let _ = write!(top.text, "&{name};");
                             }
-                        },
+                        }
                     }
                 }
             }

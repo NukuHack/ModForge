@@ -81,19 +81,6 @@ pub enum Target {
 }
 
 impl Target {
-    /// Stable numbering shared with `NativeTex.java`.
-    #[must_use]
-    pub const fn from_id(id: i32) -> Option<Self> {
-        Some(match id {
-            0 => Target::Bc1,
-            1 => Target::Bc3,
-            2 => Target::Bc5,
-            3 => Target::Bc7,
-            4 => Target::Rgba8,
-            5 => Target::Bc4,
-            _ => return None,
-        })
-    }
     const fn content(self) -> DecodeContent {
         match self {
             Target::Bc1 => DecodeContent::Bc1,

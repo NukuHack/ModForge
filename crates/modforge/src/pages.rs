@@ -254,29 +254,138 @@ pub fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(12.0);
 }
 
+pub fn colored_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    fill: egui::Color32,
+    size: Option<egui::Vec2>,
+) -> egui::Response {
+    let button = egui::Button::new(egui::RichText::new(text).strong().color(TITLEBAR))
+        .fill(fill)
+        .corner_radius(6.0);
+    match size {
+        Some(size) => ui.add_sized(size, button),
+        None => ui.add(button),
+    }
+}
+
 pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).strong().color(TITLEBAR))
-            .fill(ACCENT)
-            .corner_radius(6.0),
-    )
+    colored_button(ui, text, ACCENT, None)
 }
 
 pub fn primary_button_sized(ui: &mut egui::Ui, text: &str, size: egui::Vec2) -> egui::Response {
-    ui.add_sized(
-        size,
-        egui::Button::new(egui::RichText::new(text).strong().color(TITLEBAR))
-            .fill(ACCENT)
-            .corner_radius(6.0),
-    )
+    colored_button(ui, text, ACCENT, Some(size))
 }
 
 pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).strong().color(TITLEBAR))
-            .fill(DANGER)
-            .corner_radius(6.0),
-    )
+    colored_button(ui, text, DANGER, None)
+}
+
+pub fn combo_value<T: PartialEq + Clone, L: Into<egui::WidgetText>>(
+    ui: &mut egui::Ui,
+    id_salt: &'static str,
+    selected_text: impl Into<egui::WidgetText>,
+    value: &mut T,
+    options: impl IntoIterator<Item = (T, L)>,
+) {
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(selected_text)
+        .show_ui(ui, |ui| {
+            for (option, label) in options {
+                ui.selectable_value(value, option, label);
+            }
+        });
+}
+
+pub fn language_selector(ui: &mut egui::Ui, id_salt: &'static str, language: &mut Language) {
+    combo_value(
+        ui,
+        id_salt,
+        language.display_name(),
+        language,
+        Language::valid().map(|lang| (lang, lang.display_name())),
+    );
+}
+
+pub fn vscroll(id_salt: &'static str, max_height: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink([false, false])
+        .max_height(max_height)
+}
+
+pub fn vscroll_min(id_salt: &'static str, min_height: f32, max_height: f32) -> egui::ScrollArea {
+    vscroll(id_salt, max_height).min_scrolled_height(min_height)
+}
+
+pub fn truncate_ellipsis(text: String, limit: usize, keep: usize) -> String {
+    if text.chars().count() > limit {
+        format!("{}…", text.chars().take(keep).collect::<String>())
+    } else {
+        text
+    }
+}
+
+/// One Related row: class, clickable label, muted detail.
+pub fn related_row(ui: &mut egui::Ui, class: &str, label: &str, detail: &str) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(class).color(MUTED).size(12.0));
+        clicked = ui.selectable_label(false, label).clicked();
+        ui.label(
+            egui::RichText::new(detail)
+                .color(MUTED)
+                .size(11.0)
+                .monospace(),
+        );
+    });
+    clicked
+}
+
+/// Entity Name/Script rows (edit + new forms); returns Pick clicked.
+pub fn entity_form(
+    ui: &mut egui::Ui,
+    name: &mut String,
+    name_hint: &str,
+    script: &mut String,
+    script_hint: &str,
+    show_pick: bool,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        ui.add(
+            egui::TextEdit::singleline(name)
+                .hint_text(name_hint.to_owned())
+                .desired_width(300.0),
+        );
+    });
+    let mut pick = false;
+    ui.horizontal(|ui| {
+        ui.label("Script");
+        ui.add(
+            egui::TextEdit::singleline(script)
+                .hint_text(script_hint.to_owned())
+                .desired_width(420.0),
+        );
+        if show_pick && ui.button("Pick .lua…").clicked() {
+            pick = true;
+        }
+    });
+    pick
+}
+
+pub fn cache_get<K: PartialEq, V>(
+    slot: Option<&(K, std::rc::Rc<V>)>,
+    key: &K,
+) -> Option<std::rc::Rc<V>> {
+    match slot {
+        Some((cached_key, value)) if cached_key == key => Some(std::rc::Rc::clone(value)),
+        _ => None,
+    }
+}
+
+pub fn muted_label(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(egui::RichText::new(text).color(MUTED));
 }
 
 pub const CFG_RED: egui::Color32 = egui::Color32::from_rgb(255, 70, 70);
@@ -295,6 +404,54 @@ pub fn cfg_badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).color(color).size(11.0).strong());
         });
+}
+
+fn cfg_text_field(ui: &mut egui::Ui, text: &mut String, width: f32, color: egui::Color32) -> bool {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .desired_width(width)
+            .text_color(color),
+    )
+    .changed()
+}
+
+fn cfg_comment_field(ui: &mut egui::Ui, comment: &mut Option<String>, width: f32) -> bool {
+    let mut c = comment.clone().unwrap_or_default();
+    if ui
+        .add(
+            egui::TextEdit::singleline(&mut c)
+                .hint_text("; comment")
+                .desired_width(width),
+        )
+        .changed()
+    {
+        *comment = if c.trim().is_empty() { None } else { Some(c) };
+        true
+    } else {
+        false
+    }
+}
+
+/// False/true radio pair; returns true when either was clicked.
+fn radio_pair(ui: &mut egui::Ui, value: &mut bool, false_label: &str, true_label: &str) -> bool {
+    let false_clicked = ui.radio(!*value, false_label).clicked();
+    let true_clicked = ui.radio(*value, true_label).clicked();
+    if false_clicked {
+        *value = false;
+    }
+    if true_clicked {
+        *value = true;
+    }
+    false_clicked || true_clicked
+}
+
+fn copy_button(ui: &mut egui::Ui, label: &str, text: String) -> bool {
+    if ui.button(label).clicked() {
+        ui.ctx().copy_text(text);
+        true
+    } else {
+        false
+    }
 }
 
 fn cfg_line_has_issue(
@@ -412,7 +569,7 @@ impl App {
                     .strong()
                     .color(ACCENT),
             );
-            ui.label(egui::RichText::new(self.t("ui_app_subtitle")).color(MUTED));
+            muted_label(ui, self.t("ui_app_subtitle"));
             ui.add_space(24.0);
             let btn = egui::vec2(320.0, 38.0);
             if primary_button_sized(ui, &self.t("ui_open_mods"), btn).clicked() {
@@ -455,7 +612,7 @@ impl App {
                 .collect();
             if !recent.is_empty() {
                 ui.add_space(16.0);
-                ui.label(egui::RichText::new(self.t("ui_recent_mods")).color(MUTED));
+                muted_label(ui, self.t("ui_recent_mods"));
                 let mut open = None;
                 for (i, name) in &recent {
                     if ui.add_sized(btn, egui::Button::new(name)).clicked() {
@@ -480,8 +637,7 @@ impl App {
             {
                 let dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
                 if dir.trim().is_empty() {
-                    let msg = self.t("ui_loadout_no_gamedir");
-                    self.warn(msg);
+                    self.warn_key("ui_loadout_no_gamedir", &[]);
                 } else {
                     open_in_file_manager(std::path::Path::new(&dir));
                 }
@@ -512,8 +668,7 @@ impl App {
                 {
                     self.rescan_mods();
                     let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
-                    let msg = self.tf("ui_mods_loaded_count", &[&n.to_string()]);
-                    self.info(msg);
+                    self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
                 }
             }
             if ui.button(self.t("ui_mod_import")).clicked() {
@@ -546,7 +701,6 @@ impl App {
                     || m.author.to_lowercase().contains(&q)
             })
             .map(|(idx, m)| {
-                let _ = idx;
                 (
                     idx,
                     if m.name.is_empty() {
@@ -567,7 +721,7 @@ impl App {
         let mut open: Option<usize> = None;
         card(ui, "", |ui| {
             if mods.is_empty() {
-                ui.label(egui::RichText::new(self.t("ui_mods_not_Found")).color(MUTED));
+                muted_label(ui, self.t("ui_mods_not_Found"));
             }
             for (i, name, version, author, id) in &mods {
                 let editable = is_user_mod(author, &user);
@@ -641,19 +795,16 @@ impl App {
         if let Some(m) = load_mod(&folder) {
             let forge = self.forge.as_mut().unwrap();
             if forge.mods.iter().any(|x| x.id == m.id) {
-                let msg = self.tf("ui_mod_already_exists", &[&m.id]);
-                self.warn(msg);
+                self.warn_key("ui_mod_already_exists", &[&m.id]);
             } else {
                 let name = m.name.clone();
                 forge.mods.push(m);
                 let idx = forge.mods.len() - 1;
                 self.mark_unexported(idx);
-                let msg = self.tf("ui_mod_imported", &[&name]);
-                self.success(msg);
+                self.success_key("ui_mod_imported", &[&name]);
             }
         } else {
-            let msg = self.t("ui_import_failed_mod_null");
-            self.warn(msg);
+            self.warn_key("ui_import_failed_mod_null", &[]);
         }
     }
 
@@ -680,15 +831,10 @@ impl App {
         if self.busy.is_some() {
             return;
         }
-        let game_dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
-            let msg = self.t("ui_loadout_no_gamedir");
-            self.warn(msg);
+        let Some(game_dir) = self.game_dir_or_warn() else {
             return;
-        }
-        self.busy = Some(self.t("ui_loading"));
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        };
+        self.spawn_job("ui_loading", move |tx| {
             let mods = mods_dir(&game_dir);
             let mut placed = Vec::new();
             let mut errors = Vec::new();
@@ -711,8 +857,7 @@ impl App {
         let trash = self.forge.as_ref().unwrap().config_dir.join("Trash");
         let entries = trash_list(&trash);
         if entries.is_empty() {
-            let msg = self.t("ui_mod_trash_empty");
-            self.info(msg);
+            self.info_key("ui_mod_trash_empty", &[]);
         } else {
             self.modal = Some(Modal::RestoreMod {
                 entries,
@@ -729,13 +874,11 @@ impl App {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let msg = self.tf("ui_mod_restored", &[&name]);
-                self.success(msg);
+                self.success_key("ui_mod_restored", &[&name]);
                 self.rescan_mods();
             }
             Err(e) => {
-                let msg = self.tf("ui_mod_restore_failed", &[&e.to_string()]);
-                self.error(msg);
+                self.error_key("ui_mod_restore_failed", &[&e.to_string()]);
             }
         }
     }
@@ -840,11 +983,9 @@ impl App {
             }
             if danger_button(ui, &self.t("ui_mod_delete")).clicked() {
                 let name = self.mod_form.name.clone();
-                self.modal = Some(Modal::Confirm {
-                    title: self.t("ui_confirm_delete"),
-                    body: self.tf("ui_delete_mod_confirm", &[&name]),
-                    action: ConfirmAction::DeleteMod(index),
-                });
+                let title = self.t("ui_confirm_delete");
+                let body = self.tf("ui_delete_mod_confirm", &[&name]);
+                self.confirm(title, body, ConfirmAction::DeleteMod(index));
             }
             if ui
                 .button("Import table diff…")
@@ -871,13 +1012,11 @@ impl App {
 
     fn validate_mod_form(&mut self) -> bool {
         if self.mod_form.name.trim().is_empty() {
-            let msg = self.t("ui_error_mod_name_required");
-            self.error(msg);
+            self.error_key("ui_error_mod_name_required", &[]);
             return false;
         }
         if self.mod_form.version.trim().is_empty() {
-            let msg = self.t("ui_error_mod_version_required");
-            self.error(msg);
+            self.error_key("ui_error_mod_version_required", &[]);
             return false;
         }
         if !mod_id_valid(&self.mod_form.id) {
@@ -932,8 +1071,7 @@ impl App {
         form.apply(slot);
         let game_dir = forge.user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
-            let msg = self.t("ui_loadout_no_gamedir");
-            self.warn(msg);
+            self.warn_key("ui_loadout_no_gamedir", &[]);
             return false;
         }
         let m = forge.mods[index].clone();
@@ -941,11 +1079,9 @@ impl App {
         let folder = mod_folder(&game_dir, &m.id);
         let _ = modforge_core::cfg::save_mod_config(&folder, &m.id, &m.config);
         if ok {
-            let msg = self.tf("ui_manifest_saved", &[&m.name]);
-            self.success(msg);
+            self.success_key("ui_manifest_saved", &[&m.name]);
         } else {
-            let msg = self.t("ui_manifest_save_failed");
-            self.error(msg);
+            self.error_key("ui_manifest_save_failed", &[]);
         }
         ok
     }
@@ -1004,20 +1140,15 @@ impl App {
         let Some(m) = forge.mods.get(index).cloned() else {
             return;
         };
-        if forge.user_config.game_dir.trim().is_empty() {
-            let msg = self.t("ui_loadout_no_gamedir");
-            self.warn(msg);
-            return;
-        }
-        let game_dir = forge.user_config.game_dir.clone();
         let config_dir = forge.config_dir.clone();
+        let Some(game_dir) = self.game_dir_or_warn() else {
+            return;
+        };
         // manifest first, like Java
         let _ = write_manifest(&game_dir, &m);
         let _ =
             modforge_core::cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config);
-        self.busy = Some(self.t("ui_loading"));
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        self.spawn_job("ui_loading", move |tx| {
             // roadmap: automatic version bump when the build changes
             let folder = mod_folder(&game_dir, &m.id);
             let before = pak_fingerprint(&folder);
@@ -1033,7 +1164,7 @@ impl App {
                 m2.mod_version
             });
             let bumped = if export_error.is_some() { None } else { bumped };
-            let _ = tx.send(JobMsg::Exported(m.id.clone(), bumped, export_error));
+            let _ = tx.send(JobMsg::Exported(m.id, bumped, export_error));
         });
     }
 
@@ -1048,12 +1179,10 @@ impl App {
         if folder.exists() {
             match trash_move(&mods_dir(&game_dir), &folder, &config_dir.join("Trash")) {
                 Ok(target) => {
-                    let msg = self.tf("ui_mod_trashed", &[&id, &target.display().to_string()]);
-                    self.success(msg);
+                    self.success_key("ui_mod_trashed", &[&id, &target.display().to_string()]);
                 }
                 Err(e) => {
-                    let msg = self.tf("ui_delete_failed", &[&e.to_string()]);
-                    self.error(msg);
+                    self.error_key("ui_delete_failed", &[&e.to_string()]);
                     return;
                 }
             }
@@ -1114,16 +1243,16 @@ impl App {
             });
     }
 
-    pub fn source_items(&self, source: Option<usize>) -> &[ModItem] {
+    pub fn source_data(&self, source: Option<usize>) -> &ModData {
         let forge = self.forge.as_ref().unwrap();
-        let data = match source {
+        match source {
+            Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
             None => &forge.game,
-            Some(i) => match forge.mods.get(i) {
-                Some(m) => m,
-                None => &forge.game,
-            },
-        };
-        &data.items
+        }
+    }
+
+    pub fn source_items(&self, source: Option<usize>) -> &[ModItem] {
+        &self.source_data(source).items
     }
 
     fn items_page(&mut self, ui: &mut egui::Ui) {
@@ -1203,12 +1332,11 @@ impl App {
                     }
                     let row_count = items.len();
                     let mut clicked: Option<usize> = None;
-                    egui::ScrollArea::vertical()
-                        .id_salt("items_list")
-                        .min_scrolled_height(320.0)
-                        .auto_shrink([false, false])
-                        .max_height(self.page_list_height(150.0))
-                        .show_rows(ui, 24.0, row_count, |ui, range| {
+                    vscroll_min("items_list", 320.0, self.page_list_height(150.0)).show_rows(
+                        ui,
+                        24.0,
+                        row_count,
+                        |ui, range| {
                             for &idx in &items[range] {
                                 // Lightweight row data only. Cloning the
                                 // whole ModItem (attributes, nested XML)
@@ -1225,11 +1353,7 @@ impl App {
                                         item.entry.class,
                                         item.display_label_ref()
                                     );
-                                    let label = if text.chars().count() > 52 {
-                                        format!("{}…", text.chars().take(52).collect::<String>())
-                                    } else {
-                                        text
-                                    };
+                                    let label = truncate_ellipsis(text, 52, 52);
                                     (selected, label, item.icon_id())
                                 };
                                 ui.horizontal(|ui| {
@@ -1246,7 +1370,8 @@ impl App {
                                     }
                                 });
                             }
-                        });
+                        },
+                    );
                     if let Some(idx) = clicked {
                         let item = self.source_items(self.item_source)[idx].clone();
                         self.select_item(item);
@@ -1270,10 +1395,8 @@ impl App {
             entry: self.item_type_filter,
             search: self.item_search.clone(),
         };
-        if let Some((cached_key, indices)) = &self.filter_cache {
-            if *cached_key == key {
-                return std::rc::Rc::clone(indices);
-            }
+        if let Some(indices) = cache_get(self.filter_cache.as_ref(), &key) {
+            return indices;
         }
         let source = self.source_items(self.item_source);
         let needle = self.item_search.trim();
@@ -1333,12 +1456,8 @@ impl App {
     fn pool_item(&self, pos: usize) -> Option<ModItem> {
         let cache = self.relation_cache.as_ref()?;
         let (source, idx) = cache.pool.get(pos)?;
-        let forge = self.forge.as_ref()?;
-        let items = match source {
-            Some(i) => &forge.mods.get(*i).unwrap_or(&forge.game).items,
-            None => &forge.game.items,
-        };
-        items.get(*idx).cloned()
+        self.forge.as_ref()?;
+        self.source_items(*source).get(*idx).cloned()
     }
 
     /// Item whose id is exactly `id`, for clickable attribute values.
@@ -1365,10 +1484,8 @@ impl App {
         } else {
             &self.bundle_cache
         };
-        if let Some((cached_key, bundle)) = cache_slot {
-            if *cached_key == key {
-                return std::rc::Rc::clone(bundle);
-            }
+        if let Some(bundle) = cache_get(cache_slot.as_ref(), &key) {
+            return bundle;
         }
         self.ensure_relation_cache();
         let positions: Vec<usize> = match self.relation_cache.as_ref() {
@@ -1412,7 +1529,7 @@ impl App {
     fn item_detail(&mut self, ui: &mut egui::Ui) {
         let Some(item) = self.selected_item.clone() else {
             ui.label(egui::RichText::new(self.t("ui_select_item")).strong());
-            ui.label(egui::RichText::new(self.t("ui_details_appear_here")).color(MUTED));
+            muted_label(ui, self.t("ui_details_appear_here"));
             return;
         };
         ui.horizontal(|ui| {
@@ -1489,11 +1606,7 @@ impl App {
                         .enumerate()
                         .map(|(index, attr)| {
                             let value = attr.display_value();
-                            let shown = if value.chars().count() > 300 {
-                                format!("{}…", value.chars().take(300).collect::<String>())
-                            } else {
-                                value
-                            };
+                            let shown = truncate_ellipsis(value, 300, 300);
                             let copy_xml = matches!(
                                 &attr.value,
                                 modforge_core::model::AttrValue::XmlNode(node)
@@ -1523,198 +1636,178 @@ impl App {
         // own id so it never shares scroll state with the items list,
         // and auto_shrink off so the scrollbar stays at the right edge
         // instead of jumping with the widest visible row.
-        egui::ScrollArea::vertical()
-            .id_salt("item_detail")
-            .min_scrolled_height(320.0)
-            .auto_shrink([false, false])
-            .max_height(self.page_list_height(210.0))
-            .show(ui, |ui| {
-                ui.group(|ui| {
-                    ui.label(egui::RichText::new("Actions").strong().color(ACCENT));
+        vscroll_min("item_detail", 320.0, self.page_list_height(210.0)).show(ui, |ui| {
+            ui.group(|ui| {
+                ui.label(egui::RichText::new("Actions").strong().color(ACCENT));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(self.t("ui_copy_id")).clicked() {
+                        ui.ctx().copy_text(item.id.clone());
+                        self.success_key("ui_copied_id", &[&item.id]);
+                    }
+                    if ui.button(self.t("ui_copy_all_details")).clicked() {
+                        ui.ctx().copy_text(item.details());
+                        self.success_key("ui_copied_all_details", &[]);
+                    }
+                    if ui.button(self.t("ui_edit_item")).clicked() {
+                        self.open_item_editor((*item).clone(), self.item_source);
+                    }
+                    if ui.button(self.t("ui_add_to_mod")).clicked() {
+                        self.modal = Some(Modal::AddToMod {
+                            item: Box::new((*item).clone()),
+                            selected: 0,
+                        });
+                    }
+                    if ui.button(self.t("ui_edit_lang")).clicked() {
+                        self.open_lang_editor_item(&item);
+                    }
+                    if ui.button(self.t("ui_starting_inventory_toggle")).clicked() {
+                        self.toggle_starting_inventory(&item);
+                    }
+                    if self.item_source.is_some()
+                        && item.icon_id().is_some()
+                        && ui.button(self.t("ui_replace_icon")).clicked()
+                    {
+                        self.replace_icon(&item);
+                    }
+                    if let Some(mod_index) = self.item_source {
+                        if danger_button(ui, "✕").clicked() {
+                            let title = self.t("ui_delete_item_title");
+                            let body = self.tf("ui_delete_item_confirm", &[&item.id]);
+                            self.confirm(
+                                title,
+                                body,
+                                ConfirmAction::DeleteItem {
+                                    mod_index,
+                                    item: Box::new((*item).clone()),
+                                },
+                            );
+                        }
+                    }
+                });
+            });
+            if !related.is_empty() {
+                ui.add_space(8.0);
+                // Collapsed by default: relations run both ways, so
+                // this list is often dozens of rows the user did
+                // not ask for. Direct references are clickable in
+                // the attribute list below instead.
+                egui::CollapsingHeader::new(
+                    egui::RichText::new(format!("Related ({})", related.len()))
+                        .strong()
+                        .color(ACCENT),
+                )
+                .id_salt(("related", item.entry.class, &item.id))
+                .default_open(false)
+                .show(ui, |ui| {
+                    for (index, class, label, id) in related {
+                        if related_row(ui, class, label, id) {
+                            jump = Some(bundle[*index].clone());
+                        }
+                    }
+                    // Direct is a subset of the whole bundle, so
+                    // equal lengths mean identical sets: one
+                    // button instead of two doing the same thing.
+                    let same = direct_bundle.len() == bundle.len();
+                    let variants: Vec<(String, &str, &std::rc::Rc<Vec<ModItem>>)> = if same {
+                        vec![(
+                            format!("Copy bundle ({}) to mod…", bundle.len()),
+                            "",
+                            &bundle,
+                        )]
+                    } else {
+                        vec![
+                            (
+                                format!("Copy direct ({}) to mod…", direct_bundle.len()),
+                                "This item plus rows directly connected to it (one layer)",
+                                &direct_bundle,
+                            ),
+                            (
+                                format!("Copy whole bundle ({}) to mod…", bundle.len()),
+                                "Everything connected, transitively",
+                                &bundle,
+                            ),
+                        ]
+                    };
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button(self.t("ui_copy_id")).clicked() {
-                            ui.ctx().copy_text(item.id.clone());
-                            let msg = self.tf("ui_copied_id", &[&item.id]);
-                            self.success(msg);
-                        }
-                        if ui.button(self.t("ui_copy_all_details")).clicked() {
-                            ui.ctx().copy_text(item.details());
-                            let msg = self.t("ui_copied_all_details");
-                            self.success(msg);
-                        }
-                        if ui.button(self.t("ui_edit_item")).clicked() {
-                            self.open_item_editor((*item).clone(), self.item_source);
-                        }
-                        if ui.button(self.t("ui_add_to_mod")).clicked() {
-                            self.modal = Some(Modal::AddToMod {
-                                item: Box::new((*item).clone()),
-                                selected: 0,
-                            });
-                        }
-                        if ui.button(self.t("ui_edit_lang")).clicked() {
-                            self.open_lang_editor_item(&item);
-                        }
-                        if ui.button(self.t("ui_starting_inventory_toggle")).clicked() {
-                            self.toggle_starting_inventory(&item);
-                        }
-                        if self.item_source.is_some()
-                            && item.icon_id().is_some()
-                            && ui.button(self.t("ui_replace_icon")).clicked()
-                        {
-                            self.replace_icon(&item);
+                        for (label, hover, items) in &variants {
+                            let mut button = ui.button(label);
+                            if !hover.is_empty() {
+                                button = button.on_hover_text(*hover);
+                            }
+                            if button.clicked() {
+                                self.modal = Some(Modal::AddBundleToMod {
+                                    items: (***items).clone(),
+                                    selected: self.item_source.unwrap_or(0),
+                                    new_ids: true,
+                                });
+                            }
                         }
                         if let Some(mod_index) = self.item_source {
-                            if danger_button(ui, "✕").clicked() {
-                                self.modal = Some(Modal::Confirm {
-                                    title: self.t("ui_delete_item_title"),
-                                    body: self.tf("ui_delete_item_confirm", &[&item.id]),
-                                    action: ConfirmAction::DeleteItem {
-                                        mod_index,
-                                        item: Box::new((*item).clone()),
-                                    },
-                                });
+                            let duplicates: Vec<(&str, &std::rc::Rc<Vec<ModItem>>)> = if same {
+                                vec![("Duplicate bundle here (new ids)", &bundle)]
+                            } else {
+                                vec![
+                                    ("Duplicate direct here (new ids)", &direct_bundle),
+                                    ("Duplicate whole bundle here (new ids)", &bundle),
+                                ]
+                            };
+                            for (label, items) in duplicates {
+                                if ui.button(label).clicked() {
+                                    self.add_bundle_to_mod(items, mod_index, true);
+                                }
                             }
                         }
                     });
                 });
-                if !related.is_empty() {
-                    ui.add_space(8.0);
-                    // Collapsed by default: relations run both ways, so
-                    // this list is often dozens of rows the user did
-                    // not ask for. Direct references are clickable in
-                    // the attribute list below instead.
-                    egui::CollapsingHeader::new(
-                        egui::RichText::new(format!("Related ({})", related.len()))
-                            .strong()
-                            .color(ACCENT),
-                    )
-                    .id_salt(("related", item.entry.class, &item.id))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        for (index, class, label, id) in related {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(*class).color(MUTED).size(12.0));
-                                if ui.selectable_label(false, label).clicked() {
-                                    jump = Some(bundle[*index].clone());
-                                }
-                                ui.label(
-                                    egui::RichText::new(id).color(MUTED).size(11.0).monospace(),
-                                );
-                            });
-                        }
-                        // Direct is a subset of the whole bundle, so
-                        // equal lengths mean identical sets: one
-                        // button instead of two doing the same thing.
-                        let same = direct_bundle.len() == bundle.len();
-                        ui.horizontal_wrapped(|ui| {
-                            if same {
-                                if ui
-                                    .button(format!("Copy bundle ({}) to mod…", bundle.len()))
-                                    .clicked()
-                                {
-                                    self.modal = Some(Modal::AddBundleToMod {
-                                        items: (*bundle).clone(),
-                                        selected: self.item_source.unwrap_or(0),
-                                        new_ids: true,
-                                    });
-                                }
-                            } else {
-                                if ui
-                                    .button(format!(
-                                        "Copy direct ({}) to mod…",
-                                        direct_bundle.len()
-                                    ))
-                                    .on_hover_text(
-                                        "This item plus rows directly connected to it (one layer)",
-                                    )
-                                    .clicked()
-                                {
-                                    self.modal = Some(Modal::AddBundleToMod {
-                                        items: (*direct_bundle).clone(),
-                                        selected: self.item_source.unwrap_or(0),
-                                        new_ids: true,
-                                    });
-                                }
-                                if ui
-                                    .button(format!("Copy whole bundle ({}) to mod…", bundle.len()))
-                                    .on_hover_text("Everything connected, transitively")
-                                    .clicked()
-                                {
-                                    self.modal = Some(Modal::AddBundleToMod {
-                                        items: (*bundle).clone(),
-                                        selected: self.item_source.unwrap_or(0),
-                                        new_ids: true,
-                                    });
-                                }
-                            }
-                            if let Some(mod_index) = self.item_source {
-                                if same {
-                                    if ui.button("Duplicate bundle here (new ids)").clicked() {
-                                        self.add_bundle_to_mod(&bundle, mod_index, true);
-                                    }
-                                } else {
-                                    if ui.button("Duplicate direct here (new ids)").clicked() {
-                                        self.add_bundle_to_mod(&direct_bundle, mod_index, true);
-                                    }
-                                    if ui.button("Duplicate whole bundle here (new ids)").clicked()
-                                    {
-                                        self.add_bundle_to_mod(&bundle, mod_index, true);
-                                    }
-                                }
-                            }
-                        });
-                    });
-                }
-                // STORM items have no attribute rows; show the document
-                // XML where an ordinary item's data would be.
-                if let Some(storm_xml) = &detail.storm_xml {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("XML preview").strong().color(ACCENT));
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(storm_xml).monospace().size(12.0))
-                            .selectable(true),
-                    );
-                }
+            }
+            // STORM items have no attribute rows; show the document
+            // XML where an ordinary item's data would be.
+            if let Some(storm_xml) = &detail.storm_xml {
                 ui.add_space(8.0);
-                for (index, name, shown, copy_xml, link) in &detail.attrs {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{name}:"))
-                                .color(ACCENT)
-                                .size(13.0),
-                        );
-                        if let Some(target_id) = link {
-                            // The referenced id itself is the link.
-                            if ui
-                                .link(egui::RichText::new(shown).size(13.0).monospace())
-                                .on_hover_text("Open the referenced item")
-                                .clicked()
-                            {
-                                jump_id = Some(target_id.clone());
-                            }
-                        } else {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(shown).size(13.0))
-                                    .selectable(true),
-                            );
-                        }
-                        if *copy_xml
-                            && ui
-                                .small_button("Copy XML")
-                                .on_hover_text(
-                                    "Copy the full nested XML tree (the preview is bounded)",
-                                )
-                                .clicked()
+                ui.label(egui::RichText::new("XML preview").strong().color(ACCENT));
+                ui.add(
+                    egui::Label::new(egui::RichText::new(storm_xml).monospace().size(12.0))
+                        .selectable(true),
+                );
+            }
+            ui.add_space(8.0);
+            for (index, name, shown, copy_xml, link) in &detail.attrs {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{name}:"))
+                            .color(ACCENT)
+                            .size(13.0),
+                    );
+                    if let Some(target_id) = link {
+                        // The referenced id itself is the link.
+                        if ui
+                            .link(egui::RichText::new(shown).size(13.0).monospace())
+                            .on_hover_text("Open the referenced item")
+                            .clicked()
                         {
-                            if let Some(modforge_core::model::AttrValue::XmlNode(node)) =
-                                item.attributes().get(*index).map(|attr| &attr.value)
-                            {
-                                ui.ctx().copy_text(node.render(0));
-                            }
+                            jump_id = Some(target_id.clone());
                         }
-                    });
-                }
-            });
+                    } else {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(shown).size(13.0))
+                                .selectable(true),
+                        );
+                    }
+                    if *copy_xml
+                        && ui
+                            .small_button("Copy XML")
+                            .on_hover_text("Copy the full nested XML tree (the preview is bounded)")
+                            .clicked()
+                    {
+                        if let Some(modforge_core::model::AttrValue::XmlNode(node)) =
+                            item.attributes().get(*index).map(|attr| &attr.value)
+                        {
+                            ui.ctx().copy_text(node.render(0));
+                        }
+                    }
+                });
+            }
+        });
         self.detail_cache = Some(detail);
         if let Some(id) = jump_id {
             jump = self.item_by_id(&id);
@@ -1810,26 +1903,22 @@ impl App {
         self.icon_cache.remove(&(self.item_source, icon_id.clone()));
         self.icon_cache
             .remove(&(self.item_source, icon_id.to_lowercase()));
-        let msg = self.tf("ui_icon_replaced", &[&icon_id]);
-        self.success(msg);
+        self.success_key("ui_icon_replaced", &[&icon_id]);
     }
 
     fn toggle_starting_inventory(&mut self, item: &ModItem) {
         let Some(mod_index) = self.item_source else {
-            let msg = self.t("ui_starting_inventory_not_in_mod");
-            self.warn(msg);
+            self.warn_key("ui_starting_inventory_not_in_mod", &[]);
             return;
         };
         let forge = self.forge.as_ref().unwrap();
         let game_dir = forge.user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
-            let msg = self.t("ui_starting_inventory_not_in_mod");
-            self.warn(msg);
+            self.warn_key("ui_starting_inventory_not_in_mod", &[]);
             return;
         }
         let Some(name) = item.attr_string("Name") else {
-            let msg = self.t("ui_starting_inventory_not_in_mod");
-            self.warn(msg);
+            self.warn_key("ui_starting_inventory_not_in_mod", &[]);
             return;
         };
         let folder = mod_folder(&game_dir, &forge.mods[mod_index].id);
@@ -1847,8 +1936,7 @@ impl App {
         } else {
             "ui_starting_inventory_removed"
         };
-        let msg = self.tf(key, &[&name]);
-        self.success(msg);
+        self.success_key(key, &[&name]);
     }
 
     // ── Localization browser ──────────────────────────────────────────────
@@ -1867,31 +1955,18 @@ impl App {
             self.mod_selector(ui, "lang_mod", &mut source, true);
             self.lang_source = source;
             ui.label(self.t("ui_lang"));
-            egui::ComboBox::from_id_salt("lang_choice")
-                .selected_text(self.lang_choice.display_name())
-                .show_ui(ui, |ui| {
-                    for lang in Language::valid() {
-                        ui.selectable_value(&mut self.lang_choice, lang, lang.display_name());
-                    }
-                });
+            language_selector(ui, "lang_choice", &mut self.lang_choice);
             ui.label(self.t("ui_type"));
-            egui::ComboBox::from_id_salt("lang_type")
-                .selected_text(self.lang_type_filter.clone())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.lang_type_filter,
-                        "All Attributes".to_owned(),
-                        "All Attributes",
-                    );
-                    ui.selectable_value(
-                        &mut self.lang_type_filter,
-                        "Only with Item".to_owned(),
-                        "Only with Item",
-                    );
-                    for hint in LANG_ATTR_HINTS {
-                        ui.selectable_value(&mut self.lang_type_filter, hint.to_string(), *hint);
-                    }
-                });
+            combo_value(
+                ui,
+                "lang_type",
+                self.lang_type_filter.clone(),
+                &mut self.lang_type_filter,
+                ["All Attributes", "Only with Item"]
+                    .into_iter()
+                    .chain(LANG_ATTR_HINTS.iter().copied())
+                    .map(|hint| (hint.to_owned(), hint)),
+            );
             let hint = self.t("ui_search_keys_or_values");
             search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
         });
@@ -1913,12 +1988,11 @@ impl App {
                 // frame made this page run at ~2fps. Only the visible
                 // rows exist as widgets now.
                 let mut clicked: Option<usize> = None;
-                egui::ScrollArea::vertical()
-                    .id_salt("lang_list")
-                    .min_scrolled_height(320.0)
-                    .auto_shrink([false, false])
-                    .max_height(self.page_list_height(150.0))
-                    .show_rows(ui, 22.0, entries.len(), |ui, range| {
+                vscroll_min("lang_list", 320.0, self.page_list_height(150.0)).show_rows(
+                    ui,
+                    22.0,
+                    entries.len(),
+                    |ui, range| {
                         for idx in range {
                             let (key, _value, _related) = &entries[idx];
                             let selected = self
@@ -1935,7 +2009,8 @@ impl App {
                                 clicked = Some(idx);
                             }
                         }
-                    });
+                    },
+                );
                 if let Some(idx) = clicked {
                     self.lang_selected = Some(entries[idx].clone());
                 }
@@ -1950,13 +2025,11 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(self.t("ui_copy_key")).clicked() {
                             ui.ctx().copy_text(key.clone());
-                            let msg = self.tf("ui_copied_key", &[&key]);
-                            self.success(msg);
+                            self.success_key("ui_copied_key", &[&key]);
                         }
                         if ui.button(self.t("ui_copy_value")).clicked() {
                             ui.ctx().copy_text(value.clone());
-                            let msg = self.t("ui_copied_value");
-                            self.success(msg);
+                            self.success_key("ui_copied_value", &[]);
                         }
                         if ui.button(self.t("ui_edit_lang")).clicked() {
                             self.open_lang_editor_standalone(key.clone(), value.clone());
@@ -1975,27 +2048,18 @@ impl App {
                         .default_open(false)
                         .show(ui, |ui| {
                             for (attr, class, label, id) in &related {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(*class).color(MUTED).size(12.0));
-                                    if ui.selectable_label(false, label).clicked() {
-                                        if let Some(item) = self.find_item(class, id) {
-                                            self.item_source = self.lang_source;
-                                            self.page = Page::Items;
-                                            self.select_item(item);
-                                        }
+                                if related_row(ui, class, label, &format!("{attr} · {id}")) {
+                                    if let Some(item) = self.find_item(class, id) {
+                                        self.item_source = self.lang_source;
+                                        self.page = Page::Items;
+                                        self.select_item(item);
                                     }
-                                    ui.label(
-                                        egui::RichText::new(format!("{attr} · {id}"))
-                                            .color(MUTED)
-                                            .size(11.0)
-                                            .monospace(),
-                                    );
-                                });
+                                }
                             }
                         });
                     }
                 } else {
-                    ui.label(egui::RichText::new(self.t("ui_select_entry")).color(MUTED));
+                    muted_label(ui, self.t("ui_select_entry"));
                 }
             });
         });
@@ -2025,10 +2089,8 @@ impl App {
             self.lang_type_filter.clone(),
             self.lang_search.clone(),
         );
-        if let Some((cached_key, entries)) = &self.lang_cache {
-            if *cached_key == key {
-                return entries.clone();
-            }
+        if let Some(entries) = cache_get(self.lang_cache.as_ref(), &key) {
+            return entries;
         }
         let entries = std::rc::Rc::new(self.build_lang_entries());
         self.lang_cache = Some((key, entries.clone()));
@@ -2036,11 +2098,7 @@ impl App {
     }
 
     fn build_lang_entries(&self) -> Vec<crate::app::LangRow> {
-        let forge = self.forge.as_ref().unwrap();
-        let data = match self.lang_source {
-            None => &forge.game,
-            Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
-        };
+        let data = self.source_data(self.lang_source);
         let Some(map) = data.localizations.get(&self.lang_choice) else {
             return Vec::new();
         };
@@ -2088,7 +2146,7 @@ impl App {
 
     fn archive_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_archive_title"));
-        ui.label(egui::RichText::new(self.t("ui_archive_description")).color(MUTED));
+        muted_label(ui, self.t("ui_archive_description"));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if ui
@@ -2131,9 +2189,7 @@ impl App {
                         if modforge_core::pak::is_zip_like(&p) {
                             self.archive.input = p.display().to_string();
                         } else {
-                            let msg =
-                                self.tf("ui_archive_not_archive", &[&p.display().to_string()]);
-                            self.warn(msg);
+                            self.warn_key("ui_archive_not_archive", &[&p.display().to_string()]);
                         }
                     }
                 }
@@ -2197,8 +2253,6 @@ impl App {
     fn run_archive(&mut self) {
         let state = self.archive.clone();
         self.archive.done_output = Some(PathBuf::from(&state.output));
-        self.busy = Some(self.t("ui_loading"));
-        let tx = self.tx.clone();
         let success_text = self.tf(
             "ui_archive_success",
             &[if state.compress {
@@ -2212,7 +2266,7 @@ impl App {
             self.t("ui_archive_failed"),
             self.t("ui_archive_failed_reason")
         );
-        std::thread::spawn(move || {
+        self.spawn_job("ui_loading", move |tx| {
             let input = PathBuf::from(&state.input);
             let output = PathBuf::from(&state.output);
             let result = if state.compress {
@@ -2350,10 +2404,7 @@ impl App {
         }
         ui.add_space(10.0);
         card(ui, &self.t("ui_kcd_log"), |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("kcd_log")
-                .auto_shrink([false, false])
-                .max_height(240.0)
+            vscroll("kcd_log", 240.0)
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     for line in &self.kcd_log {
@@ -2372,21 +2423,18 @@ impl App {
             .join("kcd-converter.properties");
         let _ = self.kcd.save(&prefs_path);
         if self.kcd.input.trim().is_empty() || self.kcd.output.trim().is_empty() {
-            let msg = self.t("ui_kcd_missing_paths");
-            self.warn(msg);
+            self.warn_key("ui_kcd_missing_paths", &[]);
             return;
         }
         let prefs = self.kcd.clone();
         self.kcd_log.clear();
-        self.busy = Some(self.t("ui_loading"));
-        let tx = self.tx.clone();
         let texts = (
             self.t("ui_kcd_log_starting"),
             self.tf("ui_kcd_log_input", &[&prefs.input]),
             self.tf("ui_kcd_log_output", &[&prefs.output]),
             self.t("ui_kcd_log_done"),
         );
-        std::thread::spawn(move || {
+        self.spawn_job("ui_loading", move |tx| {
             let mut log = vec![texts.0, texts.1, texts.2];
             let input = PathBuf::from(&prefs.input);
             let output = PathBuf::from(&prefs.output);
@@ -2480,16 +2528,47 @@ impl App {
 
     // ── Loadouts ──────────────────────────────────────────────────────────
 
+    /// One loadout column (available/active): heading + selectable
+    /// rows; returns the double-clicked mod id, if any.
+    fn loadout_list(
+        ui: &mut egui::Ui,
+        title: String,
+        width: f32,
+        height: f32,
+        id_salt: &'static str,
+        rows: &[(String, String)],
+        selected: &mut Option<String>,
+    ) -> Option<String> {
+        let mut double_clicked = None;
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.label(egui::RichText::new(title).strong().color(ACCENT));
+            vscroll(id_salt, height).show(ui, |ui| {
+                for (id, name) in rows {
+                    let is_selected = selected.as_deref() == Some(id.as_str());
+                    let resp = ui.selectable_label(is_selected, format!("{name} ({id})"));
+                    if resp.clicked() {
+                        *selected = Some(id.clone());
+                    }
+                    if resp.double_clicked() {
+                        double_clicked = Some(id.clone());
+                    }
+                }
+            });
+        });
+        double_clicked
+    }
+
     fn loadouts_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_loadouts"));
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("loadout_slot")
-                .selected_text(self.loadout_slot.label())
-                .show_ui(ui, |ui| {
-                    for slot in LoadoutSlot::ALL {
-                        ui.selectable_value(&mut self.loadout_slot, slot, slot.label());
-                    }
-                });
+            combo_value(
+                ui,
+                "loadout_slot",
+                self.loadout_slot.label(),
+                &mut self.loadout_slot,
+                LoadoutSlot::ALL.map(|slot| (slot, slot.label())),
+            );
             if ui.button(self.t("ui_loadout_save")).clicked() {
                 let path = self
                     .forge
@@ -2499,12 +2578,10 @@ impl App {
                     .join("loadouts.properties");
                 match self.loadouts.save(&path) {
                     Ok(()) => {
-                        let msg = self.t("ui_loadout_saved");
-                        self.success(msg);
+                        self.success_key("ui_loadout_saved", &[]);
                     }
                     Err(e) => {
-                        let msg = self.tf("ui_loadout_save_failed", &[&e.to_string()]);
-                        self.error(msg);
+                        self.error_key("ui_loadout_save_failed", &[&e.to_string()]);
                     }
                 }
             }
@@ -2532,32 +2609,28 @@ impl App {
             .filter(|(id, _)| !active.contains(id))
             .cloned()
             .collect();
+        let active_rows: Vec<(String, String)> = active
+            .iter()
+            .map(|id| {
+                let name = all_mods
+                    .iter()
+                    .find(|(mid, _)| mid == id)
+                    .map_or_else(|| id.clone(), |(_, n)| n.clone());
+                (id.clone(), name)
+            })
+            .collect();
         ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width((self.page_width * 0.34).clamp(300.0, 560.0));
-                ui.label(
-                    egui::RichText::new(self.t("ui_loadout_available"))
-                        .strong()
-                        .color(ACCENT),
-                );
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .max_height(self.page_list_height(260.0))
-                    .id_salt("loadout_avail")
-                    .show(ui, |ui| {
-                        for (id, name) in &available {
-                            let selected =
-                                self.loadout_available_sel.as_deref() == Some(id.as_str());
-                            let resp = ui.selectable_label(selected, format!("{name} ({id})"));
-                            if resp.clicked() {
-                                self.loadout_available_sel = Some(id.clone());
-                            }
-                            if resp.double_clicked() {
-                                self.loadouts.add(slot, id);
-                            }
-                        }
-                    });
-            });
+            if let Some(id) = Self::loadout_list(
+                ui,
+                self.t("ui_loadout_available"),
+                (self.page_width * 0.34).clamp(300.0, 560.0),
+                self.page_list_height(260.0),
+                "loadout_avail",
+                &available,
+                &mut self.loadout_available_sel,
+            ) {
+                self.loadouts.add(slot, &id);
+            }
             ui.vertical(|ui| {
                 ui.add_space(40.0);
                 if ui.button(self.t("ui_loadout_add")).clicked() {
@@ -2581,40 +2654,23 @@ impl App {
                     }
                 }
             });
-            ui.vertical(|ui| {
-                ui.set_width((self.page_width * 0.34).clamp(300.0, 560.0));
-                ui.label(
-                    egui::RichText::new(self.t("ui_loadout_active"))
-                        .strong()
-                        .color(ACCENT),
-                );
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .max_height(self.page_list_height(260.0))
-                    .id_salt("loadout_active")
-                    .show(ui, |ui| {
-                        for id in &active {
-                            let name = all_mods
-                                .iter()
-                                .find(|(mid, _)| mid == id)
-                                .map_or_else(|| id.clone(), |(_, n)| n.clone());
-                            let selected = self.loadout_active_sel.as_deref() == Some(id.as_str());
-                            let resp = ui.selectable_label(selected, format!("{name} ({id})"));
-                            if resp.clicked() {
-                                self.loadout_active_sel = Some(id.clone());
-                            }
-                            if resp.double_clicked() {
-                                self.loadouts.remove(slot, id);
-                            }
-                        }
-                    });
-            });
+            if let Some(id) = Self::loadout_list(
+                ui,
+                self.t("ui_loadout_active"),
+                (self.page_width * 0.34).clamp(300.0, 560.0),
+                self.page_list_height(260.0),
+                "loadout_active",
+                &active_rows,
+                &mut self.loadout_active_sel,
+            ) {
+                self.loadouts.remove(slot, &id);
+            }
         });
         ui.add_space(10.0);
         card(ui, &self.t("ui_loadout_buffs"), |ui| {
             let sums = self.loadout_buff_sums(&active);
             if sums.is_empty() {
-                ui.label(egui::RichText::new("—").color(MUTED));
+                muted_label(ui, "—");
             }
             for sum in sums {
                 ui.label(
@@ -2652,20 +2708,15 @@ impl App {
     }
 
     fn apply_loadout(&mut self) {
-        let forge = self.forge.as_ref().unwrap();
-        let game_dir = forge.user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
-            let msg = self.t("ui_loadout_no_gamedir");
-            self.warn(msg);
+        let Some(game_dir) = self.game_dir_or_warn() else {
             return;
-        }
+        };
         let slot = self.loadout_slot;
         let ids: Vec<String> = self.loadouts.get(slot).to_vec();
         // empty loadout applies as "delete mod_order.txt" (alphabetical)
         let invalid = invalid_mod_ids(ids.iter().map(String::as_str));
         if !invalid.is_empty() {
-            let msg = self.tf("ui_loadout_invalid_ids", &[&invalid.join(", ")]);
-            self.error(msg);
+            self.error_key("ui_loadout_invalid_ids", &[&invalid.join(", ")]);
             return;
         }
         // roadmap: conflict-check the active loadout when writing mod_order.txt
@@ -2680,18 +2731,15 @@ impl App {
             let scan = modforge_core::conflicts::scan_only(&roots, &only, &resolver);
             if !scan.conflicts.is_empty() {
                 let n = scan.conflicts.len();
-                let msg = self.tf("ui_loadout_conflicts", &[&n.to_string()]);
-                self.warn(msg);
+                self.warn_key("ui_loadout_conflicts", &[&n.to_string()]);
             }
         }
         match write_mod_order(&mods_dir(&game_dir), &ids) {
             Ok(_) => {
-                let msg = self.tf("ui_loadout_applied", &[slot.label()]);
-                self.success(msg);
+                self.success_key("ui_loadout_applied", &[slot.label()]);
             }
             Err(e) => {
-                let msg = self.tf("ui_loadout_apply_failed", &[&e.to_string()]);
-                self.error(msg);
+                self.error_key("ui_loadout_apply_failed", &[&e.to_string()]);
             }
         }
     }
@@ -2763,36 +2811,27 @@ impl App {
             });
         }
         card(ui, "", |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("merge_preview")
-                .auto_shrink([false, false])
-                .max_height(self.page_list_height(300.0))
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(&self.conflict_text)
-                            .monospace()
-                            .size(12.0),
-                    );
-                });
+            vscroll("merge_preview", self.page_list_height(300.0)).show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(&self.conflict_text)
+                        .monospace()
+                        .size(12.0),
+                );
+            });
         });
     }
 
     fn start_conflict_scan(&mut self) {
-        let forge = self.forge.as_ref().unwrap();
-        let game_dir = forge.user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
-            let msg = self.t("ui_loadout_no_gamedir");
-            self.warn(msg);
+        let config_dir = self.forge.as_ref().unwrap().config_dir.clone();
+        let Some(game_dir) = self.game_dir_or_warn() else {
             return;
-        }
+        };
         let _ = self
             .conflict_prefs
-            .save(&forge.config_dir.join("conflict-checker.properties"));
+            .save(&config_dir.join("conflict-checker.properties"));
         let lookup = self.conflict_prefs.lookup_workshop_names;
-        let titles_path = forge.config_dir.join("workshop-titles.properties");
-        self.busy = Some(self.t("ui_conflicts_scanning"));
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
+        let titles_path = config_dir.join("workshop-titles.properties");
+        self.spawn_job("ui_conflicts_scanning", move |tx| {
             let game = PathBuf::from(&game_dir);
             let mut roots = vec![(mods_dir(&game_dir), modforge_core::conflicts::Source::Local)];
             if let Some(ws) = modforge_core::conflicts::workshop_dir(&game) {
@@ -2844,8 +2883,7 @@ impl App {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let msg = self.tf("ui_conflicts_exported", &[&name]);
-                    self.success(msg);
+                    self.success_key("ui_conflicts_exported", &[&name]);
                 }
                 Err(e) => self.error(e.to_string()),
             }
@@ -2885,11 +2923,9 @@ impl App {
                                 );
                             } else if let Some(first) = problems.first() {
                                 let problem = self.t(first);
-                                let msg = self.tf("ui_gamedir_invalid", &[&problem]);
-                                self.error(msg);
+                                self.error_key("ui_gamedir_invalid", &[&problem]);
                             } else {
-                                let msg = self.t("ui_gamedir_set");
-                                self.success(msg);
+                                self.success_key("ui_gamedir_set", &[]);
                             }
                         }
                     }
@@ -2899,8 +2935,7 @@ impl App {
                         match modforge_core::steam::detect_game_dir() {
                             Some(dir) => {
                                 self.settings.game_dir = dir.display().to_string();
-                                let msg = self.t("ui_gamedir_set");
-                                self.success(msg);
+                                self.success_key("ui_gamedir_set", &[]);
                             }
                             None => {
                                 self.warn("KCD2 not found in any Steam library".to_owned());
@@ -2918,17 +2953,7 @@ impl App {
                     ui.label("");
                     ui.end_row();
                     ui.label(self.t("ui_language"));
-                    egui::ComboBox::from_id_salt("settings_lang")
-                        .selected_text(self.settings.language.display_name())
-                        .show_ui(ui, |ui| {
-                            for lang in Language::valid() {
-                                ui.selectable_value(
-                                    &mut self.settings.language,
-                                    lang,
-                                    lang.display_name(),
-                                );
-                            }
-                        });
+                    language_selector(ui, "settings_lang", &mut self.settings.language);
                     ui.label("");
                     ui.end_row();
                     ui.label("");
@@ -2973,8 +2998,7 @@ impl App {
 
     fn save_settings(&mut self) {
         if let Some(problem) = author_name_problem(&self.settings.user_name) {
-            let msg = self.t(&problem);
-            self.error(msg);
+            self.error_key(&problem, &[]);
             return;
         }
         let problems = game_dir_problems(&self.settings.game_dir);
@@ -2983,8 +3007,7 @@ impl App {
         {
             if let Some(first) = problems.first() {
                 let problem = self.t(first);
-                let msg = self.tf("ui_gamedir_invalid", &[&problem]);
-                self.error(msg);
+                self.error_key("ui_gamedir_invalid", &[&problem]);
                 return;
             }
         }
@@ -3005,8 +3028,7 @@ impl App {
         forge.user_config.load_all_icons = self.settings.load_all_icons;
         let _ = forge.save_user_config();
         self.lang_choice = self.settings.language;
-        let msg = self.t("ui_settings_saved");
-        self.success(msg);
+        self.success_key("ui_settings_saved", &[]);
         if game_dir_changed || icons_changed {
             // loaded mods belong to the old install / icon set is
             // stale; reload everything (also clears the icon cache)
@@ -3017,9 +3039,7 @@ impl App {
     fn reload_all(&mut self) {
         // take the forge out, reload on a thread, swap back
         if let Some(mut forge) = self.forge.take() {
-            self.busy = Some(self.t("ui_loading"));
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
+            self.spawn_job("ui_loading", move |tx| {
                 forge.reload();
                 let _ = tx.send(JobMsg::Reloaded(Box::new(forge)));
             });
@@ -3109,12 +3129,11 @@ impl App {
             .cloned()
             .collect();
         let mut play: Option<PathBuf> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("audio_list")
-            .min_scrolled_height(320.0)
-            .auto_shrink([false, false])
-            .max_height(self.page_list_height(170.0))
-            .show_rows(ui, 24.0, files.len(), |ui, range| {
+        vscroll_min("audio_list", 320.0, self.page_list_height(170.0)).show_rows(
+            ui,
+            24.0,
+            files.len(),
+            |ui, range| {
                 for file in &files[range] {
                     ui.horizontal(|ui| {
                         let playing = self.audio.playing.as_ref() == Some(file);
@@ -3132,7 +3151,8 @@ impl App {
                         );
                     });
                 }
-            });
+            },
+        );
         if let Some(file) = play {
             self.play_audio(file);
         }
@@ -3202,7 +3222,7 @@ impl App {
             for name in ["user.cfg", "autoexec.cfg"] {
                 if ui.button(format!("Game {name}")).clicked() {
                     if game_dir.trim().is_empty() {
-                        self.warn(self.t("ui_loadout_no_gamedir"));
+                        self.warn_key("ui_loadout_no_gamedir", &[]);
                     } else {
                         self.open_config(PathBuf::from(&game_dir).join(name));
                     }
@@ -3214,7 +3234,7 @@ impl App {
                     .clicked()
                 {
                     if game_dir.trim().is_empty() {
-                        self.warn(self.t("ui_loadout_no_gamedir"));
+                        self.warn_key("ui_loadout_no_gamedir", &[]);
                     } else {
                         self.open_config(mod_folder(&game_dir, mod_id).join("mod.cfg"));
                     }
@@ -3264,10 +3284,7 @@ impl App {
                     if let Some(path) = self.config_path.clone() {
                         self.config_doc = Some(modforge_core::cfg::CfgDocument::load(&path));
                         self.config_dirty = false;
-                        self.config_selected = None;
-                        self.config_selected_catalog = None;
-                        self.config_merge_decisions.clear();
-                        self.config_merge_expanded.clear();
+                        self.config_reset_selection();
                     }
                 }
             }
@@ -3443,11 +3460,7 @@ impl App {
         let comment_width = (page_width - key_width - value_width - 300.0).clamp(180.0, 980.0);
         let config_list_height = self.page_list_height(330.0);
         if let Some(doc) = &mut self.config_doc {
-            egui::ScrollArea::vertical()
-                .id_salt("config_lines")
-                .auto_shrink([false, false])
-                .min_scrolled_height(320.0)
-                .max_height(config_list_height)
+            vscroll_min("config_lines", 320.0, config_list_height)
                 .show_rows(ui, 30.0, filtered.len(), |ui, range| {
                     for &i in &filtered[range] {
                         let a = &analysis[i];
@@ -3489,14 +3502,7 @@ impl App {
                                             } else {
                                                 TEXT
                                             };
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(key)
-                                                        .desired_width(key_width)
-                                                        .text_color(key_color),
-                                                )
-                                                .changed()
-                                            {
+                                            if cfg_text_field(ui, key, key_width, key_color) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
@@ -3506,31 +3512,12 @@ impl App {
                                             } else {
                                                 TEXT
                                             };
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(value)
-                                                        .desired_width(value_width)
-                                                        .text_color(value_color),
-                                                )
-                                                .changed()
+                                            if cfg_text_field(ui, value, value_width, value_color)
                                             {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            let mut c = comment.clone().unwrap_or_default();
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(&mut c)
-                                                        .hint_text("; comment")
-                                                        .desired_width(comment_width),
-                                                )
-                                                .changed()
-                                            {
-                                                *comment = if c.trim().is_empty() {
-                                                    None
-                                                } else {
-                                                    Some(c)
-                                                };
+                                            if cfg_comment_field(ui, comment, comment_width) {
                                                 changed = true;
                                             }
                                             if a.duplicate {
@@ -3561,40 +3548,15 @@ impl App {
                                             comment,
                                         } => {
                                             cfg_badge(ui, "bind", ACCENT);
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(key)
-                                                        .desired_width(90.0),
-                                                )
-                                                .changed()
-                                            {
+                                            if cfg_text_field(ui, key, 90.0, TEXT) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(command)
-                                                        .desired_width(300.0),
-                                                )
-                                                .changed()
-                                            {
+                                            if cfg_text_field(ui, command, 300.0, TEXT) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            let mut c = comment.clone().unwrap_or_default();
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(&mut c)
-                                                        .hint_text("; comment")
-                                                        .desired_width(180.0),
-                                                )
-                                                .changed()
-                                            {
-                                                *comment = if c.trim().is_empty() {
-                                                    None
-                                                } else {
-                                                    Some(c)
-                                                };
+                                            if cfg_comment_field(ui, comment, 180.0) {
                                                 changed = true;
                                             }
                                             if ui
@@ -3611,14 +3573,9 @@ impl App {
                                             } else {
                                                 MUTED
                                             };
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(text)
-                                                        .desired_width((page_width - 190.0).clamp(420.0, 1800.0))
-                                                        .text_color(color),
-                                                )
-                                                .changed()
-                                            {
+                                            let width =
+                                                (page_width - 190.0).clamp(420.0, 1800.0);
+                                            if cfg_text_field(ui, text, width, color) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
@@ -3686,34 +3643,21 @@ impl App {
         }
         ui.horizontal(|ui| {
             if ui.button("＋ Setting").clicked() {
-                if let Some(doc) = &mut self.config_doc {
-                    doc.lines.push(modforge_core::cfg::CfgLine::Setting {
-                        key: "new_cvar".to_owned(),
-                        value: String::new(),
-                        comment: None,
-                    });
-                    self.config_selected = Some(doc.lines.len() - 1);
-                    self.config_dirty = true;
-                }
+                self.config_push_line(modforge_core::cfg::CfgLine::Setting {
+                    key: "new_cvar".to_owned(),
+                    value: String::new(),
+                    comment: None,
+                });
             }
             if ui.button("＋ Bind").clicked() {
-                if let Some(doc) = &mut self.config_doc {
-                    doc.lines.push(modforge_core::cfg::CfgLine::Bind {
-                        key: "f9".to_owned(),
-                        command: "t_scale 1".to_owned(),
-                        comment: None,
-                    });
-                    self.config_selected = Some(doc.lines.len() - 1);
-                    self.config_dirty = true;
-                }
+                self.config_push_line(modforge_core::cfg::CfgLine::Bind {
+                    key: "f9".to_owned(),
+                    command: "t_scale 1".to_owned(),
+                    comment: None,
+                });
             }
             if ui.button("＋ Comment").clicked() {
-                if let Some(doc) = &mut self.config_doc {
-                    doc.lines
-                        .push(modforge_core::cfg::CfgLine::Raw("; comment".to_owned()));
-                    self.config_selected = Some(doc.lines.len() - 1);
-                    self.config_dirty = true;
-                }
+                self.config_push_line(modforge_core::cfg::CfgLine::Raw("; comment".to_owned()));
             }
         });
         self.config_details(ui);
@@ -3808,10 +3752,7 @@ impl App {
                     action = Some(MergeAction::Close);
                 }
             });
-            egui::ScrollArea::vertical()
-                .id_salt("config_duplicate_merge")
-                .auto_shrink([false, false])
-                .max_height(self.page_list_height(430.0))
+            vscroll("config_duplicate_merge", self.page_list_height(430.0))
                 .show(ui, |ui| {
                     for group in &groups {
                         let lower = group.key.to_ascii_lowercase();
@@ -4072,35 +4013,20 @@ impl App {
                                     );
                                 });
                                 ui.horizontal_wrapped(|ui| {
-                                    if ui
-                                        .radio(!decision.use_last_position, "Keep chosen line here")
-                                        .clicked()
-                                    {
-                                        decision.use_last_position = false;
+                                    if radio_pair(
+                                        ui,
+                                        &mut decision.use_last_position,
+                                        "Keep chosen line here",
+                                        "Move value to last line",
+                                    ) {
                                         decision.explicit = true;
                                     }
-                                    if ui
-                                        .radio(
-                                            decision.use_last_position,
-                                            "Move value to last line",
-                                        )
-                                        .clicked()
-                                    {
-                                        decision.use_last_position = true;
-                                        decision.explicit = true;
-                                    }
-                                    if ui
-                                        .radio(!decision.comment_others, "Delete others")
-                                        .clicked()
-                                    {
-                                        decision.comment_others = false;
-                                        decision.explicit = true;
-                                    }
-                                    if ui
-                                        .radio(decision.comment_others, "Comment out others")
-                                        .clicked()
-                                    {
-                                        decision.comment_others = true;
+                                    if radio_pair(
+                                        ui,
+                                        &mut decision.comment_others,
+                                        "Delete others",
+                                        "Comment out others",
+                                    ) {
                                         decision.explicit = true;
                                     }
                                     let key_valid = decision
@@ -4213,8 +4139,7 @@ impl App {
             if merged_keys > 0 {
                 self.config_dirty = true;
                 self.config_selected = None;
-                self.config_merge_decisions.clear();
-                self.config_merge_expanded.clear();
+                self.config_clear_merge();
                 self.success(format!(
                     "Merged {merged_keys} duplicate key(s), {changed_lines} line(s) removed/commented"
                 ));
@@ -4222,8 +4147,7 @@ impl App {
                 self.warn(
                     "Duplicate merge no longer matches the file — reopen the merge view".to_owned(),
                 );
-                self.config_merge_decisions.clear();
-                self.config_merge_expanded.clear();
+                self.config_clear_merge();
             }
         }
     }
@@ -4272,9 +4196,7 @@ impl App {
                     }
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Copy bind").clicked() {
-                        ui.ctx().copy_text(format!("bind {key} {command}"));
-                    }
+                    copy_button(ui, "Copy bind", format!("bind {key} {command}"));
                     if ui.button("Comment out").clicked() {
                         if let Some(doc) = &mut self.config_doc {
                             if doc.comment_out(index) {
@@ -4295,7 +4217,7 @@ impl App {
                         }
                     }
                 } else {
-                    ui.label(egui::RichText::new(text).color(MUTED));
+                    muted_label(ui, text);
                     ui.label("Comment/raw line. It is preserved exactly on save.");
                 }
             }
@@ -4448,15 +4370,9 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Copy key").clicked() {
-                        ui.ctx().copy_text(key.to_owned());
-                    }
-                    if ui.button("Copy value").clicked() {
-                        ui.ctx().copy_text(value.to_owned());
-                    }
-                    if ui.button("Copy line").clicked() {
-                        ui.ctx().copy_text(format!("{key}={value}"));
-                    }
+                    copy_button(ui, "Copy key", key.to_owned());
+                    copy_button(ui, "Copy value", value.to_owned());
+                    copy_button(ui, "Copy line", format!("{key}={value}"));
                     if a.duplicate && ui.button("Clear duplicates for this key").clicked() {
                         if let Some(doc) = &mut self.config_doc {
                             let removed = doc.remove_earlier_duplicates();
@@ -4491,9 +4407,7 @@ impl App {
                 } else if ui.button("Add to file").clicked() {
                     self.config_add_catalog_entry(key);
                 }
-                if ui.button("Copy key").clicked() {
-                    ui.ctx().copy_text(key.to_owned());
-                }
+                copy_button(ui, "Copy key", key.to_owned());
             });
         }
     }
@@ -4630,17 +4544,13 @@ impl App {
                 320.0,
                 Some("config_catalog_search"),
             );
-            egui::ComboBox::from_id_salt("config_catalog_category")
-                .selected_text(self.config_catalog_category.clone())
-                .show_ui(ui, |ui| {
-                    for category in &categories {
-                        ui.selectable_value(
-                            &mut self.config_catalog_category,
-                            category.clone(),
-                            category,
-                        );
-                    }
-                });
+            combo_value(
+                ui,
+                "config_catalog_category",
+                self.config_catalog_category.clone(),
+                &mut self.config_catalog_category,
+                categories.iter().map(|c| (c.clone(), c.as_str())),
+            );
             if !self.config_dump.is_empty() && ui.button("Clear dump").clicked() {
                 self.config_dump.clear();
                 self.config_dump_path = None;
@@ -4730,12 +4640,11 @@ impl App {
         let mut action: Option<CatalogAction> = None;
         let selected_catalog = self.config_selected_catalog.clone();
         let description_width = (self.page_width * 0.46).clamp(260.0, 980.0);
-        egui::ScrollArea::vertical()
-            .id_salt("config_catalog")
-            .auto_shrink([false, false])
-            .min_scrolled_height(240.0)
-            .max_height(self.page_list_height(300.0))
-            .show_rows(ui, 28.0, entries.len(), |ui, range| {
+        vscroll_min("config_catalog", 240.0, self.page_list_height(300.0)).show_rows(
+            ui,
+            28.0,
+            entries.len(),
+            |ui, range| {
                 for entry in &entries[range] {
                     let lower = entry.key.to_ascii_lowercase();
                     let present = active_counts.get(&lower).copied().unwrap_or(0);
@@ -4815,7 +4724,8 @@ impl App {
                             });
                         });
                 }
-            });
+            },
+        );
         match action {
             Some(CatalogAction::Details(key)) => {
                 self.config_selected_catalog = Some(key);
@@ -4824,6 +4734,25 @@ impl App {
             Some(CatalogAction::Add(key)) => self.config_add_catalog_entry(&key),
             Some(CatalogAction::Jump(key)) => self.config_jump_to_key(&key),
             None => {}
+        }
+    }
+
+    fn config_clear_merge(&mut self) {
+        self.config_merge_decisions.clear();
+        self.config_merge_expanded.clear();
+    }
+
+    fn config_reset_selection(&mut self) {
+        self.config_selected = None;
+        self.config_selected_catalog = None;
+        self.config_clear_merge();
+    }
+
+    fn config_push_line(&mut self, line: modforge_core::cfg::CfgLine) {
+        if let Some(doc) = &mut self.config_doc {
+            doc.lines.push(line);
+            self.config_selected = Some(doc.lines.len() - 1);
+            self.config_dirty = true;
         }
     }
 
@@ -4838,10 +4767,7 @@ impl App {
         self.config_doc = Some(modforge_core::cfg::CfgDocument::load(&path));
         self.config_path = Some(path);
         self.config_dirty = false;
-        self.config_selected = None;
-        self.config_selected_catalog = None;
-        self.config_merge_decisions.clear();
-        self.config_merge_expanded.clear();
+        self.config_reset_selection();
     }
 
     fn save_config(&mut self) {
@@ -4894,7 +4820,7 @@ impl App {
             }
         });
         if let Some(current) = &self.skin.current {
-            ui.label(egui::RichText::new(current.clone()).color(MUTED));
+            muted_label(ui, current.clone());
         }
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Hiding groups").strong().color(ACCENT));
@@ -5082,40 +5008,35 @@ impl App {
                     .color(WARNING),
             );
             let conflict_keys: Vec<String> = conflicts.iter().map(|k| (*k).clone()).collect();
-            egui::ScrollArea::vertical()
-                .id_salt("conflict_keys")
-                .auto_shrink([false, false])
-                .max_height(self.page_list_height(320.0))
-                .show(ui, |ui| {
-                    for key in &conflict_keys {
-                        let display = plan
-                            .display_names
-                            .get(key)
-                            .cloned()
-                            .unwrap_or_else(|| key.clone());
-                        ui.label(egui::RichText::new(display).monospace());
-                        ui.horizontal_wrapped(|ui| {
-                            for candidate in &plan.entries[key] {
-                                let source_name =
-                                    plan.sources[candidate.source].file_name().map_or_else(
-                                        || format!("source {}", candidate.source + 1),
-                                        |n| n.to_string_lossy().into_owned(),
-                                    );
-                                let selected =
-                                    self.merge.choices.get(key) == Some(&candidate.source);
-                                if ui
-                                    .selectable_label(
-                                        selected,
-                                        format!("{} ({} bytes)", source_name, candidate.size),
-                                    )
-                                    .clicked()
-                                {
-                                    self.merge.choices.insert(key.clone(), candidate.source);
-                                }
+            vscroll("conflict_keys", self.page_list_height(320.0)).show(ui, |ui| {
+                for key in &conflict_keys {
+                    let display = plan
+                        .display_names
+                        .get(key)
+                        .cloned()
+                        .unwrap_or_else(|| key.clone());
+                    ui.label(egui::RichText::new(display).monospace());
+                    ui.horizontal_wrapped(|ui| {
+                        for candidate in &plan.entries[key] {
+                            let source_name =
+                                plan.sources[candidate.source].file_name().map_or_else(
+                                    || format!("source {}", candidate.source + 1),
+                                    |n| n.to_string_lossy().into_owned(),
+                                );
+                            let selected = self.merge.choices.get(key) == Some(&candidate.source);
+                            if ui
+                                .selectable_label(
+                                    selected,
+                                    format!("{} ({} bytes)", source_name, candidate.size),
+                                )
+                                .clicked()
+                            {
+                                self.merge.choices.insert(key.clone(), candidate.source);
                             }
-                        });
-                    }
-                });
+                        }
+                    });
+                }
+            });
         }
         let unresolved = conflicts
             .iter()
@@ -5198,11 +5119,11 @@ impl App {
             self.scripts_reload();
         }
         let is_base = self.scripts.mod_index.is_none();
-        let (mod_id, mod_name) = {
+        let mod_id = {
             let forge = self.forge.as_ref().unwrap();
             match self.scripts.mod_index.and_then(|i| forge.mods.get(i)) {
-                Some(m) => (m.id.clone(), m.name.clone()),
-                None if is_base => (String::new(), "Base game".to_owned()),
+                Some(m) => m.id.clone(),
+                None if is_base => String::new(),
                 None => return,
             }
         };
@@ -5238,12 +5159,8 @@ impl App {
         let needle = self.scripts.search.to_lowercase();
         let mut open: Option<usize> = None;
         ui.horizontal_top(|ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .id_salt("scripts_list")
-                .min_scrolled_height(320.0)
+            vscroll_min("scripts_list", 320.0, self.page_list_height(190.0))
                 .max_width((self.page_width * 0.30).clamp(300.0, 520.0))
-                .max_height(self.page_list_height(190.0))
                 .show(ui, |ui| {
                     for (i, script) in self.scripts.scripts.iter().enumerate() {
                         if !needle.is_empty() && !script.inner.to_lowercase().contains(&needle) {
@@ -5265,7 +5182,7 @@ impl App {
                         }
                     }
                     if self.scripts.scripts.is_empty() {
-                        ui.label(egui::RichText::new("No .lua scripts in this mod").color(MUTED));
+                        muted_label(ui, "No .lua scripts in this mod");
                     }
                 });
             ui.vertical(|ui| {
@@ -5301,7 +5218,6 @@ impl App {
                     } else if primary_button(ui, "Save").clicked() {
                         self.scripts_save(&mod_id);
                     }
-                    let _ = &mod_name;
                 });
             });
         });
@@ -5453,10 +5369,8 @@ impl App {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(440.0);
                     for (i, item) in comp.items.iter().enumerate().skip(start).take(12) {
-                        let mut label = format!("{}  {}", item.insert, item.detail);
-                        if label.chars().count() > 64 {
-                            label = label.chars().take(63).collect::<String>() + "…";
-                        }
+                        let label =
+                            truncate_ellipsis(format!("{}  {}", item.insert, item.detail), 64, 63);
                         let resp = ui.selectable_label(
                             i == selected,
                             egui::RichText::new(label).monospace().size(12.5),
@@ -5512,12 +5426,8 @@ impl App {
         let mut pick_for_edit = false;
         let mut pick_for_new = false;
         ui.horizontal_top(|ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .id_salt("entities_list")
-                .min_scrolled_height(320.0)
+            vscroll_min("entities_list", 320.0, self.page_list_height(190.0))
                 .max_width((self.page_width * 0.30).clamp(300.0, 520.0))
-                .max_height(self.page_list_height(190.0))
                 .show(ui, |ui| {
                     for (i, ent) in entities.iter().enumerate() {
                         let tag = match &ent.script {
@@ -5545,24 +5455,14 @@ impl App {
             ui.vertical(|ui| {
                 if let Some(ent) = self.scripts.entity_selected.and_then(|i| entities.get(i)) {
                     ui.label(egui::RichText::new(&ent.inner).monospace().color(MUTED));
-                    ui.horizontal(|ui| {
-                        ui.label("Name");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.scripts.entity_name)
-                                .desired_width(300.0),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Script");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.scripts.entity_script)
-                                .hint_text("Scripts/Entities/MyThing.lua (made-up is fine)")
-                                .desired_width(420.0),
-                        );
-                        if !read_only && ui.button("Pick .lua…").clicked() {
-                            pick_for_edit = true;
-                        }
-                    });
+                    pick_for_edit = entity_form(
+                        ui,
+                        &mut self.scripts.entity_name,
+                        "",
+                        &mut self.scripts.entity_script,
+                        "Scripts/Entities/MyThing.lua (made-up is fine)",
+                        !read_only,
+                    );
                     ui.checkbox(
                         &mut self.scripts.entity_invisible,
                         "Invisible (editor helper)",
@@ -5623,30 +5523,19 @@ impl App {
                     return;
                 }
                 ui.label(egui::RichText::new("New entity").strong().color(TEXT));
-                ui.horizontal(|ui| {
-                    ui.label("Name");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.scripts.new_entity_name)
-                            .hint_text("MyThing")
-                            .desired_width(300.0),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Script");
-                    let hint = if self.scripts.new_entity_name.trim().is_empty() {
-                        "Scripts/Entities/MyThing.lua".to_owned()
-                    } else {
-                        default_script_path(self.scripts.new_entity_name.trim())
-                    };
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.scripts.new_entity_script)
-                            .hint_text(hint)
-                            .desired_width(420.0),
-                    );
-                    if ui.button("Pick .lua…").clicked() {
-                        pick_for_new = true;
-                    }
-                });
+                let hint = if self.scripts.new_entity_name.trim().is_empty() {
+                    "Scripts/Entities/MyThing.lua".to_owned()
+                } else {
+                    default_script_path(self.scripts.new_entity_name.trim())
+                };
+                pick_for_new = entity_form(
+                    ui,
+                    &mut self.scripts.new_entity_name,
+                    "MyThing",
+                    &mut self.scripts.new_entity_script,
+                    &hint,
+                    true,
+                );
                 ui.label(
                     egui::RichText::new(
                         "Leave Script empty for the default path. The file does not \
@@ -5754,17 +5643,10 @@ impl App {
                 .join("Data")
                 .join(&ent.inner)
         });
-        if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::write(&dest, ent.render()) {
-            Ok(()) => {
-                self.success(format!("Saved {}", dest.display()));
-                let inner = ent.inner;
-                self.scripts_reload();
-                self.entity_reselect(&inner);
-            }
-            Err(e) => self.error(e.to_string()),
+        if self.write_file_toast(&dest, ent.render(), format!("Saved {}", dest.display())) {
+            let inner = ent.inner;
+            self.scripts_reload();
+            self.entity_reselect(&inner);
         }
     }
 
@@ -5803,23 +5685,17 @@ impl App {
             invisible: false,
             extra_attrs: Vec::new(),
         };
-        if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::write(&dest, ent.render()) {
-            Ok(()) => {
-                self.success(format!(
-                    "Created {} — script does not need to exist yet",
-                    dest.display()
-                ));
-                self.scripts.new_entity_name.clear();
-                self.scripts.new_entity_script.clear();
-                let inner = ent.inner;
-                self.scripts_reload();
-                self.scripts.show_entities = true;
-                self.entity_reselect(&inner);
-            }
-            Err(e) => self.error(e.to_string()),
+        let msg = format!(
+            "Created {} — script does not need to exist yet",
+            dest.display()
+        );
+        if self.write_file_toast(&dest, ent.render(), msg) {
+            self.scripts.new_entity_name.clear();
+            self.scripts.new_entity_script.clear();
+            let inner = ent.inner;
+            self.scripts_reload();
+            self.scripts.show_entities = true;
+            self.entity_reselect(&inner);
         }
     }
 
@@ -5839,29 +5715,23 @@ impl App {
             self.warn(format!("{} already exists", dest.display()));
             return;
         }
-        if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let class = self.scripts.entity_name.trim().to_owned();
-        match std::fs::write(&dest, entity_script_template(&class)) {
-            Ok(()) => {
-                self.success(format!("Created {}", dest.display()));
-                // reload scripts but stay able to open the new file;
-                // scripts_reload clears selections, so reopen by path
-                let entity_inner = self
-                    .scripts
-                    .entity_selected
-                    .and_then(|i| self.scripts.entities.get(i))
-                    .map(|e| e.inner.clone());
-                self.scripts_reload();
-                if let Some(inner) = entity_inner {
-                    self.entity_reselect(&inner);
-                }
-                if !self.scripts_open_inner(&script) {
-                    self.warn(format!("Created {script} but could not open it"));
-                }
+        let template = entity_script_template(&class);
+        if self.write_file_toast(&dest, template, format!("Created {}", dest.display())) {
+            // reload scripts but stay able to open the new file;
+            // scripts_reload clears selections, so reopen by path
+            let entity_inner = self
+                .scripts
+                .entity_selected
+                .and_then(|i| self.scripts.entities.get(i))
+                .map(|e| e.inner.clone());
+            self.scripts_reload();
+            if let Some(inner) = entity_inner {
+                self.entity_reselect(&inner);
             }
-            Err(e) => self.error(e.to_string()),
+            if !self.scripts_open_inner(&script) {
+                self.warn(format!("Created {script} but could not open it"));
+            }
         }
     }
 
@@ -5974,15 +5844,9 @@ impl App {
             self.warn("Entry point already exists".to_owned());
             return;
         }
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::write(&path, modforge_core::lua::entry_point_template(&id, &name)) {
-            Ok(()) => {
-                self.success(format!("Created {}", path.display()));
-                self.scripts_reload();
-            }
-            Err(e) => self.error(e.to_string()),
+        let template = modforge_core::lua::entry_point_template(&id, &name);
+        if self.write_file_toast(&path, template, format!("Created {}", path.display())) {
+            self.scripts_reload();
         }
     }
 
@@ -6035,7 +5899,6 @@ fn lua_highlight(source: &str) -> egui::text::LayoutJob {
         "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
     ];
     let font = egui::FontId::monospace(13.0);
-    let plain = TextFormat::simple(font.clone(), TEXT);
     let mut job = LayoutJob::default();
     let bytes = source.as_bytes();
     let mut i = 0;
@@ -6082,6 +5945,5 @@ fn lua_highlight(source: &str) -> egui::text::LayoutJob {
         }
     }
     push(&mut job, &source[start..], TEXT);
-    let _ = plain;
     job
 }

@@ -16,10 +16,7 @@ use crate::paths::{
 };
 use crate::storm::Storm;
 use crate::user_config::UserConfig;
-use crate::util::{
-    capital_start, escape_xml, mod_xml_file, random_string, stem_of, write_xml, STORM_HEADER,
-    XML_HEADER,
-};
+use crate::util::{capital_start, mod_xml_file, random_string, stem_of, write_xml, STORM_HEADER};
 use crate::xml::{parse, XmlNode};
 use indexmap::IndexMap;
 use std::fmt::Write as _;
@@ -48,56 +45,51 @@ fn item_from_element(
     ModItem::with_attributes(entry, entry.id_of(element), *source_path, attributes)
 }
 
-fn tree_child_attributes(element: &XmlNode) -> Vec<Attribute> {
-    let mut counts: IndexMap<String, usize> = IndexMap::new();
-    for child in &element.children {
-        *counts.entry(child.tag.clone()).or_default() += 1;
+/// Child names with `[i]` suffixes on duplicate sibling tags.
+fn indexed_child_names(children: &[XmlNode]) -> Vec<String> {
+    let mut counts: IndexMap<&str, usize> = IndexMap::new();
+    for child in children {
+        *counts.entry(child.tag.as_str()).or_default() += 1;
     }
-    let mut seen: IndexMap<String, usize> = IndexMap::new();
+    let mut seen: IndexMap<&str, usize> = IndexMap::new();
+    children
+        .iter()
+        .map(|child| {
+            if counts[child.tag.as_str()] == 1 {
+                child.tag.clone()
+            } else {
+                let e = seen.entry(child.tag.as_str()).or_default();
+                let name = format!("{}[{}]", child.tag, *e);
+                *e += 1;
+                name
+            }
+        })
+        .collect()
+}
+
+fn tree_child_attributes(element: &XmlNode) -> Vec<Attribute> {
     element
         .children
         .iter()
-        .map(|child| {
-            let idx = {
-                let e = seen.entry(child.tag.clone()).or_default();
-                let i = *e;
-                *e += 1;
-                i
-            };
-            let name = if counts[&child.tag] == 1 {
-                child.tag.clone()
-            } else {
-                format!("{}[{idx}]", child.tag)
-            };
-            Attribute::new(&name, AttrValue::XmlNode(index_tree_node(child)))
-        })
+        .zip(indexed_child_names(&element.children))
+        .map(|(child, name)| Attribute::new(&name, AttrValue::XmlNode(index_tree_node(child))))
         .collect()
 }
 
 /// Apply `[i]` suffixes to duplicate sibling tags, recursively.
 fn index_tree_node(node: &XmlNode) -> XmlNode {
-    let mut counts: IndexMap<String, usize> = IndexMap::new();
-    for child in &node.children {
-        *counts.entry(child.tag.clone()).or_default() += 1;
-    }
-    let mut seen: IndexMap<String, usize> = IndexMap::new();
-    let children = node
-        .children
-        .iter()
-        .map(|child| {
-            let mut indexed = index_tree_node(child);
-            if counts[&child.tag] > 1 {
-                let e = seen.entry(child.tag.clone()).or_default();
-                indexed.tag = format!("{}[{}]", child.tag, *e);
-                *e += 1;
-            }
-            indexed
-        })
-        .collect();
     XmlNode {
         tag: node.tag.clone(),
         attrs: node.attrs.clone(),
-        children,
+        children: node
+            .children
+            .iter()
+            .zip(indexed_child_names(&node.children))
+            .map(|(child, name)| XmlNode {
+                tag: name,
+                ..index_tree_node(child)
+            })
+            .collect(),
         text: node.text.clone(),
     }
 }
@@ -168,7 +160,9 @@ pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModIt
         .iter()
         .map(|i| (i.entry.class, i.id.clone(), i.path))
         .collect();
-    read_items_from_xml_inner(bytes, &ItemPath::parse(source_path), sink, &mut seen, true);
+    if let Some(root) = parse(bytes) {
+        read_items_from_root(&root, &ItemPath::parse(source_path), sink, &mut seen, true);
+    }
 }
 
 type SeenItems = std::collections::HashSet<(&'static str, String, ItemPath)>;
@@ -180,14 +174,13 @@ fn push_unique(sink: &mut Vec<ModItem>, seen: &mut SeenItems, item: ModItem) {
     }
 }
 
-fn read_items_from_xml_inner(
-    bytes: &[u8],
+fn read_items_from_root(
+    root: &XmlNode,
     source_path: &ItemPath,
     sink: &mut Vec<ModItem>,
     seen: &mut SeenItems,
     include_generic: bool,
 ) {
-    let Some(root) = parse(bytes) else { return };
     if let Some(entry) = ItemEntry::by_xml_obj_name(&root.tag) {
         // whole file is one item
         let mut item = if entry.class == "Storm" {
@@ -195,13 +188,13 @@ fn read_items_from_xml_inner(
                 entry,
                 format!("storm_{}", random_string(8)),
                 *source_path,
-                Storm::from_root(&root),
+                Storm::from_root(root),
             )
         } else if entry.is_file_handler() {
             // weapon classes: Java dropped attributes and could not write
             // them back; keep the attributes so they round-trip.
-            let mut item = item_from_element(&root, entry, source_path);
-            let root_id = entry.id_of(&root);
+            let mut item = item_from_element(root, entry, source_path);
+            let root_id = entry.id_of(root);
             item.id = if root_id.trim_matches('+').is_empty() {
                 format!("storm_{}", random_string(8))
             } else {
@@ -209,11 +202,11 @@ fn read_items_from_xml_inner(
             };
             // children become tree attributes so nothing is lost
             if let Some(attrs) = item.attributes_mut() {
-                attrs.extend(tree_child_attributes(&root));
+                attrs.extend(tree_child_attributes(root));
             }
             item
         } else {
-            item_from_element(&root, entry, source_path)
+            item_from_element(root, entry, source_path)
         };
         item.path = *source_path;
         push_unique(sink, seen, item);
@@ -250,12 +243,18 @@ pub fn load_items(data_dir: &Path) -> Vec<ModItem> {
     load_items_inner(data_dir, true)
 }
 
+/// Directory entries as sorted paths (empty when unreadable).
+fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+        .unwrap_or_default();
+    paths.sort();
+    paths
+}
+
 fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
-    let Ok(rd) = std::fs::read_dir(data_dir) else {
-        return Vec::new();
-    };
-    let mut paks: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok().map(|e| e.path()))
+    let paks: Vec<PathBuf> = sorted_dir_entries(data_dir)
+        .into_iter()
         .filter(|p| {
             let name = p
                 .file_name()
@@ -266,7 +265,6 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
                 && !IGNORED_PAKS.contains(&name.as_str())
         })
         .collect();
-    paks.sort();
     // Paks in parallel too: Tables.pak dominates, but IPL/DLC paks
     // each add their own central-directory + decompress time.
     let threads = std::thread::available_parallelism()
@@ -346,13 +344,15 @@ fn load_pak_items(pak: &Path, include_generic: bool) -> Vec<ModItem> {
         |name, data| {
             let mut items = Vec::new();
             let mut seen = SeenItems::new();
-            read_items_from_xml_inner(
-                data,
-                &ItemPath::new(Some(&pak_name), name),
-                &mut items,
-                &mut seen,
-                include_generic,
-            );
+            if let Some(root) = parse(data) {
+                read_items_from_root(
+                    &root,
+                    &ItemPath::new(Some(&pak_name), name),
+                    &mut items,
+                    &mut seen,
+                    include_generic,
+                );
+            }
             items
         },
     );
@@ -625,6 +625,22 @@ impl PakScanReport {
     pub fn total(&self) -> usize {
         self.parsed + self.failed.len()
     }
+    fn fail(&mut self, name: &str, reason: String) {
+        self.failed.push(PakScanFailure {
+            name: name.to_owned(),
+            reason,
+        });
+    }
+    fn record(&mut self, name: &str, result: std::result::Result<(&'static str, usize), String>) {
+        match result {
+            Ok((kind, items)) => {
+                self.parsed += 1;
+                self.items += items;
+                *self.by_kind.entry(kind).or_default() += 1;
+            }
+            Err(reason) => self.fail(name, reason),
+        }
+    }
 }
 
 /// Totals across a whole scan.
@@ -742,14 +758,13 @@ fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str,
             let root = parse(data).ok_or("XML parse failed")?;
             let mut items = Vec::new();
             let mut seen = SeenItems::new();
-            read_items_from_xml_inner(
-                data,
+            read_items_from_root(
+                &root,
                 &ItemPath::new(None, name),
                 &mut items,
                 &mut seen,
                 true,
             );
-            let _ = root;
             Ok((if ext == "ent" { "ent" } else { "xml" }, items.len()))
         }
         "json" => parse_json_lenient(data)
@@ -801,32 +816,14 @@ fn scan_entries(
     };
     for name in names {
         if is_obvious_binary(name) {
-            report.failed.push(PakScanFailure {
-                name: name.clone(),
-                reason: "skipped (binary/image/table)".to_owned(),
-            });
+            report.fail(name, "skipped (binary/image/table)".to_owned());
             continue;
         }
-        let data = match read(name) {
-            Ok(data) => data,
+        match read(name) {
+            Ok(data) => report.record(name, classify_entry(name, &data)),
             Err(reason) => {
-                report.failed.push(PakScanFailure {
-                    name: name.clone(),
-                    reason: format!("could not read entry: {reason}"),
-                });
-                continue;
+                report.fail(name, format!("could not read entry: {reason}"));
             }
-        };
-        match classify_entry(name, &data) {
-            Ok((kind, items)) => {
-                report.parsed += 1;
-                report.items += items;
-                *report.by_kind.entry(kind).or_default() += 1;
-            }
-            Err(reason) => report.failed.push(PakScanFailure {
-                name: name.clone(),
-                reason,
-            }),
         }
     }
     report
@@ -852,25 +849,9 @@ fn scan_one_pak(pak: &Path, root: &Path) -> PakScanReport {
         pak,
         |name| !is_obvious_binary(name),
         |name, data| match data {
-            None => report.failed.push(PakScanFailure {
-                name: name.to_owned(),
-                reason: "skipped (binary/image/table)".to_owned(),
-            }),
-            Some(Err(e)) => report.failed.push(PakScanFailure {
-                name: name.to_owned(),
-                reason: format!("could not read entry: {e}"),
-            }),
-            Some(Ok(data)) => match classify_entry(name, &data) {
-                Ok((kind, items)) => {
-                    report.parsed += 1;
-                    report.items += items;
-                    *report.by_kind.entry(kind).or_default() += 1;
-                }
-                Err(reason) => report.failed.push(PakScanFailure {
-                    name: name.to_owned(),
-                    reason,
-                }),
-            },
+            None => report.fail(name, "skipped (binary/image/table)".to_owned()),
+            Some(Err(e)) => report.fail(name, format!("could not read entry: {e}")),
+            Some(Ok(data)) => report.record(name, classify_entry(name, &data)),
         },
     );
     if let Err(e) = opened {
@@ -996,38 +977,16 @@ pub fn index_icons_from_pak_mode(pak_path: &Path, load_all: bool) -> Vec<Icon> {
 }
 
 #[must_use]
-pub fn load_mod_icons(data_dir: &Path) -> Vec<Icon> {
-    load_mod_icons_mode(data_dir, true)
-}
-
-#[must_use]
 pub fn load_mod_icons_mode(data_dir: &Path, load_all: bool) -> Vec<Icon> {
     let mut icons = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(data_dir) {
-        let mut paks: Vec<PathBuf> = rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("pak"))
-            })
-            .collect();
-        paks.sort();
-        for pak in paks {
-            icons.extend(index_icons_from_pak_mode(&pak, load_all));
-        }
+    for pak in sorted_dir_entries(data_dir).into_iter().filter(|p| {
+        p.is_file()
+            && p.extension()
+                .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("pak"))
+    }) {
+        icons.extend(index_icons_from_pak_mode(&pak, load_all));
     }
     icons
-}
-
-/// Resolve an item's icon to RGBA pixels (mod first, then base game).
-#[must_use]
-pub fn item_icon_rgba(
-    item: &ModItem,
-    mod_data: &ModData,
-    game: &ModData,
-) -> Option<crate::tex::codec::Rgba> {
-    icon_rgba_by_id(&item.icon_id()?, mod_data, game)
 }
 
 /// Decode an icon by id alone, so list rows never need to clone the
@@ -1049,22 +1008,10 @@ pub fn icon_rgba_by_id(
     crate::tex::codec::decode_dds(&icon.data).ok()
 }
 
-#[must_use]
-pub fn has_icon(icon_id: &str, mod_data: &ModData, game: &ModData) -> bool {
-    if icon_id.trim().is_empty() {
-        return false;
-    }
-    let key = icon_id.to_lowercase();
-    // Java only checked the mod (and returned false for the game itself).
-    mod_data.get_icon(&key).is_some() || game.get_icon(&key).is_some()
-}
-
 fn write_mod_icons(mod_data: &ModData, game_dir: &str) {
     for icon in &mod_data.icons {
         let out = output_file(game_dir, &icon.path, &mod_data.id);
-        if let Some(parent) = out.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+        let _ = crate::pak::ensure_parent(&out);
         let _ = std::fs::write(&out, &icon.data);
     }
 }
@@ -1287,9 +1234,7 @@ fn prune_stale_exported_paks(
             let _ = std::fs::remove_file(folder.join(rel));
         }
     }
-    if let Some(parent) = record.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    let _ = crate::pak::ensure_parent(&record);
     let _ = std::fs::write(&record, current.join("\n"));
 }
 
@@ -1321,14 +1266,10 @@ fn create_mod_paks(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
         return Ok(exported);
     }
     let stage_root = mod_staging(game_dir, &mod_data.id);
-    let Ok(rd) = std::fs::read_dir(&stage_root) else {
-        return Ok(exported);
-    };
-    let mut stage_dirs: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok().map(|e| e.path()))
+    let stage_dirs: Vec<PathBuf> = sorted_dir_entries(&stage_root)
+        .into_iter()
         .filter(|p| p.is_dir())
         .collect();
-    stage_dirs.sort();
     for stage_dir in stage_dirs {
         let stem = stage_dir
             .file_name()
@@ -1651,14 +1592,10 @@ impl Forge {
         }
         let mods_folder = mods_dir(&game_dir);
         let _ = std::fs::create_dir_all(&mods_folder);
-        let Ok(rd) = std::fs::read_dir(&mods_folder) else {
-            return;
-        };
-        let mut dirs: Vec<PathBuf> = rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
+        let dirs: Vec<PathBuf> = sorted_dir_entries(&mods_folder)
+            .into_iter()
             .filter(|p| p.is_dir())
             .collect();
-        dirs.sort();
         for dir in dirs {
             if let Some(mod_data) =
                 load_mod_with_icon_loading(&dir, self.user_config.load_all_icons)
@@ -1694,13 +1631,6 @@ impl Forge {
             .map(str::to_owned)
     }
 }
-
-#[must_use]
-pub fn escape_attr(s: &str) -> String {
-    escape_xml(s)
-}
-
-pub const XML_DECL: &str = XML_HEADER;
 
 #[cfg(test)]
 mod tests {

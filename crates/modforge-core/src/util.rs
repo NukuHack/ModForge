@@ -43,29 +43,6 @@ pub fn capital_start(s: &str) -> String {
 }
 
 #[must_use]
-pub fn capital_start_only(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        None => String::new(),
-        Some(c) => c.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase(),
-    }
-}
-
-/// CamelCase -> `snake_case`, `_` before every non-initial uppercase
-/// (acronyms become `x_m_l`, matching the Java version).
-#[must_use]
-pub fn convert_case(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 4);
-    for (i, c) in input.chars().enumerate() {
-        if c.is_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.extend(c.to_lowercase());
-    }
-    out
-}
-
-#[must_use]
 pub fn remove_blank_lines(inp: &str) -> String {
     inp.lines()
         .filter(|l| !l.trim().is_empty())
@@ -87,11 +64,6 @@ pub fn escape_xml(s: &str) -> String {
         }
     }
     out
-}
-
-#[must_use]
-pub fn escape_html(s: &str) -> String {
-    escape_xml(s).replace("&apos;", "&#39;")
 }
 
 /// Single-pass reverse of the entities [`escape_xml`] emits (plus `&nbsp;`).
@@ -179,6 +151,14 @@ pub fn normalize_xml(inp: &str) -> String {
         }
     }
     out
+}
+
+/// Sort + dedup in place, returning the vec for chaining.
+#[must_use]
+pub fn sorted_unique<T: Ord>(mut values: Vec<T>) -> Vec<T> {
+    values.sort();
+    values.dedup();
+    values
 }
 
 pub fn write_xml(inp: &str, out_file: &Path) -> Result<()> {
@@ -288,14 +268,6 @@ pub fn random_letters(n: usize) -> String {
         .collect()
 }
 
-#[must_use]
-pub fn username() -> Option<String> {
-    std::env::var("USERNAME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| std::env::var("USER").ok().filter(|s| !s.is_empty()))
-}
-
 /// `yyyy-MM-dd` for today (UTC; only used as a mod's created-on default).
 #[must_use]
 pub fn today() -> String {
@@ -375,8 +347,6 @@ mod tests {
 
     #[test]
     fn helpers() {
-        assert_eq!(convert_case("ClearSky"), "clear_sky");
-        assert_eq!(convert_case("XMLThing"), "x_m_l_thing");
         assert_eq!(stem_of("a/b/icon.dds"), "icon");
         assert_eq!(stem_of(".hidden"), ".hidden");
         assert_eq!(

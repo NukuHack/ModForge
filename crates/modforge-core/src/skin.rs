@@ -29,20 +29,19 @@ pub struct SkinFile {
     chunks: Vec<Chunk>,
 }
 
+fn read_le<const N: usize>(data: &[u8], at: usize) -> Result<[u8; N]> {
+    data.get(at..at + N)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| Error::msg("skin file truncated"))
+}
 fn read_i16(data: &[u8], at: usize) -> Result<i16> {
-    let bytes = data
-        .get(at..at + 2)
-        .ok_or_else(|| Error::msg("skin file truncated"))?;
-    Ok(i16::from_le_bytes([bytes[0], bytes[1]]))
+    Ok(i16::from_le_bytes(read_le(data, at)?))
 }
 fn read_i32(data: &[u8], at: usize) -> Result<i32> {
-    let bytes = data
-        .get(at..at + 4)
-        .ok_or_else(|| Error::msg("skin file truncated"))?;
-    Ok(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    Ok(i32::from_le_bytes(read_le(data, at)?))
 }
 fn read_u32(data: &[u8], at: usize) -> Result<u32> {
-    Ok(read_i32(data, at)? as u32)
+    Ok(u32::from_le_bytes(read_le(data, at)?))
 }
 
 impl SkinFile {

@@ -1,13 +1,11 @@
-//! Texture import profiles, DDS<->PNG conversion, KCD converter prefs.
-//! Ported from `com.nukuhack.image/*` + `IconService.convertImages`.
+//! Texture import profiles and KCD converter prefs.
+//! Ported from `com.nukuhack.image/*`.
 
-use crate::error::{Error, Result};
-use crate::pak::{collect_files, is_zip_like, read_entries, safe_join};
+use crate::error::Result;
 use crate::props::Properties;
-use crate::tex::codec::{decode_dds, decode_dds_file, encode_dds, encode_dds_srgb, Target};
-use crate::util::random_string;
+use crate::tex::codec::{decode_dds, encode_dds, encode_dds_srgb, Target};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FormatProfile {
@@ -24,37 +22,78 @@ pub enum FormatProfile {
 }
 
 impl FormatProfile {
+    /// (profile, display name, target, sRGB, filename suffixes) in
+    /// suffix-detection order (the Java order).
+    const TABLE: &[(Self, &str, Target, bool, &[&str])] = &[
+        (
+            Self::Diffuse,
+            "Diffuse",
+            Target::Bc7,
+            true,
+            &["_dif", "_d", "_diffuse", "_albedo", "_color", "_colour"],
+        ),
+        (
+            Self::Normal,
+            "Normal",
+            Target::Bc5,
+            false,
+            &["_ddna", "_ddn", "_nrm", "_n", "_normal", "_nor"],
+        ),
+        (
+            Self::Specular,
+            "Specular",
+            Target::Bc5,
+            false,
+            &["_spec", "_s", "_specular", "_rough", "_roughness"],
+        ),
+        (Self::Gloss, "Gloss", Target::Bc3, false, &["_gloss", "_g"]),
+        (
+            Self::AmbientOcclusion,
+            "Ambient Occlusion",
+            Target::Bc1,
+            false,
+            &["_ao", "_ambientocclusion", "_occlusion"],
+        ),
+        (
+            Self::Emissive,
+            "Emissive",
+            Target::Bc1,
+            true,
+            &["_emissive", "_e", "_emit"],
+        ),
+        (
+            Self::Mask,
+            "Mask",
+            Target::Bc3,
+            false,
+            &["_mask", "_msk", "_m"],
+        ),
+        (Self::Id, "ID", Target::Rgba8, false, &["_id"]),
+        (Self::Unknown, "Unknown", Target::Bc7, true, &[]),
+    ];
+
+    const fn row(self) -> &'static (Self, &'static str, Target, bool, &'static [&'static str]) {
+        let mut i = 0;
+        while i < Self::TABLE.len() {
+            if Self::TABLE[i].0 as u8 == self as u8 {
+                return &Self::TABLE[i];
+            }
+            i += 1;
+        }
+        &Self::TABLE[Self::TABLE.len() - 1]
+    }
     #[must_use]
     pub const fn display_name(&self) -> &'static str {
-        match self {
-            FormatProfile::Diffuse => "Diffuse",
-            FormatProfile::Normal => "Normal",
-            FormatProfile::Specular => "Specular",
-            FormatProfile::Gloss => "Gloss",
-            FormatProfile::AmbientOcclusion => "Ambient Occlusion",
-            FormatProfile::Emissive => "Emissive",
-            FormatProfile::Mask => "Mask",
-            FormatProfile::Id => "ID",
-            FormatProfile::Unknown => "Unknown",
-        }
+        self.row().1
     }
     #[must_use]
     pub const fn target(&self) -> Target {
-        match self {
-            FormatProfile::Diffuse | FormatProfile::Unknown => Target::Bc7,
-            FormatProfile::Gloss | FormatProfile::Mask => Target::Bc3,
-            FormatProfile::Normal | FormatProfile::Specular => Target::Bc5,
-            FormatProfile::AmbientOcclusion | FormatProfile::Emissive => Target::Bc1,
-            FormatProfile::Id => Target::Rgba8,
-        }
+        self.row().2
     }
     /// Colour data the game samples as sRGB.
     #[must_use]
     pub const fn is_srgb(&self) -> bool {
-        matches!(
-            self,
-            FormatProfile::Diffuse | FormatProfile::Emissive | FormatProfile::Unknown
-        )
+        self.row().3
     }
     #[must_use]
     pub const fn target_name(&self) -> &'static str {
@@ -71,34 +110,16 @@ impl FormatProfile {
     #[must_use]
     pub fn detect(file_name: &str) -> FormatProfile {
         let stem = crate::util::stem_of(file_name).to_lowercase();
-        let has = |suffixes: &[&str]| suffixes.iter().any(|s| stem.ends_with(s));
-        if has(&["_dif", "_d", "_diffuse", "_albedo", "_color", "_colour"]) {
-            FormatProfile::Diffuse
-        } else if has(&["_ddna", "_ddn", "_nrm", "_n", "_normal", "_nor"]) {
-            FormatProfile::Normal
-        } else if has(&["_spec", "_s", "_specular", "_rough", "_roughness"]) {
-            FormatProfile::Specular
-        } else if has(&["_gloss", "_g"]) {
-            FormatProfile::Gloss
-        } else if has(&["_ao", "_ambientocclusion", "_occlusion"]) {
-            FormatProfile::AmbientOcclusion
-        } else if has(&["_emissive", "_e", "_emit"]) {
-            FormatProfile::Emissive
-        } else if has(&["_mask", "_msk", "_m"]) {
-            FormatProfile::Mask
-        } else if has(&["_id"]) {
-            FormatProfile::Id
-        } else {
-            FormatProfile::Unknown
-        }
+        Self::TABLE
+            .iter()
+            .find(|row| row.4.iter().any(|suffix| stem.ends_with(suffix)))
+            .map_or(FormatProfile::Unknown, |row| row.0)
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct TextureImportResult {
-    pub messages: Vec<String>,
     pub warnings: Vec<String>,
-    pub source_file_name: String,
     pub detected_source_format: String,
     pub source_width: u32,
     pub source_height: u32,
@@ -157,7 +178,6 @@ pub fn import_texture(
     manual_profile: Option<FormatProfile>,
 ) -> TextureImportResult {
     let mut result = TextureImportResult {
-        source_file_name: file_name.to_owned(),
         detected_source_format: "Unknown".to_owned(),
         ..Default::default()
     };
@@ -231,109 +251,6 @@ pub fn import_texture(
     result
 }
 
-// ── DDS <-> PNG batch conversion (Archive/Image pages) ────────────────────
-
-fn backup_if_exists(path: &Path) {
-    if !path.exists() {
-        return;
-    }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let backup_dir = parent.join("image_backup");
-    let _ = std::fs::create_dir_all(&backup_dir);
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let ext = path
-        .extension()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let dest = backup_dir.join(format!("{stem}_{}.{ext}", random_string(8)));
-    let _ = std::fs::rename(path, dest)
-        .or_else(|_| std::fs::copy(path, backup_dir.join("backup")).map(|_| ()));
-}
-
-fn convert_single(src: &Path, output_dir: &Path, to_png: bool) -> Result<PathBuf> {
-    let stem = src
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let bytes = std::fs::read(src)?;
-    if to_png {
-        // assemble KCD split sets instead of failing on the base file alone
-        let rgba = decode_dds_file(src)?;
-        let out = output_dir.join(format!("{stem}.png"));
-        backup_if_exists(&out);
-        let img = image::RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels)
-            .ok_or_else(|| Error::msg("decoded DDS has inconsistent size"))?;
-        img.save(&out)?;
-        Ok(out)
-    } else {
-        let img = image::load_from_memory(&bytes)?.to_rgba8();
-        let (w, h) = img.dimensions();
-        let dds = encode_dds_srgb(&img.into_raw(), w, h, Target::Bc7, true)?;
-        let out = output_dir.join(format!("{stem}.dds"));
-        backup_if_exists(&out);
-        std::fs::write(&out, dds)?;
-        Ok(out)
-    }
-}
-
-/// Convert a file, a folder (recursive, in place), or a zip/pak archive
-/// (into `<stem>_converted/` mirroring entry paths).
-pub fn convert_images(input: &Path, to_png: bool) -> Result<Vec<PathBuf>> {
-    let mut outputs = Vec::new();
-    if input.is_dir() {
-        let mut files = Vec::new();
-        collect_files(input, input, &mut files)?;
-        for file in files {
-            let ext = file
-                .extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if (to_png && ext == "dds") || (!to_png && ext == "png") {
-                if let Some(parent) = file.parent() {
-                    {
-                        let out = convert_single(&file, parent, to_png)?;
-                        outputs.push(out);
-                    }
-                }
-            }
-        }
-    } else if is_zip_like(input) {
-        let stem = input
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let base = input
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(format!("{stem}_converted"));
-        for entry in read_entries(input)? {
-            let ext = Path::new(&entry.name)
-                .extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if !((to_png && ext == "dds") || (!to_png && ext == "png")) {
-                continue;
-            }
-            // Java had no zip-slip check here; fixed.
-            let Some(target) = safe_join(&base, &entry.name) else {
-                continue;
-            };
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
-                std::fs::write(&target, &entry.data)?;
-                outputs.push(convert_single(&target, parent, to_png)?);
-            }
-        }
-    } else if input.is_file() {
-        let parent = input.parent().unwrap_or_else(|| Path::new("."));
-        outputs.push(convert_single(input, parent, to_png)?);
-    }
-    Ok(outputs)
-}
-
 // ── KCD converter prefs ───────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,26 +285,30 @@ impl Default for KcdPrefs {
 }
 
 impl KcdPrefs {
+    const fn bool_fields(&mut self) -> [(&'static str, &mut bool); 7] {
+        [
+            ("saveRaw", &mut self.save_raw),
+            ("separateGloss", &mut self.separate_gloss),
+            ("deleteSource", &mut self.delete_source),
+            ("recursive", &mut self.recursive),
+            ("rememberPaths", &mut self.remember_paths),
+            ("importer", &mut self.importer),
+            ("png", &mut self.png),
+        ]
+    }
     #[must_use]
     pub fn load(path: &Path) -> KcdPrefs {
         let props = Properties::load(path);
         let mut prefs = KcdPrefs::default();
-        let get_bool = |key: &str, default: bool| {
-            props
-                .get(key)
-                .map_or(default, |v| v.eq_ignore_ascii_case("true"))
-        };
-        prefs.remember_paths = get_bool("rememberPaths", true);
+        for (key, slot) in prefs.bool_fields() {
+            if let Some(v) = props.get(key) {
+                *slot = v.eq_ignore_ascii_case("true");
+            }
+        }
         if prefs.remember_paths {
             prefs.input = props.get("input").unwrap_or("").to_owned();
             prefs.output = props.get("output").unwrap_or("").to_owned();
         }
-        prefs.save_raw = get_bool("saveRaw", false);
-        prefs.separate_gloss = get_bool("separateGloss", false);
-        prefs.delete_source = get_bool("deleteSource", false);
-        prefs.recursive = get_bool("recursive", false);
-        prefs.importer = get_bool("importer", false);
-        prefs.png = get_bool("png", false);
         prefs
     }
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -396,13 +317,17 @@ impl KcdPrefs {
             props.set("input", self.input.clone());
             props.set("output", self.output.clone());
         }
-        props.set("saveRaw", self.save_raw.to_string());
-        props.set("separateGloss", self.separate_gloss.to_string());
-        props.set("deleteSource", self.delete_source.to_string());
-        props.set("recursive", self.recursive.to_string());
-        props.set("rememberPaths", self.remember_paths.to_string());
-        props.set("importer", self.importer.to_string());
-        props.set("png", self.png.to_string());
+        for (key, value) in [
+            ("saveRaw", self.save_raw),
+            ("separateGloss", self.separate_gloss),
+            ("deleteSource", self.delete_source),
+            ("recursive", self.recursive),
+            ("rememberPaths", self.remember_paths),
+            ("importer", self.importer),
+            ("png", self.png),
+        ] {
+            props.set(key, value.to_string());
+        }
         props.save_atomic(path, "ModForge KCD converter")
     }
 }

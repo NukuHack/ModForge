@@ -48,8 +48,6 @@ pub struct ScanResult {
     /// one label per scanned pak
     pub scanned_paks: Vec<String>,
     pub warnings: Vec<String>,
-    /// every mod that contributed at least one pak entry
-    pub mods: Vec<ModRef>,
 }
 
 #[must_use]
@@ -113,7 +111,7 @@ fn scan_inner(
     let mut pak_labels: Vec<(usize, String)> = Vec::new();
 
     for (root, source) in roots {
-        let mut subdirs: Vec<PathBuf> = match std::fs::read_dir(root) {
+        let subdirs: Vec<PathBuf> = match std::fs::read_dir(root) {
             Ok(rd) => rd
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| p.is_dir())
@@ -125,7 +123,7 @@ fn scan_inner(
                 continue;
             }
         };
-        subdirs.sort();
+        let subdirs = crate::util::sorted_unique(subdirs);
         for mod_dir in subdirs {
             let folder = mod_dir
                 .file_name()
@@ -149,7 +147,7 @@ fn scan_inner(
             }
             // only paks the game actually mounts: Mods/<mod>/Data/*.pak and
             // Mods/<mod>/Localization/*.pak (not _stage, backups, nested)
-            let mut paks: Vec<PathBuf> = files
+            let paks: Vec<PathBuf> = files
                 .into_iter()
                 .filter(|f| {
                     if !f
@@ -168,7 +166,7 @@ fn scan_inner(
                     parts.len() == 2 && (parts[0] == "data" || parts[0] == "localization")
                 })
                 .collect();
-            paks.sort();
+            let paks = crate::util::sorted_unique(paks);
             let mut mod_index: Option<usize> = None;
             for pak in paks {
                 let entries = match entry_names(&pak) {
@@ -264,29 +262,26 @@ fn scan_inner(
     let labels: Vec<String> = mods
         .iter()
         .map(|m| {
-            if label_counts[&m.label()] > 1 {
-                format!("{} {{{}}}", m.label(), m.folder)
+            let label = m.label();
+            if label_counts[&label] > 1 {
+                format!("{label} {{{}}}", m.folder)
             } else {
-                m.label()
+                label
             }
         })
         .collect();
 
     for (file, indices) in by_file {
         if indices.len() >= 2 {
-            let mut ls: Vec<String> = indices.iter().map(|i| labels[*i].clone()).collect();
-            ls.sort();
-            result.conflicts.insert(file, ls);
+            let ls: Vec<String> = indices.iter().map(|i| labels[*i].clone()).collect();
+            result
+                .conflicts
+                .insert(file, crate::util::sorted_unique(ls));
         }
     }
-    result.mod_labels = {
-        let mut v = labels.clone();
-        v.sort();
-        v.dedup();
-        v
-    };
-    result.scanned_paks = {
-        let mut v: Vec<String> = pak_labels
+    result.mod_labels = crate::util::sorted_unique(labels.clone());
+    result.scanned_paks = crate::util::sorted_unique(
+        pak_labels
             .iter()
             .map(|(idx, stem)| {
                 let name_nospace = mods[*idx].name.replace(' ', "").to_lowercase();
@@ -297,12 +292,8 @@ fn scan_inner(
                     format!("{} ({stem})", labels[*idx])
                 }
             })
-            .collect();
-        v.sort();
-        v.dedup();
-        v
-    };
-    result.mods = mods;
+            .collect(),
+    );
     result
 }
 

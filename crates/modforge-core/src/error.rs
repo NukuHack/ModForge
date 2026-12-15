@@ -29,30 +29,21 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-impl From<std::io::Error> for Error {
-    fn from(e: std::io::Error) -> Self {
-        Error::Io(e)
-    }
+macro_rules! from_error {
+    ($($ty:ty => $variant:ident),* $(,)?) => {$(
+        impl From<$ty> for Error {
+            fn from(e: $ty) -> Self {
+                Error::$variant(e)
+            }
+        }
+    )*};
 }
-impl From<zip::result::ZipError> for Error {
-    fn from(e: zip::result::ZipError) -> Self {
-        Error::Zip(e)
-    }
-}
-impl From<crate::tex::TexError> for Error {
-    fn from(e: crate::tex::TexError) -> Self {
-        Error::Tex(e)
-    }
-}
-impl From<image::ImageError> for Error {
-    fn from(e: image::ImageError) -> Self {
-        Error::Image(e)
-    }
-}
-impl From<String> for Error {
-    fn from(s: String) -> Self {
-        Error::Msg(s)
-    }
+from_error! {
+    std::io::Error => Io,
+    zip::result::ZipError => Zip,
+    crate::tex::TexError => Tex,
+    image::ImageError => Image,
+    String => Msg,
 }
 impl From<&str> for Error {
     fn from(s: &str) -> Self {

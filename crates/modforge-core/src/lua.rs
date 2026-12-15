@@ -577,69 +577,71 @@ fn unknown_receiver_completions(source: &str, receiver: &str, prefix: &str) -> V
 /// tables, identifiers defined in this file, standard-library globals,
 /// then keywords.
 fn bare_completions(source: &str, prefix: &str) -> Vec<Completion> {
-    let mut items: Vec<Completion> = Vec::new();
-    let mut tables: Vec<Completion> = crate::lua_api::api_tables()
-        .into_iter()
-        .chain(crate::lua_api::STDLIB_TABLES.iter().copied())
-        .filter(|t| match_score(t, prefix).is_some())
-        .map(|t| Completion {
-            insert: t.to_owned(),
-            detail: if crate::lua_api::STDLIB_TABLES.contains(&t) {
-                "Lua standard library".to_owned()
-            } else {
-                format!("{t}.* — KCD2 Lua API table")
-            },
-            summary: String::new(),
-            kind: CompletionKind::Table,
-            takes_args: false,
-        })
-        .collect();
-    tables.sort_by(|a, b| a.insert.cmp(&b.insert));
-    tables.dedup_by(|a, b| a.insert == b.insert);
-    items.extend(tables);
-
+    fn group<'a>(
+        names: impl Iterator<Item = (&'a str, String)>,
+        prefix: &str,
+        kind: CompletionKind,
+        takes_args: bool,
+        dedup: bool,
+    ) -> Vec<Completion> {
+        let mut items: Vec<Completion> = names
+            .filter(|(n, _)| match_score(n, prefix).is_some())
+            .map(|(n, detail)| Completion {
+                insert: n.to_owned(),
+                detail,
+                summary: String::new(),
+                kind,
+                takes_args,
+            })
+            .collect();
+        items.sort_by(|a, b| a.insert.cmp(&b.insert));
+        if dedup {
+            items.dedup_by(|a, b| a.insert == b.insert);
+        }
+        items
+    }
+    let mut items = group(
+        crate::lua_api::api_tables()
+            .into_iter()
+            .chain(crate::lua_api::STDLIB_TABLES.iter().copied())
+            .map(|t| {
+                let detail = if crate::lua_api::STDLIB_TABLES.contains(&t) {
+                    "Lua standard library".to_owned()
+                } else {
+                    format!("{t}.* — KCD2 Lua API table")
+                };
+                (t, detail)
+            }),
+        prefix,
+        CompletionKind::Table,
+        false,
+        true,
+    );
     let (bare, _) = defined_identifiers(source);
-    let mut idents: Vec<Completion> = bare
-        .iter()
-        .filter(|n| match_score(n, prefix).is_some())
-        .map(|n| Completion {
-            insert: n.clone(),
-            detail: "defined in this file".to_owned(),
-            summary: String::new(),
-            kind: CompletionKind::Identifier,
-            takes_args: false,
-        })
-        .collect();
-    idents.sort_by(|a, b| a.insert.cmp(&b.insert));
-    items.extend(idents);
-
-    let mut globals: Vec<Completion> = LUA_GLOBALS
-        .iter()
-        .filter(|g| match_score(g, prefix).is_some())
-        .map(|g| Completion {
-            insert: (*g).to_owned(),
-            detail: format!("{g}(...) — Lua standard library"),
-            summary: String::new(),
-            kind: CompletionKind::Function,
-            takes_args: true,
-        })
-        .collect();
-    globals.sort_by(|a, b| a.insert.cmp(&b.insert));
-    items.extend(globals);
-
-    let mut keywords: Vec<Completion> = LUA_KEYWORDS
-        .iter()
-        .filter(|k| match_score(k, prefix).is_some())
-        .map(|k| Completion {
-            insert: (*k).to_owned(),
-            detail: "Lua keyword".to_owned(),
-            summary: String::new(),
-            kind: CompletionKind::Keyword,
-            takes_args: false,
-        })
-        .collect();
-    keywords.sort_by(|a, b| a.insert.cmp(&b.insert));
-    items.extend(keywords);
+    items.extend(group(
+        bare.iter()
+            .map(|n| (n.as_str(), "defined in this file".to_owned())),
+        prefix,
+        CompletionKind::Identifier,
+        false,
+        false,
+    ));
+    items.extend(group(
+        LUA_GLOBALS
+            .iter()
+            .map(|g| (*g, format!("{g}(...) — Lua standard library"))),
+        prefix,
+        CompletionKind::Function,
+        true,
+        false,
+    ));
+    items.extend(group(
+        LUA_KEYWORDS.iter().map(|k| (*k, "Lua keyword".to_owned())),
+        prefix,
+        CompletionKind::Keyword,
+        false,
+        false,
+    ));
     items
 }
 

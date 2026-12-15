@@ -290,6 +290,15 @@ fn zip_options_for(name: &str) -> zip::write::SimpleFileOptions {
     }
 }
 
+pub fn ensure_parent(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     // validate + dedupe (case-insensitive: the game FS is too)
     let mut seen = std::collections::BTreeSet::new();
@@ -305,11 +314,7 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
             return Err(Error::msg(format!("duplicate pak entry: {name}")));
         }
     }
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
+    ensure_parent(dest)?;
     // atomic: a failed pack must not destroy the previous pak
     let tmp = dest.with_extension("pak.tmp");
     let result = (|| -> Result<()> {
@@ -385,9 +390,7 @@ pub fn unpack_archive(
             continue;
         }
         if overwrite || !target.exists() {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            ensure_parent(&target)?;
             std::fs::write(&target, &entry.data)?;
         }
     }
@@ -411,32 +414,13 @@ pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
                 if part.contains(':') || part.ends_with('.') || part.ends_with(' ') {
                     return None;
                 }
+                const RESERVED: &[&str] = &[
+                    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
+                    "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+                    "LPT8", "LPT9",
+                ];
                 let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
-                if matches!(
-                    stem.as_str(),
-                    "CON"
-                        | "PRN"
-                        | "AUX"
-                        | "NUL"
-                        | "COM1"
-                        | "COM2"
-                        | "COM3"
-                        | "COM4"
-                        | "COM5"
-                        | "COM6"
-                        | "COM7"
-                        | "COM8"
-                        | "COM9"
-                        | "LPT1"
-                        | "LPT2"
-                        | "LPT3"
-                        | "LPT4"
-                        | "LPT5"
-                        | "LPT6"
-                        | "LPT7"
-                        | "LPT8"
-                        | "LPT9"
-                ) {
+                if RESERVED.contains(&stem.as_str()) {
                     return None;
                 }
                 out.push(part);
@@ -500,9 +484,7 @@ pub fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
     for file in files {
         let rel = file.strip_prefix(src).unwrap_or(&file);
         let target = dest.join(rel);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        ensure_parent(&target)?;
         std::fs::copy(&file, &target)?;
     }
     Ok(())
@@ -514,22 +496,6 @@ pub fn move_tree(src: &Path, dest: &Path) -> Result<()> {
     }
     copy_tree(src, dest)?;
     delete_recursively(src)
-}
-
-pub fn ensure_parent(path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    Ok(())
-}
-
-pub fn io_err(msg: impl Into<String>) -> Error {
-    Error::Io(std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        msg.into(),
-    ))
 }
 
 #[cfg(test)]
@@ -615,16 +581,17 @@ pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
 }
 
 impl MergePlan {
+    fn same_content(candidates: &[MergeCandidate]) -> bool {
+        candidates
+            .first()
+            .is_some_and(|first| candidates.iter().all(|c| c.hash == first.hash))
+    }
     /// Entries whose candidates differ in content.
     #[must_use]
     pub fn conflicts(&self) -> Vec<&String> {
         self.entries
             .iter()
-            .filter(|(_, candidates)| {
-                candidates
-                    .first()
-                    .is_some_and(|first| candidates.iter().any(|c| c.hash != first.hash))
-            })
+            .filter(|(_, candidates)| !Self::same_content(candidates))
             .map(|(name, _)| name)
             .collect()
     }
@@ -633,12 +600,7 @@ impl MergePlan {
     pub fn identical_duplicates(&self) -> usize {
         self.entries
             .values()
-            .filter(|candidates| {
-                candidates.len() > 1
-                    && candidates
-                        .first()
-                        .is_some_and(|first| candidates.iter().all(|c| c.hash == first.hash))
-            })
+            .filter(|candidates| candidates.len() > 1 && Self::same_content(candidates))
             .count()
     }
 }

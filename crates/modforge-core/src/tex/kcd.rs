@@ -27,14 +27,14 @@ pub struct KcdTexture {
     pub alpha_base: Option<PathBuf>,
 }
 
-fn suffixed(base: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn suffixed(base: &Path, suffix: &str) -> PathBuf {
     let mut s = base.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)
 }
 
 /// Length of magic + header (+ DX10 extension) of a DDS image that *has* its magic.
-fn header_len(buf: &[u8]) -> Result<usize> {
+pub(crate) fn header_len(buf: &[u8]) -> Result<usize> {
     if buf.len() < 128 || &buf[..4] != MAGIC {
         return Err(TexError::msg(
             "not a DDS file (bad magic or truncated header)",
@@ -84,6 +84,7 @@ fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: &[Vec<u8>], what: &str) 
             MAX_DDS_BYTES >> 20
         )));
     }
+    main.reserve(total - main.len());
     for c in chunks {
         main.extend_from_slice(c);
     }

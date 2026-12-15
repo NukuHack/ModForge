@@ -28,19 +28,14 @@ impl Ord for Language {
 }
 
 impl Language {
-    pub const NOT_VALID: Language = Language(&LANGUAGES[0]);
     pub const ENGLISH: Language = Language(&LANGUAGES[4]);
 
     pub fn all() -> impl Iterator<Item = Language> {
         LANGUAGES.iter().map(Language)
     }
-    /// Game languages + Hungarian/Slovak extras, without `NOT_VALID`.
+    /// Game languages + Hungarian/Slovak extras, without the not-valid entry.
     pub fn valid() -> impl Iterator<Item = Language> {
         Self::all().skip(1)
-    }
-    #[must_use]
-    pub const fn info(&self) -> &'static LanguageInfo {
-        self.0
     }
     #[must_use]
     pub const fn constant(&self) -> &'static str {
@@ -58,10 +53,6 @@ impl Language {
     #[must_use]
     pub const fn iso_code(&self) -> &'static str {
         self.0.iso_code
-    }
-    #[must_use]
-    pub const fn value(&self) -> i64 {
-        self.0.value
     }
     #[must_use]
     pub fn from_name(name: &str) -> Option<Language> {
@@ -84,14 +75,6 @@ impl Language {
             "CHINESE_TRADITIONAL" => "Chineset",
             _ => self.name(),
         }
-    }
-    /// UI localization file stem, e.g. `Chinese_Simplified`.
-    #[must_use]
-    pub fn ui_file_stem(&self) -> String {
-        self.name()
-            .replace([' ', '(', ')'], "_")
-            .trim_matches('_')
-            .replace("__", "_")
     }
 }
 
@@ -118,10 +101,6 @@ mod tests {
             "hu"
         );
         assert_eq!(
-            Language::from_iso_code("zh-CN").unwrap().ui_file_stem(),
-            "Chinese_Simplified"
-        );
-        assert_eq!(
             Language::from_iso_code("zh-CN").unwrap().pak_stem(),
             "Chineses"
         );
@@ -130,6 +109,5 @@ mod tests {
             "Chineset"
         );
         assert_eq!(Language::ENGLISH.pak_stem(), "English");
-        assert!(Language::ENGLISH > Language::NOT_VALID);
     }
 }

@@ -10,6 +10,17 @@ use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+/// Lazily built static lookup map; the static lives at the call site,
+/// so each map is distinct even for equal value types.
+macro_rules! lazy_map {
+    ($value:ty, $build:expr) => {{
+        use std::collections::HashMap;
+        use std::sync::OnceLock;
+        static MAP: OnceLock<HashMap<&'static str, $value>> = OnceLock::new();
+        MAP.get_or_init(|| $build)
+    }};
+}
+
 impl ItemEntry {
     #[must_use]
     pub fn all() -> &'static [ItemEntry] {
@@ -17,10 +28,7 @@ impl ItemEntry {
     }
     #[must_use]
     pub fn by_class(class: &str) -> Option<&'static ItemEntry> {
-        use std::collections::HashMap;
-        use std::sync::OnceLock;
-        static MAP: OnceLock<HashMap<&'static str, &'static ItemEntry>> = OnceLock::new();
-        MAP.get_or_init(|| {
+        lazy_map!(&'static ItemEntry, {
             let mut map = HashMap::new();
             for e in ENTRIES {
                 map.entry(e.class).or_insert(e);
@@ -32,10 +40,7 @@ impl ItemEntry {
     }
     #[must_use]
     pub fn by_xml_obj_name(name: &str) -> Option<&'static ItemEntry> {
-        use std::collections::HashMap;
-        use std::sync::OnceLock;
-        static MAP: OnceLock<HashMap<&'static str, &'static ItemEntry>> = OnceLock::new();
-        MAP.get_or_init(|| {
+        lazy_map!(&'static ItemEntry, {
             let mut map = HashMap::new();
             for e in ENTRIES {
                 map.entry(e.xml_obj_name).or_insert(e);
@@ -93,30 +98,14 @@ pub fn display_name(class: &str) -> String {
     out
 }
 
-/// Display names for the item-type dropdown, "All Types" first, rest sorted.
-#[must_use]
-pub fn all_type_display_names() -> Vec<String> {
-    let mut names: Vec<String> = ItemEntry::all()
-        .iter()
-        .filter(|e| e.show_in_display)
-        .map(|e| e.display_name())
-        .collect();
-    names.sort();
-    names.dedup();
-    let mut out = vec!["All Types".to_owned()];
-    out.extend(names);
-    out
-}
-
 #[must_use]
 pub fn enum_values(enum_name: &str) -> Option<&'static [crate::data_tables::EnumValue]> {
-    use std::collections::HashMap;
-    use std::sync::OnceLock;
-    static MAP: OnceLock<HashMap<&'static str, &'static [crate::data_tables::EnumValue]>> =
-        OnceLock::new();
-    MAP.get_or_init(|| VALUE_ENUMS.iter().map(|e| (e.name, e.values)).collect())
-        .get(enum_name)
-        .copied()
+    lazy_map!(
+        &'static [crate::data_tables::EnumValue],
+        VALUE_ENUMS.iter().map(|e| (e.name, e.values)).collect()
+    )
+    .get(enum_name)
+    .copied()
 }
 #[must_use]
 pub fn enum_constant(enum_name: &str, value: i64) -> Option<&'static str> {
@@ -164,15 +153,13 @@ impl BuffParam {
     }
     #[must_use]
     pub fn display_name(&self) -> Option<&'static str> {
-        use std::collections::HashMap;
-        use std::sync::OnceLock;
-        static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-        MAP.get_or_init(|| {
+        lazy_map!(
+            &'static str,
             BUFF_PARAMS
                 .iter()
                 .map(|p| (p.key, p.display_name))
                 .collect()
-        })
+        )
         .get(self.key())
         .copied()
     }
@@ -313,19 +300,6 @@ impl AttrValue {
             AttrValue::XmlNode(n) => n.render(1),
         }
     }
-    #[must_use]
-    pub const fn kind_name(&self) -> &'static str {
-        match self {
-            AttrValue::Bool(_) => "Boolean",
-            AttrValue::Double(_) => "Double",
-            AttrValue::Enum(..) => "Enum",
-            AttrValue::List(..) => "List",
-            AttrValue::BuffParams(_) => "BuffParams",
-            AttrValue::Str(_) => "String",
-            AttrValue::Uuid(_) => "UUID",
-            AttrValue::XmlNode(_) => "XmlNode",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -382,14 +356,35 @@ fn intern_global(text: &str) -> &'static str {
     leaked
 }
 
-/// Intern an attribute name in the string pool.
-#[must_use]
-pub fn intern_name(name: &str) -> &'static str {
-    intern(name)
-}
-
 /// Seeded attribute-name -> enum type, from `Attributes.java`.
 fn seeded_enum(name: &str) -> Option<&'static str> {
+    // Attribute name == enum name for these; specials below rename.
+    const IDENTITY: &[&str] = &[
+        "ArmorArchetype",
+        "AmmoClass",
+        "ArmorSurface",
+        "BodyLayerType",
+        "CraftingMaterialSubtype",
+        "CraftingMaterialType",
+        "DiceBadgeSubtype",
+        "DiceBadgeType",
+        "DocumentClass",
+        "FoodSubtype",
+        "FoodType",
+        "ItemCategory",
+        "ItemTag",
+        "ItemUiSound",
+        "KeySubtype",
+        "KeyType",
+        "MiscSubtype",
+        "MiscType",
+        "NpcToolSubtype",
+        "OintmentItemSubtype",
+        "OintmentItemType",
+    ];
+    if let Some(found) = IDENTITY.iter().find(|n| **n == name) {
+        return Some(found);
+    }
     Some(match name {
         "buff_ai_tag_id" => "BuffAiTag",
         "buff_class_id" => "BuffClass",
@@ -402,28 +397,7 @@ fn seeded_enum(name: &str) -> Option<&'static str> {
         "exclude_in_game_mode" => "ExcludeInGameMode",
         "skill_selector" => "SkillSelector",
         "visibility" => "Visibility",
-        "ArmorArchetype" => "ArmorArchetype",
-        "AmmoClass" => "AmmoClass",
-        "ArmorSurface" => "ArmorSurface",
-        "BodyLayerType" => "BodyLayerType",
         "Class" => "WeaponClass",
-        "CraftingMaterialSubtype" => "CraftingMaterialSubtype",
-        "CraftingMaterialType" => "CraftingMaterialType",
-        "DiceBadgeSubtype" => "DiceBadgeSubtype",
-        "DiceBadgeType" => "DiceBadgeType",
-        "DocumentClass" => "DocumentClass",
-        "FoodSubtype" => "FoodSubtype",
-        "FoodType" => "FoodType",
-        "ItemCategory" => "ItemCategory",
-        "ItemTag" => "ItemTag",
-        "ItemUiSound" => "ItemUiSound",
-        "KeySubtype" => "KeySubtype",
-        "KeyType" => "KeyType",
-        "MiscSubtype" => "MiscSubtype",
-        "MiscType" => "MiscType",
-        "NpcToolSubtype" => "NpcToolSubtype",
-        "OintmentItemSubtype" => "OintmentItemSubtype",
-        "OintmentItemType" => "OintmentItemType",
         "SubClass" => "WeaponSubClass",
         _ => return None,
     })
@@ -433,7 +407,7 @@ impl Attribute {
     #[must_use]
     pub fn new(name: &str, value: AttrValue) -> Self {
         Attribute {
-            name: intern_name(name),
+            name: intern(name),
             value,
         }
     }
@@ -766,13 +740,6 @@ impl ModItem {
     pub fn remove_path_prefix(&mut self) {
         self.path.set_pak(None);
     }
-    /// First attribute whose name contains `candidate` (case-insensitive).
-    #[must_use]
-    pub fn find_attr(&self, candidate: &str) -> Option<&Attribute> {
-        self.attributes()
-            .iter()
-            .find(|a| crate::util::contains_ignore_case(a.name, candidate))
-    }
     #[must_use]
     pub fn find_attr_exact(&self, name: &str) -> Option<&Attribute> {
         self.attributes().iter().find(|a| a.name == name)
@@ -819,11 +786,6 @@ impl ModItem {
         self.attr_string("icon_id")
             .or_else(|| self.attr_string("IconId"))
             .filter(|v| !v.trim().is_empty())
-    }
-    pub fn remove_attr_by_name(&mut self, name: &str) {
-        if let Some(attrs) = self.attributes_mut() {
-            attrs.retain(|a| !a.name.eq_ignore_ascii_case(name));
-        }
     }
     /// (attribute name, localization key) pairs this row references,
     /// including `StringName` child elements (menu/tutorial tables).
@@ -968,10 +930,6 @@ impl ModData {
             }
         }
     }
-    #[must_use]
-    pub fn get_item(&self, id: &str) -> Option<&ModItem> {
-        self.items.iter().find(|i| i.id == id)
-    }
     pub fn add_local(&mut self, lang: Language, entries: IndexMap<String, String>) {
         // Java lost the first add for a language; fixed.
         self.localizations.entry(lang).or_default().extend(entries);
@@ -1090,6 +1048,5 @@ mod tests {
         );
         assert_eq!(display_name("NPCTool"), "NPC Tool");
         assert_eq!(display_name("MeleeWeapon"), "Melee Weapon");
-        assert_eq!(all_type_display_names()[0], "All Types");
     }
 }

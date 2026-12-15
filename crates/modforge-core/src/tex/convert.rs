@@ -6,7 +6,7 @@
 //!  * `*_id` textures: stay bit-exact (no float round trip).
 //!  * Everything else: 8-bit RGBA TIFF.
 //!  * Alpha companion (`.a`): merged into the alpha channel, or written to `<stem>_alpha.tif`.
-use crate::tex::kcd::{self, KcdTexture};
+use crate::tex::kcd::{self, header_len, suffixed, KcdTexture};
 use crate::tex::{Result, TexError};
 use rusty_dds::{Dds, DecodeContent, SubresourceId};
 use std::io::{Cursor, Seek, SeekFrom, Write};
@@ -55,11 +55,6 @@ fn stem(p: &Path) -> String {
         .map_or_else(|| "texture".into(), |s| s.to_string_lossy().into_owned())
 }
 
-fn is_srgb(dds: &Dds) -> bool {
-    dds.get_dxgi_format()
-        .is_some_and(|f| format!("{f:?}").to_ascii_lowercase().contains("srgb"))
-}
-
 #[derive(Clone, Default)]
 struct SharedBuf(std::rc::Rc<std::cell::RefCell<Cursor<Vec<u8>>>>);
 impl Write for SharedBuf {
@@ -86,13 +81,20 @@ fn write_all<F: FnOnce(&mut TiffEncoder<SharedBuf>) -> Result<()>>(
     let mut enc = TiffEncoder::new(buf.clone())?;
     f(&mut enc)?;
     drop(enc);
-    let bytes = buf.0.borrow().get_ref().clone();
-    crate::util::write_atomic(path, &bytes).map_err(|e| TexError::msg(e.to_string()))?;
-    Ok(())
+    let bytes = std::rc::Rc::try_unwrap(buf.0).map_or_else(
+        |rc| rc.borrow().get_ref().clone(),
+        |cell| cell.into_inner().into_inner(),
+    );
+    crate::util::write_atomic(path, &bytes).map_err(|e| TexError::msg(e.to_string()))
 }
 
-fn write_png_rgba8(path: &Path, w: u32, h: u32, pixels: &[u8]) -> Result<()> {
-    let img = image::RgbaImage::from_raw(w, h, pixels.to_vec())
+fn write_png<P>(path: &Path, w: u32, h: u32, pixels: &[P::Subpixel]) -> Result<()>
+where
+    P: image::PixelWithColorType,
+    P::Subpixel: image::Primitive,
+    [P::Subpixel]: image::EncodableLayout,
+{
+    let img = image::ImageBuffer::<P, _>::from_raw(w, h, pixels)
         .ok_or_else(|| TexError::msg("decoded DDS has inconsistent size"))?;
     let mut buf = Cursor::new(Vec::new());
     img.write_to(&mut buf, image::ImageFormat::Png)
@@ -107,21 +109,21 @@ fn write_png_rgba_f32(path: &Path, w: u32, h: u32, pixels: &[f32]) -> Result<()>
         .iter()
         .map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
         .collect();
-    let img = image::ImageBuffer::<image::Rgba<u16>, _>::from_raw(w, h, px16)
-        .ok_or_else(|| TexError::msg("decoded DDS has inconsistent size"))?;
-    let mut buf = Cursor::new(Vec::new());
-    img.write_to(&mut buf, image::ImageFormat::Png)
-        .map_err(|e| TexError::msg(e.to_string()))?;
-    crate::util::write_atomic(path, buf.get_ref()).map_err(|e| TexError::msg(e.to_string()))
+    write_png::<image::Rgba<u16>>(path, w, h, &px16)
 }
 
-fn write_png_gray8(path: &Path, w: u32, h: u32, pixels: &[u8]) -> Result<()> {
-    let img = image::GrayImage::from_raw(w, h, pixels.to_vec())
-        .ok_or_else(|| TexError::msg("decoded DDS has inconsistent size"))?;
-    let mut buf = Cursor::new(Vec::new());
-    img.write_to(&mut buf, image::ImageFormat::Png)
-        .map_err(|e| TexError::msg(e.to_string()))?;
-    crate::util::write_atomic(path, buf.get_ref()).map_err(|e| TexError::msg(e.to_string()))
+/// Folder outputs land in: the explicit dir, a single file's parent,
+/// or beside the input.
+fn output_dir(opts: &Options, input: &Path) -> PathBuf {
+    match &opts.output {
+        Output::Dir(d) => d.clone(),
+        Output::File(f) => f
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+        Output::BesideInput => input
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+    }
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -164,13 +166,7 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     let tex: KcdTexture = kcd::load(input)?;
     let name = stem(input);
     let is_id = name.to_ascii_lowercase().ends_with("_id");
-    let dir = match &opts.output {
-        Output::Dir(d) => d.clone(),
-        _ => input
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(".")),
-    };
+    let dir = output_dir(opts, input);
     let single_file = match &opts.output {
         Output::File(f) => Some(f.as_path()),
         _ => None,
@@ -215,8 +211,7 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         tex.color.decode_content(),
         Ok(DecodeContent::Bc5UNorm | DecodeContent::Bc5SNorm)
     );
-    let srgb = is_srgb(&tex.color);
-    let _ = srgb; // 8-bit decode keeps the stored (sRGB-encoded) bytes untouched, which is what we want
+    // 8-bit decode keeps the stored (sRGB-encoded) bytes untouched, which is what we want
     let id0 = SubresourceId::new(0, 0, 0);
     let (w, h) = {
         let (w, h, _) = tex.color.mip_dimensions(0)?;
@@ -235,7 +230,7 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             ImageFormat::Tiff => {
                 write_all(&p, |e| Ok(e.write_image::<colortype::Gray8>(w, h, a8)?))?;
             }
-            ImageFormat::Png => write_png_gray8(&p, w, h, a8)?,
+            ImageFormat::Png => write_png::<image::Luma<u8>>(&p, w, h, a8)?,
         }
         written.push(p);
     }
@@ -279,7 +274,7 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             ImageFormat::Tiff => write_all(&out_path, |e| {
                 Ok(e.write_image::<colortype::RGBA8>(w, h, &img.pixels)?)
             })?,
-            ImageFormat::Png => write_png_rgba8(&out_path, w, h, &img.pixels)?,
+            ImageFormat::Png => write_png::<image::Rgba<u8>>(&out_path, w, h, &img.pixels)?,
         }
     }
     written.push(out_path);
@@ -304,9 +299,18 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     Ok(written)
 }
 
-/// All `.dds` files of a folder (the split parts `.dds.1`, `.dds.a`, … do not end in `.dds` and are skipped).
-pub fn collect_inputs(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
-    fn walk(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<()> {
+fn has_ext(path: &Path, exts: &[&str]) -> bool {
+    path.extension()
+        .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn collect_matching(dir: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Result<Vec<PathBuf>> {
+    fn walk(
+        dir: &Path,
+        recursive: bool,
+        keep: fn(&Path) -> bool,
+        out: &mut Vec<PathBuf>,
+    ) -> Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
@@ -316,35 +320,40 @@ pub fn collect_inputs(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
             }
             if path.is_dir() {
                 if recursive {
-                    walk(&path, recursive, out)?;
+                    walk(&path, recursive, keep, out)?;
                 }
-            } else if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
-            {
+            } else if keep(&path) {
                 out.push(path);
             }
         }
         Ok(())
     }
     let mut out = Vec::new();
-    walk(dir, recursive, &mut out)?;
+    walk(dir, recursive, keep, &mut out)?;
     out.sort();
     Ok(out)
 }
 
-/// Converts every texture below `input_dir` (in parallel). The output folder mirrors the sub-folder layout.
-/// Every file is attempted; the result lists each file with its outcome.
-pub fn batch(
+/// All `.dds` files of a folder (the split parts `.dds.1`, `.dds.a`, … do not end in `.dds` and are skipped).
+pub fn collect_inputs(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
+    collect_matching(dir, recursive, |p| has_ext(p, &["dds"]))
+}
+
+/// Run `convert_one` over `inputs` in parallel; the output folder
+/// mirrors the sub-folder layout. Every file is attempted; the
+/// result lists each file with its outcome.
+fn batch_with(
+    inputs: &[PathBuf],
     input_dir: &Path,
     output_dir: Option<&Path>,
     opts: &Options,
     recursive: bool,
+    empty_msg: &str,
+    convert_one: fn(&Path, &Options) -> Result<Vec<PathBuf>>,
 ) -> Result<Vec<(PathBuf, Result<Vec<PathBuf>>)>> {
-    let inputs = collect_inputs(input_dir, recursive)?;
     if inputs.is_empty() {
         return Err(TexError::msg(format!(
-            "No .dds files found in {}{}",
+            "{empty_msg} in {}{}",
             input_dir.display(),
             if recursive { " or its subfolders" } else { "" }
         )));
@@ -367,9 +376,10 @@ pub fn batch(
                     }
                     None => Output::BesideInput,
                 };
-                let r =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(file, &o)))
-                        .unwrap_or_else(|_| Err(TexError::msg("internal error (panic)")));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    convert_one(file, &o)
+                }))
+                .unwrap_or_else(|_| Err(TexError::msg("internal error (panic)")));
                 results
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -380,6 +390,24 @@ pub fn batch(
     let mut v = results.into_inner().unwrap_or_else(|e| e.into_inner());
     v.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(v)
+}
+
+/// Converts every texture below `input_dir` (in parallel).
+pub fn batch(
+    input_dir: &Path,
+    output_dir: Option<&Path>,
+    opts: &Options,
+    recursive: bool,
+) -> Result<Vec<(PathBuf, Result<Vec<PathBuf>>)>> {
+    batch_with(
+        &collect_inputs(input_dir, recursive)?,
+        input_dir,
+        output_dir,
+        opts,
+        recursive,
+        "No .dds files found",
+        convert,
+    )
 }
 
 // ── Importer: the exporter in reverse ────────────────────────────────────
@@ -397,10 +425,16 @@ pub fn batch(
 //  * stale split parts from a previous, larger texture are removed so
 //    they cannot corrupt the new chain.
 
-fn suffixed(base: &Path, suffix: &str) -> PathBuf {
-    let mut s = base.as_os_str().to_owned();
-    s.push(suffix);
-    PathBuf::from(s)
+/// Remove split parts `.{start}{suffix}`..`.63{suffix}` left over
+/// from a previous, larger texture (stops at the first gap).
+fn remove_stale_parts(base: &Path, start: usize, suffix: &str) {
+    for stale in start..=63 {
+        let p = suffixed(base, &format!(".{stale}{suffix}"));
+        if !p.exists() {
+            break;
+        }
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// Write a complete DDS as a KCD split set at `base` (`x.dds`): header +
@@ -409,11 +443,7 @@ fn suffixed(base: &Path, suffix: &str) -> PathBuf {
 /// the `a` suffix and the main header loses its magic, as in the game.
 fn write_split_dds(bytes: &[u8], base: &Path, alpha: bool) -> Result<Vec<PathBuf>> {
     let dds = Dds::read_limited(bytes, crate::tex::codec::MAX_DDS_BYTES)?;
-    let hl = if bytes.len() >= 88 && &bytes[84..88] == b"DX10" {
-        148
-    } else {
-        128
-    };
+    let hl = header_len(bytes)?;
     let mips = dds.header.mip_map_count.unwrap_or(1).max(1) as usize;
     let mut sizes = Vec::with_capacity(mips);
     for m in 0..mips {
@@ -441,11 +471,11 @@ fn write_split_dds(bytes: &[u8], base: &Path, alpha: bool) -> Result<Vec<PathBuf
     }
     let mut written = Vec::new();
     let offset_of = |m: usize| sizes[..m].iter().sum::<usize>();
-    let mut main = bytes[..hl].to_vec();
-    main.extend_from_slice(&data[offset_of(first_small)..]);
-    if alpha {
-        main.drain(..4); // companion header has no DDS magic
-    }
+    let tail = &data[offset_of(first_small)..];
+    let mut main = Vec::with_capacity(hl + tail.len());
+    // companion header has no DDS magic
+    main.extend_from_slice(&bytes[if alpha { 4 } else { 0 }..hl]);
+    main.extend_from_slice(tail);
     crate::util::write_atomic(&main_path, &main).map_err(|e| TexError::msg(e.to_string()))?;
     written.push(main_path);
     let mut part = 0usize;
@@ -456,46 +486,71 @@ fn write_split_dds(bytes: &[u8], base: &Path, alpha: bool) -> Result<Vec<PathBuf
             .map_err(|e| TexError::msg(e.to_string()))?;
         written.push(p);
     }
-    // remove stale parts from a previous larger texture
-    for stale in (part + 1)..=63 {
-        let p = suffixed(base, &format!(".{stale}{suffix}"));
-        if !p.exists() {
-            break;
-        }
-        let _ = std::fs::remove_file(p);
-    }
+    remove_stale_parts(base, part + 1, suffix);
     Ok(written)
 }
 
 struct DecodedImage {
     width: u32,
     height: u32,
-    rgba8: Vec<u8>,
+    /// Source image, kept unconverted until RGBA8 is actually needed
+    /// (float normals never need it). `None` for float sources, whose
+    /// pixels live in `floats`.
+    img: Option<image::DynamicImage>,
     /// Present when the source was a float image (exported normals).
     floats: Option<Vec<f32>>,
 }
 
-/// Decode a TIFF/PNG (8/16-bit or float) to RGBA8 + float pixels if any.
+/// `image` crate float -> u8 conversion (NaN maps to 255).
+fn float_to_u8(v: f32) -> u8 {
+    let clamped = if v < 1.0 { v.max(0.0) } else { 1.0 };
+    (clamped * 255.0).round() as u8
+}
+
+impl DecodedImage {
+    fn into_rgba8(mut self) -> Vec<u8> {
+        let floats = self.floats.take();
+        self.materialize(floats.as_deref())
+    }
+    /// Convert to RGBA8 now (the lazy step). `floats` is the taken
+    /// float buffer for float sources, whose `img` is `None`.
+    fn materialize(&mut self, floats: Option<&[f32]>) -> Vec<u8> {
+        match self.img.take() {
+            Some(image::DynamicImage::ImageRgba8(buf)) => buf.into_raw(),
+            Some(img) => img.to_rgba8().into_raw(),
+            None => floats
+                .unwrap_or_default()
+                .iter()
+                .map(|v| float_to_u8(*v))
+                .collect(),
+        }
+    }
+}
+
+/// Decode a TIFF/PNG (8/16-bit or float); RGBA8 conversion is lazy.
 fn decode_image_file(path: &Path) -> Result<DecodedImage> {
+    use image::GenericImageView as _;
     let bytes = std::fs::read(path)?;
     let img = image::load_from_memory(&bytes)
         .map_err(|e| TexError::msg(format!("cannot read {}: {e}", path.display())))?;
-    let floats = match &img {
-        image::DynamicImage::ImageRgba32F(buf) => Some(buf.as_raw().clone()),
-        image::DynamicImage::ImageRgb32F(buf) => Some(
-            buf.as_raw()
-                .chunks_exact(3)
-                .flat_map(|p| [p[0], p[1], p[2], 1.0])
-                .collect(),
+    let (width, height) = img.dimensions();
+    let (img, floats) = match img {
+        image::DynamicImage::ImageRgba32F(buf) => (None, Some(buf.into_raw())),
+        image::DynamicImage::ImageRgb32F(buf) => (
+            None,
+            Some(
+                buf.into_raw()
+                    .chunks_exact(3)
+                    .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                    .collect(),
+            ),
         ),
-        _ => None,
+        img => (Some(img), None),
     };
-    let rgba = img.to_rgba8();
-    let (width, height) = rgba.dimensions();
     Ok(DecodedImage {
         width,
         height,
-        rgba8: rgba.into_raw(),
+        img,
         floats,
     })
 }
@@ -507,20 +562,25 @@ fn unpack_normal(w: u32, h: u32, rgba8: &[u8], floats: Option<&[f32]>) -> Vec<u8
     let unpack = |v: f32| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 2.0 - 1.0).clamp(-1.0, 1.0);
     let to_byte = |v: f32| ((v + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
     let mut out = Vec::with_capacity((w as u64 * h as u64 * 4) as usize);
-    match floats {
-        Some(f) => {
-            for px in f.chunks_exact(4) {
-                let x = unpack(px[1]);
-                let y = unpack(px[0]);
-                out.extend_from_slice(&[to_byte(x), to_byte(y), 128, 255]);
-            }
+    if let Some(f) = floats {
+        for px in f.chunks_exact(4) {
+            let x = unpack(px[1]);
+            let y = unpack(px[0]);
+            out.extend_from_slice(&[to_byte(x), to_byte(y), 128, 255]);
         }
-        None => {
-            for px in rgba8.chunks_exact(4) {
-                let x = unpack(px[1] as f32 / 255.0);
-                let y = unpack(px[0] as f32 / 255.0);
-                out.extend_from_slice(&[to_byte(x), to_byte(y), 128, 255]);
+    } else {
+        // 256-entry LUT: byte -> unpacked byte, bit-exact with
+        // the float formula above.
+        static LUT: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+        let lut = LUT.get_or_init(|| {
+            let mut lut = [0u8; 256];
+            for (i, slot) in lut.iter_mut().enumerate() {
+                *slot = to_byte(unpack(i as f32 / 255.0));
             }
+            lut
+        });
+        for px in rgba8.chunks_exact(4) {
+            out.extend_from_slice(&[lut[px[1] as usize], lut[px[0] as usize], 128, 255]);
         }
     }
     out
@@ -536,10 +596,11 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
 
     let name = stem(input);
     let profile = FormatProfile::detect(&format!("{name}.png"));
-    let decoded = decode_image_file(input)?;
+    let mut decoded = decode_image_file(input)?;
     let (w, h) = (decoded.width, decoded.height);
-    let mut pixels = decoded.rgba8;
-    let floats = decoded.floats;
+    let floats = decoded.floats.take();
+    // RGBA8 materialized on first need; float normals skip it entirely.
+    let mut pixels: Option<Vec<u8>> = None;
     if w == 0 || h == 0 {
         return Err(TexError::msg("image has zero size"));
     }
@@ -552,7 +613,8 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             let candidate = input.with_file_name(format!("{name}_alpha.{ext}"));
             if candidate.is_file() {
                 let alpha_img = decode_image_file(&candidate)?;
-                let (aw, ah, apx) = (alpha_img.width, alpha_img.height, alpha_img.rgba8);
+                let (aw, ah) = (alpha_img.width, alpha_img.height);
+                let apx = alpha_img.into_rgba8();
                 if (aw, ah) != (w, h) {
                     return Err(TexError::msg(format!(
                         "alpha map is {aw}x{ah}, colour is {w}x{h}"
@@ -565,14 +627,29 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         }
     }
     let is_id = profile == FormatProfile::Id;
-    if alpha_plane.is_none() && !is_id && pixels.chunks_exact(4).any(|p| p[3] != 255) {
+    if alpha_plane.is_none() && !is_id {
         // merged gloss in the alpha channel splits back out
-        alpha_plane = Some(pixels.chunks_exact(4).map(|p| p[3]).collect());
+        if profile == FormatProfile::Normal {
+            if let Some(f) = &floats {
+                if f.chunks_exact(4).any(|p| float_to_u8(p[3]) != 255) {
+                    alpha_plane = Some(f.chunks_exact(4).map(|p| float_to_u8(p[3])).collect());
+                }
+            }
+        }
+        if alpha_plane.is_none() && floats.is_none() || profile != FormatProfile::Normal {
+            let px = pixels.get_or_insert_with(|| decoded.materialize(floats.as_deref()));
+            if px.chunks_exact(4).any(|p| p[3] != 255) {
+                alpha_plane = Some(px.chunks_exact(4).map(|p| p[3]).collect());
+            }
+        }
     }
 
-    if profile == FormatProfile::Normal {
-        pixels = unpack_normal(w, h, &pixels, floats.as_deref());
-    } else if alpha_plane.is_some() {
+    let mut pixels = if profile == FormatProfile::Normal {
+        unpack_normal(w, h, pixels.as_deref().unwrap_or(&[]), floats.as_deref())
+    } else {
+        pixels.unwrap_or_else(|| decoded.materialize(floats.as_deref()))
+    };
+    if profile != FormatProfile::Normal && alpha_plane.is_some() {
         for px in pixels.chunks_exact_mut(4) {
             px[3] = 255;
         }
@@ -589,17 +666,7 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         encode_dds(&pixels, w, h, target, true)?
     };
 
-    let dir = match &opts.output {
-        Output::Dir(d) => d.clone(),
-        Output::File(f) => f
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(".")),
-        Output::BesideInput => input
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(".")),
-    };
+    let dir = output_dir(opts, input);
     let base = match &opts.output {
         Output::File(f) => f.clone(),
         _ => dir.join(format!("{name}.dds")),
@@ -617,13 +684,7 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         crate::util::write_atomic(&base, &encoded).map_err(|e| TexError::msg(e.to_string()))?;
         written.push(base.clone());
         // stale split parts would shadow the combined file in the game
-        for stale in 1..=63 {
-            let p = suffixed(&base, &format!(".{stale}"));
-            if !p.exists() {
-                break;
-            }
-            let _ = std::fs::remove_file(p);
-        }
+        remove_stale_parts(&base, 1, "");
     } else {
         written.extend(write_split_dds(&encoded, &base, false)?);
     }
@@ -652,13 +713,7 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         let stale = suffixed(&base, ".a");
         if stale.exists() {
             let _ = std::fs::remove_file(&stale);
-            for i in 1..=63 {
-                let p = suffixed(&base, &format!(".{i}a"));
-                if !p.exists() {
-                    break;
-                }
-                let _ = std::fs::remove_file(p);
-            }
+            remove_stale_parts(&base, 1, "a");
         }
     }
 
@@ -679,32 +734,9 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
 /// All importable images of a folder (`.tif`/`.tiff`/`.png`, minus
 /// `<stem>_alpha.*` companions, which are consumed by their colour map).
 pub fn collect_import_inputs(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
-    fn walk(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<()> {
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type().is_ok_and(|t| t.is_symlink()) {
-                continue;
-            }
-            if path.is_dir() {
-                if recursive {
-                    walk(&path, recursive, out)?;
-                }
-            } else if path.extension().is_some_and(|e| {
-                e.eq_ignore_ascii_case("tif")
-                    || e.eq_ignore_ascii_case("tiff")
-                    || e.eq_ignore_ascii_case("png")
-            }) && !stem(&path).to_ascii_lowercase().ends_with("_alpha")
-            {
-                out.push(path);
-            }
-        }
-        Ok(())
-    }
-    let mut out = Vec::new();
-    walk(dir, recursive, &mut out)?;
-    out.sort();
-    Ok(out)
+    collect_matching(dir, recursive, |p| {
+        has_ext(p, &["tif", "tiff", "png"]) && !stem(p).to_ascii_lowercase().ends_with("_alpha")
+    })
 }
 
 /// Import every image below `input_dir` (in parallel), mirroring the
@@ -715,42 +747,13 @@ pub fn import_batch(
     opts: &Options,
     recursive: bool,
 ) -> Result<Vec<(PathBuf, Result<Vec<PathBuf>>)>> {
-    let inputs = collect_import_inputs(input_dir, recursive)?;
-    if inputs.is_empty() {
-        return Err(TexError::msg(format!(
-            "No .tif/.png files found in {}{}",
-            input_dir.display(),
-            if recursive { " or its subfolders" } else { "" }
-        )));
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let results = std::sync::Mutex::new(Vec::with_capacity(inputs.len()));
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(inputs.len());
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(file) = inputs.get(i) else { break };
-                let mut o = opts.clone();
-                o.output = match output_dir {
-                    Some(root) => {
-                        let rel = file.parent().and_then(|p| p.strip_prefix(input_dir).ok());
-                        Output::Dir(rel.map_or_else(|| root.to_path_buf(), |r| root.join(r)))
-                    }
-                    None => Output::BesideInput,
-                };
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| import(file, &o)))
-                    .unwrap_or_else(|_| Err(TexError::msg("internal error (panic)")));
-                results
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((file.clone(), r));
-            });
-        }
-    });
-    let mut v = results.into_inner().unwrap_or_else(|e| e.into_inner());
-    v.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(v)
+    batch_with(
+        &collect_import_inputs(input_dir, recursive)?,
+        input_dir,
+        output_dir,
+        opts,
+        recursive,
+        "No .tif/.png files found",
+        import,
+    )
 }

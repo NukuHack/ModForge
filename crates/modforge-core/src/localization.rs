@@ -102,6 +102,7 @@ pub fn load_one_language(game_dir: &str, lang: Language) -> Option<IndexMap<Stri
 }
 
 /// Resolve a localization key: mod first, then base game.
+#[must_use]
 pub fn resolve<'a>(
     key: &str,
     lang: Language,
@@ -109,25 +110,16 @@ pub fn resolve<'a>(
     game_map: &'a LangMap,
 ) -> Option<&'a str> {
     let key = key.trim();
-    if let Some(map) = mod_map.and_then(|m| m.get(&lang)) {
-        if let Some(v) = map.get(key) {
+    // mod, then base game, then both again in English
+    for (map, lang) in [
+        (mod_map, lang),
+        (Some(game_map), lang),
+        (mod_map, Language::ENGLISH),
+        (Some(game_map), Language::ENGLISH),
+    ] {
+        if let Some(v) = map.and_then(|m| m.get(&lang)).and_then(|m| m.get(key)) {
             return Some(v);
         }
-    }
-    if let Some(v) = game_map.get(&lang).and_then(|m| m.get(key)) {
-        return Some(v);
-    }
-    // English fallback
-    if lang != Language::ENGLISH {
-        if let Some(map) = mod_map.and_then(|m| m.get(&Language::ENGLISH)) {
-            if let Some(v) = map.get(key) {
-                return Some(v);
-            }
-        }
-        return game_map
-            .get(&Language::ENGLISH)
-            .and_then(|m| m.get(key))
-            .map(String::as_str);
     }
     None
 }
@@ -135,33 +127,46 @@ pub fn resolve<'a>(
 // ── Bundled UI translations ───────────────────────────────────────────────
 
 fn ui_sources() -> Vec<(Language, &'static str)> {
+    macro_rules! table {
+        ($($name:literal),* $(,)?) => {
+            &[$(($name, include_str!(concat!(
+                "../../../assets/localization/",
+                $name,
+                ".xml"
+            )))),*]
+        };
+    }
+    // File stems differ from display names only for the two Chineses.
+    let files: &[(&str, &str)] = table!(
+        "Chinese_Simplified",
+        "Chinese_Traditional",
+        "Czech",
+        "English",
+        "French",
+        "German",
+        "Hungarian",
+        "Italian",
+        "Japanese",
+        "Korean",
+        "Polish",
+        "Portuguese",
+        "Russian",
+        "Slovak",
+        "Spanish",
+        "Turkish",
+        "Ukrainian"
+    );
     Language::valid()
         .filter_map(|lang| {
-            let text = match lang.name() {
-                "Chinese (Simplified)" => {
-                    include_str!("../../../assets/localization/Chinese_Simplified.xml")
-                }
-                "Chinese (Traditional)" => {
-                    include_str!("../../../assets/localization/Chinese_Traditional.xml")
-                }
-                "Czech" => include_str!("../../../assets/localization/Czech.xml"),
-                "English" => include_str!("../../../assets/localization/English.xml"),
-                "French" => include_str!("../../../assets/localization/French.xml"),
-                "German" => include_str!("../../../assets/localization/German.xml"),
-                "Hungarian" => include_str!("../../../assets/localization/Hungarian.xml"),
-                "Italian" => include_str!("../../../assets/localization/Italian.xml"),
-                "Japanese" => include_str!("../../../assets/localization/Japanese.xml"),
-                "Korean" => include_str!("../../../assets/localization/Korean.xml"),
-                "Polish" => include_str!("../../../assets/localization/Polish.xml"),
-                "Portuguese" => include_str!("../../../assets/localization/Portuguese.xml"),
-                "Russian" => include_str!("../../../assets/localization/Russian.xml"),
-                "Slovak" => include_str!("../../../assets/localization/Slovak.xml"),
-                "Spanish" => include_str!("../../../assets/localization/Spanish.xml"),
-                "Turkish" => include_str!("../../../assets/localization/Turkish.xml"),
-                "Ukrainian" => include_str!("../../../assets/localization/Ukrainian.xml"),
-                _ => return None,
+            let stem = match lang.name() {
+                "Chinese (Simplified)" => "Chinese_Simplified",
+                "Chinese (Traditional)" => "Chinese_Traditional",
+                name => name,
             };
-            Some((lang, text))
+            files
+                .iter()
+                .find(|(n, _)| *n == stem)
+                .map(|(_, text)| (lang, *text))
         })
         .collect()
 }
