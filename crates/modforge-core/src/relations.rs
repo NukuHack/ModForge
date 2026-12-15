@@ -138,17 +138,20 @@ impl RelationIndex {
         if threads <= 1 || pool.len() < 4096 {
             return RelationIndex::build(pool.iter().copied());
         }
-        let chunk = pool.len().div_ceil(threads);
+        let chunk_size = pool.len().div_ceil(threads);
         let parts: Vec<RelationIndex> = std::thread::scope(|scope| {
             #[allow(clippy::needless_collect, reason = "spawn all chunks before joining")]
             let handles: Vec<_> = pool
-                .chunks(chunk)
+                .chunks(chunk_size)
                 .enumerate()
                 .map(|(ci, chunk)| {
                     scope.spawn(move || {
                         let mut index = RelationIndex::default();
                         for (off, item) in chunk.iter().enumerate() {
-                            let pos = ci * chunk.len() + off;
+                            // Offset by the full chunk size: the last
+                            // chunk is short, and its own length would
+                            // shift every position in it.
+                            let pos = ci * chunk_size + off;
                             index.by_id.entry(item.id.clone()).or_default().push(pos);
                             index
                                 .position
@@ -409,6 +412,26 @@ mod tests {
         for start in &pool[..3] {
             let b = bundle(start, &pool);
             assert_eq!(b.len(), 3, "from {}", start.entry.class);
+        }
+    }
+
+    #[test]
+    fn parallel_index_positions_match_serial() {
+        // Above the 4096 parallel threshold with a size no thread
+        // count divides evenly, so the last chunk is short: its
+        // positions must still be offset by the full chunk size,
+        // not by the short chunk's own length.
+        let pool: Vec<ModItem> = (0..5003)
+            .map(|i| {
+                let id = format!("row{i}");
+                item("Perk", &id, &[("perk_id", &id)])
+            })
+            .collect();
+        let refs: Vec<&ModItem> = pool.iter().collect();
+        let index = RelationIndex::build_parallel(&refs);
+        for (pos, it) in pool.iter().enumerate() {
+            assert_eq!(index.position_of("Perk", &it.id), Some(pos), "{}", it.id);
+            assert_eq!(index.positions_with_id(&it.id), [pos], "{}", it.id);
         }
     }
 
