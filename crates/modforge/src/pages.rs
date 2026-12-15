@@ -144,13 +144,6 @@ pub struct ArchiveState {
     pub done_output: Option<PathBuf>,
 }
 
-#[derive(Default, Clone)]
-pub struct ConvertState {
-    pub input: String,
-    pub to_png: bool,
-    pub done: bool,
-}
-
 pub fn header(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).size(22.0).strong().color(TEXT));
     ui.add_space(8.0);
@@ -208,7 +201,6 @@ impl App {
             Page::Lang => self.lang_page(ui),
             Page::LangEdit => self.lang_edit_page(ui),
             Page::Archive => self.archive_page(ui),
-            Page::Convert => self.convert_page(ui),
             Page::KcdConverter => self.kcd_page(ui),
             Page::Loadouts => self.loadouts_page(ui),
             Page::Conflicts => self.conflicts_page(ui),
@@ -1789,80 +1781,6 @@ impl App {
 
     // ── Image convert ─────────────────────────────────────────────────────
 
-    fn convert_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_image_convert"));
-        ui.label(egui::RichText::new(self.t("ui_image_instruction")).color(MUTED));
-        ui.add_space(10.0);
-        card(ui, "DDS ↔ PNG", |ui| {
-            ui.horizontal(|ui| {
-                if ui.button(self.t("ui_browse")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_file() {
-                        self.convert.input = p.display().to_string();
-                        self.convert.done = false;
-                    }
-                }
-                if ui.button(self.t("ui_kcd_folder")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.convert.input = p.display().to_string();
-                        self.convert.done = false;
-                    }
-                }
-                ui.label(egui::RichText::new(&self.convert.input).monospace());
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.convert.to_png, true, "DDS → PNG");
-                ui.selectable_value(&mut self.convert.to_png, false, "PNG → DDS");
-            });
-        });
-        ui.horizontal(|ui| {
-            let ready = !self.convert.input.is_empty();
-            if ui
-                .add_enabled(
-                    ready && self.busy.is_none(),
-                    egui::Button::new(self.t("ui_convert_images")),
-                )
-                .clicked()
-            {
-                let input = PathBuf::from(&self.convert.input);
-                let to_png = self.convert.to_png;
-                self.busy = Some(self.t("ui_loading"));
-                let tx = self.tx.clone();
-                let done = self.t("ui_conversion_complete");
-                let failed = self.t("ui_conversion_failed");
-                std::thread::spawn(move || {
-                    match modforge_core::image::convert_images(&input, to_png) {
-                        Ok(outputs) => {
-                            let _ = tx.send(JobMsg::Converted(
-                                format!("{done} {} file(s)", outputs.len()),
-                                true,
-                            ));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(JobMsg::Converted(format!("{failed}: {e}"), false));
-                        }
-                    }
-                });
-                self.convert.done = true;
-            }
-            if self.convert.done
-                && !self.convert.input.is_empty()
-                && ui.button(self.t("ui_open_folder")).clicked()
-            {
-                let p = PathBuf::from(&self.convert.input);
-                let dir = if p.is_dir() {
-                    p
-                } else {
-                    p.parent().map(|x| x.to_path_buf()).unwrap_or_default()
-                };
-                open_in_file_manager(&dir);
-            }
-            if ui.button(self.t("ui_back")).clicked() {
-                self.navigate_back();
-            }
-        });
-    }
-
     // ── KCD converter ─────────────────────────────────────────────────────
 
     fn kcd_page(&mut self, ui: &mut egui::Ui) {
@@ -1878,14 +1796,32 @@ impl App {
             self.kcd.input = first.display().to_string();
         }
         card(ui, "", |ui| {
-            ui.label(self.t("ui_kcd_input_label"));
+            // Exporter (split DDS -> TIFF/PNG) / Importer (reverse), and
+            // the image format toggle that applies to both directions.
+            let exporter_label = self.t("ui_kcd_exporter");
+            let importer_label = self.t("ui_kcd_importer");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.kcd.importer, false, exporter_label);
+                ui.selectable_value(&mut self.kcd.importer, true, importer_label);
+                ui.separator();
+                ui.selectable_value(&mut self.kcd.png, false, "TIFF");
+                ui.selectable_value(&mut self.kcd.png, true, "PNG");
+            });
+            ui.add_space(8.0);
+            ui.label(self.t(if self.kcd.importer {
+                "ui_kcd_input_import_label"
+            } else {
+                "ui_kcd_input_label"
+            }));
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.kcd.input).desired_width(520.0));
                 if ui.button(self.t("ui_kcd_file")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("DDS", &["dds"])
-                        .pick_file()
-                    {
+                    let dialog = if self.kcd.importer {
+                        rfd::FileDialog::new().add_filter("TIFF/PNG", &["tif", "tiff", "png"])
+                    } else {
+                        rfd::FileDialog::new().add_filter("DDS", &["dds"])
+                    };
+                    if let Some(p) = dialog.pick_file() {
                         self.kcd.input = p.display().to_string();
                     }
                 }
@@ -1896,14 +1832,22 @@ impl App {
                 }
             });
             ui.add_space(8.0);
-            ui.label(self.t("ui_kcd_output_label"));
+            ui.label(self.t(if self.kcd.importer {
+                "ui_kcd_output_import_label"
+            } else {
+                "ui_kcd_output_label"
+            }));
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.kcd.output).desired_width(520.0));
                 if ui.button(self.t("ui_kcd_file")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("TIFF", &["tif", "tiff"])
-                        .save_file()
-                    {
+                    let dialog = if self.kcd.importer {
+                        rfd::FileDialog::new().add_filter("DDS", &["dds"])
+                    } else if self.kcd.png {
+                        rfd::FileDialog::new().add_filter("PNG", &["png"])
+                    } else {
+                        rfd::FileDialog::new().add_filter("TIFF", &["tif", "tiff"])
+                    };
+                    if let Some(p) = dialog.save_file() {
                         self.kcd.output = p.display().to_string();
                     }
                 }
@@ -1920,7 +1864,11 @@ impl App {
                     .color(ACCENT),
             );
             let kcd_labels = [
-                self.t("ui_kcd_save_raw"),
+                self.t(if self.kcd.importer {
+                    "ui_kcd_save_combined"
+                } else {
+                    "ui_kcd_save_raw"
+                }),
                 self.t("ui_kcd_separate_gloss"),
                 self.t("ui_kcd_delete_source"),
                 self.t("ui_kcd_recursive"),
@@ -1994,16 +1942,30 @@ impl App {
                 save_raw_dds: prefs.save_raw,
                 separate_gloss: prefs.separate_gloss,
                 delete_sources: prefs.delete_source,
+                format: if prefs.png {
+                    modforge_core::tex::convert::ImageFormat::Png
+                } else {
+                    modforge_core::tex::convert::ImageFormat::Tiff
+                },
                 ..Default::default()
             };
             let result: Result<Vec<String>, String> = (|| {
                 if input.is_dir() {
-                    let results = modforge_core::tex::convert::batch(
-                        &input,
-                        Some(&output),
-                        &opts,
-                        prefs.recursive,
-                    )
+                    let results = if prefs.importer {
+                        modforge_core::tex::convert::import_batch(
+                            &input,
+                            Some(&output),
+                            &opts,
+                            prefs.recursive,
+                        )
+                    } else {
+                        modforge_core::tex::convert::batch(
+                            &input,
+                            Some(&output),
+                            &opts,
+                            prefs.recursive,
+                        )
+                    }
                     .map_err(|e| e.to_string())?;
                     let mut lines = Vec::new();
                     let mut failed = 0;
@@ -2020,27 +1982,34 @@ impl App {
                         return Err(format!("{failed} file(s) failed"));
                     }
                     Ok(lines)
-                } else if input
-                    .extension()
-                    .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("dds"))
-                {
-                    if output
+                } else if input.is_file() {
+                    let out_ext = output
                         .extension()
-                        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("tif"))
-                    {
-                        opts.output = modforge_core::tex::convert::Output::File(output.clone());
+                        .map(|e| e.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    let single_file = if prefs.importer {
+                        out_ext == "dds"
                     } else {
-                        opts.output = modforge_core::tex::convert::Output::Dir(output.clone());
+                        out_ext == "tif" || out_ext == "tiff" || out_ext == "png"
+                    };
+                    opts.output = if single_file {
+                        modforge_core::tex::convert::Output::File(output.clone())
+                    } else {
+                        modforge_core::tex::convert::Output::Dir(output.clone())
+                    };
+                    let written = if prefs.importer {
+                        modforge_core::tex::convert::import(&input, &opts)
+                    } else {
+                        modforge_core::tex::convert::convert(&input, &opts)
                     }
-                    let written = modforge_core::tex::convert::convert(&input, &opts)
-                        .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())?;
                     Ok(written
                         .iter()
                         .map(|p| format!("wrote {}", p.display()))
                         .collect())
                 } else {
                     Err(format!(
-                        "Input path is not a .dds file or a directory: {}",
+                        "Input path is not a file or a directory: {}",
                         prefs.input
                     ))
                 }

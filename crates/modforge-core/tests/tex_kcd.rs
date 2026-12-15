@@ -288,3 +288,83 @@ fn batch_mirrors_folders_and_reports_each_failure() {
     fs::create_dir_all(dir.join("empty")).unwrap();
     batch(&dir.join("empty"), None, &Options::default(), true).unwrap_err();
 }
+
+#[test]
+fn export_png_and_import_round_trip() {
+    use modforge_core::tex::convert::{import, import_batch, ImageFormat};
+    let dir = tmp("import");
+    // a diffuse PNG with a gloss alpha channel imports to a split set
+    let rgba = gradient(128, 128, |x, y| {
+        [(x * 2) as u8, (y * 2) as u8, 64, (x * 2) as u8]
+    });
+    let img = image::RgbaImage::from_raw(128, 128, rgba).unwrap();
+    fs::create_dir_all(dir.join("in")).unwrap();
+    img.save(dir.join("in/rock_dif.png")).unwrap();
+    let written = import(
+        &dir.join("in/rock_dif.png"),
+        &Options {
+            output: modforge_core::tex::convert::Output::Dir(dir.join("out")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(dir.join("out/rock_dif.dds").exists());
+    assert!(dir.join("out/rock_dif.dds.1").exists(), "128px splits");
+    assert!(dir.join("out/rock_dif.dds.a").exists(), "alpha companion");
+    assert!(written.len() >= 3);
+    // and exports back to PNG with the gloss merged into alpha
+    let files = convert(
+        &dir.join("out/rock_dif.dds"),
+        &Options {
+            format: ImageFormat::Png,
+            output: modforge_core::tex::convert::Output::Dir(dir.join("back")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(files.iter().any(|f| f.ends_with("rock_dif.png")));
+    let back = image::open(dir.join("back/rock_dif.png"))
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(back.dimensions(), (128, 128));
+    assert!(back.get_pixel(120, 0)[3] > 200, "gloss alpha survived");
+    assert!(back.get_pixel(2, 0)[3] < 60);
+    // batch import skips _alpha companions
+    fs::write(dir.join("in/rock_dif_alpha.png"), b"junk").unwrap();
+    let res = import_batch(
+        &dir.join("in"),
+        Some(&dir.join("out2")),
+        &Options::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(res.len(), 1);
+    res[0].1.as_ref().unwrap();
+}
+
+#[test]
+fn import_normal_float_tiff_unpacks_to_bc5() {
+    use modforge_core::tex::convert::import;
+    let dir = tmp("import_nrm");
+    // flat normal exported form: pack(0)=0.5^2.2 for x=y=0, pack(1)=1 for z
+    let pack0 = 0.5f32.powf(2.2);
+    let mut px = Vec::new();
+    for _ in 0..64 * 64 {
+        px.extend_from_slice(&[pack0, pack0, 1.0, 1.0]);
+    }
+    let path = dir.join("rock_ddna.tif");
+    let f = fs::File::create(&path).unwrap();
+    let mut enc = tiff::encoder::TiffEncoder::new(f).unwrap();
+    enc.write_image::<tiff::encoder::colortype::RGBA32Float>(64, 64, &px)
+        .unwrap();
+    drop(enc);
+    import(&path, &Options::default()).unwrap();
+    let tex = modforge_core::tex::kcd::load(&dir.join("rock_ddna.dds")).unwrap();
+    assert_eq!(
+        tex.color.get_dxgi_format(),
+        Some(rusty_dds::DxgiFormat::BC5_UNorm)
+    );
+    let decoded = modforge_core::tex::codec::decode_dds_obj(&tex.color).unwrap();
+    assert!((decoded.pixels[0] as i32 - 128).abs() <= 2, "x ~ 0");
+    assert!((decoded.pixels[1] as i32 - 128).abs() <= 2, "y ~ 0");
+}

@@ -134,14 +134,16 @@ want to look inside a pak yourself.
 *Technical:* paks are ZIP; writing is deflate level 9, sorted entries, timestamps
 clamped to the ZIP epoch — deterministic output, same input → same bytes.
 
-### Convert (DDS ⇄ PNG)
-Convert DDS textures to PNG and back, single files or whole folders/archives.
-
-### KCD Converter
-The game's split textures: `x.dds` + `x.dds.1…N` (mip levels) + `x.dds.a` (alpha)
-assembled into TIFF or one complete DDS, normal-map Z reconstruction, gloss
-merge/separate, batch recursive with per-file error reporting, remembered settings.
-Same engine as the `ModForge tex` CLI.
+### KCD Texture Exporter / Importer
+One page, two directions. **Exporter:** the game's split textures
+(`x.dds` + `x.dds.1…N` mip levels + `x.dds.a` alpha) assembled into TIFF — or
+PNG with the format toggle — or one complete DDS, normal-map Z reconstruction,
+gloss merge/separate. **Importer:** the reverse, TIFF/PNG back into a split
+DDS set, format profile picked from the file-name suffix (`_dif` BC7 sRGB,
+`_ddna` BC5, `_id` bit-exact), packed normal maps unpacked, alpha/gloss split
+back out to the `.a` companion, or one combined DDS instead of split parts.
+Batch recursive with per-file error reporting, remembered settings. Same
+engine as the `ModForge tex convert` / `ModForge tex import` CLI.
 
 *Why:* CryEngine splits textures across files; normal image tools can't open them,
 and the alpha channel lives in a separate file that has to be merged back for

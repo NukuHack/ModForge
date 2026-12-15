@@ -42,6 +42,7 @@
 | Feature | Status |
 |---|---|
 | Split DDS assembly (`.1…N`), alpha companion (`.a`), BC1/BC3/BC5/BC7/RGBA8 | Tested |
+| Texture Exporter/Importer one page: DDS→TIFF/PNG toggle, reverse TIFF/PNG→split DDS (profile by suffix, normal unpack, gloss split-out) | Tested |
 | Normal-map Z reconstruction, float TIFF | Tested – verify against a real normal map |
 | ID maps stay bit-exact, raw DDS output, delete sources | Tested |
 | Batch / recursive conversion with per-file error reporting | Tested |

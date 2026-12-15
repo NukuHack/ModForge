@@ -64,6 +64,7 @@ impl FormatProfile {
             Target::Bc5 => "BC5",
             Target::Bc7 => "BC7",
             Target::Rgba8 => "RGBA8",
+            Target::Bc4 => "BC4",
         }
     }
     /// Suffix detection, in the Java order.
@@ -344,6 +345,10 @@ pub struct KcdPrefs {
     pub delete_source: bool,
     pub recursive: bool,
     pub remember_paths: bool,
+    /// Texture Importer mode (image -> split DDS) instead of Exporter.
+    pub importer: bool,
+    /// PNG instead of TIFF (export output / import input).
+    pub png: bool,
 }
 
 impl Default for KcdPrefs {
@@ -356,6 +361,8 @@ impl Default for KcdPrefs {
             delete_source: false,
             recursive: false,
             remember_paths: true,
+            importer: false,
+            png: false,
         }
     }
 }
@@ -379,6 +386,8 @@ impl KcdPrefs {
         prefs.separate_gloss = get_bool("separateGloss", false);
         prefs.delete_source = get_bool("deleteSource", false);
         prefs.recursive = get_bool("recursive", false);
+        prefs.importer = get_bool("importer", false);
+        prefs.png = get_bool("png", false);
         prefs
     }
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -392,6 +401,8 @@ impl KcdPrefs {
         props.set("deleteSource", self.delete_source.to_string());
         props.set("recursive", self.recursive.to_string());
         props.set("rememberPaths", self.remember_paths.to_string());
+        props.set("importer", self.importer.to_string());
+        props.set("png", self.png.to_string());
         props.save_atomic(path, "ModForge KCD converter")
     }
 }

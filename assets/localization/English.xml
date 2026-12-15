@@ -618,8 +618,13 @@
 	<Row><Cell>ui_localization_loaded</Cell><Cell/><Cell>Loaded {0} localization entries</Cell></Row>
 	<Row><Cell>ui_no_items_to_display</Cell><Cell/><Cell>No items to display</Cell></Row>
 	<Row><Cell>ui_showing_items</Cell><Cell/><Cell>Showing {0} items</Cell></Row>
-	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>KCD Texture Exporter</Cell></Row>
+	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>KCD Texture Exporter / Importer</Cell></Row>
 	<Row><Cell>ui_kcd_input_label</Cell><Cell/><Cell>Input (DDS file or folder):</Cell></Row>
+<Row><Cell>ui_kcd_exporter</Cell><Cell/><Cell>Texture Exporter</Cell></Row>
+<Row><Cell>ui_kcd_importer</Cell><Cell/><Cell>Texture Importer</Cell></Row>
+<Row><Cell>ui_kcd_input_import_label</Cell><Cell/><Cell>Input (TIFF/PNG file or folder):</Cell></Row>
+<Row><Cell>ui_kcd_output_import_label</Cell><Cell/><Cell>Output (DDS file or folder):</Cell></Row>
+<Row><Cell>ui_kcd_save_combined</Cell><Cell/><Cell>Write one combined DDS (no split parts)</Cell></Row>
 	<Row><Cell>ui_kcd_output_label</Cell><Cell/><Cell>Output (TIFF file or folder):</Cell></Row>
 	<Row><Cell>ui_kcd_file</Cell><Cell/><Cell>File...</Cell></Row>
 	<Row><Cell>ui_kcd_folder</Cell><Cell/><Cell>Folder...</Cell></Row>

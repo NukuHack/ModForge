@@ -14,7 +14,8 @@ const HELP: &str = "\
 ModForge tex - Kingdom Come: Deliverance texture converter
 
 USAGE:
-  ModForge tex convert <input> [options]   convert a KCD texture (split .dds + .1..N + .a) to TIFF
+  ModForge tex convert <input> [options]   convert a KCD texture (split .dds + .1..N + .a) to TIFF/PNG
+  ModForge tex import <input> [options]    reverse: TIFF/PNG to a KCD split .dds set
   ModForge tex info <file.dds>             show format, size, mip count and companion files
   ModForge tex --version | --help
 
@@ -22,8 +23,11 @@ OPTIONS (convert):
   <input>          a .dds file, or a folder (all .dds inside are converted)
   -o, --output P   output .tif file (single input) or output folder (default: next to the input)
   -r, --recursive  also convert sub-folders (output keeps the folder layout)
-      --raw        also write the combined, complete .dds
-      --gloss      write the alpha/gloss texture as <name>_alpha.tif instead of merging it
+      --png        export PNG instead of TIFF (normals: 16-bit PNG)
+      --raw        convert: also write the combined, complete .dds
+                   import: write one combined .dds instead of split parts
+      --gloss      convert: write the alpha/gloss texture as <name>_alpha.tif instead of merging it
+                   import: read <name>_alpha.tif/png as the alpha companion
       --delete     delete the source files after a successful conversion
 ";
 
@@ -48,7 +52,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Some("info") => info(args.get(1).ok_or("info needs a file")?),
-        Some("convert") => convert_cmd(&args[1..]),
+        Some("convert") => convert_cmd(&args[1..], false),
+        Some("import") => convert_cmd(&args[1..], true),
         Some(other) => Err(format!("unknown command '{other}' (try --help)")),
     }
 }
@@ -72,7 +77,7 @@ fn info(path: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn convert_cmd(args: &[String]) -> Result<ExitCode, String> {
+fn convert_cmd(args: &[String], importer: bool) -> Result<ExitCode, String> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut recursive = false;
@@ -85,6 +90,7 @@ fn convert_cmd(args: &[String]) -> Result<ExitCode, String> {
             "--raw" => opts.save_raw_dds = true,
             "--gloss" => opts.separate_gloss = true,
             "--delete" => opts.delete_sources = true,
+            "--png" => opts.format = convert::ImageFormat::Png,
             s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
             s => {
                 if input.replace(s.into()).is_some() {
@@ -98,8 +104,12 @@ fn convert_cmd(args: &[String]) -> Result<ExitCode, String> {
         return Err(format!("{} does not exist", input.display()));
     }
     if input.is_dir() {
-        let results = convert::batch(&input, output.as_deref(), &opts, recursive)
-            .map_err(|e| e.to_string())?;
+        let results = if importer {
+            convert::import_batch(&input, output.as_deref(), &opts, recursive)
+        } else {
+            convert::batch(&input, output.as_deref(), &opts, recursive)
+        }
+        .map_err(|e| e.to_string())?;
         let mut failed = 0;
         for (file, r) in &results {
             match r {
@@ -125,7 +135,13 @@ fn convert_cmd(args: &[String]) -> Result<ExitCode, String> {
     match output {
         Some(o)
             if o.extension().is_some_and(|e| {
-                e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff")
+                if importer {
+                    e.eq_ignore_ascii_case("dds")
+                } else {
+                    e.eq_ignore_ascii_case("tif")
+                        || e.eq_ignore_ascii_case("tiff")
+                        || e.eq_ignore_ascii_case("png")
+                }
             }) =>
         {
             opts.output = convert::Output::File(o);
@@ -133,7 +149,12 @@ fn convert_cmd(args: &[String]) -> Result<ExitCode, String> {
         Some(o) => opts.output = convert::Output::Dir(o),
         None => {}
     }
-    match convert::convert(&input, &opts) {
+    let result = if importer {
+        convert::import(&input, &opts)
+    } else {
+        convert::convert(&input, &opts)
+    };
+    match result {
         Ok(out) => {
             for f in out {
                 println!("wrote {}", f.display());

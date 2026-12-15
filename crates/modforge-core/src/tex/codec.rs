@@ -77,6 +77,7 @@ pub enum Target {
     Bc5,
     Bc7,
     Rgba8,
+    Bc4,
 }
 
 impl Target {
@@ -89,6 +90,7 @@ impl Target {
             2 => Target::Bc5,
             3 => Target::Bc7,
             4 => Target::Rgba8,
+            5 => Target::Bc4,
             _ => return None,
         })
     }
@@ -99,6 +101,7 @@ impl Target {
             Target::Bc5 => DecodeContent::Bc5UNorm,
             Target::Bc7 => DecodeContent::Bc7,
             Target::Rgba8 => DecodeContent::Rgba8,
+            Target::Bc4 => DecodeContent::Bc4UNorm,
         }
     }
 }

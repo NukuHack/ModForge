@@ -32,9 +32,10 @@ On first start open **Settings** and select your Kingdom Come: Deliverance II fo
   conflict warning.
 - **Conflict checker** – files shipped by more than one mod (Mods folder *and* Steam
   Workshop), whitelist + report. **Merge Paks** resolves duplicate entries git-style.
-- **Textures & models** – split DDS (`x.dds`, `x.dds.1…N`, `x.dds.a`) to TIFF or one
-  complete DDS, normal Z reconstruction, gloss merge/separate, icon import, and a
-  Skin / Hiding Groups editor. Batch, recursive, drag & drop.
+- **Textures & models** – split DDS (`x.dds`, `x.dds.1…N`, `x.dds.a`) to TIFF/PNG or one
+  complete DDS, and back (Texture Importer), normal Z reconstruction/packing,
+  gloss merge/separate, icon import, and a Skin / Hiding Groups editor.
+  Batch, recursive, drag & drop.
 - **Audio & config** – play `.ogg`/`.wav`/`.mp3`, edit `user.cfg`/`autoexec.cfg`/`mod.cfg`
   preserving comments; voiceover `.ogg` files pack into the right localisation paks.
 - **Safety** – rollback copy of previous `.pak` files on every export (newest 5),
@@ -48,7 +49,8 @@ Page-by-page guide: [docs/GUIDE.md](docs/GUIDE.md). Full list: [docs/FEATURES.md
 The same binary is a texture converter CLI:
 
 ```sh
-ModForge tex convert path/to/Textures -r -o out/
+ModForge tex convert path/to/Textures -r -o out/   # --png for PNG
+ModForge tex import path/to/Edited -r -o out/
 ModForge tex info rock_dif.dds
 ```
 

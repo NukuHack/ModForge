@@ -35,7 +35,6 @@ pub enum Page {
     Lang,
     LangEdit,
     Archive,
-    Convert,
     KcdConverter,
     Loadouts,
     Conflicts,
@@ -59,7 +58,6 @@ impl Page {
             Page::Lang => "ui_localization",
             Page::LangEdit => "ui_localization_edit",
             Page::Archive => "ui_archive_title",
-            Page::Convert => "ui_image_convert",
             Page::KcdConverter => "ui_kcd_title",
             Page::Loadouts => "ui_loadouts",
             Page::Conflicts => "ui_conflicts",
@@ -140,7 +138,6 @@ pub enum JobMsg {
     Installed(Vec<String>, Vec<String>), // placed, errors
     Exported(String, Option<String>, Option<String>),
     ConflictScan(Box<ScanResult>),
-    Converted(String, bool),
     ArchiveDone(String, bool),
     KcdDone(Vec<String>, bool),
     Reloaded(Box<Forge>),
@@ -258,7 +255,6 @@ pub struct App {
     pub config_dirty: bool,
     // archive / convert / kcd
     pub archive: crate::pages::ArchiveState,
-    pub convert: crate::pages::ConvertState,
     pub kcd: KcdPrefs,
     pub kcd_log: Vec<String>,
     // loadouts / conflicts
@@ -329,7 +325,6 @@ impl App {
             config_path: None,
             config_dirty: false,
             archive: Default::default(),
-            convert: Default::default(),
             kcd: KcdPrefs::default(),
             kcd_log: Vec::new(),
             loadouts: Loadouts::new(),
@@ -738,14 +733,6 @@ impl App {
                     self.conflict_report = Some(report);
                     self.conflict_scan = Some(*scan);
                 }
-                JobMsg::Converted(text, ok) => {
-                    self.busy = None;
-                    if ok {
-                        self.success(text);
-                    } else {
-                        self.error(text);
-                    }
-                }
                 JobMsg::ArchiveDone(text, ok) => {
                     self.busy = None;
                     let title = if ok {
@@ -907,7 +894,6 @@ impl App {
             Page::Items,
             Page::Lang,
             Page::Archive,
-            Page::Convert,
             Page::KcdConverter,
             Page::Audio,
             Page::Skin,
