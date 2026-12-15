@@ -63,6 +63,9 @@ impl ModForm {
 #[derive(Default)]
 pub struct AudioState {
     pub files: Vec<PathBuf>,
+    /// Filtered row indices, keyed by search text; cleared when
+    /// the file list is replaced.
+    pub filter_cache: Option<(String, std::rc::Rc<Vec<usize>>)>,
     pub dir: Option<PathBuf>,
     pub search: String,
     pub playing: Option<PathBuf>,
@@ -82,6 +85,10 @@ pub struct SkinState {
 pub struct MergeState {
     pub sources: Vec<PathBuf>,
     pub plan: Option<modforge_core::pak::MergePlan>,
+    /// Conflict keys + identical-duplicate count from the plan,
+    /// computed once on Analyze instead of scanning per frame.
+    pub conflicts: Vec<String>,
+    pub identical: usize,
     pub choices: std::collections::HashMap<String, usize>,
     pub output: String,
 }
@@ -95,6 +102,9 @@ pub struct ScriptsState {
     /// on reload (reading every script per frame is not an option
     /// at base-game scale).
     pub missing_refs: Vec<String>,
+    /// Lowercased script paths, computed on reload for the
+    /// entities tab's known-script checks.
+    pub known_scripts: std::rc::Rc<std::collections::HashSet<String>>,
     pub scripts: Vec<modforge_core::lua::LuaScript>,
     pub selected: Option<usize>,
     pub text: String,
@@ -208,6 +218,71 @@ pub struct ConfigDuplicateDecision {
     pub explicit: bool,
 }
 
+/// One cvar-catalog row, pre-rendered for the catalog list.
+pub struct ConfigCatalogEntry {
+    pub key: String,
+    pub category: String,
+    pub description: String,
+    pub kind: String,
+    pub is_command: bool,
+}
+
+/// Per-frame caches for the config page. The page used to clone
+/// the whole document, re-run analysis+summary (twice), rebuild
+/// the filtered line list, the duplicate groups and the entire
+/// 487-entry catalog with cloned strings on every frame. All of
+/// it is keyed by a hash of the document (plus the relevant
+/// search/filter text), so an unchanged file costs one hash pass
+/// over its strings and no allocations.
+#[derive(Default)]
+pub struct ConfigCache {
+    hash: Option<u64>,
+    pub analysis: std::rc::Rc<Vec<modforge_core::cfg::CfgLineAnalysis>>,
+    pub summary: modforge_core::cfg::CfgSummary,
+    pub active_counts: std::rc::Rc<std::collections::BTreeMap<String, usize>>,
+    pub commented: std::rc::Rc<std::collections::BTreeSet<String>>,
+    groups: Option<std::rc::Rc<Vec<modforge_core::cfg::CfgDuplicateGroup>>>,
+    filtered_key: Option<(String, bool, bool)>,
+    filtered: std::rc::Rc<Vec<usize>>,
+    catalog_key: Option<(String, String, u64)>,
+    categories_key: u64,
+    categories: std::rc::Rc<Vec<String>>,
+    entries: std::rc::Rc<Vec<ConfigCatalogEntry>>,
+}
+
+fn fnv_hash(parts: impl Iterator<Item = impl AsRef<[u8]>>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for part in parts {
+        for &byte in part.as_ref() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn cfg_doc_hash(doc: &modforge_core::cfg::CfgDocument) -> u64 {
+    use modforge_core::cfg::CfgLine;
+    fnv_hash(doc.lines.iter().flat_map(|line| {
+        let (tag, a, b, c): (&[u8], &str, &str, &str) = match line {
+            CfgLine::Setting {
+                key,
+                value,
+                comment,
+            } => (b"s", key, value, comment.as_deref().unwrap_or("")),
+            CfgLine::Bind {
+                key,
+                command,
+                comment,
+            } => (b"b", key, command, comment.as_deref().unwrap_or("")),
+            CfgLine::Raw(text) => (b"r", text, "", ""),
+        };
+        [tag, a.as_bytes(), b.as_bytes(), c.as_bytes()]
+    }))
+}
+
 /// Search/filter text field with an ✕ clear button (shown only when
 /// there is text to clear). Returns true when the text changed.
 pub fn search_field(
@@ -218,10 +293,10 @@ pub fn search_field(
     id_source: Option<&str>,
 ) -> bool {
     let mut edit = egui::TextEdit::singleline(text)
-        .hint_text(hint.to_owned())
+        .hint_text(hint)
         .desired_width(width);
     if let Some(id) = id_source {
-        edit = edit.id_source(id.to_owned());
+        edit = edit.id_source(id);
     }
     let edited = ui.add(edit).changed();
     let cleared = !text.is_empty() && ui.small_button("✕").on_hover_text("Clear search").clicked();
@@ -330,7 +405,7 @@ pub fn truncate_ellipsis(text: String, limit: usize, keep: usize) -> String {
 pub fn related_row(ui: &mut egui::Ui, class: &str, label: &str, detail: &str) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(class).color(MUTED).size(12.0));
+        muted_small(ui, class);
         clicked = ui.selectable_label(false, label).clicked();
         ui.label(
             egui::RichText::new(detail)
@@ -355,7 +430,7 @@ pub fn entity_form(
         ui.label("Name");
         ui.add(
             egui::TextEdit::singleline(name)
-                .hint_text(name_hint.to_owned())
+                .hint_text(name_hint)
                 .desired_width(300.0),
         );
     });
@@ -364,7 +439,7 @@ pub fn entity_form(
         ui.label("Script");
         ui.add(
             egui::TextEdit::singleline(script)
-                .hint_text(script_hint.to_owned())
+                .hint_text(script_hint)
                 .desired_width(420.0),
         );
         if show_pick && ui.button("Pick .lua…").clicked() {
@@ -374,18 +449,18 @@ pub fn entity_form(
     pick
 }
 
-pub fn cache_get<K: PartialEq, V>(
-    slot: Option<&(K, std::rc::Rc<V>)>,
-    key: &K,
-) -> Option<std::rc::Rc<V>> {
-    match slot {
-        Some((cached_key, value)) if cached_key == key => Some(std::rc::Rc::clone(value)),
-        _ => None,
-    }
-}
-
 pub fn muted_label(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.label(egui::RichText::new(text).color(MUTED));
+}
+
+/// Strong accent section heading inside a page/card.
+pub fn section_label(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(egui::RichText::new(text).strong().color(ACCENT));
+}
+
+/// Muted 12px note text.
+pub fn muted_small(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(egui::RichText::new(text).color(MUTED).size(12.0));
 }
 
 pub const CFG_RED: egui::Color32 = egui::Color32::from_rgb(255, 70, 70);
@@ -406,6 +481,12 @@ pub fn cfg_badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         });
 }
 
+fn cfg_badge_if(ui: &mut egui::Ui, count: usize, label: &str, color: egui::Color32) {
+    if count > 0 {
+        cfg_badge(ui, label, color);
+    }
+}
+
 fn cfg_text_field(ui: &mut egui::Ui, text: &mut String, width: f32, color: egui::Color32) -> bool {
     ui.add(
         egui::TextEdit::singleline(text)
@@ -416,20 +497,21 @@ fn cfg_text_field(ui: &mut egui::Ui, text: &mut String, width: f32, color: egui:
 }
 
 fn cfg_comment_field(ui: &mut egui::Ui, comment: &mut Option<String>, width: f32) -> bool {
-    let mut c = comment.clone().unwrap_or_default();
-    if ui
+    // Edit in place (cloning the comment per visible row per frame
+    // was pure waste); an empty result collapses back to None.
+    let was_none = comment.is_none();
+    let c = comment.get_or_insert_with(String::new);
+    let changed = ui
         .add(
-            egui::TextEdit::singleline(&mut c)
+            egui::TextEdit::singleline(c)
                 .hint_text("; comment")
                 .desired_width(width),
         )
-        .changed()
-    {
-        *comment = if c.trim().is_empty() { None } else { Some(c) };
-        true
-    } else {
-        false
+        .changed();
+    if (was_none || changed) && comment.as_deref().is_some_and(|c| c.trim().is_empty()) {
+        *comment = None;
     }
+    changed
 }
 
 /// False/true radio pair; returns true when either was clicked.
@@ -452,6 +534,155 @@ fn copy_button(ui: &mut egui::Ui, label: &str, text: String) -> bool {
     } else {
         false
     }
+}
+
+/// File-dialog shortcuts: the one-liner form of the rfd builder
+/// chains that used to repeat at every Browse button.
+pub fn pick_file(filter: &str, exts: &[&str]) -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter(filter, exts).pick_file()
+}
+
+pub fn pick_folder() -> Option<PathBuf> {
+    rfd::FileDialog::new().pick_folder()
+}
+
+#[derive(Clone, Copy)]
+pub enum PathPick<'a> {
+    File(&'a str, &'a [&'a str]),
+    Save(&'a str, &'a [&'a str]),
+    Folder,
+}
+
+impl PathPick<'_> {
+    fn run(&self) -> Option<PathBuf> {
+        match self {
+            PathPick::File(filter, exts) => pick_file(filter, exts),
+            PathPick::Save(filter, exts) => {
+                rfd::FileDialog::new().add_filter(*filter, exts).save_file()
+            }
+            PathPick::Folder => pick_folder(),
+        }
+    }
+}
+
+/// Browse button that writes the picked path into `target`;
+/// true when a path was picked.
+pub fn path_pick_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    target: &mut String,
+    pick: PathPick,
+) -> bool {
+    if ui.button(label).clicked() {
+        if let Some(path) = pick.run() {
+            *target = path.display().to_string();
+            return true;
+        }
+    }
+    false
+}
+
+/// Label + path text field + browse buttons row. Returns the index
+/// of the button that picked a path, for follow-up actions.
+pub fn path_edit_row(
+    ui: &mut egui::Ui,
+    label: Option<&str>,
+    text: &mut String,
+    width: f32,
+    buttons: &[(&str, PathPick)],
+) -> Option<usize> {
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        if let Some(label) = label {
+            ui.label(label);
+        }
+        ui.add(egui::TextEdit::singleline(text).desired_width(width));
+        for (i, (button, pick)) in buttons.iter().enumerate() {
+            if path_pick_button(ui, button, text, *pick) {
+                picked = Some(i);
+            }
+        }
+    });
+    picked
+}
+
+/// Removable list: each row rendered by `row`, followed by its ✕
+/// button (in a top-aligned horizontal when `side_by_side`, else
+/// below the row), optional separator, optional add button.
+/// Returns true when anything changed.
+pub fn removable_list<T>(
+    ui: &mut egui::Ui,
+    items: &mut Vec<T>,
+    side_by_side: bool,
+    separator: bool,
+    add: Option<(&str, bool, impl FnOnce() -> T)>,
+    mut row: impl FnMut(&mut egui::Ui, usize, &mut T) -> bool,
+) -> bool {
+    let mut changed = false;
+    let mut remove: Option<usize> = None;
+    for (i, item) in items.iter_mut().enumerate() {
+        if side_by_side {
+            ui.horizontal_top(|ui| {
+                changed |= row(ui, i, item);
+                if ui.small_button("✕").clicked() {
+                    remove = Some(i);
+                }
+            });
+        } else {
+            changed |= row(ui, i, item);
+            if ui.small_button("✕").clicked() {
+                remove = Some(i);
+            }
+        }
+        if separator {
+            ui.separator();
+        }
+    }
+    if let Some(i) = remove {
+        items.remove(i);
+        changed = true;
+    }
+    if let Some((label, small, make)) = add {
+        let clicked = if small {
+            ui.small_button(label).clicked()
+        } else {
+            ui.button(label).clicked()
+        };
+        if clicked {
+            items.push(make());
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Three-column grid row: label, body, trailing cell.
+pub fn grid_row(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    body: impl FnOnce(&mut egui::Ui),
+    trailing: impl FnOnce(&mut egui::Ui),
+) {
+    ui.label(label.into());
+    body(ui);
+    trailing(ui);
+    ui.end_row();
+}
+
+/// Wide single-line text field with hint (settings form).
+pub fn wide_text(ui: &mut egui::Ui, text: &mut String, hint: &str) {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text(hint)
+            .desired_width(460.0),
+    );
+}
+
+/// Grid form row: label + single-line field.
+pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String) {
+    ui.label(label);
+    ui.text_edit_singleline(text);
+    ui.end_row();
 }
 
 fn cfg_line_has_issue(
@@ -582,41 +813,29 @@ impl App {
                 .add_sized(btn, egui::Button::new(self.t("ui_settings")))
                 .clicked()
             {
-                self.settings =
-                    SettingsForm::from_config(&self.forge.as_ref().unwrap().user_config);
+                self.settings = SettingsForm::from_config(&self.forge().user_config);
                 self.navigate(Page::Settings);
             }
-            // recently opened mods (roadmap)
-            let recent: Vec<(usize, String)> = self
+            // recently opened mods (roadmap): indices only, names
+            // borrowed at render time instead of cloned per frame
+            let recent: Vec<usize> = self
                 .recent
                 .ids
                 .iter()
-                .filter_map(|id| {
-                    self.forge
-                        .as_ref()?
-                        .mods
-                        .iter()
-                        .position(|m| &m.id == id)
-                        .map(|i| {
-                            let m = &self.forge.as_ref().unwrap().mods[i];
-                            (
-                                i,
-                                if m.name.is_empty() {
-                                    m.id.clone()
-                                } else {
-                                    m.name.clone()
-                                },
-                            )
-                        })
-                })
+                .filter_map(|id| self.forge.as_ref()?.mods.iter().position(|m| &m.id == id))
                 .collect();
             if !recent.is_empty() {
                 ui.add_space(16.0);
                 muted_label(ui, self.t("ui_recent_mods"));
                 let mut open = None;
-                for (i, name) in &recent {
-                    if ui.add_sized(btn, egui::Button::new(name)).clicked() {
-                        open = Some(*i);
+                for &i in &recent {
+                    let m = &self.forge().mods[i];
+                    let name = if m.name.is_empty() { &m.id } else { &m.name };
+                    if ui
+                        .add_sized(btn, egui::Button::new(name.as_str()))
+                        .clicked()
+                    {
+                        open = Some(i);
                     }
                 }
                 if let Some(i) = open {
@@ -635,7 +854,7 @@ impl App {
                 .add_sized(btn, egui::Button::new(self.t("ui_open_game_dir")))
                 .clicked()
             {
-                let dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
+                let dir = self.forge().user_config.game_dir.clone();
                 if dir.trim().is_empty() {
                     self.warn_key("ui_loadout_no_gamedir", &[]);
                 } else {
@@ -685,8 +904,17 @@ impl App {
         let hint = self.t("ui_search_all");
         search_field(ui, &mut self.mod_search, &hint, 280.0, Some("mod_search"));
         ui.add_space(8.0);
-        let user = self.forge.as_ref().unwrap().user_config.user_name.clone();
-        let mods: Vec<(usize, String, String, String, String)> = self
+        let user = self.forge().user_config.user_name.clone();
+        let (unknown, editable_label, external_label, copy_label) = (
+            self.t("ui_unknown"),
+            self.t("ui_editable"),
+            self.t("ui_external"),
+            self.t("ui_copy_id"),
+        );
+        // Indices only: cloning five strings per mod (and lowercasing
+        // the search per mod) every frame was pure waste.
+        let q = self.mod_search.trim().to_owned();
+        let mods: Vec<usize> = self
             .forge
             .as_ref()
             .unwrap()
@@ -694,36 +922,30 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, m)| {
-                let q = self.mod_search.trim().to_lowercase();
                 q.is_empty()
-                    || m.name.to_lowercase().contains(&q)
-                    || m.id.to_lowercase().contains(&q)
-                    || m.author.to_lowercase().contains(&q)
+                    || modforge_core::util::contains_ignore_case(&m.name, &q)
+                    || modforge_core::util::contains_ignore_case(&m.id, &q)
+                    || modforge_core::util::contains_ignore_case(&m.author, &q)
             })
-            .map(|(idx, m)| {
-                (
-                    idx,
-                    if m.name.is_empty() {
-                        m.id.clone()
-                    } else {
-                        m.name.clone()
-                    },
-                    m.mod_version.clone(),
-                    if m.author.is_empty() {
-                        self.t("ui_unknown")
-                    } else {
-                        m.author.clone()
-                    },
-                    m.id.clone(),
-                )
-            })
+            .map(|(idx, _)| idx)
             .collect();
         let mut open: Option<usize> = None;
         card(ui, "", |ui| {
             if mods.is_empty() {
                 muted_label(ui, self.t("ui_mods_not_Found"));
             }
-            for (i, name, version, author, id) in &mods {
+            for &i in &mods {
+                let m = &self.forge().mods[i];
+                let (name, version, id) = (
+                    if m.name.is_empty() { &m.id } else { &m.name },
+                    &m.mod_version,
+                    &m.id,
+                );
+                let author = if m.author.is_empty() {
+                    unknown.as_str()
+                } else {
+                    m.author.as_str()
+                };
                 let editable = is_user_mod(author, &user);
                 let resp = egui::Frame::new()
                     .fill(TITLEBAR)
@@ -732,7 +954,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(name).strong().size(16.0));
+                                ui.label(egui::RichText::new(name.as_str()).strong().size(16.0));
                                 ui.label(
                                     egui::RichText::new(format!("v{version} • {author}"))
                                         .color(MUTED)
@@ -743,12 +965,12 @@ impl App {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let (text, color) = if editable {
-                                        (self.t("ui_editable"), SUCCESS)
+                                        (editable_label.as_str(), SUCCESS)
                                     } else {
-                                        (self.t("ui_external"), WARNING)
+                                        (external_label.as_str(), WARNING)
                                     };
                                     ui.label(egui::RichText::new(text).color(color));
-                                    if ui.small_button(self.t("ui_copy_id")).clicked() {
+                                    if ui.small_button(copy_label.as_str()).clicked() {
                                         ui.ctx().copy_text(id.clone());
                                     }
                                 },
@@ -757,7 +979,7 @@ impl App {
                     })
                     .response;
                 if resp.interact(egui::Sense::click()).double_clicked() {
-                    open = Some(*i);
+                    open = Some(i);
                 }
                 ui.add_space(6.0);
             }
@@ -768,7 +990,7 @@ impl App {
     }
 
     fn new_mod(&mut self) {
-        let forge = self.forge.as_mut().unwrap();
+        let forge = self.forge_mut();
         let id = generate_mod_id("new_mod", 8);
         let mut m = ModData::new(
             &id,
@@ -793,7 +1015,7 @@ impl App {
             return;
         };
         if let Some(m) = load_mod(&folder) {
-            let forge = self.forge.as_mut().unwrap();
+            let forge = self.forge_mut();
             if forge.mods.iter().any(|x| x.id == m.id) {
                 self.warn_key("ui_mod_already_exists", &[&m.id]);
             } else {
@@ -854,7 +1076,7 @@ impl App {
     }
 
     fn restore_pick(&mut self) {
-        let trash = self.forge.as_ref().unwrap().config_dir.join("Trash");
+        let trash = self.forge().config_dir.join("Trash");
         let entries = trash_list(&trash);
         if entries.is_empty() {
             self.info_key("ui_mod_trash_empty", &[]);
@@ -867,7 +1089,7 @@ impl App {
     }
 
     pub fn restore_mod(&mut self, entry: &std::path::Path) {
-        let game_dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
+        let game_dir = self.forge().user_config.game_dir.clone();
         match trash_restore(entry, &mods_dir(&game_dir)) {
             Ok(target) => {
                 let name = target
@@ -937,18 +1159,10 @@ impl App {
                         }
                     });
                     ui.end_row();
-                    ui.label(&labels[1]);
-                    ui.text_edit_singleline(&mut form.name);
-                    ui.end_row();
-                    ui.label(&labels[2]);
-                    ui.text_edit_singleline(&mut form.author);
-                    ui.end_row();
-                    ui.label(&labels[3]);
-                    ui.text_edit_singleline(&mut form.version);
-                    ui.end_row();
-                    ui.label(&labels[4]);
-                    ui.text_edit_singleline(&mut form.created_on);
-                    ui.end_row();
+                    form_row(ui, &labels[1], &mut form.name);
+                    form_row(ui, &labels[2], &mut form.author);
+                    form_row(ui, &labels[3], &mut form.version);
+                    form_row(ui, &labels[4], &mut form.created_on);
                     ui.label(&labels[5]);
                     ui.text_edit_multiline(&mut form.description);
                     ui.end_row();
@@ -957,7 +1171,7 @@ impl App {
                     ui.end_row();
                 });
             ui.add_space(8.0);
-            ui.label(egui::RichText::new(&labels[7]).strong().color(ACCENT));
+            section_label(ui, &labels[7]);
             let mut remove: Option<usize> = None;
             for (i, v) in form.supported.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
@@ -997,7 +1211,7 @@ impl App {
                 self.import_table_diff(index);
             }
             if ui.button(self.t("ui_open_folder")).clicked() {
-                let forge = self.forge.as_ref().unwrap();
+                let forge = self.forge();
                 let folder = mod_folder(
                     &forge.user_config.game_dir,
                     forge.mods.get(index).map_or("", |m| &m.id),
@@ -1064,7 +1278,7 @@ impl App {
             return false;
         }
         let form = self.mod_form.clone();
-        let forge = self.forge.as_mut().unwrap();
+        let forge = self.forge_mut();
         let Some(slot) = forge.mods.get_mut(index) else {
             return false;
         };
@@ -1095,7 +1309,7 @@ impl App {
         // apply form first so checks run on what will be exported
         // (Java checked the pre-edit state)
         let form = self.mod_form.clone();
-        let forge = self.forge.as_mut().unwrap();
+        let forge = self.forge_mut();
         let Some(slot) = forge.mods.get_mut(index) else {
             return;
         };
@@ -1136,7 +1350,7 @@ impl App {
         if self.busy.is_some() {
             return;
         }
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         let Some(m) = forge.mods.get(index).cloned() else {
             return;
         };
@@ -1169,7 +1383,7 @@ impl App {
     }
 
     pub fn delete_mod(&mut self, index: usize) {
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         let game_dir = forge.user_config.game_dir.clone();
         let config_dir = forge.config_dir.clone();
         let Some(id) = forge.mods.get(index).map(|m| m.id.clone()) else {
@@ -1187,7 +1401,7 @@ impl App {
                 }
             }
         }
-        let forge = self.forge.as_mut().unwrap();
+        let forge = self.forge_mut();
         if index < forge.mods.len() {
             forge.mods.remove(index);
         }
@@ -1205,46 +1419,36 @@ impl App {
         value: &mut Option<usize>,
         include_base: bool,
     ) {
-        let names: Vec<String> = self
-            .forge
-            .as_ref()
-            .map(|f| {
-                f.mods
-                    .iter()
-                    .map(|m| {
-                        if m.name.is_empty() {
-                            m.id.clone()
-                        } else {
-                            m.name.clone()
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let current = match value {
-            None => self.t("ui_base_game"),
-            Some(i) => names
-                .get(*i)
-                .cloned()
-                .unwrap_or_else(|| self.t("ui_base_game")),
-        };
+        // Borrow names instead of cloning every mod name per frame.
+        let mods: &[ModData] = self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
+        fn name_of(m: &ModData) -> &str {
+            if m.name.is_empty() {
+                m.id.as_str()
+            } else {
+                m.name.as_str()
+            }
+        }
+        let base = self.t("ui_base_game");
+        let current = value
+            .and_then(|i| mods.get(i))
+            .map_or(base.as_str(), name_of);
         egui::ComboBox::from_id_salt(id)
             .selected_text(current)
             .show_ui(ui, |ui| {
                 if include_base {
-                    ui.selectable_value(value, None, self.t("ui_base_game"));
+                    ui.selectable_value(value, None, base.as_str());
                 }
-                if names.is_empty() {
+                if mods.is_empty() {
                     ui.label(self.t("ui_mods_not_Found"));
                 }
-                for (i, name) in names.iter().enumerate() {
-                    ui.selectable_value(value, Some(i), name);
+                for (i, m) in mods.iter().enumerate() {
+                    ui.selectable_value(value, Some(i), name_of(m));
                 }
             });
     }
 
     pub fn source_data(&self, source: Option<usize>) -> &ModData {
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         match source {
             Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
             None => &forge.game,
@@ -1389,15 +1593,25 @@ impl App {
         // egui is immediate-mode: this ran a full scan + sort over every
         // base-game row on every frame. Cache keyed by generation (item
         // mutations bump it), source, type filter and search text.
+        if let Some((key, indices)) = &self.filter_cache {
+            if key.generation == self.items_generation
+                && key.source == self.item_source
+                && key.search == self.item_search
+                && match (key.entry, self.item_type_filter) {
+                    (Some(a), Some(b)) => std::ptr::eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
+            {
+                return std::rc::Rc::clone(indices);
+            }
+        }
         let key = crate::app::FilterKey {
             generation: self.items_generation,
             source: self.item_source,
             entry: self.item_type_filter,
             search: self.item_search.clone(),
         };
-        if let Some(indices) = cache_get(self.filter_cache.as_ref(), &key) {
-            return indices;
-        }
         let source = self.source_items(self.item_source);
         let needle = self.item_search.trim();
         let mut indices: Vec<usize> = source
@@ -1473,20 +1687,26 @@ impl App {
     }
 
     fn related_bundle(&mut self, item: &ModItem, direct: bool) -> std::rc::Rc<Vec<ModItem>> {
+        let cache_slot = if direct {
+            &self.direct_bundle_cache
+        } else {
+            &self.bundle_cache
+        };
+        if let Some((key, bundle)) = cache_slot {
+            if key.generation == self.items_generation
+                && key.source == self.item_source
+                && key.class == item.entry.class
+                && key.id == item.id
+            {
+                return std::rc::Rc::clone(bundle);
+            }
+        }
         let key = crate::app::BundleKey {
             generation: self.items_generation,
             source: self.item_source,
             class: item.entry.class,
             id: item.id.clone(),
         };
-        let cache_slot = if direct {
-            &self.direct_bundle_cache
-        } else {
-            &self.bundle_cache
-        };
-        if let Some(bundle) = cache_get(cache_slot.as_ref(), &key) {
-            return bundle;
-        }
         self.ensure_relation_cache();
         let positions: Vec<usize> = match self.relation_cache.as_ref() {
             Some(cache) => match cache.index.position_of(item.entry.class, &item.id) {
@@ -1560,17 +1780,19 @@ impl App {
         let direct_bundle = self.related_bundle(&item, true);
         // Pre-rendered detail rows, rebuilt only when the selection
         // or item data changes — not on every frame while scrolling.
-        let detail_key = crate::app::BundleKey {
-            generation: self.items_generation,
-            source: self.item_source,
-            class: item.entry.class,
-            id: item.id.clone(),
-        };
-        if self
-            .detail_cache
-            .as_ref()
-            .is_none_or(|cache| cache.key != detail_key)
-        {
+        let detail_fresh = self.detail_cache.as_ref().is_some_and(|cache| {
+            cache.key.generation == self.items_generation
+                && cache.key.source == self.item_source
+                && cache.key.class == item.entry.class
+                && cache.key.id == item.id
+        });
+        if !detail_fresh {
+            let detail_key = crate::app::BundleKey {
+                generation: self.items_generation,
+                source: self.item_source,
+                class: item.entry.class,
+                id: item.id.clone(),
+            };
             self.detail_cache = Some(ItemDetailCache {
                 key: detail_key,
                 related: bundle
@@ -1638,7 +1860,7 @@ impl App {
         // instead of jumping with the widest visible row.
         vscroll_min("item_detail", 320.0, self.page_list_height(210.0)).show(ui, |ui| {
             ui.group(|ui| {
-                ui.label(egui::RichText::new("Actions").strong().color(ACCENT));
+                section_label(ui, "Actions");
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(self.t("ui_copy_id")).clicked() {
                         ui.ctx().copy_text(item.id.clone());
@@ -1708,28 +1930,31 @@ impl App {
                     // equal lengths mean identical sets: one
                     // button instead of two doing the same thing.
                     let same = direct_bundle.len() == bundle.len();
-                    let variants: Vec<(String, &str, &std::rc::Rc<Vec<ModItem>>)> = if same {
-                        vec![(
-                            format!("Copy bundle ({}) to mod…", bundle.len()),
-                            "",
-                            &bundle,
-                        )]
-                    } else {
-                        vec![
-                            (
-                                format!("Copy direct ({}) to mod…", direct_bundle.len()),
-                                "This item plus rows directly connected to it (one layer)",
-                                &direct_bundle,
-                            ),
-                            (
-                                format!("Copy whole bundle ({}) to mod…", bundle.len()),
-                                "Everything connected, transitively",
-                                &bundle,
-                            ),
-                        ]
-                    };
                     ui.horizontal_wrapped(|ui| {
-                        for (label, hover, items) in &variants {
+                        let copies: [(String, &str, &std::rc::Rc<Vec<ModItem>>); 2] = if same {
+                            [
+                                (
+                                    format!("Copy bundle ({}) to mod…", bundle.len()),
+                                    "",
+                                    &bundle,
+                                ),
+                                (String::new(), "", &bundle),
+                            ]
+                        } else {
+                            [
+                                (
+                                    format!("Copy direct ({}) to mod…", direct_bundle.len()),
+                                    "This item plus rows directly connected to it (one layer)",
+                                    &direct_bundle,
+                                ),
+                                (
+                                    format!("Copy whole bundle ({}) to mod…", bundle.len()),
+                                    "Everything connected, transitively",
+                                    &bundle,
+                                ),
+                            ]
+                        };
+                        for (label, hover, items) in copies.iter().take(if same { 1 } else { 2 }) {
                             let mut button = ui.button(label);
                             if !hover.is_empty() {
                                 button = button.on_hover_text(*hover);
@@ -1743,16 +1968,16 @@ impl App {
                             }
                         }
                         if let Some(mod_index) = self.item_source {
-                            let duplicates: Vec<(&str, &std::rc::Rc<Vec<ModItem>>)> = if same {
-                                vec![("Duplicate bundle here (new ids)", &bundle)]
+                            let duplicates: [(&str, &std::rc::Rc<Vec<ModItem>>); 2] = if same {
+                                [("Duplicate bundle here (new ids)", &bundle), ("", &bundle)]
                             } else {
-                                vec![
+                                [
                                     ("Duplicate direct here (new ids)", &direct_bundle),
                                     ("Duplicate whole bundle here (new ids)", &bundle),
                                 ]
                             };
-                            for (label, items) in duplicates {
-                                if ui.button(label).clicked() {
+                            for (label, items) in duplicates.iter().take(if same { 1 } else { 2 }) {
+                                if ui.button(*label).clicked() {
                                     self.add_bundle_to_mod(items, mod_index, true);
                                 }
                             }
@@ -1764,7 +1989,7 @@ impl App {
             // XML where an ordinary item's data would be.
             if let Some(storm_xml) = &detail.storm_xml {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new("XML preview").strong().color(ACCENT));
+                section_label(ui, "XML preview");
                 ui.add(
                     egui::Label::new(egui::RichText::new(storm_xml).monospace().size(12.0))
                         .selectable(true),
@@ -1826,13 +2051,18 @@ impl App {
         ctx: &egui::Context,
         icon_id: &str,
     ) -> Option<egui::TextureHandle> {
-        // same icon id in different mods can be different art
-        let key = (self.item_source, icon_id.to_owned());
-        if let Some(cached) = self.icon_cache.get(&key) {
+        // same icon id in different mods can be different art;
+        // nested maps so a hit needs no key allocation
+        if let Some(cached) = self
+            .icon_cache
+            .get(&self.item_source)
+            .and_then(|by_id| by_id.get(icon_id))
+        {
             // hits and misses alike: a missing icon must not rescan
             // every icon in the game on every frame
             return cached.clone();
         }
+        let key = (self.item_source, icon_id.to_owned());
         let texture = (|| {
             let forge = self.forge.as_ref()?;
             let mod_data = match self.item_source {
@@ -1850,7 +2080,10 @@ impl App {
                 egui::TextureOptions::LINEAR,
             ))
         })();
-        self.icon_cache.insert(key, texture.clone());
+        self.icon_cache
+            .entry(key.0)
+            .or_default()
+            .insert(key.1, texture.clone());
         texture
     }
 
@@ -1892,7 +2125,7 @@ impl App {
             self.error(result.summary());
             return;
         };
-        let forge = self.forge.as_mut().unwrap();
+        let forge = self.forge_mut();
         let m = &mut forge.mods[mod_index];
         let path = modforge_core::model::ItemPath::new(
             Some(&format!("{}.pak", m.id)),
@@ -1900,9 +2133,10 @@ impl App {
         );
         m.icons.retain(|i| i.path != path);
         m.icons.push(modforge_core::model::Icon { data: dds, path });
-        self.icon_cache.remove(&(self.item_source, icon_id.clone()));
-        self.icon_cache
-            .remove(&(self.item_source, icon_id.to_lowercase()));
+        if let Some(by_id) = self.icon_cache.get_mut(&self.item_source) {
+            by_id.remove(&icon_id);
+            by_id.remove(&icon_id.to_lowercase());
+        }
         self.success_key("ui_icon_replaced", &[&icon_id]);
     }
 
@@ -1911,7 +2145,7 @@ impl App {
             self.warn_key("ui_starting_inventory_not_in_mod", &[]);
             return;
         };
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         let game_dir = forge.user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
             self.warn_key("ui_starting_inventory_not_in_mod", &[]);
@@ -2017,15 +2251,18 @@ impl App {
             });
             ui.separator();
             ui.vertical(|ui| {
-                if let Some((key, value, related)) = self.lang_selected.clone() {
-                    ui.label(egui::RichText::new(&key).strong().monospace());
+                // take instead of cloning the row (related list and
+                // all) every frame; restored below
+                let selected = self.lang_selected.take();
+                if let Some((key, value, related)) = &selected {
+                    ui.label(egui::RichText::new(key.as_str()).strong().monospace());
                     ui.add_space(6.0);
-                    ui.label(&value);
+                    ui.label(value.as_str());
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(self.t("ui_copy_key")).clicked() {
                             ui.ctx().copy_text(key.clone());
-                            self.success_key("ui_copied_key", &[&key]);
+                            self.success_key("ui_copied_key", &[key.as_str()]);
                         }
                         if ui.button(self.t("ui_copy_value")).clicked() {
                             ui.ctx().copy_text(value.clone());
@@ -2044,10 +2281,10 @@ impl App {
                                 .strong()
                                 .color(ACCENT),
                         )
-                        .id_salt(("lang_related", &key))
+                        .id_salt(("lang_related", key.as_str()))
                         .default_open(false)
                         .show(ui, |ui| {
-                            for (attr, class, label, id) in &related {
+                            for (attr, class, label, id) in related {
                                 if related_row(ui, class, label, &format!("{attr} · {id}")) {
                                     if let Some(item) = self.find_item(class, id) {
                                         self.item_source = self.lang_source;
@@ -2060,6 +2297,9 @@ impl App {
                     }
                 } else {
                     muted_label(ui, self.t("ui_select_entry"));
+                }
+                if self.lang_selected.is_none() {
+                    self.lang_selected = selected;
                 }
             });
         });
@@ -2082,6 +2322,16 @@ impl App {
     }
 
     fn lang_entries(&mut self) -> crate::app::LangRows {
+        if let Some((key, entries)) = &self.lang_cache {
+            if key.0 == self.items_generation
+                && key.1 == self.lang_source
+                && key.2 == self.lang_choice
+                && key.3 == self.lang_type_filter
+                && key.4 == self.lang_search
+            {
+                return std::rc::Rc::clone(entries);
+            }
+        }
         let key = (
             self.items_generation,
             self.lang_source,
@@ -2089,9 +2339,6 @@ impl App {
             self.lang_type_filter.clone(),
             self.lang_search.clone(),
         );
-        if let Some(entries) = cache_get(self.lang_cache.as_ref(), &key) {
-            return entries;
-        }
         let entries = std::rc::Rc::new(self.build_lang_entries());
         self.lang_cache = Some((key, entries.clone()));
         entries
@@ -2179,13 +2426,10 @@ impl App {
                 ui.label(egui::RichText::new(&self.archive.input).monospace());
                 if ui.button(self.t("ui_browse")).clicked() {
                     if compress {
-                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        if let Some(p) = pick_folder() {
                             self.archive.input = p.display().to_string();
                         }
-                    } else if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Archive", &["pak", "zip"])
-                        .pick_file()
-                    {
+                    } else if let Some(p) = pick_file("Archive", &["pak", "zip"]) {
                         if modforge_core::pak::is_zip_like(&p) {
                             self.archive.input = p.display().to_string();
                         } else {
@@ -2204,10 +2448,7 @@ impl App {
                 ui.label(egui::RichText::new(&self.archive.output).monospace());
                 if ui.button(self.t("ui_browse")).clicked() {
                     if compress {
-                        if let Some(p) = rfd::FileDialog::new()
-                            .add_filter("PAK", &["pak", "zip"])
-                            .save_file()
-                        {
+                        if let Some(p) = PathPick::Save("PAK", &["pak", "zip"]).run() {
                             let mut path = p.display().to_string();
                             let lo = path.to_lowercase();
                             if !modforge_core::util::ends_with_ignore_case(&lo, ".pak")
@@ -2217,7 +2458,7 @@ impl App {
                             }
                             self.archive.output = path;
                         }
-                    } else if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    } else if let Some(p) = pick_folder() {
                         self.archive.output = p.display().to_string();
                     }
                 }
@@ -2314,55 +2555,47 @@ impl App {
                 ui.selectable_value(&mut self.kcd.png, true, "PNG");
             });
             ui.add_space(8.0);
+            let (file_label, folder_label) = (self.t("ui_kcd_file"), self.t("ui_kcd_folder"));
             ui.label(self.t(if self.kcd.importer {
                 "ui_kcd_input_import_label"
             } else {
                 "ui_kcd_input_label"
             }));
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.kcd.input).desired_width(520.0));
-                if ui.button(self.t("ui_kcd_file")).clicked() {
-                    let dialog = if self.kcd.importer {
-                        rfd::FileDialog::new().add_filter("TIFF/PNG", &["tif", "tiff", "png"])
-                    } else {
-                        rfd::FileDialog::new().add_filter("DDS", &["dds"])
-                    };
-                    if let Some(p) = dialog.pick_file() {
-                        self.kcd.input = p.display().to_string();
-                    }
-                }
-                if ui.button(self.t("ui_kcd_folder")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.kcd.input = p.display().to_string();
-                    }
-                }
-            });
+            let input_pick = if self.kcd.importer {
+                PathPick::File("TIFF/PNG", &["tif", "tiff", "png"])
+            } else {
+                PathPick::File("DDS", &["dds"])
+            };
+            path_edit_row(
+                ui,
+                None,
+                &mut self.kcd.input,
+                520.0,
+                &[(&file_label, input_pick), (&folder_label, PathPick::Folder)],
+            );
             ui.add_space(8.0);
             ui.label(self.t(if self.kcd.importer {
                 "ui_kcd_output_import_label"
             } else {
                 "ui_kcd_output_label"
             }));
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.kcd.output).desired_width(520.0));
-                if ui.button(self.t("ui_kcd_file")).clicked() {
-                    let dialog = if self.kcd.importer {
-                        rfd::FileDialog::new().add_filter("DDS", &["dds"])
-                    } else if self.kcd.png {
-                        rfd::FileDialog::new().add_filter("PNG", &["png"])
-                    } else {
-                        rfd::FileDialog::new().add_filter("TIFF", &["tif", "tiff"])
-                    };
-                    if let Some(p) = dialog.save_file() {
-                        self.kcd.output = p.display().to_string();
-                    }
-                }
-                if ui.button(self.t("ui_kcd_folder")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.kcd.output = p.display().to_string();
-                    }
-                }
-            });
+            let output_pick = if self.kcd.importer {
+                PathPick::Save("DDS", &["dds"])
+            } else if self.kcd.png {
+                PathPick::Save("PNG", &["png"])
+            } else {
+                PathPick::Save("TIFF", &["tif", "tiff"])
+            };
+            path_edit_row(
+                ui,
+                None,
+                &mut self.kcd.output,
+                520.0,
+                &[
+                    (&file_label, output_pick),
+                    (&folder_label, PathPick::Folder),
+                ],
+            );
             ui.add_space(10.0);
             ui.label(
                 egui::RichText::new(self.t("ui_kcd_options"))
@@ -2536,22 +2769,22 @@ impl App {
         width: f32,
         height: f32,
         id_salt: &'static str,
-        rows: &[(String, String)],
+        rows: &[(&str, &str)],
         selected: &mut Option<String>,
     ) -> Option<String> {
         let mut double_clicked = None;
         ui.vertical(|ui| {
             ui.set_width(width);
-            ui.label(egui::RichText::new(title).strong().color(ACCENT));
+            section_label(ui, title);
             vscroll(id_salt, height).show(ui, |ui| {
                 for (id, name) in rows {
-                    let is_selected = selected.as_deref() == Some(id.as_str());
+                    let is_selected = selected.as_deref() == Some(*id);
                     let resp = ui.selectable_label(is_selected, format!("{name} ({id})"));
                     if resp.clicked() {
-                        *selected = Some(id.clone());
+                        *selected = Some((*id).to_owned());
                     }
                     if resp.double_clicked() {
-                        double_clicked = Some(id.clone());
+                        double_clicked = Some((*id).to_owned());
                     }
                 }
             });
@@ -2596,83 +2829,94 @@ impl App {
         ui.add_space(10.0);
         let slot = self.loadout_slot;
         let active: Vec<String> = self.loadouts.get(slot).to_vec();
-        let all_mods: Vec<(String, String)> = self
-            .forge
-            .as_ref()
-            .unwrap()
-            .mods
+        let forge_mods = &self.forge.as_ref().unwrap().mods;
+        let available: Vec<(&str, &str)> = forge_mods
             .iter()
-            .map(|m| (m.id.clone(), m.name.clone()))
+            .filter(|m| !active.contains(&m.id))
+            .map(|m| (m.id.as_str(), m.name.as_str()))
             .collect();
-        let available: Vec<(String, String)> = all_mods
-            .iter()
-            .filter(|(id, _)| !active.contains(id))
-            .cloned()
-            .collect();
-        let active_rows: Vec<(String, String)> = active
+        let active_rows: Vec<(&str, &str)> = active
             .iter()
             .map(|id| {
-                let name = all_mods
+                let name = forge_mods
                     .iter()
-                    .find(|(mid, _)| mid == id)
-                    .map_or_else(|| id.clone(), |(_, n)| n.clone());
-                (id.clone(), name)
+                    .find(|m| &m.id == id)
+                    .map_or(id.as_str(), |m| m.name.as_str());
+                (id.as_str(), name)
             })
             .collect();
+        let (avail_title, active_title) =
+            (self.t("ui_loadout_available"), self.t("ui_loadout_active"));
+        let button_labels = [
+            self.t("ui_loadout_add"),
+            self.t("ui_loadout_remove"),
+            self.t("ui_loadout_up"),
+            self.t("ui_loadout_down"),
+        ];
+        let list_width = (self.page_width * 0.34).clamp(300.0, 560.0);
+        let list_height = self.page_list_height(260.0);
+        // Actions applied after the closure: rows borrow the mod
+        // list, so the closure itself must not mutate `self`.
+        let mut add_id: Option<String> = None;
+        let mut remove_id: Option<String> = None;
+        let mut move_delta = 0isize;
         ui.horizontal_top(|ui| {
             if let Some(id) = Self::loadout_list(
                 ui,
-                self.t("ui_loadout_available"),
-                (self.page_width * 0.34).clamp(300.0, 560.0),
-                self.page_list_height(260.0),
+                avail_title,
+                list_width,
+                list_height,
                 "loadout_avail",
                 &available,
                 &mut self.loadout_available_sel,
             ) {
-                self.loadouts.add(slot, &id);
+                add_id = Some(id);
             }
             ui.vertical(|ui| {
                 ui.add_space(40.0);
-                if ui.button(self.t("ui_loadout_add")).clicked() {
-                    if let Some(id) = self.loadout_available_sel.clone() {
-                        self.loadouts.add(slot, &id);
-                    }
+                if ui.button(&button_labels[0]).clicked() {
+                    add_id = self.loadout_available_sel.clone();
                 }
-                if ui.button(self.t("ui_loadout_remove")).clicked() {
-                    if let Some(id) = self.loadout_active_sel.clone() {
-                        self.loadouts.remove(slot, &id);
-                    }
+                if ui.button(&button_labels[1]).clicked() {
+                    remove_id = self.loadout_active_sel.clone();
                 }
-                if ui.button(self.t("ui_loadout_up")).clicked() {
-                    if let Some(id) = self.loadout_active_sel.clone() {
-                        self.loadouts.move_by(slot, &id, -1);
-                    }
+                if ui.button(&button_labels[2]).clicked() {
+                    move_delta = -1;
                 }
-                if ui.button(self.t("ui_loadout_down")).clicked() {
-                    if let Some(id) = self.loadout_active_sel.clone() {
-                        self.loadouts.move_by(slot, &id, 1);
-                    }
+                if ui.button(&button_labels[3]).clicked() {
+                    move_delta = 1;
                 }
             });
             if let Some(id) = Self::loadout_list(
                 ui,
-                self.t("ui_loadout_active"),
-                (self.page_width * 0.34).clamp(300.0, 560.0),
-                self.page_list_height(260.0),
+                active_title,
+                list_width,
+                list_height,
                 "loadout_active",
                 &active_rows,
                 &mut self.loadout_active_sel,
             ) {
-                self.loadouts.remove(slot, &id);
+                remove_id = Some(id);
             }
         });
+        if let Some(id) = add_id {
+            self.loadouts.add(slot, &id);
+        }
+        if let Some(id) = remove_id {
+            self.loadouts.remove(slot, &id);
+        }
+        if move_delta != 0 {
+            if let Some(id) = self.loadout_active_sel.clone() {
+                self.loadouts.move_by(slot, &id, move_delta);
+            }
+        }
         ui.add_space(10.0);
         card(ui, &self.t("ui_loadout_buffs"), |ui| {
             let sums = self.loadout_buff_sums(&active);
             if sums.is_empty() {
                 muted_label(ui, "—");
             }
-            for sum in sums {
+            for sum in sums.iter() {
                 ui.label(
                     egui::RichText::new(format!(
                         "{}{}{}",
@@ -2686,8 +2930,29 @@ impl App {
         });
     }
 
-    fn loadout_buff_sums(&self, active: &[String]) -> Vec<modforge_core::mods::BuffParamSum> {
-        let forge = self.forge.as_ref().unwrap();
+    fn loadout_buff_sums(
+        &mut self,
+        active: &[String],
+    ) -> std::rc::Rc<Vec<modforge_core::mods::BuffParamSum>> {
+        if let Some((generation, ids, sums)) = &self.loadout_sums_cache {
+            if *generation == self.items_generation && ids.as_slice() == active {
+                return std::rc::Rc::clone(sums);
+            }
+        }
+        let sums = std::rc::Rc::new(self.compute_loadout_buff_sums(active));
+        self.loadout_sums_cache = Some((
+            self.items_generation,
+            active.to_vec(),
+            std::rc::Rc::clone(&sums),
+        ));
+        sums
+    }
+
+    fn compute_loadout_buff_sums(
+        &self,
+        active: &[String],
+    ) -> Vec<modforge_core::mods::BuffParamSum> {
+        let forge = self.forge();
         let mut params = Vec::new();
         for id in active {
             if let Some(m) = forge.mods.iter().find(|m| &m.id == id) {
@@ -2804,7 +3069,7 @@ impl App {
                     ),
                 ] {
                     card(ui, "", |ui| {
-                        ui.label(egui::RichText::new(label).color(MUTED).size(12.0));
+                        muted_small(ui, label);
                         ui.label(egui::RichText::new(value).size(22.0).strong());
                     });
                 }
@@ -2822,7 +3087,7 @@ impl App {
     }
 
     fn start_conflict_scan(&mut self) {
-        let config_dir = self.forge.as_ref().unwrap().config_dir.clone();
+        let config_dir = self.forge().config_dir.clone();
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
@@ -2905,13 +3170,13 @@ impl App {
                 .spacing([12.0, 12.0])
                 .show(ui, |ui| {
                     ui.label(self.t("ui_game_directory"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.game_dir)
-                            .hint_text("e.g. C:/SteamLibrary/…/KingdomComeDeliverance2")
-                            .desired_width(460.0),
+                    wide_text(
+                        ui,
+                        &mut self.settings.game_dir,
+                        "e.g. C:/SteamLibrary/…/KingdomComeDeliverance2",
                     );
                     if ui.button(self.t("ui_browse")).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        if let Some(p) = pick_folder() {
                             self.settings.game_dir = p.display().to_string();
                             let problems = game_dir_problems(&self.settings.game_dir);
                             if modforge_core::paths::is_mods_only_workspace(
@@ -2944,22 +3209,34 @@ impl App {
                     }
                     ui.label("");
                     ui.end_row();
-                    ui.label(self.t("ui_author_name"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.user_name)
-                            .hint_text(&user_hint)
-                            .desired_width(460.0),
+                    let author_label = self.t("ui_author_name");
+                    grid_row(
+                        ui,
+                        author_label,
+                        |ui| wide_text(ui, &mut self.settings.user_name, &user_hint),
+                        |ui| {
+                            ui.label("");
+                        },
                     );
-                    ui.label("");
-                    ui.end_row();
-                    ui.label(self.t("ui_language"));
-                    language_selector(ui, "settings_lang", &mut self.settings.language);
-                    ui.label("");
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut self.settings.auto_load, &auto_label);
-                    ui.label("");
-                    ui.end_row();
+                    let language_label = self.t("ui_language");
+                    grid_row(
+                        ui,
+                        language_label,
+                        |ui| language_selector(ui, "settings_lang", &mut self.settings.language),
+                        |ui| {
+                            ui.label("");
+                        },
+                    );
+                    grid_row(
+                        ui,
+                        "",
+                        |ui| {
+                            ui.checkbox(&mut self.settings.auto_load, &auto_label);
+                        },
+                        |ui| {
+                            ui.label("");
+                        },
+                    );
                     ui.label("");
                     ui.checkbox(
                         &mut self.settings.load_all_icons,
@@ -2973,16 +3250,14 @@ impl App {
                     ui.label("");
                     ui.end_row();
                     ui.label(self.t("ui_nexus_dir"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.nexus_dir)
-                            .hint_text(&nexus_hint)
-                            .desired_width(460.0),
+                    wide_text(ui, &mut self.settings.nexus_dir, &nexus_hint);
+                    let browse_label = self.t("ui_browse");
+                    path_pick_button(
+                        ui,
+                        &browse_label,
+                        &mut self.settings.nexus_dir,
+                        PathPick::Folder,
                     );
-                    if ui.button(self.t("ui_browse")).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                            self.settings.nexus_dir = p.display().to_string();
-                        }
-                    }
                     ui.end_row();
                 });
         });
@@ -3053,7 +3328,7 @@ impl App {
         else {
             return;
         };
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         if forge.game.items.is_empty() {
             self.warn("Base game data not loaded — set game folder and reload first".to_owned());
             return;
@@ -3065,7 +3340,7 @@ impl App {
         }
         let diff = modforge_core::services::diff_table_rows(&modified, &forge.game.items);
         let count = diff.len();
-        let forge = self.forge.as_mut().unwrap();
+        let forge = self.forge_mut();
         if let Some(m) = forge.mods.get_mut(index) {
             m.add_items(diff);
         }
@@ -3086,16 +3361,14 @@ impl App {
         );
         ui.horizontal(|ui| {
             if ui.button("Open folder…").clicked() {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                if let Some(dir) = pick_folder() {
                     self.scan_audio_dir(dir);
                 }
             }
             if ui.button("Open file…").clicked() {
-                if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Audio", &["ogg", "wav", "mp3"])
-                    .pick_file()
-                {
+                if let Some(file) = pick_file("Audio", &["ogg", "wav", "mp3"]) {
                     self.audio.files = vec![file.clone()];
+                    self.audio.filter_cache = None;
                     self.play_audio(file);
                 }
             }
@@ -3120,21 +3393,39 @@ impl App {
             );
         }
         ui.add_space(8.0);
-        let needle = self.audio.search.to_lowercase();
-        let files: Vec<PathBuf> = self
-            .audio
-            .files
-            .iter()
-            .filter(|f| needle.is_empty() || f.to_string_lossy().to_lowercase().contains(&needle))
-            .cloned()
-            .collect();
+        // Filtered indices cached by search text: cloning every
+        // path and lowercasing each one per frame was the cost.
+        let files: std::rc::Rc<Vec<usize>> = match &self.audio.filter_cache {
+            Some((search, indices)) if *search == self.audio.search => std::rc::Rc::clone(indices),
+            _ => {
+                let needle = self.audio.search.clone();
+                let indices: Vec<usize> = self
+                    .audio
+                    .files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| {
+                        needle.is_empty()
+                            || modforge_core::util::contains_ignore_case(
+                                &f.to_string_lossy(),
+                                &needle,
+                            )
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                let indices = std::rc::Rc::new(indices);
+                self.audio.filter_cache = Some((needle, std::rc::Rc::clone(&indices)));
+                indices
+            }
+        };
         let mut play: Option<PathBuf> = None;
         vscroll_min("audio_list", 320.0, self.page_list_height(170.0)).show_rows(
             ui,
             24.0,
             files.len(),
             |ui, range| {
-                for file in &files[range] {
+                for &idx in &files[range] {
+                    let file = &self.audio.files[idx];
                     ui.horizontal(|ui| {
                         let playing = self.audio.playing.as_ref() == Some(file);
                         if ui.button(if playing { "⏸" } else { "▶" }).clicked() {
@@ -3145,7 +3436,7 @@ impl App {
                             |n| n.to_string_lossy().into_owned(),
                         ));
                         ui.label(
-                            egui::RichText::new(file.display().to_string())
+                            egui::RichText::new(file.to_string_lossy().as_ref())
                                 .color(MUTED)
                                 .size(11.0),
                         );
@@ -3160,7 +3451,7 @@ impl App {
 
     fn scan_audio_dir(&mut self, dir: PathBuf) {
         let mut files = Vec::new();
-        let _ = modforge_core::pak::collect_files(&dir, &dir, &mut files);
+        modforge_core::pak::collect_files(&dir, &mut files);
         files.retain(|f| {
             f.extension().is_some_and(|e| {
                 e.eq_ignore_ascii_case("ogg")
@@ -3170,6 +3461,7 @@ impl App {
         });
         files.sort();
         self.audio.files = files;
+        self.audio.filter_cache = None;
         self.audio.dir = Some(dir);
     }
 
@@ -3203,6 +3495,226 @@ impl App {
             }
             Err(e) => self.error(format!("Cannot play {}: {e}", file.display())),
         }
+    }
+
+    /// Refresh analysis/summary/active/commented caches if the
+    /// document changed since last frame.
+    fn config_snapshot(&mut self) {
+        let hash = self.config_doc.as_ref().map(cfg_doc_hash);
+        if self.config_cache.hash == hash {
+            return;
+        }
+        self.config_cache.hash = hash;
+        self.config_cache.groups = None;
+        self.config_cache.filtered = std::rc::Rc::new(Vec::new());
+        self.config_cache.filtered_key = None;
+        let Some(doc) = &self.config_doc else {
+            self.config_cache.analysis = std::rc::Rc::new(Vec::new());
+            self.config_cache.summary = Default::default();
+            self.config_cache.active_counts = std::rc::Rc::new(Default::default());
+            self.config_cache.commented = std::rc::Rc::new(Default::default());
+            return;
+        };
+        let analysis = doc.analysis();
+        // Summary derived from the one analysis pass (doc.summary()
+        // would run analysis a second time).
+        let mut summary = modforge_core::cfg::CfgSummary::default();
+        for (line, a) in doc.lines.iter().zip(&analysis) {
+            match line {
+                modforge_core::cfg::CfgLine::Setting { .. } => {
+                    summary.active_settings += 1;
+                    if a.duplicate && a.effective {
+                        summary.duplicate_keys += 1;
+                    }
+                    if a.duplicate && !a.effective {
+                        summary.duplicate_lines += 1;
+                    }
+                }
+                modforge_core::cfg::CfgLine::Bind { .. } => summary.binds += 1,
+                modforge_core::cfg::CfgLine::Raw(_) => {}
+            }
+            summary.empty_values += usize::from(a.empty_value);
+            summary.commented_settings += usize::from(a.commented_key.is_some());
+        }
+        self.config_cache.summary = summary;
+        // Match CfgDocument::commented_keys exactly, including its
+        // raw-line fallback for semicolon settings inside block
+        // comments (analysis only parses those as plain settings).
+        self.config_cache.commented = std::rc::Rc::new(
+            doc.lines
+                .iter()
+                .zip(&analysis)
+                .filter_map(|(line, a)| {
+                    a.commented_key.clone().or_else(|| match line {
+                        modforge_core::cfg::CfgLine::Raw(text) => {
+                            modforge_core::cfg::commented_setting(text).map(|(key, _)| key)
+                        }
+                        _ => None,
+                    })
+                })
+                .map(|key| key.to_ascii_lowercase())
+                .collect(),
+        );
+        self.config_cache.active_counts = std::rc::Rc::new(doc.active_key_counts());
+        self.config_cache.analysis = std::rc::Rc::new(analysis);
+    }
+
+    fn config_filtered(&mut self) -> std::rc::Rc<Vec<usize>> {
+        self.config_snapshot();
+        if self.config_cache.filtered_key.as_ref().is_some_and(|key| {
+            key.0 == self.config_search
+                && key.1 == self.config_issues_only
+                && key.2 == self.config_duplicates_only
+        }) {
+            return std::rc::Rc::clone(&self.config_cache.filtered);
+        }
+        let search = self.config_search.to_ascii_lowercase();
+        let analysis = std::rc::Rc::clone(&self.config_cache.analysis);
+        let filtered: Vec<usize> = match &self.config_doc {
+            Some(doc) => doc
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(i, line)| {
+                    let a = &analysis[*i];
+                    if self.config_duplicates_only && !a.duplicate {
+                        return false;
+                    }
+                    if self.config_issues_only && !cfg_line_has_issue(line, a) {
+                        return false;
+                    }
+                    search.is_empty() || cfg_line_matches(line, a, &search)
+                })
+                .map(|(i, _)| i)
+                .collect(),
+            None => Vec::new(),
+        };
+        let filtered = std::rc::Rc::new(filtered);
+        self.config_cache.filtered_key = Some((
+            self.config_search.clone(),
+            self.config_issues_only,
+            self.config_duplicates_only,
+        ));
+        self.config_cache.filtered = std::rc::Rc::clone(&filtered);
+        filtered
+    }
+
+    fn config_groups(&mut self) -> std::rc::Rc<Vec<modforge_core::cfg::CfgDuplicateGroup>> {
+        self.config_snapshot();
+        if let Some(groups) = &self.config_cache.groups {
+            return std::rc::Rc::clone(groups);
+        }
+        let groups = std::rc::Rc::new(
+            self.config_doc
+                .as_ref()
+                .map(|doc| doc.duplicate_groups())
+                .unwrap_or_default(),
+        );
+        self.config_cache.groups = Some(std::rc::Rc::clone(&groups));
+        groups
+    }
+
+    fn config_dump_hash(&self) -> u64 {
+        fnv_hash(self.config_dump.iter().flat_map(|d| {
+            [
+                d.name.as_bytes(),
+                d.value.as_bytes(),
+                if d.is_command { &b"c"[..] } else { &b"v"[..] },
+            ]
+        }))
+    }
+
+    fn config_categories(&mut self) -> std::rc::Rc<Vec<String>> {
+        let dump_hash = self.config_dump_hash();
+        if self.config_cache.categories_key == dump_hash && !self.config_cache.categories.is_empty()
+        {
+            return std::rc::Rc::clone(&self.config_cache.categories);
+        }
+        let mut categories: Vec<String> = vec!["All".to_owned()];
+        for info in modforge_core::cfg::cvar_catalog() {
+            if !categories.contains(&info.category) {
+                categories.push(info.category.clone());
+            }
+        }
+        for dump in &self.config_dump {
+            let category = modforge_core::cfg::cvar_category(&dump.name).to_owned();
+            if !categories.contains(&category) {
+                categories.push(category);
+            }
+        }
+        categories[1..].sort();
+        self.config_cache.categories_key = dump_hash;
+        self.config_cache.categories = std::rc::Rc::new(categories);
+        std::rc::Rc::clone(&self.config_cache.categories)
+    }
+
+    fn config_catalog_entries(&mut self) -> std::rc::Rc<Vec<ConfigCatalogEntry>> {
+        let dump_hash = self.config_dump_hash();
+        if self.config_cache.catalog_key.as_ref().is_some_and(|key| {
+            key.0 == self.config_catalog_search
+                && key.1 == self.config_catalog_category
+                && key.2 == dump_hash
+        }) {
+            return std::rc::Rc::clone(&self.config_cache.entries);
+        }
+        let search = self.config_catalog_search.to_ascii_lowercase();
+        let category_filter = &self.config_catalog_category;
+        let mut entries: Vec<ConfigCatalogEntry> = Vec::new();
+        for info in modforge_core::cfg::cvar_catalog() {
+            if category_filter != "All" && &info.category != category_filter {
+                continue;
+            }
+            if !info.matches(&search) {
+                continue;
+            }
+            entries.push(ConfigCatalogEntry {
+                key: info.key.clone(),
+                category: info.category.clone(),
+                description: info.description.clone(),
+                kind: info.value_kind_label().to_owned(),
+                is_command: false,
+            });
+        }
+        for dump in &self.config_dump {
+            if modforge_core::cfg::cvar_info(&dump.name).is_some() {
+                continue;
+            }
+            let category = modforge_core::cfg::cvar_category(&dump.name).to_owned();
+            if category_filter != "All" && &category != category_filter {
+                continue;
+            }
+            let description = if dump.is_command {
+                "Console command from imported dump.".to_owned()
+            } else {
+                format!("Cvar from imported dump; captured value {}.", dump.value)
+            };
+            if !search.is_empty()
+                && !modforge_core::util::contains_ignore_case(&dump.name, &search)
+                && !modforge_core::util::contains_ignore_case(&category, &search)
+                && !modforge_core::util::contains_ignore_case(&description, &search)
+            {
+                continue;
+            }
+            entries.push(ConfigCatalogEntry {
+                key: dump.name.clone(),
+                category,
+                description,
+                kind: if dump.is_command {
+                    "Command".to_owned()
+                } else {
+                    "Imported cvar".to_owned()
+                },
+                is_command: dump.is_command,
+            });
+        }
+        entries.sort_by_cached_key(|entry| entry.key.to_ascii_lowercase());
+        self.config_cache.catalog_key = Some((
+            self.config_catalog_search.clone(),
+            self.config_catalog_category.clone(),
+            dump_hash,
+        ));
+        self.config_cache.entries = std::rc::Rc::new(entries);
+        std::rc::Rc::clone(&self.config_cache.entries)
     }
 
     fn config_page(&mut self, ui: &mut egui::Ui) {
@@ -3241,10 +3753,7 @@ impl App {
                 }
             }
             if ui.button("Open .cfg file…").clicked() {
-                if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Config", &["cfg"])
-                    .pick_file()
-                {
+                if let Some(file) = pick_file("Config", &["cfg"]) {
                     self.open_config(file);
                 }
             }
@@ -3256,10 +3765,7 @@ impl App {
                 )
                 .clicked()
             {
-                if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Cvar dump", &["txt", "cfg"])
-                    .pick_file()
-                {
+                if let Some(file) = pick_file("Cvar dump", &["txt", "cfg"]) {
                     match std::fs::read_to_string(&file) {
                         Ok(text) => {
                             self.config_dump = modforge_core::cfg::parse_cvar_dump(&text);
@@ -3298,7 +3804,7 @@ impl App {
             .color(MUTED)
             .size(12.0),
         );
-        let Some(path) = self.config_path.clone() else {
+        if self.config_path.is_none() {
             ui.label(
                 egui::RichText::new(
                     "Open a cfg file to edit it. You can still browse the English cvar catalog below.",
@@ -3307,21 +3813,23 @@ impl App {
             );
             self.config_catalog(ui);
             return;
-        };
+        }
         ui.label(
             egui::RichText::new(format!(
                 "{}{}",
-                path.display(),
+                self.config_path.as_ref().unwrap().display(),
                 if self.config_dirty { "  (unsaved)" } else { "" }
             ))
             .color(if self.config_dirty { WARNING } else { MUTED })
             .size(12.0),
         );
-        let Some(doc) = self.config_doc.clone() else {
+        if self.config_doc.is_none() {
             return;
-        };
-        let analysis = doc.analysis();
-        let summary = doc.summary();
+        }
+        self.config_snapshot();
+        let analysis = std::rc::Rc::clone(&self.config_cache.analysis);
+        let summary = self.config_cache.summary.clone();
+        let line_count = self.config_doc.as_ref().map_or(0, |d| d.lines.len());
         ui.horizontal_wrapped(|ui| {
             cfg_badge(
                 ui,
@@ -3365,23 +3873,19 @@ impl App {
                     }
                 }
             }
-            if summary.empty_values > 0 {
-                cfg_badge(
-                    ui,
-                    &format!("{} empty values", summary.empty_values),
-                    WARNING,
-                );
-            }
-            if summary.commented_settings > 0 {
-                cfg_badge(
-                    ui,
-                    &format!("{} commented settings", summary.commented_settings),
-                    WARNING,
-                );
-            }
-            if summary.binds > 0 {
-                cfg_badge(ui, &format!("{} binds", summary.binds), SUCCESS);
-            }
+            cfg_badge_if(
+                ui,
+                summary.empty_values,
+                &format!("{} empty values", summary.empty_values),
+                WARNING,
+            );
+            cfg_badge_if(
+                ui,
+                summary.commented_settings,
+                &format!("{} commented settings", summary.commented_settings),
+                WARNING,
+            );
+            cfg_badge_if(ui, summary.binds, &format!("{} binds", summary.binds), SUCCESS);
             if let Some(dump_path) = &self.config_dump_path {
                 cfg_badge(
                     ui,
@@ -3395,7 +3899,11 @@ impl App {
             }
         });
         if self.config_merge_open {
-            self.config_duplicate_merge(ui, &doc);
+            let groups = self.config_groups();
+            if let Some(mut doc) = self.config_doc.take() {
+                self.config_duplicate_merge(ui, &mut doc, &groups);
+                self.config_doc = Some(doc);
+            }
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Filter file:");
@@ -3414,28 +3922,12 @@ impl App {
             );
         });
 
-        let search = self.config_search.to_ascii_lowercase();
-        let filtered: Vec<usize> = doc
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(i, line)| {
-                let a = &analysis[*i];
-                if self.config_duplicates_only && !a.duplicate {
-                    return false;
-                }
-                if self.config_issues_only && !cfg_line_has_issue(line, a) {
-                    return false;
-                }
-                search.is_empty() || cfg_line_matches(line, a, &search)
-            })
-            .map(|(i, _)| i)
-            .collect();
+        let filtered = self.config_filtered();
         ui.label(
             egui::RichText::new(format!(
                 "Showing {} of {} lines",
                 filtered.len(),
-                doc.lines.len()
+                line_count
             ))
             .color(MUTED)
             .size(12.0),
@@ -3668,16 +4160,20 @@ impl App {
     /// only the competing lines shown (plus ±2 context lines on
     /// demand), pick the survivor/value/placement, delete or comment
     /// out the rest. Same-value groups are obvious and apply in bulk.
-    fn config_duplicate_merge(&mut self, ui: &mut egui::Ui, doc: &modforge_core::cfg::CfgDocument) {
+    fn config_duplicate_merge(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut modforge_core::cfg::CfgDocument,
+        groups: &[modforge_core::cfg::CfgDuplicateGroup],
+    ) {
         use modforge_core::cfg::{CfgDuplicateOthers, CfgDuplicatePlacement};
-        let groups = doc.duplicate_groups();
         if groups.is_empty() {
             ui.label(egui::RichText::new("No duplicates left.").color(SUCCESS));
             return;
         }
         // Seed decisions: effective (last) line, same-value groups
         // count as resolved, differing groups need an explicit pick.
-        for group in &groups {
+        for group in groups {
             let lower = group.key.to_ascii_lowercase();
             let effective = group.occurrences.last().unwrap();
             let decision = self.config_merge_decisions.entry(lower).or_insert_with(|| {
@@ -3754,7 +4250,7 @@ impl App {
             });
             vscroll("config_duplicate_merge", self.page_list_height(430.0))
                 .show(ui, |ui| {
-                    for group in &groups {
+                    for group in groups {
                         let lower = group.key.to_ascii_lowercase();
                         let Some(decision) = self.config_merge_decisions.get_mut(&lower) else {
                             continue;
@@ -4119,7 +4615,7 @@ impl App {
                 } else {
                     CfgDuplicateOthers::Delete
                 };
-                if let Some(doc) = &mut self.config_doc {
+                {
                     if let Some(changed) = doc.resolve_duplicate(
                         key,
                         decision.keep_index,
@@ -4152,33 +4648,46 @@ impl App {
         }
     }
 
+    /// (present, commented) for a key in the open file, from cache.
+    fn config_presence(&mut self, key: &str) -> Option<(bool, bool)> {
+        self.config_doc.as_ref()?;
+        self.config_snapshot();
+        let lower = key.to_ascii_lowercase();
+        Some((
+            self.config_cache.active_counts.contains_key(&lower),
+            self.config_cache.commented.contains(&lower),
+        ))
+    }
+
     fn config_details(&mut self, ui: &mut egui::Ui) {
         let catalog_key = self.config_selected_catalog.clone();
-        let selected = self.config_selected;
-        let doc = self.config_doc.clone();
-        let Some(doc) = doc else {
+        if self.config_doc.is_none() {
             if let Some(key) = catalog_key {
                 self.config_catalog_details(ui, &key, None);
             }
             return;
-        };
+        }
         if let Some(key) = catalog_key {
-            self.config_catalog_details(ui, &key, Some(&doc));
+            let presence = self.config_presence(&key);
+            self.config_catalog_details(ui, &key, presence);
             return;
         }
-        let Some(index) = selected.filter(|i| *i < doc.lines.len()) else {
+        let selected = self.config_selected;
+        let line_count = self.config_doc.as_ref().map_or(0, |d| d.lines.len());
+        let Some(index) = selected.filter(|i| *i < line_count) else {
             ui.label(
                 egui::RichText::new("Select a line number or a catalog entry for details.")
                     .color(MUTED),
             );
             return;
         };
-        let analysis = doc.analysis();
-        let a = &analysis[index];
-        let line = &doc.lines[index];
-        card(ui, "Details", |ui| match line {
+        self.config_snapshot();
+        // Clone the one selected line + its analysis, not the doc.
+        let a = self.config_cache.analysis[index].clone();
+        let line = self.config_doc.as_ref().unwrap().lines[index].clone();
+        card(ui, "Details", |ui| match &line {
             modforge_core::cfg::CfgLine::Setting { key, value, .. } => {
-                self.config_cvar_details(ui, key, Some((index, value, a)), Some(&doc));
+                self.config_cvar_details(ui, key, Some((index, value, &a)), None);
             }
             modforge_core::cfg::CfgLine::Bind { key, command, .. } => {
                 ui.label(
@@ -4192,7 +4701,8 @@ impl App {
                 if let Some(command_key) = command.split_whitespace().next() {
                     if modforge_core::cfg::cvar_info(command_key).is_some() {
                         ui.separator();
-                        self.config_cvar_details(ui, command_key, None, Some(&doc));
+                        let presence = self.config_presence(command_key);
+                        self.config_cvar_details(ui, command_key, None, presence);
                     }
                 }
                 ui.horizontal(|ui| {
@@ -4208,7 +4718,7 @@ impl App {
             }
             modforge_core::cfg::CfgLine::Raw(text) => {
                 if let Some(key) = &a.commented_key {
-                    self.config_cvar_details(ui, key, Some((index, "", a)), Some(&doc));
+                    self.config_cvar_details(ui, key, Some((index, "", &a)), None);
                     if ui.button("Enable commented setting").clicked() {
                         if let Some(doc) = &mut self.config_doc {
                             if doc.enable_commented(index) {
@@ -4217,7 +4727,7 @@ impl App {
                         }
                     }
                 } else {
-                    muted_label(ui, text);
+                    muted_label(ui, text.as_str());
                     ui.label("Comment/raw line. It is preserved exactly on save.");
                 }
             }
@@ -4228,10 +4738,10 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         key: &str,
-        doc: Option<&modforge_core::cfg::CfgDocument>,
+        presence: Option<(bool, bool)>,
     ) {
         card(ui, "Catalog details", |ui| {
-            self.config_cvar_details(ui, key, None, doc);
+            self.config_cvar_details(ui, key, None, presence);
         });
     }
 
@@ -4240,7 +4750,7 @@ impl App {
         ui: &mut egui::Ui,
         key: &str,
         line_context: Option<(usize, &str, &modforge_core::cfg::CfgLineAnalysis)>,
-        doc: Option<&modforge_core::cfg::CfgDocument>,
+        presence: Option<(bool, bool)>,
     ) {
         let info = modforge_core::cfg::cvar_info(key);
         let dump = self
@@ -4390,9 +4900,7 @@ impl App {
                     }
                 });
             }
-        } else if let Some(doc) = doc {
-            let present = doc.get(key).is_some();
-            let commented = doc.commented_keys().contains(&key.to_ascii_lowercase());
+        } else if let Some((present, commented)) = presence {
             ui.horizontal_wrapped(|ui| {
                 if present {
                     cfg_badge(ui, "already in file", CFG_RED);
@@ -4522,19 +5030,7 @@ impl App {
             .color(MUTED)
             .size(12.0),
         );
-        let mut categories: Vec<String> = vec!["All".to_owned()];
-        for info in modforge_core::cfg::cvar_catalog() {
-            if !categories.contains(&info.category) {
-                categories.push(info.category.clone());
-            }
-        }
-        for dump in &self.config_dump {
-            let category = modforge_core::cfg::cvar_category(&dump.name).to_owned();
-            if !categories.contains(&category) {
-                categories.push(category);
-            }
-        }
-        categories[1..].sort();
+        let categories = self.config_categories();
         ui.horizontal_wrapped(|ui| {
             ui.label("Search catalog:");
             search_field(
@@ -4557,80 +5053,15 @@ impl App {
             }
         });
 
-        #[derive(Clone)]
-        struct Entry {
-            key: String,
-            category: String,
-            description: String,
-            kind: String,
-            is_command: bool,
-        }
-        let search = self.config_catalog_search.to_ascii_lowercase();
-        let category_filter = self.config_catalog_category.clone();
-        let mut entries: Vec<Entry> = Vec::new();
-        for info in modforge_core::cfg::cvar_catalog() {
-            if category_filter != "All" && info.category != category_filter {
-                continue;
-            }
-            if !info.matches(&search) {
-                continue;
-            }
-            entries.push(Entry {
-                key: info.key.clone(),
-                category: info.category.clone(),
-                description: info.description.clone(),
-                kind: info.value_kind_label().to_owned(),
-                is_command: false,
-            });
-        }
-        for dump in &self.config_dump {
-            if modforge_core::cfg::cvar_info(&dump.name).is_some() {
-                continue;
-            }
-            let category = modforge_core::cfg::cvar_category(&dump.name).to_owned();
-            if category_filter != "All" && category != category_filter {
-                continue;
-            }
-            let description = if dump.is_command {
-                "Console command from imported dump.".to_owned()
-            } else {
-                format!("Cvar from imported dump; captured value {}.", dump.value)
-            };
-            if !search.is_empty()
-                && !dump.name.to_ascii_lowercase().contains(&search)
-                && !category.to_ascii_lowercase().contains(&search)
-                && !description.to_ascii_lowercase().contains(&search)
-            {
-                continue;
-            }
-            entries.push(Entry {
-                key: dump.name.clone(),
-                category,
-                description,
-                kind: if dump.is_command {
-                    "Command".to_owned()
-                } else {
-                    "Imported cvar".to_owned()
-                },
-                is_command: dump.is_command,
-            });
-        }
-        entries.sort_by_key(|entry| entry.key.to_ascii_lowercase());
+        let entries = self.config_catalog_entries();
         ui.label(
             egui::RichText::new(format!("{} catalog entries", entries.len()))
                 .color(MUTED)
                 .size(12.0),
         );
-        let active_counts = self
-            .config_doc
-            .as_ref()
-            .map(|doc| doc.active_key_counts())
-            .unwrap_or_default();
-        let commented_keys = self
-            .config_doc
-            .as_ref()
-            .map(|doc| doc.commented_keys())
-            .unwrap_or_default();
+        self.config_snapshot();
+        let active_counts = std::rc::Rc::clone(&self.config_cache.active_counts);
+        let commented_keys = std::rc::Rc::clone(&self.config_cache.commented);
         #[derive(Clone)]
         enum CatalogAction {
             Details(String),
@@ -4791,39 +5222,32 @@ impl App {
             )
             .color(MUTED),
         );
-        ui.horizontal(|ui| {
-            ui.label("Input:");
-            ui.add(egui::TextEdit::singleline(&mut self.skin.input).desired_width(420.0));
-            if ui.button("File…").clicked() {
-                if let Some(f) = rfd::FileDialog::new()
-                    .add_filter("Skin", &["skin"])
-                    .pick_file()
-                {
-                    self.skin.input = f.display().to_string();
-                    self.skin_inspect();
-                }
-            }
-            if ui.button("Folder…").clicked() {
-                if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                    self.skin.input = d.display().to_string();
-                    self.skin.current = None;
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Output:");
-            ui.add(egui::TextEdit::singleline(&mut self.skin.output).desired_width(420.0));
-            if ui.button("Folder…").clicked() {
-                if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                    self.skin.output = d.display().to_string();
-                }
-            }
-        });
+        match path_edit_row(
+            ui,
+            Some("Input:"),
+            &mut self.skin.input,
+            420.0,
+            &[
+                ("File…", PathPick::File("Skin", &["skin"])),
+                ("Folder…", PathPick::Folder),
+            ],
+        ) {
+            Some(0) => self.skin_inspect(),
+            Some(_) => self.skin.current = None,
+            None => {}
+        }
+        path_edit_row(
+            ui,
+            Some("Output:"),
+            &mut self.skin.output,
+            420.0,
+            &[("Folder…", PathPick::Folder)],
+        );
         if let Some(current) = &self.skin.current {
-            muted_label(ui, current.clone());
+            muted_label(ui, current.as_str());
         }
         ui.add_space(8.0);
-        ui.label(egui::RichText::new("Hiding groups").strong().color(ACCENT));
+        section_label(ui, "Hiding groups");
         ui.horizontal(|ui| {
             for (i, group) in self.skin.groups.iter_mut().enumerate() {
                 ui.checkbox(group, format!("{i}"));
@@ -4882,7 +5306,7 @@ impl App {
         };
         if input.is_dir() {
             let mut files = Vec::new();
-            let _ = modforge_core::pak::collect_files(&input, &input, &mut files);
+            modforge_core::pak::collect_files(&input, &mut files);
             files.retain(|f| {
                 f.extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("skin"))
@@ -4949,9 +5373,9 @@ impl App {
                 }
             }
             if ui.button("Add folder…").clicked() {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                if let Some(dir) = pick_folder() {
                     let mut files = Vec::new();
-                    let _ = modforge_core::pak::collect_files(&dir, &dir, &mut files);
+                    modforge_core::pak::collect_files(&dir, &mut files);
                     files.retain(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")));
                     files.sort();
                     for f in files {
@@ -4985,20 +5409,24 @@ impl App {
             match modforge_core::pak::plan_merge(&self.merge.sources) {
                 Ok(plan) => {
                     self.merge.choices.clear();
+                    self.merge.conflicts = plan.conflicts().into_iter().cloned().collect();
+                    self.merge.identical = plan.identical_duplicates();
                     self.merge.plan = Some(plan);
                 }
                 Err(e) => self.error(e.to_string()),
             }
         }
-        let Some(plan) = &self.merge.plan else {
+        // Take plan + conflict keys so rendering needs no clones;
+        // restored at the end of the page.
+        let Some(plan) = self.merge.plan.take() else {
             return;
         };
-        let conflicts = plan.conflicts();
+        let conflicts = std::mem::take(&mut self.merge.conflicts);
         ui.add_space(8.0);
         ui.label(format!(
             "{} entries, {} identical duplicate(s) auto-merged, {} conflict(s)",
             plan.entries.len(),
-            plan.identical_duplicates(),
+            self.merge.identical,
             conflicts.len()
         ));
         if !conflicts.is_empty() {
@@ -5007,15 +5435,10 @@ impl App {
                     .strong()
                     .color(WARNING),
             );
-            let conflict_keys: Vec<String> = conflicts.iter().map(|k| (*k).clone()).collect();
             vscroll("conflict_keys", self.page_list_height(320.0)).show(ui, |ui| {
-                for key in &conflict_keys {
-                    let display = plan
-                        .display_names
-                        .get(key)
-                        .cloned()
-                        .unwrap_or_else(|| key.clone());
-                    ui.label(egui::RichText::new(display).monospace());
+                for key in &conflicts {
+                    let display = plan.display_names.get(key).unwrap_or(key);
+                    ui.label(egui::RichText::new(display.as_str()).monospace());
                     ui.horizontal_wrapped(|ui| {
                         for candidate in &plan.entries[key] {
                             let source_name =
@@ -5061,7 +5484,7 @@ impl App {
             .clicked()
         {
             let dest = PathBuf::from(self.merge.output.trim());
-            match modforge_core::pak::execute_merge(plan, &self.merge.choices, &dest) {
+            match modforge_core::pak::execute_merge(&plan, &self.merge.choices, &dest) {
                 Ok(report) => self.success(format!(
                     "Merged {} entries ({} conflicts resolved) into {}",
                     report.entries,
@@ -5076,6 +5499,8 @@ impl App {
                     .color(WARNING),
             );
         }
+        self.merge.plan = Some(plan);
+        self.merge.conflicts = conflicts;
     }
 
     fn scripts_page(&mut self, ui: &mut egui::Ui) {
@@ -5120,7 +5545,7 @@ impl App {
         }
         let is_base = self.scripts.mod_index.is_none();
         let mod_id = {
-            let forge = self.forge.as_ref().unwrap();
+            let forge = self.forge();
             match self.scripts.mod_index.and_then(|i| forge.mods.get(i)) {
                 Some(m) => m.id.clone(),
                 None if is_base => String::new(),
@@ -5131,12 +5556,13 @@ impl App {
             self.entities_section(ui, &mod_id);
             return;
         }
-        // checks
+        // checks (entry path built once, not per script per frame)
+        let entry_path = format!("Scripts/Mods/{mod_id}.lua");
         let has_entry = self
             .scripts
             .scripts
             .iter()
-            .any(|s| s.is_entry_point(&mod_id));
+            .any(|s| s.inner.eq_ignore_ascii_case(&entry_path));
         if !is_base && !has_entry {
             ui.label(
                 egui::RichText::new(format!(
@@ -5156,17 +5582,19 @@ impl App {
             );
         }
         ui.add_space(6.0);
-        let needle = self.scripts.search.to_lowercase();
+        let needle = self.scripts.search.clone();
         let mut open: Option<usize> = None;
         ui.horizontal_top(|ui| {
             vscroll_min("scripts_list", 320.0, self.page_list_height(190.0))
                 .max_width((self.page_width * 0.30).clamp(300.0, 520.0))
                 .show(ui, |ui| {
                     for (i, script) in self.scripts.scripts.iter().enumerate() {
-                        if !needle.is_empty() && !script.inner.to_lowercase().contains(&needle) {
+                        if !needle.is_empty()
+                            && !modforge_core::util::contains_ignore_case(&script.inner, &needle)
+                        {
                             continue;
                         }
-                        let tag = if script.is_entry_point(&mod_id) {
+                        let tag = if script.inner.eq_ignore_ascii_case(&entry_path) {
                             " ★"
                         } else if script.loose.is_none() {
                             " (pak)"
@@ -5385,7 +5813,7 @@ impl App {
                     if let Some(item) = comp.items.get(selected) {
                         if !item.summary.is_empty() {
                             ui.separator();
-                            ui.label(egui::RichText::new(&item.summary).color(MUTED).size(12.0));
+                            muted_small(ui, &item.summary);
                         }
                     }
                 });
@@ -5411,13 +5839,10 @@ impl App {
             .color(MUTED),
         );
         ui.add_space(6.0);
-        let entities = self.scripts.entities.clone();
-        let known: std::collections::HashSet<String> = self
-            .scripts
-            .scripts
-            .iter()
-            .map(|s| s.inner.to_lowercase())
-            .collect();
+        // Take the list instead of cloning every entity per frame;
+        // restored at the end. Known-script set is reload-cached.
+        let entities = std::mem::take(&mut self.scripts.entities);
+        let known = std::rc::Rc::clone(&self.scripts.known_scripts);
         let mut select: Option<usize> = None;
         let mut save = false;
         let mut create = false;
@@ -5549,6 +5974,7 @@ impl App {
                 }
             });
         });
+        self.scripts.entities = entities;
         if let Some(i) = select {
             self.scripts.entity_selected = Some(i);
             if let Some(ent) = self.scripts.entities.get(i) {
@@ -5589,7 +6015,7 @@ impl App {
     /// the mod's Data folder becomes its inner path; a file elsewhere
     /// becomes `Scripts/Entities/<file name>` (copy/create it there).
     fn pick_lua_script(&mut self, mod_id: &str) -> Option<String> {
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         let data = mod_folder(&forge.user_config.game_dir, mod_id).join("Data");
         let start = data.join("Scripts");
         let mut dialog = rfd::FileDialog::new()
@@ -5636,7 +6062,7 @@ impl App {
             Some(script)
         };
         ent.invisible = self.scripts.entity_invisible;
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         // loose .ent saves in place; pak .ent becomes a loose override
         let dest = ent.loose.clone().unwrap_or_else(|| {
             mod_folder(&forge.user_config.game_dir, mod_id)
@@ -5668,7 +6094,7 @@ impl App {
             self.warn("Script path escapes the mod (\"..\") — not created".to_owned());
             return;
         };
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         let dest = mod_folder(&forge.user_config.game_dir, mod_id)
             .join("Data/Entities")
             .join(format!("{name}.ent"));
@@ -5707,7 +6133,7 @@ impl App {
             self.warn("No script path to create".to_owned());
             return;
         };
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         let dest = mod_folder(&forge.user_config.game_dir, mod_id)
             .join("Data")
             .join(&script);
@@ -5754,7 +6180,7 @@ impl App {
     }
 
     fn scripts_reload(&mut self) {
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         let folder = match self.scripts.mod_index {
             Some(index) => {
                 let Some(m) = forge.mods.get(index) else {
@@ -5781,6 +6207,7 @@ impl App {
             .iter()
             .map(|s| s.inner.to_lowercase())
             .collect();
+        self.scripts.known_scripts = std::rc::Rc::new(known.clone());
         let mut missing: Vec<String> = Vec::new();
         for script in &self.scripts.scripts {
             if let Ok(text) = script.read() {
@@ -5832,7 +6259,7 @@ impl App {
         let Some(index) = self.scripts.mod_index else {
             return;
         };
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         let Some(m) = forge.mods.get(index) else {
             return;
         };
@@ -5857,7 +6284,7 @@ impl App {
         let Some(script) = self.scripts.scripts.get(selected).cloned() else {
             return;
         };
-        let forge = self.forge.as_ref().unwrap();
+        let forge = self.forge();
         // loose scripts save in place; pak scripts become a loose override
         // under Data/ (export packs it into data.pak, which wins by path)
         let dest = script.loose.clone().unwrap_or_else(|| {

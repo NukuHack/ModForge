@@ -231,7 +231,10 @@ pub struct App {
     pub item_history_pos: Option<usize>,
     /// Icon textures by (source, icon id); `None` is a cached miss, so
     /// items without art do not rescan every icon on every frame.
-    pub icon_cache: std::collections::HashMap<(Option<usize>, String), Option<egui::TextureHandle>>,
+    pub icon_cache: std::collections::HashMap<
+        Option<usize>,
+        std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    >,
     /// Bumped whenever item data may have changed; cache keys include it
     /// so stale filter/bundle results are unrepresentable.
     pub items_generation: u64,
@@ -280,6 +283,7 @@ pub struct App {
     pub config_merge_decisions:
         std::collections::HashMap<String, crate::pages::ConfigDuplicateDecision>,
     pub config_merge_expanded: std::collections::HashSet<usize>,
+    pub config_cache: crate::pages::ConfigCache,
     // archive / convert / kcd
     pub archive: crate::pages::ArchiveState,
     pub kcd: KcdPrefs,
@@ -289,6 +293,13 @@ pub struct App {
     pub loadout_slot: modforge_core::mods::LoadoutSlot,
     pub loadout_available_sel: Option<String>,
     pub loadout_active_sel: Option<String>,
+    /// Buff sums for the active loadout, keyed by (generation, ids):
+    /// recomputing scanned every item of every active mod per frame.
+    pub loadout_sums_cache: Option<(
+        u64,
+        Vec<String>,
+        std::rc::Rc<Vec<modforge_core::mods::BuffParamSum>>,
+    )>,
     pub conflict_prefs: ConflictPrefs,
     pub conflict_scan: Option<ScanResult>,
     pub conflict_report: Option<ConflictReport>,
@@ -369,6 +380,7 @@ impl App {
             config_merge_open: false,
             config_merge_decisions: Default::default(),
             config_merge_expanded: Default::default(),
+            config_cache: Default::default(),
             archive: Default::default(),
             kcd: KcdPrefs::default(),
             kcd_log: Vec::new(),
@@ -376,11 +388,20 @@ impl App {
             loadout_slot: modforge_core::mods::LoadoutSlot::Save1,
             loadout_available_sel: None,
             loadout_active_sel: None,
+            loadout_sums_cache: None,
             conflict_prefs: ConflictPrefs::default(),
             conflict_scan: None,
             conflict_report: None,
             conflict_text: String::new(),
         }
+    }
+
+    pub const fn forge(&self) -> &Forge {
+        self.forge.as_ref().unwrap()
+    }
+
+    pub const fn forge_mut(&mut self) -> &mut Forge {
+        self.forge.as_mut().unwrap()
     }
 
     pub fn t(&self, key: &str) -> String {
@@ -444,7 +465,7 @@ impl App {
 
     /// Configured game dir, or warn (loadout wording) and None.
     pub fn game_dir_or_warn(&mut self) -> Option<String> {
-        let game_dir = self.forge.as_ref().unwrap().user_config.game_dir.clone();
+        let game_dir = self.forge().user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
             self.warn_key("ui_loadout_no_gamedir", &[]);
             None
@@ -494,9 +515,7 @@ impl App {
     }
 
     pub fn navigate_back(&mut self) {
-        let dirty = self.item_editor.as_ref().is_some_and(|e| e.dirty)
-            || self.lang_editor.as_ref().is_some_and(|e| e.dirty)
-            || self.storm_editor.as_ref().is_some_and(|e| e.dirty);
+        let dirty = self.editors_dirty();
         if dirty {
             let title = self.t("ui_unsaved_changes_title");
             let body = self.t("ui_discard_changes_confirm");
@@ -508,11 +527,14 @@ impl App {
         }
     }
 
-    pub fn has_unsaved(&self) -> bool {
-        !self.unexported.is_empty()
-            || self.item_editor.as_ref().is_some_and(|e| e.dirty)
+    pub fn editors_dirty(&self) -> bool {
+        self.item_editor.as_ref().is_some_and(|e| e.dirty)
             || self.lang_editor.as_ref().is_some_and(|e| e.dirty)
             || self.storm_editor.as_ref().is_some_and(|e| e.dirty)
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        !self.unexported.is_empty() || self.editors_dirty()
     }
 
     pub fn mark_unexported(&mut self, mod_index: usize) {
@@ -1002,6 +1024,17 @@ fn splash(ui: &mut egui::Ui) {
 }
 
 impl App {
+    fn nav_button(&self, ui: &mut egui::Ui, page: Page) -> bool {
+        let selected = self.page == page;
+        ui.add(
+            egui::Button::new(egui::RichText::new(self.t(page.title_key())).size(15.0))
+                .fill(if selected { TITLEBAR } else { SURFACE })
+                .stroke(egui::Stroke::NONE)
+                .min_size(egui::vec2(ui.available_width(), 40.0)),
+        )
+        .clicked()
+    }
+
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.label(
             egui::RichText::new("ModForge")
@@ -1026,13 +1059,7 @@ impl App {
             Page::Config,
         ];
         for page in entries {
-            let label = self.t(page.title_key());
-            let selected = self.page == page;
-            let button = egui::Button::new(egui::RichText::new(label).size(15.0))
-                .fill(if selected { TITLEBAR } else { SURFACE })
-                .stroke(egui::Stroke::NONE)
-                .min_size(egui::vec2(ui.available_width(), 40.0));
-            if ui.add(button).clicked() {
+            if self.nav_button(ui, page) {
                 self.navigate(page);
             }
         }
@@ -1040,20 +1067,12 @@ impl App {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(egui::RichText::new(busy.clone()).color(MUTED).size(12.0));
+                ui.label(egui::RichText::new(busy.as_str()).color(MUTED).size(12.0));
             });
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            let label = self.t("ui_settings");
-            let selected = self.page == Page::Settings;
-            let button = egui::Button::new(egui::RichText::new(label).size(15.0))
-                .fill(if selected { TITLEBAR } else { SURFACE })
-                .stroke(egui::Stroke::NONE)
-                .min_size(egui::vec2(ui.available_width(), 40.0));
-            if ui.add(button).clicked() {
-                self.settings = crate::pages::SettingsForm::from_config(
-                    &self.forge.as_ref().unwrap().user_config,
-                );
+            if self.nav_button(ui, Page::Settings) {
+                self.settings = crate::pages::SettingsForm::from_config(&self.forge().user_config);
                 self.navigate(Page::Settings);
             }
             ui.label(
@@ -1110,6 +1129,19 @@ impl App {
         clicked
     }
 
+    /// OK/Cancel row that runs `on_ok` and reports whether the
+    /// modal should close (either button).
+    fn modal_action(&self, ui: &mut egui::Ui, ok_label: &str, on_ok: impl FnOnce()) -> bool {
+        match self.modal_buttons(ui, ok_label) {
+            Some(true) => {
+                on_ok();
+                true
+            }
+            Some(false) => true,
+            None => false,
+        }
+    }
+
     fn modal_scroll(
         ui: &mut egui::Ui,
         id_salt: &'static str,
@@ -1125,17 +1157,14 @@ impl App {
 
     /// Mod picker ComboBox for the add-to-mod modals.
     fn modal_mod_combo(&self, ui: &mut egui::Ui, id_salt: &'static str, selected: &mut usize) {
-        let names: Vec<String> = self
-            .forge
-            .as_ref()
-            .map(|f| f.mods.iter().map(|m| m.name.clone()).collect())
-            .unwrap_or_default();
+        let mods: &[modforge_core::model::ModData] =
+            self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
         let mut sel = *selected;
         egui::ComboBox::from_id_salt(id_salt)
-            .selected_text(names.get(sel).cloned().unwrap_or_default())
+            .selected_text(mods.get(sel).map_or("", |m| m.name.as_str()))
             .show_ui(ui, |ui| {
-                for (i, name) in names.iter().enumerate() {
-                    ui.selectable_value(&mut sel, i, name);
+                for (i, m) in mods.iter().enumerate() {
+                    ui.selectable_value(&mut sel, i, &m.name);
                 }
             });
         *selected = sel;
@@ -1178,14 +1207,7 @@ impl App {
                         ui.add_space(8.0);
                         ui.label(body.as_str());
                         ui.add_space(14.0);
-                        match self.modal_buttons(ui, "OK") {
-                            Some(true) => {
-                                action = Some(a.clone());
-                                close = true;
-                            }
-                            Some(false) => close = true,
-                            None => {}
-                        }
+                        close = self.modal_action(ui, "OK", || action = Some(a.clone()));
                     }
                     Modal::Message { title, body } => {
                         ui.heading(title.as_str());
@@ -1205,14 +1227,10 @@ impl App {
                         self.modal_mod_combo(ui, "add_to_mod", selected);
                         let sel = *selected;
                         ui.add_space(14.0);
-                        match self.modal_buttons(ui, &self.t("ui_add")) {
-                            Some(true) => {
-                                add_to_mod = Some(((**item).clone(), sel));
-                                close = true;
-                            }
-                            Some(false) => close = true,
-                            None => {}
-                        }
+                        let add_label = self.t("ui_add");
+                        close = self.modal_action(ui, &add_label, || {
+                            add_to_mod = Some(((**item).clone(), sel));
+                        });
                     }
                     Modal::AddBundleToMod {
                         items,
@@ -1228,14 +1246,10 @@ impl App {
                         let sel = *selected;
                         ui.checkbox(new_ids, "Assign new random ids (recommended)");
                         ui.add_space(14.0);
-                        match self.modal_buttons(ui, &self.t("ui_add")) {
-                            Some(true) => {
-                                add_bundle = Some((items.clone(), sel, *new_ids));
-                                close = true;
-                            }
-                            Some(false) => close = true,
-                            None => {}
-                        }
+                        let add_label = self.t("ui_add");
+                        close = self.modal_action(ui, &add_label, || {
+                            add_bundle = Some((items.clone(), sel, *new_ids));
+                        });
                     }
                     Modal::RestoreMod { entries, selected } => {
                         ui.heading(self.t("ui_mod_restore"));
@@ -1253,14 +1267,7 @@ impl App {
                         });
                         *selected = sel;
                         ui.add_space(14.0);
-                        match self.modal_buttons(ui, "OK") {
-                            Some(true) => {
-                                restore = entries.get(sel).cloned();
-                                close = true;
-                            }
-                            Some(false) => close = true,
-                            None => {}
-                        }
+                        close = self.modal_action(ui, "OK", || restore = entries.get(sel).cloned());
                     }
                     Modal::Whitelist { entries } => {
                         ui.heading(self.t("ui_conflicts_whitelist"));
@@ -1272,20 +1279,15 @@ impl App {
                             }
                         });
                         ui.add_space(14.0);
-                        match self.modal_buttons(ui, "OK") {
-                            Some(true) => {
-                                whitelist = Some(
-                                    entries
-                                        .iter()
-                                        .filter(|(_, s)| *s)
-                                        .map(|(l, _)| l.clone())
-                                        .collect(),
-                                );
-                                close = true;
-                            }
-                            Some(false) => close = true,
-                            None => {}
-                        }
+                        close = self.modal_action(ui, "OK", || {
+                            whitelist = Some(
+                                entries
+                                    .iter()
+                                    .filter(|(_, s)| *s)
+                                    .map(|(l, _)| l.clone())
+                                    .collect(),
+                            );
+                        });
                     }
                     Modal::UpdateAvailable(release) => {
                         ui.heading(self.t("ui_update_title"));
@@ -1295,14 +1297,8 @@ impl App {
                             &[&release.tag, modforge_core::update::app_version()],
                         ));
                         ui.add_space(14.0);
-                        match self.modal_buttons(ui, "OK") {
-                            Some(true) => {
-                                open_url = Some(release.url.clone());
-                                close = true;
-                            }
-                            Some(false) => close = true,
-                            None => {}
-                        }
+                        close =
+                            self.modal_action(ui, "OK", || open_url = Some(release.url.clone()));
                     }
                     Modal::ExportCheck {
                         mod_index,
@@ -1327,14 +1323,7 @@ impl App {
                             ui.label(body.as_str());
                         });
                         ui.add_space(14.0);
-                        match self.modal_buttons(ui, "OK") {
-                            Some(true) => {
-                                export_anyway = Some(*mod_index);
-                                close = true;
-                            }
-                            Some(false) => close = true,
-                            None => {}
-                        }
+                        close = self.modal_action(ui, "OK", || export_anyway = Some(*mod_index));
                     }
                 }
             });

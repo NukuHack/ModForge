@@ -6,7 +6,10 @@
 //! does not silently discard edits.
 
 use crate::app::{App, ConfirmAction, Page, ACCENT, MUTED, SUCCESS, WARNING};
-use crate::pages::{card, danger_button, header, language_selector, primary_button, vscroll_min};
+use crate::pages::{
+    card, danger_button, header, language_selector, primary_button, removable_list, section_label,
+    vscroll_min,
+};
 use indexmap::IndexMap;
 use modforge_core::catalog::field_info;
 use modforge_core::data_tables::BUFF_PARAMS;
@@ -139,6 +142,13 @@ impl App {
 
     /// Target-mod selector + primary action button; returns the
     /// (possibly changed) target and whether the button was clicked.
+    fn empty_editor(&mut self, ui: &mut egui::Ui, key: &str) {
+        ui.label(self.t(key));
+        if ui.button(self.t("ui_back")).clicked() {
+            self.navigate_back();
+        }
+    }
+
     fn target_mod_toolbar(
         &self,
         ui: &mut egui::Ui,
@@ -156,10 +166,7 @@ impl App {
     pub fn item_edit_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_item_edit"));
         if self.item_editor.is_none() {
-            ui.label(self.t("ui_no_item"));
-            if ui.button(self.t("ui_back")).clicked() {
-                self.navigate_back();
-            }
+            self.empty_editor(ui, "ui_no_item");
             return;
         }
         // toolbar
@@ -396,10 +403,7 @@ impl App {
     pub fn lang_edit_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_localization_edit"));
         if self.lang_editor.is_none() {
-            ui.label(self.t("ui_local_not_found"));
-            if ui.button(self.t("ui_back")).clicked() {
-                self.navigate_back();
-            }
+            self.empty_editor(ui, "ui_local_not_found");
             return;
         }
         let mut add_to_mod = false;
@@ -518,10 +522,7 @@ impl App {
     pub fn storm_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_storm"));
         if self.storm_editor.is_none() {
-            ui.label(self.t("ui_no_item"));
-            if ui.button(self.t("ui_back")).clicked() {
-                self.navigate_back();
-            }
+            self.empty_editor(ui, "ui_no_item");
             return;
         }
         let mut save = false;
@@ -608,9 +609,9 @@ impl App {
                     for i in 0..editor.storm().rules.len() {
                         let rule = &editor.storm().rules[i];
                         let name = if rule.name().is_empty() {
-                            "(unnamed)".to_owned()
+                            "(unnamed)"
                         } else {
-                            rule.name().to_owned()
+                            rule.name()
                         };
                         let label = format!(
                             "{name}\n{}s · {}o{}",
@@ -701,29 +702,28 @@ impl App {
                 rule.attrs.push(("new_attr".to_owned(), String::new()));
                 changed = true;
             }
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Conditions").strong().color(ACCENT));
-            // Scope by rule index, same reason as the item editor:
-            // collapsing-header state keys on the ui id, so unscoped
-            // selector/operation trees would share open state across
-            // rules.
-            if ui
-                .push_id(("storm-rule", selected, "selectors"), |ui| {
-                    node_list_editor(ui, &mut rule.selectors, "selector")
-                })
-                .inner
-            {
-                changed = true;
-            }
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Operations").strong().color(ACCENT));
-            if ui
-                .push_id(("storm-rule", selected, "operations"), |ui| {
-                    node_list_editor(ui, &mut rule.operations, "operation")
-                })
-                .inner
-            {
-                changed = true;
+            for (title, salt, nodes, tag) in [
+                ("Conditions", "selectors", &mut rule.selectors, "selector"),
+                (
+                    "Operations",
+                    "operations",
+                    &mut rule.operations,
+                    "operation",
+                ),
+            ] {
+                ui.add_space(6.0);
+                section_label(ui, title);
+                // Scope by rule index, same reason as the item
+                // editor: collapsing-header state keys on the ui
+                // id, so unscoped trees would share open state.
+                if ui
+                    .push_id(("storm-rule", selected, salt), |ui| {
+                        node_list_editor(ui, nodes, tag)
+                    })
+                    .inner
+                {
+                    changed = true;
+                }
             }
         }
         ui.add_space(8.0);
@@ -917,22 +917,18 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
             }
             AttrValue::BuffParams(params) => {
                 ui.vertical(|ui| {
-                    let mut remove: Option<usize> = None;
-                    for (i, param) in params.iter_mut().enumerate() {
-                        changed |= buff_param_editor(ui, param);
-                        if remove_button(ui) {
-                            remove = Some(i);
-                        }
-                    }
-                    changed |= apply_removal(params, remove);
-                    if ui.button("＋ Add param").clicked() {
-                        params.push(BuffParam::Op {
+                    changed |= removable_list(
+                        ui,
+                        params,
+                        false,
+                        false,
+                        Some(("＋ Add param", false, || BuffParam::Op {
                             key: "strength".to_owned(),
                             op: modforge_core::model::BuffOp::Add,
                             value: 0.0,
-                        });
-                        changed = true;
-                    }
+                        })),
+                        |ui, _, param| buff_param_editor(ui, param),
+                    );
                 });
             }
             AttrValue::Str(s) | AttrValue::Uuid(s) => {
@@ -1001,17 +997,17 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
             changed = true;
         }
         // searchable stat picker: filter by the typed key text
-        egui::ComboBox::from_id_salt(("buffstat", param.key().to_owned()))
+        egui::ComboBox::from_id_salt(("buffstat", param.key()))
             .selected_text("▾")
             .width(36.0)
             .show_ui(ui, |ui| {
-                let needle = param.key().to_lowercase();
+                let needle = param.key().to_owned();
                 for info in BUFF_PARAMS
                     .iter()
                     .filter(|info| {
                         needle.is_empty()
-                            || info.key.to_lowercase().contains(&needle)
-                            || info.display_name.to_lowercase().contains(&needle)
+                            || modforge_core::util::contains_ignore_case(info.key, &needle)
+                            || modforge_core::util::contains_ignore_case(info.display_name, &needle)
                     })
                     .take(80)
                 {
@@ -1035,7 +1031,7 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
             BuffParam::Op { op, .. } => Some(*op),
             BuffParam::Flag(_) => None,
         };
-        egui::ComboBox::from_id_salt(("buffop", param.key().to_owned()))
+        egui::ComboBox::from_id_salt(("buffop", param.key()))
             .selected_text(match current_op {
                 Some(op) => op.as_char().to_string(),
                 None => "flag".to_owned(),
@@ -1120,30 +1116,23 @@ fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> b
         {
             changed = true;
         }
-        let mut remove_attr: Option<usize> = None;
-        for (i, (name, value)) in node.attrs.iter_mut().enumerate() {
-            if ui
-                .add(egui::TextEdit::singleline(name).desired_width(110.0))
-                .changed()
-            {
-                changed = true;
-            }
-            ui.label("=");
-            if ui
-                .add(egui::TextEdit::singleline(value).desired_width(150.0))
-                .changed()
-            {
-                changed = true;
-            }
-            if remove_button(ui) {
-                remove_attr = Some(i);
-            }
-        }
-        changed |= apply_removal(&mut node.attrs, remove_attr);
-        if ui.small_button("＋ attr").clicked() {
-            node.attrs.push(("new_attr".to_owned(), String::new()));
-            changed = true;
-        }
+        changed |= removable_list(
+            ui,
+            &mut node.attrs,
+            false,
+            false,
+            Some(("＋ attr", true, || ("new_attr".to_owned(), String::new()))),
+            |ui, _, (name, value)| {
+                let mut row_changed = ui
+                    .add(egui::TextEdit::singleline(name).desired_width(110.0))
+                    .changed();
+                ui.label("=");
+                row_changed |= ui
+                    .add(egui::TextEdit::singleline(value).desired_width(150.0))
+                    .changed();
+                row_changed
+            },
+        );
         ui.label(egui::RichText::new(">").color(MUTED));
     });
     if node.children.is_empty() {
@@ -1158,42 +1147,32 @@ fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> b
         });
     }
     ui.indent(("xmlnode-children", path), |ui| {
-        let mut remove_child: Option<usize> = None;
-        for (i, child) in node.children.iter_mut().enumerate() {
-            ui.horizontal_top(|ui| {
-                changed |= xml_node_editor_at(ui, child, &format!("{path}/{i}"));
-                if remove_button(ui) {
-                    remove_child = Some(i);
-                }
-            });
-        }
-        changed |= apply_removal(&mut node.children, remove_child);
-        if ui.small_button("＋ child").clicked() {
-            node.children.push(XmlNode::new("node"));
-            changed = true;
-        }
+        changed |= removable_list(
+            ui,
+            &mut node.children,
+            true,
+            false,
+            Some(("＋ child", true, || XmlNode::new("node"))),
+            |ui, i, child| xml_node_editor_at(ui, child, &format!("{path}/{i}")),
+        );
     });
     changed
 }
 
 fn node_list_editor(ui: &mut egui::Ui, nodes: &mut Vec<XmlNode>, default_tag: &str) -> bool {
-    let mut changed = false;
-    let mut remove: Option<usize> = None;
-    for (i, node) in nodes.iter_mut().enumerate() {
-        ui.horizontal_top(|ui| {
+    let add_label = format!("＋ {default_tag}");
+    removable_list(
+        ui,
+        nodes,
+        true,
+        true,
+        Some((&add_label, false, || XmlNode::new(default_tag))),
+        |ui, i, node| {
+            let mut row_changed = false;
             ui.vertical(|ui| {
-                changed |= xml_node_editor_at(ui, node, &format!("{default_tag}/{i}"));
+                row_changed = xml_node_editor_at(ui, node, &format!("{default_tag}/{i}"));
             });
-            if remove_button(ui) {
-                remove = Some(i);
-            }
-        });
-        ui.separator();
-    }
-    changed |= apply_removal(nodes, remove);
-    if ui.button(format!("＋ {default_tag}")).clicked() {
-        nodes.push(XmlNode::new(default_tag));
-        changed = true;
-    }
-    changed
+            row_changed
+        },
+    )
 }

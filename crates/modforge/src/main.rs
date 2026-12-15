@@ -132,18 +132,22 @@ impl ScanFilter {
             return false;
         }
         if let Some(grep) = &self.grep {
-            let haystack = format!("{} {}", failure.name, failure.reason).to_lowercase();
-            if !haystack.contains(&grep.to_lowercase()) {
+            // grep is stored pre-lowercased; check both fields
+            // without building a haystack string per failure
+            let hit = modforge_core::util::contains_ignore_case(&failure.name, grep)
+                || modforge_core::util::contains_ignore_case(&failure.reason, grep)
+                || (grep.contains(' ')
+                    && format!("{} {}", failure.name, failure.reason)
+                        .to_lowercase()
+                        .contains(grep.as_str()));
+            if !hit {
                 return false;
             }
         }
         if !self.exts.is_empty() {
             let file = failure.name.rsplit('/').next().unwrap_or(&failure.name);
-            let ext = file
-                .rfind('.')
-                .map_or("", |i| &file[i + 1..])
-                .to_ascii_lowercase();
-            if !self.exts.contains(&ext) {
+            let ext = file.rfind('.').map_or("", |i| &file[i + 1..]);
+            if !self.exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
                 return false;
             }
         }
@@ -162,7 +166,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
             "--hide-skipped" | "--no-skipped" => filter.hide_skipped = true,
             "--grep" => {
                 if let Some(text) = iter.next() {
-                    filter.grep = Some(text.clone());
+                    filter.grep = Some(text.to_lowercase());
                 } else {
                     return usage_error("--grep needs a text argument");
                 }
