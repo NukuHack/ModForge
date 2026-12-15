@@ -137,32 +137,31 @@ fn parse_bind(line: &str) -> Option<(String, String)> {
     Some((key.to_owned(), command.to_owned()))
 }
 
+/// Strip one leading comment marker, returning the line it commented
+/// out. Only the outer marker goes: an inline comment on the inner
+/// line (`;r_VSync=1 ; note`, `;r_VSync=1 // note`) survives, so
+/// comment-out → enable round-trips the whole line.
+fn strip_comment_marker(line: &str) -> Option<&str> {
+    let s = line.trim();
+    s.strip_prefix(';')
+        .or_else(|| s.strip_prefix("//"))
+        .or_else(|| s.strip_prefix("--"))
+        .or_else(|| s.strip_prefix('#'))
+        .map(str::trim)
+}
+
 /// If a raw line is a commented-out setting (`;r_VSync = 1`), return its
 /// key and value. Used to offer details and one-click enabling without
 /// treating the line as active.
 #[must_use]
 pub fn commented_setting(line: &str) -> Option<(String, String)> {
-    let s = line.trim();
-    let inner = s
-        .strip_prefix(';')
-        .or_else(|| s.strip_prefix("//"))
-        .or_else(|| s.strip_prefix("--"))
-        .or_else(|| s.strip_prefix('#'))?
-        .trim();
-    parse_setting(inner)
+    parse_setting(strip_comment_marker(line)?)
 }
 
 /// If a raw line is a commented-out bind, return its key and command.
 #[must_use]
 pub fn commented_bind(line: &str) -> Option<(String, String)> {
-    let s = line.trim();
-    let inner = s
-        .strip_prefix(';')
-        .or_else(|| s.strip_prefix("//"))
-        .or_else(|| s.strip_prefix("--"))
-        .or_else(|| s.strip_prefix('#'))?
-        .trim();
-    parse_bind(inner)
+    parse_bind(strip_comment_marker(line)?)
 }
 
 /// Track `/* … */` block comments. CryEngine cfg files normally use
@@ -789,16 +788,20 @@ impl CfgDocument {
                 })
             }
         } else if let Some((key, value)) = commented_setting(&text) {
+            // Preserve the inline comment: `;key=value ; note` and
+            // `;key=value // note` must come back with `note` intact.
+            let comment = strip_comment_marker(&text).and_then(comment_text);
             Some(CfgLine::Setting {
                 key,
                 value,
-                comment: None,
+                comment,
             })
         } else {
+            let comment = strip_comment_marker(&text).and_then(comment_text);
             commented_bind(&text).map(|(key, command)| CfgLine::Bind {
                 key,
                 command,
-                comment: None,
+                comment,
             })
         };
         let Some(typed) = typed else {
@@ -1272,6 +1275,34 @@ mod document_tests {
         assert_eq!(cfg.get("R_VSYNC").map(String::as_str), Some("1"));
         assert!(!cfg.contains_key("old"));
         assert_eq!(cfg.get("r_MotionBlur").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn comment_out_and_enable_preserves_inline_comment() {
+        for text in [
+            "r_VSync=1 ; keep me\n",
+            "r_VSync=1 // keep me\n",
+            "r_VSync=1 -- keep me\n",
+            "bind 6 t_scale 0.3 ; slow-mo\n",
+            "bind 6 t_scale 0.3 // slow-mo\n",
+        ] {
+            let mut doc = CfgDocument::parse(text);
+            assert!(doc.comment_out(0), "{text}");
+            assert!(doc.enable_commented(0), "{text}");
+            assert_eq!(doc.to_string(), text, "round-trip {text:?}");
+        }
+        // Already-commented lines in a file keep their inline comment
+        // when enabled, whatever the outer marker was.
+        for (commented, enabled) in [
+            (";r_VSync=1 ; keep me\n", "r_VSync=1 ; keep me\n"),
+            (";r_VSync=1 // keep me\n", "r_VSync=1 // keep me\n"),
+            ("//r_VSync=1 ; keep me\n", "r_VSync=1 ; keep me\n"),
+            ("// r_VSync=1 // keep me\n", "r_VSync=1 // keep me\n"),
+        ] {
+            let mut doc = CfgDocument::parse(commented);
+            assert!(doc.enable_commented(0), "{commented}");
+            assert_eq!(doc.to_string(), enabled);
+        }
     }
 
     #[test]
