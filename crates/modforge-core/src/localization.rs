@@ -63,25 +63,42 @@ pub fn write_table(entries: &IndexMap<String, String>, path: &Path) -> crate::er
 /// Load every `<game>/Localization/<Language>_xml.pak` that exists.
 #[must_use]
 pub fn load_game_localizations(game_dir: &str) -> LangMap {
+    load_localizations_for(game_dir, Language::valid())
+}
+
+/// Load only the named languages. Startup loads the configured
+/// language + English fallback; the other fourteen game languages
+/// (tens of thousands of rows each) load on demand in the Lang page
+/// instead of taxing every launch.
+#[must_use]
+pub fn load_localizations_for(
+    game_dir: &str,
+    langs: impl IntoIterator<Item = Language>,
+) -> LangMap {
     let mut out = LangMap::new();
     if game_dir.trim().is_empty() {
         return out;
     }
-    for lang in Language::valid() {
-        let pak = loc_import(game_dir, lang);
-        if let Ok(entries) = crate::pak::read_entries(&pak) {
-            let mut map = IndexMap::new();
-            let mut sorted = entries;
-            sorted.sort_by(|a, b| a.name.cmp(&b.name));
-            for entry in sorted {
-                map.extend(parse_table(&entry.data));
-            }
-            if !map.is_empty() {
-                out.insert(lang, map);
-            }
+    for lang in langs {
+        if let Some(map) = load_one_language(game_dir, lang) {
+            out.insert(lang, map);
         }
     }
     out
+}
+
+/// One language's table from `<dir>/Localization/<Language>_xml.pak`.
+#[must_use]
+pub fn load_one_language(game_dir: &str, lang: Language) -> Option<IndexMap<String, String>> {
+    let pak = loc_import(game_dir, lang);
+    let entries = crate::pak::read_entries(&pak).ok()?;
+    let mut map = IndexMap::new();
+    let mut sorted = entries;
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    for entry in sorted {
+        map.extend(parse_table(&entry.data));
+    }
+    (!map.is_empty()).then_some(map)
 }
 
 /// Resolve a localization key: mod first, then base game.

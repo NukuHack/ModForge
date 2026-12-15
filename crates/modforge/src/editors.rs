@@ -852,14 +852,21 @@ fn uuid_like() -> String {
 fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
     let mut changed = false;
     let info = field_info(attr.name);
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal_top(|ui| {
         let label = info.label_or(attr.name).to_owned();
-        ui.label(egui::RichText::new(label).strong())
-            .on_hover_text(if info.help.is_empty() {
-                attr.name.to_owned()
-            } else {
-                format!("{} — {}", attr.name, info.help)
-            });
+        ui.allocate_ui_with_layout(
+            egui::vec2(210.0, 20.0),
+            egui::Layout::left_to_right(egui::Align::TOP),
+            |ui| {
+                ui.label(egui::RichText::new(label).strong()).on_hover_text(
+                    if info.help.is_empty() {
+                        attr.name.to_owned()
+                    } else {
+                        format!("{} — {}", attr.name, info.help)
+                    },
+                );
+            },
+        );
         match &mut attr.value {
             AttrValue::Bool(b) => {
                 if ui.checkbox(b, "").changed() {
@@ -906,10 +913,14 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                     ui.label(format!("[{value}] {constant}"));
                 }
             }
-            AttrValue::List(items) => {
-                let mut text = items.join(", ");
+            AttrValue::List(items, _sep) => {
+                let mut text = items.join(" ");
                 if ui
-                    .add(egui::TextEdit::multiline(&mut text).desired_rows(2))
+                    .add(
+                        egui::TextEdit::multiline(&mut text)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    )
                     .changed()
                 {
                     *items = text
@@ -946,8 +957,22 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                 });
             }
             AttrValue::Str(s) | AttrValue::Uuid(s) => {
-                if ui
-                    .add(egui::TextEdit::singleline(s).desired_width(360.0))
+                // As wide as the editor allows: values range from
+                // one word to full name lists / paths / sentences.
+                let width = ui.available_width().max(120.0);
+                if s.chars().count() > 90 {
+                    if ui
+                        .add(
+                            egui::TextEdit::multiline(s)
+                                .desired_rows(3)
+                                .desired_width(width),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                } else if ui
+                    .add(egui::TextEdit::singleline(s).desired_width(width))
                     .changed()
                 {
                     changed = true;
@@ -967,7 +992,10 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                                         .size(12.0),
                                 );
                                 if ui
-                                    .add(egui::TextEdit::singleline(value).desired_width(300.0))
+                                    .add(
+                                        egui::TextEdit::singleline(value)
+                                            .desired_width(ui.available_width().max(120.0)),
+                                    )
                                     .changed()
                                 {
                                     changed = true;

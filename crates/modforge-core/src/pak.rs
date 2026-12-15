@@ -87,6 +87,94 @@ pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result
     Ok(out)
 }
 
+/// Decompress filtered entries in parallel across cores, mapping
+/// each entry as soon as it is read (fused decompress+parse: the
+/// sequential decompress of a whole pak was the startup bottleneck,
+/// and holding every entry's bytes at once wasted RAM). Results come
+/// back in central-directory order. One unreadable entry is skipped
+/// instead of failing the pak.
+pub fn map_entries_parallel<T, F>(path: &Path, keep: impl Fn(&str) -> bool, map: F) -> Vec<T>
+where
+    T: Send,
+    F: Fn(&str, &[u8]) -> T + Sync,
+{
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return Vec::new();
+    };
+    if zip.len() > MAX_PAK_ENTRIES {
+        return Vec::new();
+    }
+    let mut wanted: Vec<(usize, String)> = Vec::new();
+    for i in 0..zip.len() {
+        let Ok(entry) = zip.by_index_raw(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.name() else { continue };
+        let name = name.replace('\\', "/");
+        if keep(&name) && entry.size() <= MAX_PAK_ENTRY_BYTES {
+            wanted.push((i, name));
+        }
+    }
+    drop(zip);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(wanted.len().max(1));
+    if threads <= 1 {
+        let Ok(entries) = read_entries_filtered(path, keep) else {
+            return Vec::new();
+        };
+        return entries.iter().map(|e| map(&e.name, &e.data)).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<T>>> =
+        wanted.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let Ok(file) = std::fs::File::open(path) else {
+                    return;
+                };
+                let Ok(mut zip) = zip::ZipArchive::new(file) else {
+                    return;
+                };
+                loop {
+                    let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((index, name)) = wanted.get(slot) else {
+                        return;
+                    };
+                    let data = (|| {
+                        let mut entry = zip.by_index(*index).ok()?;
+                        if entry.size() == 0 {
+                            return Some(Vec::new());
+                        }
+                        let mut data = Vec::with_capacity(entry.size() as usize);
+                        entry
+                            .by_ref()
+                            .take(MAX_PAK_ENTRY_BYTES + 1)
+                            .read_to_end(&mut data)
+                            .ok()?;
+                        (data.len() as u64 <= MAX_PAK_ENTRY_BYTES).then_some(data)
+                    })();
+                    if let Some(data) = data {
+                        *slots[slot].lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(map(name, &data));
+                    }
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .filter_map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .collect()
+}
+
 /// Streaming variant of [`read_entries_filtered`]: `on_entry` runs per
 /// entry in central-directory order and the entry's bytes are dropped
 /// when it returns, so a pak's candidates are never all in RAM at

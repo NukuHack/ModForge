@@ -282,7 +282,9 @@ pub enum AttrValue {
     /// Serializes the declared value (Java serialized the ordinal — a bug
     /// that corrupted sparse enums on round-trip; fixed here).
     Enum(&'static str, &'static str, i64),
-    List(Vec<String>),
+    /// List values plus the separator the game writes them with
+    /// (space for name/digit lists, comma where the data uses it).
+    List(Vec<String>, char),
     BuffParams(Vec<BuffParam>),
     Str(String),
     Uuid(String),
@@ -296,12 +298,12 @@ impl AttrValue {
             AttrValue::Bool(b) => b.to_string(),
             AttrValue::Double(d) => format_double(*d),
             AttrValue::Enum(_, _, v) => v.to_string(),
-            AttrValue::List(items) => items
+            AttrValue::List(items, sep) => items
                 .iter()
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
-                .join(","),
+                .join(&sep.to_string()),
             AttrValue::BuffParams(params) => params
                 .iter()
                 .map(|p| p.serialize())
@@ -317,7 +319,7 @@ impl AttrValue {
             AttrValue::Bool(_) => "Boolean",
             AttrValue::Double(_) => "Double",
             AttrValue::Enum(..) => "Enum",
-            AttrValue::List(_) => "List",
+            AttrValue::List(..) => "List",
             AttrValue::BuffParams(_) => "BuffParams",
             AttrValue::Str(_) => "String",
             AttrValue::Uuid(_) => "UUID",
@@ -343,6 +345,25 @@ pub struct Attribute {
 /// user-typed per keystroke must not be interned on every change.)
 #[must_use]
 pub fn intern(text: &str) -> &'static str {
+    use std::collections::HashMap;
+    // Thread-local first: parallel table loading interns the same
+    // attribute names millions of times; even a shared RwLock read
+    // per attribute serializes cores.
+    thread_local! {
+        static CACHE: std::cell::RefCell<HashMap<String, &'static str>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
+    if let Some(s) = CACHE.with(|c| c.borrow().get(text).copied()) {
+        return s;
+    }
+    let interned = intern_global(text);
+    CACHE.with(|c| {
+        c.borrow_mut().insert(text.to_owned(), interned);
+    });
+    interned
+}
+
+fn intern_global(text: &str) -> &'static str {
     use std::collections::HashSet;
     use std::sync::{OnceLock, RwLock};
     static POOL: OnceLock<RwLock<HashSet<&'static str>>> = OnceLock::new();
@@ -461,7 +482,20 @@ impl Attribute {
         {
             return Self::new(
                 name,
-                AttrValue::List(value.split_whitespace().map(str::to_owned).collect()),
+                AttrValue::List(value.split_whitespace().map(str::to_owned).collect(), ' '),
+            );
+        }
+        // Space-separated identifier lists (EquipmentSlotNames,
+        // MeleeClassNames, …): a list of names, not one long string.
+        if (name.ends_with("Names") || name.ends_with("List"))
+            && value.contains(' ')
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '*' | ' '))
+        {
+            return Self::new(
+                name,
+                AttrValue::List(value.split_whitespace().map(str::to_owned).collect(), ' '),
             );
         }
         // Java UUID.fromString also accepts shortened forms; only treat
@@ -507,7 +541,22 @@ impl Attribute {
     #[must_use]
     pub fn display_value(&self) -> String {
         match &self.value {
-            AttrValue::XmlNode(node) => node.summary(),
+            AttrValue::XmlNode(node) => {
+                let summary = node.summary();
+                // "Text: Text (StringName=…)" / "ShopItemFilter[0]:
+                // ShopItemFilter (filter=…)" — the attribute name
+                // already says the tag, don't repeat it.
+                let base = self.name.split('[').next().unwrap_or(self.name);
+                if base == node.tag {
+                    if let Some(rest) = summary.strip_prefix(&node.tag) {
+                        let rest = rest.trim_start();
+                        if !rest.is_empty() {
+                            return rest.to_owned();
+                        }
+                    }
+                }
+                summary
+            }
             _ => self.value.serialize(),
         }
     }
@@ -776,6 +825,36 @@ impl ModItem {
             attrs.retain(|a| !a.name.eq_ignore_ascii_case(name));
         }
     }
+    /// (attribute name, localization key) pairs this row references,
+    /// including `StringName` child elements (menu/tutorial tables).
+    #[must_use]
+    pub fn lang_keys(&self) -> Vec<(&'static str, String)> {
+        fn collect(node: &XmlNode, out: &mut Vec<String>) {
+            if let Some(key) = node.attr("StringName") {
+                if !key.trim().is_empty() {
+                    out.push(key.trim().to_owned());
+                }
+            }
+            for child in &node.children {
+                collect(child, out);
+            }
+        }
+        let mut out = Vec::new();
+        for attr in self.attributes() {
+            match &attr.value {
+                AttrValue::Str(v) if LANG_ATTR_HINTS.contains(&attr.name) => {
+                    out.push((attr.name, v.clone()));
+                }
+                AttrValue::XmlNode(node) => {
+                    let mut keys = Vec::new();
+                    collect(node, &mut keys);
+                    out.extend(keys.into_iter().map(|k| (attr.name, k)));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
     #[must_use]
     pub fn lang_attributes(&self) -> Vec<&Attribute> {
         self.attributes()
@@ -952,7 +1031,10 @@ mod tests {
         assert_eq!(Attribute::create("x", "30.0").serialize(), "30");
         assert_eq!(Attribute::create("x", "-500.0").serialize(), "-500");
         assert_eq!(Attribute::create("Name", "sword").serialize(), "sword");
-        assert_eq!(Attribute::create("list", "1 2 3").serialize(), "1,2,3");
+        assert_eq!(Attribute::create("list", "1 2 3").serialize(), "1 2 3");
+        let names = Attribute::create("EquipmentSlotNames", "collar head_hood gloves");
+        assert!(matches!(names.value, AttrValue::List(_, ' ')));
+        assert_eq!(names.serialize(), "collar head_hood gloves");
         // sparse enum: declared value round-trips, not ordinal
         let a = Attribute::create("ArmorArchetype", "106");
         assert_eq!(a.serialize(), "106");

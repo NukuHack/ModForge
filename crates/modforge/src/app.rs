@@ -182,7 +182,9 @@ pub struct BundleKey {
 
 /// One localization browser row: key, value, referencing attribute
 /// name, referencing item.
-pub type LangRow = (String, String, Option<String>, Option<ModItem>);
+/// One localization row: key, value, and every referencing item as
+/// (attribute name, class, label, id) for the Related section.
+pub type LangRow = (String, String, Vec<(String, &'static str, String, String)>);
 pub type LangRows = std::rc::Rc<Vec<LangRow>>;
 /// Cache key for localization rows: (generation, source, language,
 /// type filter, search).
@@ -237,6 +239,10 @@ pub struct App {
     pub items_generation: u64,
     pub filter_cache: Option<(FilterKey, std::rc::Rc<Vec<usize>>)>,
     pub bundle_cache: Option<(BundleKey, std::rc::Rc<Vec<ModItem>>)>,
+    pub direct_bundle_cache: Option<(BundleKey, std::rc::Rc<Vec<ModItem>>)>,
+    /// Relation index over the current pool, built once per data
+    /// generation (rebuilding per selection was the item-open hitch).
+    pub relation_cache: Option<crate::pages::RelationCache>,
     pub detail_cache: Option<crate::pages::ItemDetailCache>,
     // editors
     pub item_editor: Option<crate::editors::ItemEditor>,
@@ -247,7 +253,7 @@ pub struct App {
     pub lang_choice: Language,
     pub lang_type_filter: String,
     pub lang_search: String,
-    pub lang_selected: Option<(String, String, Option<String>, Option<ModItem>)>,
+    pub lang_selected: Option<LangRow>,
     /// Cached localization rows; rebuilding them scans every item and
     /// clones every string, which at base-game scale ran per frame and
     /// made the page crawl. Key: (generation, source, language, type
@@ -332,6 +338,8 @@ impl App {
             items_generation: 0,
             filter_cache: None,
             bundle_cache: None,
+            direct_bundle_cache: None,
+            relation_cache: None,
             detail_cache: None,
             item_editor: None,
             lang_editor: None,
@@ -803,6 +811,29 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Scrollbar/slider drags that leave the window used to stick:
+        // egui never saw the release, the widget stayed captured and
+        // unresponsive on re-entry, then jumped on the next release.
+        // End the drag at the window edge instead.
+        let stuck_drag = ctx.input(|i| {
+            if !i.pointer.primary_down() {
+                return None;
+            }
+            let pos = i.pointer.latest_pos()?;
+            let rect = i.viewport_rect();
+            (!rect.expand(2.0).contains(pos)).then(|| rect.clamp(pos))
+        });
+        if let Some(pos) = stuck_drag {
+            ctx.input_mut(|i| {
+                i.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            });
+            ctx.request_repaint();
+        }
         self.poll_jobs(&ctx);
         if self.close_state == CloseState::Open
             && self.has_unsaved()

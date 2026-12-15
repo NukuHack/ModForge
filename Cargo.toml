@@ -12,6 +12,26 @@ repository = "https://github.com/NukuHack/ModForge"
 [workspace.dependencies]
 modforge-core = { path = "crates/modforge-core" }
 
+# Debug builds are what actually gets run day to day; unoptimized
+# core parsing made startup take a minute. Optimize the hot crates
+# in dev too (compile a bit slower, run much faster).
+[profile.dev.package.modforge-core]
+opt-level = 2
+[profile.dev.package.modforge]
+opt-level = 1
+[profile.dev.package.zip]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.quick-xml]
+opt-level = 2
+[profile.dev.package.egui]
+opt-level = 2
+[profile.dev.package.epaint]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "thin"

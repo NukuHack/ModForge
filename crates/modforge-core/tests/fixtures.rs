@@ -50,7 +50,11 @@ fn perk_pak_loads_items() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(fixture("item_xml/perk-data.pak"), dir.join("perk-data.pak")).unwrap();
     // ignored pak name must not be loaded
-    std::fs::copy(fixture("item_xml/perk-data.pak"), dir.join("scripts.pak")).unwrap();
+    std::fs::copy(
+        fixture("item_xml/perk-data.pak"),
+        dir.join("animations.pak"),
+    )
+    .unwrap();
     let items = load_items(&dir);
     assert!(!items.is_empty(), "perk-data.pak should yield items");
     assert!(items.iter().all(|i| i.path.pak() == Some("perk-data.pak")));

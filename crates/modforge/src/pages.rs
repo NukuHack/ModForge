@@ -16,7 +16,6 @@ use modforge_core::paths::{mod_folder, mods_dir};
 use modforge_core::services::{
     check_mod_items, export_mod, icon_rgba_by_id, load_mod, write_manifest,
 };
-use std::fmt::Write as _;
 use std::path::PathBuf;
 
 #[derive(Default, Clone)]
@@ -169,9 +168,20 @@ pub struct ItemDetailCache {
     pub key: crate::app::BundleKey,
     /// (bundle index, class, label, id), excluding the item itself.
     pub related: Vec<(usize, &'static str, String, String)>,
-    /// (attribute index, name, shown value, has Copy-XML button).
-    pub attrs: Vec<(usize, String, String, bool)>,
+    /// (attribute index, name, shown value, has Copy-XML button,
+    /// referenced item id when the value itself is a link).
+    pub attrs: Vec<(usize, String, String, bool, Option<String>)>,
     pub storm_xml: Option<String>,
+}
+
+/// Cached relation index over the current item pool (source rows
+/// first, then base game). Pool entries are (source, row index);
+/// the index itself is built once per generation in parallel.
+pub struct RelationCache {
+    pub generation: u64,
+    pub source: Option<usize>,
+    pub pool: Vec<(Option<usize>, usize)>,
+    pub index: modforge_core::relations::RelationIndex,
 }
 
 /// One duplicate-merge decision in the cfg editor: which occurrence
@@ -1279,49 +1289,118 @@ impl App {
         indices
     }
 
-    fn related_bundle(&mut self, item: &ModItem) -> std::rc::Rc<Vec<ModItem>> {
+    fn ensure_relation_cache(&mut self) {
+        let fresh = self.relation_cache.as_ref().is_some_and(|cache| {
+            cache.generation == self.items_generation && cache.source == self.item_source
+        });
+        if fresh {
+            return;
+        }
+        let Some(forge) = &self.forge else { return };
+        let mut pool: Vec<(Option<usize>, usize)> = Vec::new();
+        let mut refs: Vec<&ModItem> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let sources: Vec<(Option<usize>, &Vec<ModItem>)> = match self.item_source {
+            Some(i) => vec![
+                (Some(i), &forge.mods.get(i).unwrap_or(&forge.game).items),
+                (None, &forge.game.items),
+            ],
+            None => vec![(None, &forge.game.items)],
+        };
+        for (source, items) in sources {
+            for (idx, item) in items.iter().enumerate() {
+                if seen.insert((item.entry.class, item.id.as_str())) {
+                    pool.push((source, idx));
+                    refs.push(item);
+                }
+            }
+        }
+        let index = modforge_core::relations::RelationIndex::build_parallel(&refs);
+        self.relation_cache = Some(RelationCache {
+            generation: self.items_generation,
+            source: self.item_source,
+            pool,
+            index,
+        });
+    }
+
+    fn pool_item(&self, pos: usize) -> Option<ModItem> {
+        let cache = self.relation_cache.as_ref()?;
+        let (source, idx) = cache.pool.get(pos)?;
+        let forge = self.forge.as_ref()?;
+        let items = match source {
+            Some(i) => &forge.mods.get(*i).unwrap_or(&forge.game).items,
+            None => &forge.game.items,
+        };
+        items.get(*idx).cloned()
+    }
+
+    /// Item whose id is exactly `id`, for clickable attribute values.
+    fn item_by_id(&mut self, id: &str) -> Option<ModItem> {
+        self.ensure_relation_cache();
+        let pos = *self
+            .relation_cache
+            .as_ref()?
+            .index
+            .positions_with_id(id)
+            .first()?;
+        self.pool_item(pos)
+    }
+
+    fn related_bundle(&mut self, item: &ModItem, direct: bool) -> std::rc::Rc<Vec<ModItem>> {
         let key = crate::app::BundleKey {
             generation: self.items_generation,
             source: self.item_source,
             class: item.entry.class,
             id: item.id.clone(),
         };
-        if let Some((cached_key, bundle)) = &self.bundle_cache {
+        let cache_slot = if direct {
+            &self.direct_bundle_cache
+        } else {
+            &self.bundle_cache
+        };
+        if let Some((cached_key, bundle)) = cache_slot {
             if *cached_key == key {
                 return std::rc::Rc::clone(bundle);
             }
         }
-        let bundle = std::rc::Rc::new(self.compute_related_bundle(item));
-        self.bundle_cache = Some((key, std::rc::Rc::clone(&bundle)));
-        bundle
-    }
-
-    fn compute_related_bundle(&self, item: &ModItem) -> Vec<ModItem> {
-        let Some(forge) = &self.forge else {
-            return vec![item.clone()];
-        };
-        // pool: current source first, then base game (mod rows often
-        // reference vanilla partners); borrowed, only the bundle clones
-        let mut pool: Vec<&ModItem> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let sources: Vec<&Vec<ModItem>> = match self.item_source {
-            Some(i) => vec![
-                &forge.mods.get(i).unwrap_or(&forge.game).items,
-                &forge.game.items,
-            ],
-            None => vec![&forge.game.items],
-        };
-        for src in sources {
-            for it in src {
-                if seen.insert((it.entry.class, it.id.as_str())) {
-                    pool.push(it);
+        self.ensure_relation_cache();
+        let positions: Vec<usize> = match self.relation_cache.as_ref() {
+            Some(cache) => match cache.index.position_of(item.entry.class, &item.id) {
+                Some(start) if direct => cache.index.direct_positions(start, &item.id),
+                Some(start) => {
+                    let pool = &cache.pool;
+                    let forge = self.forge.as_ref();
+                    cache.index.bundle_positions(start, &item.id, |pos| {
+                        let Some(forge) = forge else {
+                            return String::new();
+                        };
+                        let (source, idx) = pool[pos];
+                        let items = match source {
+                            Some(i) => &forge.mods.get(i).unwrap_or(&forge.game).items,
+                            None => &forge.game.items,
+                        };
+                        items.get(idx).map_or_else(String::new, |it| it.id.clone())
+                    })
                 }
-            }
-        }
-        modforge_core::relations::bundle_refs(item, &pool)
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let mut bundle: Vec<ModItem> = positions
             .into_iter()
-            .cloned()
-            .collect()
+            .filter_map(|pos| self.pool_item(pos))
+            .collect();
+        if bundle.is_empty() {
+            bundle.push(item.clone());
+        }
+        let bundle = std::rc::Rc::new(bundle);
+        if direct {
+            self.direct_bundle_cache = Some((key, std::rc::Rc::clone(&bundle)));
+        } else {
+            self.bundle_cache = Some((key, std::rc::Rc::clone(&bundle)));
+        }
+        bundle
     }
 
     fn item_detail(&mut self, ui: &mut egui::Ui) {
@@ -1354,7 +1433,8 @@ impl App {
         // item itself — it is already on screen, listing it again under
         // Related was a duplicate. The full bundle (with self) is still
         // what the copy-bundle actions operate on.
-        let bundle = self.related_bundle(&item);
+        let bundle = self.related_bundle(&item, false);
+        let direct_bundle = self.related_bundle(&item, true);
         // Pre-rendered detail rows, rebuilt only when the selection
         // or item data changes — not on every frame while scrolling.
         let detail_key = crate::app::BundleKey {
@@ -1378,31 +1458,61 @@ impl App {
                         (index, rel.entry.class, rel.display_label(), rel.id.clone())
                     })
                     .collect(),
-                attrs: item
-                    .attributes()
-                    .iter()
-                    .enumerate()
-                    .map(|(index, attr)| {
-                        let value = attr.display_value();
-                        let shown = if value.chars().count() > 300 {
-                            format!("{}…", value.chars().take(300).collect::<String>())
-                        } else {
-                            value
-                        };
-                        let copy_xml = matches!(
-                            &attr.value,
-                            modforge_core::model::AttrValue::XmlNode(node)
-                                if node.descendant_count() > 3
-                        );
-                        (index, attr.name.to_owned(), shown, copy_xml)
-                    })
-                    .collect(),
+                attrs: {
+                    let link_ids: std::collections::HashSet<String> = item
+                        .attributes()
+                        .iter()
+                        .filter_map(|attr| match &attr.value {
+                            modforge_core::model::AttrValue::Str(v)
+                            | modforge_core::model::AttrValue::Uuid(v)
+                                if v != &item.id
+                                    && !item.entry.id_keys().any(|k| k == attr.name) =>
+                            {
+                                Some(v.clone())
+                            }
+                            _ => None,
+                        })
+                        .filter(|v| {
+                            self.relation_cache
+                                .as_ref()
+                                .is_some_and(|cache| !cache.index.positions_with_id(v).is_empty())
+                        })
+                        .collect();
+                    item.attributes()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, attr)| {
+                            let value = attr.display_value();
+                            let shown = if value.chars().count() > 300 {
+                                format!("{}…", value.chars().take(300).collect::<String>())
+                            } else {
+                                value
+                            };
+                            let copy_xml = matches!(
+                                &attr.value,
+                                modforge_core::model::AttrValue::XmlNode(node)
+                                    if node.descendant_count() > 3
+                            );
+                            let link = match &attr.value {
+                                modforge_core::model::AttrValue::Str(v)
+                                | modforge_core::model::AttrValue::Uuid(v)
+                                    if link_ids.contains(v) =>
+                                {
+                                    Some(v.clone())
+                                }
+                                _ => None,
+                            };
+                            (index, attr.name.to_owned(), shown, copy_xml, link)
+                        })
+                        .collect()
+                },
                 storm_xml: item.storm().map(|storm| storm.serialize()),
             });
         }
         let detail = self.detail_cache.take().unwrap();
         let related = &detail.related;
         let mut jump: Option<ModItem> = None;
+        let mut jump_id: Option<String> = None;
         // One scroll area for actions + related + attributes, with its
         // own id so it never shares scroll state with the items list,
         // and auto_shrink off so the scrollbar stays at the right edge
@@ -1463,33 +1573,63 @@ impl App {
                 });
                 if !related.is_empty() {
                     ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new(format!("Related ({}):", related.len()))
+                    // Collapsed by default: relations run both ways, so
+                    // this list is often dozens of rows the user did
+                    // not ask for. Direct references are clickable in
+                    // the attribute list below instead.
+                    egui::CollapsingHeader::new(
+                        egui::RichText::new(format!("Related ({})", related.len()))
                             .strong()
                             .color(ACCENT),
-                    );
-                    for (index, class, label, id) in related {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(*class).color(MUTED).size(12.0));
-                            if ui.selectable_label(false, label).clicked() {
-                                jump = Some(bundle[*index].clone());
-                            }
-                            ui.label(egui::RichText::new(id).color(MUTED).size(11.0).monospace());
-                        });
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Copy bundle to mod…").clicked() {
-                            self.modal = Some(Modal::AddBundleToMod {
-                                items: (*bundle).clone(),
-                                selected: self.item_source.unwrap_or(0),
-                                new_ids: true,
+                    )
+                    .id_salt(("related", item.entry.class, &item.id))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        for (index, class, label, id) in related {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(*class).color(MUTED).size(12.0));
+                                if ui.selectable_label(false, label).clicked() {
+                                    jump = Some(bundle[*index].clone());
+                                }
+                                ui.label(
+                                    egui::RichText::new(id).color(MUTED).size(11.0).monospace(),
+                                );
                             });
                         }
-                        if let Some(mod_index) = self.item_source {
-                            if ui.button("Duplicate bundle here (new ids)").clicked() {
-                                self.add_bundle_to_mod(&bundle, mod_index, true);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(format!("Copy direct ({}) to mod…", direct_bundle.len()))
+                                .on_hover_text(
+                                    "This item plus rows directly connected to it (one layer)",
+                                )
+                                .clicked()
+                            {
+                                self.modal = Some(Modal::AddBundleToMod {
+                                    items: (*direct_bundle).clone(),
+                                    selected: self.item_source.unwrap_or(0),
+                                    new_ids: true,
+                                });
                             }
-                        }
+                            if ui
+                                .button(format!("Copy whole bundle ({}) to mod…", bundle.len()))
+                                .on_hover_text("Everything connected, transitively")
+                                .clicked()
+                            {
+                                self.modal = Some(Modal::AddBundleToMod {
+                                    items: (*bundle).clone(),
+                                    selected: self.item_source.unwrap_or(0),
+                                    new_ids: true,
+                                });
+                            }
+                            if let Some(mod_index) = self.item_source {
+                                if ui.button("Duplicate direct here (new ids)").clicked() {
+                                    self.add_bundle_to_mod(&direct_bundle, mod_index, true);
+                                }
+                                if ui.button("Duplicate whole bundle here (new ids)").clicked() {
+                                    self.add_bundle_to_mod(&bundle, mod_index, true);
+                                }
+                            }
+                        });
                     });
                 }
                 // STORM items have no attribute rows; show the document
@@ -1503,17 +1643,28 @@ impl App {
                     );
                 }
                 ui.add_space(8.0);
-                for (index, name, shown, copy_xml) in &detail.attrs {
+                for (index, name, shown, copy_xml, link) in &detail.attrs {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             egui::RichText::new(format!("{name}:"))
                                 .color(ACCENT)
                                 .size(13.0),
                         );
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(shown).size(13.0))
-                                .selectable(true),
-                        );
+                        if let Some(target_id) = link {
+                            // The referenced id itself is the link.
+                            if ui
+                                .link(egui::RichText::new(shown).size(13.0).monospace())
+                                .on_hover_text("Open the referenced item")
+                                .clicked()
+                            {
+                                jump_id = Some(target_id.clone());
+                            }
+                        } else {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(shown).size(13.0))
+                                    .selectable(true),
+                            );
+                        }
                         if *copy_xml
                             && ui
                                 .small_button("Copy XML")
@@ -1532,6 +1683,9 @@ impl App {
                 }
             });
         self.detail_cache = Some(detail);
+        if let Some(id) = jump_id {
+            jump = self.item_by_id(&id);
+        }
         if let Some(target) = jump {
             self.select_item(target);
         }
@@ -1667,6 +1821,12 @@ impl App {
     // ── Localization browser ──────────────────────────────────────────────
 
     fn lang_page(&mut self, ui: &mut egui::Ui) {
+        // Languages other than configured+English load on demand.
+        if self.lang_source.is_none() {
+            if let Some(forge) = &mut self.forge {
+                forge.ensure_game_language(self.lang_choice);
+            }
+        }
         header(ui, &self.t("ui_local_loaded"));
         ui.horizontal(|ui| {
             ui.label(self.t("ui_mod"));
@@ -1727,22 +1887,15 @@ impl App {
                     .max_height(self.page_list_height(150.0))
                     .show_rows(ui, 22.0, entries.len(), |ui, range| {
                         for idx in range {
-                            let (key, _value, attr, item) = &entries[idx];
+                            let (key, _value, _related) = &entries[idx];
                             let selected = self
                                 .lang_selected
                                 .as_ref()
-                                .is_some_and(|(k, _, _, _)| k == key);
-                            let mut label = key.clone();
-                            if let Some(a) = attr {
-                                let _ = write!(label, "  [{a}]");
-                            }
-                            if let Some(it) = item {
-                                let _ = write!(label, "  · {}", it.id);
-                            }
+                                .is_some_and(|(k, _, _)| k == key);
                             if ui
                                 .selectable_label(
                                     selected,
-                                    egui::RichText::new(label).monospace().size(12.0),
+                                    egui::RichText::new(key).monospace().size(12.0),
                                 )
                                 .clicked()
                             {
@@ -1751,18 +1904,13 @@ impl App {
                         }
                     });
                 if let Some(idx) = clicked {
-                    let (key, value, attr, item) = &entries[idx];
-                    self.lang_selected =
-                        Some((key.clone(), value.clone(), attr.clone(), item.clone()));
+                    self.lang_selected = Some(entries[idx].clone());
                 }
             });
             ui.separator();
             ui.vertical(|ui| {
-                if let Some((key, value, attr, item)) = self.lang_selected.clone() {
+                if let Some((key, value, related)) = self.lang_selected.clone() {
                     ui.label(egui::RichText::new(&key).strong().monospace());
-                    if let Some(a) = &attr {
-                        ui.label(egui::RichText::new(a).color(ACCENT));
-                    }
                     ui.add_space(6.0);
                     ui.label(&value);
                     ui.add_space(10.0);
@@ -1778,24 +1926,62 @@ impl App {
                             self.success(msg);
                         }
                         if ui.button(self.t("ui_edit_lang")).clicked() {
-                            match &item {
-                                Some(it) => self.open_lang_editor_item(it),
-                                None => {
-                                    self.open_lang_editor_standalone(key.clone(), value.clone());
-                                }
-                            }
-                        }
-                        if let Some(it) = &item {
-                            if ui.button(self.t("ui_go_to_item_edit")).clicked() {
-                                self.open_item_editor(it.clone(), self.lang_source);
-                            }
+                            self.open_lang_editor_standalone(key.clone(), value.clone());
                         }
                     });
+                    if !related.is_empty() {
+                        ui.add_space(8.0);
+                        // Same shape as item Related: collapsed by
+                        // default, opens to every referencing row.
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new(format!("Related ({})", related.len()))
+                                .strong()
+                                .color(ACCENT),
+                        )
+                        .id_salt(("lang_related", &key))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for (attr, class, label, id) in &related {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(*class).color(MUTED).size(12.0));
+                                    if ui.selectable_label(false, label).clicked() {
+                                        if let Some(item) = self.find_item(class, id) {
+                                            self.item_source = self.lang_source;
+                                            self.page = Page::Items;
+                                            self.select_item(item);
+                                        }
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(format!("{attr} · {id}"))
+                                            .color(MUTED)
+                                            .size(11.0)
+                                            .monospace(),
+                                    );
+                                });
+                            }
+                        });
+                    }
                 } else {
                     ui.label(egui::RichText::new(self.t("ui_select_entry")).color(MUTED));
                 }
             });
         });
+    }
+
+    fn find_item(&self, class: &str, id: &str) -> Option<ModItem> {
+        let forge = self.forge.as_ref()?;
+        let sources: Vec<&Vec<ModItem>> = match self.lang_source {
+            Some(i) => vec![
+                &forge.mods.get(i).unwrap_or(&forge.game).items,
+                &forge.game.items,
+            ],
+            None => vec![&forge.game.items],
+        };
+        sources
+            .into_iter()
+            .flatten()
+            .find(|item| item.entry.class == class && item.id == id)
+            .cloned()
     }
 
     fn lang_entries(&mut self) -> crate::app::LangRows {
@@ -1825,18 +2011,23 @@ impl App {
         let Some(map) = data.localizations.get(&self.lang_choice) else {
             return Vec::new();
         };
-        // attach first item referencing each key
-        let mut by_key: std::collections::HashMap<String, (String, ModItem)> =
-            std::collections::HashMap::new();
+        // every row referencing each key, for the Related section
+        let mut by_key: std::collections::HashMap<
+            String,
+            Vec<(String, &'static str, String, String)>,
+        > = std::collections::HashMap::new();
         for item in &data.items {
-            for attr in item.lang_attributes() {
-                by_key
-                    .entry(attr.serialize())
-                    .or_insert_with(|| (attr.name.to_owned(), item.clone()));
+            for (attr, key) in item.lang_keys() {
+                by_key.entry(key).or_default().push((
+                    attr.to_owned(),
+                    item.entry.class,
+                    item.display_label(),
+                    item.id.clone(),
+                ));
             }
         }
         let needle = self.lang_search.to_lowercase();
-        let mut out: Vec<(String, String, Option<String>, Option<ModItem>)> = map
+        let mut out: Vec<crate::app::LangRow> = map
             .iter()
             .filter(|(k, v)| {
                 needle.is_empty()
@@ -1844,19 +2035,19 @@ impl App {
                     || v.to_lowercase().contains(&needle)
             })
             .map(|(k, v)| {
-                let (attr, item) = match by_key.get(k) {
-                    Some((a, i)) => (Some(a.clone()), Some(i.clone())),
-                    None => (None, None),
-                };
-                (k.clone(), v.clone(), attr, item)
+                (
+                    k.clone(),
+                    v.clone(),
+                    by_key.get(k).cloned().unwrap_or_default(),
+                )
             })
-            .filter(|(_, _, attr, item)| match self.lang_type_filter.as_str() {
+            .filter(|(_, _, related)| match self.lang_type_filter.as_str() {
                 "All Attributes" => true,
-                "Only with Item" => item.is_some(),
-                hint => attr.as_deref() == Some(hint),
+                "Only with Item" => !related.is_empty(),
+                hint => related.iter().any(|(attr, _, _, _)| attr == hint),
             })
             .collect();
-        out.sort_by(|a, b| (&a.2, &a.0).cmp(&(&b.2, &b.0)));
+        out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 

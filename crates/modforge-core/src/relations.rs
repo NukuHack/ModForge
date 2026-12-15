@@ -31,7 +31,7 @@ pub fn is_uuid(s: &str) -> bool {
 fn referenced_ids(item: &ModItem) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
     for a in item.attributes() {
-        let known = REF_ATTRS.contains(&a.name);
+        let known = REF_ATTRS.contains(&a.name) || a.name.to_lowercase().contains("preset");
         match &a.value {
             // unknown attributes only matter if they can hold a UUID token
             AttrValue::Str(v) | AttrValue::Uuid(v) if known || v.len() >= 36 => {
@@ -41,12 +41,20 @@ fn referenced_ids(item: &ModItem) -> Vec<&str> {
             _ => {}
         }
     }
+    // Bare numeric ids collide across classes (AlchemyRecipe 12 vs
+    // every other table's row 12): treating them as references made
+    // one recipe "directly related" to 1266 rows.
+    out.retain(|id| !id.chars().all(|c| c.is_ascii_digit()));
     out
 }
 
 fn collect_node_refs<'a>(node: &'a crate::xml::XmlNode, out: &mut Vec<&'a str>) {
     for (name, value) in &node.attrs {
-        if matches!(name.as_str(), "Name" | "Id" | "id") && !value.trim().is_empty() {
+        if (matches!(name.as_str(), "Name" | "Id" | "id")
+            || name.ends_with("Id")
+            || name.ends_with("_id"))
+            && !value.trim().is_empty()
+        {
             out.push(value.trim());
         }
     }
@@ -83,46 +91,189 @@ pub fn bundle(start: &ModItem, pool: &[ModItem]) -> Vec<ModItem> {
     bundle_refs(start, &refs).into_iter().cloned().collect()
 }
 
-/// Borrowed bundle: no item clones, for per-frame GUI use.
-///
-/// One pass builds id -> items and referenced-id -> referrers indexes,
-/// then BFS over the bundle only. The naive version rescanned the whole
-/// pool (base game = tens of thousands of rows) for every frontier item
-/// and re-parsed UUIDs per attribute — that ran every GUI frame.
-#[must_use]
-pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModItem> {
-    let mut by_id: HashMap<&str, Vec<&ModItem>> = HashMap::new();
-    let mut referrers: HashMap<&str, Vec<&ModItem>> = HashMap::new();
-    for item in pool {
-        by_id.entry(item.id.as_str()).or_default().push(item);
-        for target in referenced_ids(item) {
-            referrers.entry(target).or_default().push(item);
+/// Prebuilt relation index over a pool of items (positions into the
+/// caller's pool). Building it scans every attribute of every row —
+/// at base-game scale (~100k rows) that is the quarter-second hitch
+/// when opening an item — so the GUI builds it once per data
+/// generation and reuses it for every selection.
+#[derive(Debug, Default)]
+pub struct RelationIndex {
+    by_id: HashMap<String, Vec<usize>>,
+    referrers: HashMap<String, Vec<usize>>,
+    refs: Vec<Vec<String>>,
+    position: HashMap<(&'static str, String), usize>,
+}
+
+impl RelationIndex {
+    #[must_use]
+    pub fn build<'a>(pool: impl IntoIterator<Item = &'a ModItem>) -> RelationIndex {
+        let mut index = RelationIndex::default();
+        for (pos, item) in pool.into_iter().enumerate() {
+            index.by_id.entry(item.id.clone()).or_default().push(pos);
+            index
+                .position
+                .entry((item.entry.class, item.id.clone()))
+                .or_insert(pos);
+            // A row's own single id attribute is not a reference to
+            // itself; composite-key parts are references to other rows.
+            let refs: Vec<String> = referenced_ids(item)
+                .into_iter()
+                .filter(|id| item.entry.id_key.contains('+') || *id != item.id)
+                .map(str::to_owned)
+                .collect();
+            for target in &refs {
+                index.referrers.entry(target.clone()).or_default().push(pos);
+            }
+            index.refs.push(refs);
         }
+        index
     }
-    let mut out: Vec<&ModItem> = vec![start];
-    let mut seen: HashSet<(&'static str, &str)> =
-        HashSet::from([(start.entry.class, start.id.as_str())]);
-    let mut frontier: Vec<&ModItem> = vec![start];
-    while let Some(cur) = frontier.pop() {
-        if out.len() >= 50 {
-            break;
+
+    /// Parallel build over a borrowed pool (startup/first-open).
+    #[must_use]
+    pub fn build_parallel(pool: &[&ModItem]) -> RelationIndex {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZeroUsize::get)
+            .min(pool.len().max(1));
+        if threads <= 1 || pool.len() < 4096 {
+            return RelationIndex::build(pool.iter().copied());
         }
-        // forward: rows cur references; backward: rows referencing cur
-        let forward = referenced_ids(cur)
+        let chunk = pool.len().div_ceil(threads);
+        let parts: Vec<RelationIndex> = std::thread::scope(|scope| {
+            #[allow(clippy::needless_collect, reason = "spawn all chunks before joining")]
+            let handles: Vec<_> = pool
+                .chunks(chunk)
+                .enumerate()
+                .map(|(ci, chunk)| {
+                    scope.spawn(move || {
+                        let mut index = RelationIndex::default();
+                        for (off, item) in chunk.iter().enumerate() {
+                            let pos = ci * chunk.len() + off;
+                            index.by_id.entry(item.id.clone()).or_default().push(pos);
+                            index
+                                .position
+                                .entry((item.entry.class, item.id.clone()))
+                                .or_insert(pos);
+                            let refs: Vec<String> = referenced_ids(item)
+                                .into_iter()
+                                .filter(|id| item.entry.id_key.contains('+') || *id != item.id)
+                                .map(str::to_owned)
+                                .collect();
+                            for target in &refs {
+                                index.referrers.entry(target.clone()).or_default().push(pos);
+                            }
+                            index.refs.push(refs);
+                        }
+                        index
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+        let mut out = RelationIndex::default();
+        #[allow(
+            clippy::iter_over_hash_type,
+            reason = "merge order across keys does not matter; per-key order is chunk order"
+        )]
+        for part in parts {
+            for (id, positions) in part.by_id {
+                out.by_id.entry(id).or_default().extend(positions);
+            }
+            for (id, positions) in part.referrers {
+                out.referrers.entry(id).or_default().extend(positions);
+            }
+            for (key, pos) in part.position {
+                out.position.entry(key).or_insert(pos);
+            }
+            out.refs.extend(part.refs);
+        }
+        out
+    }
+
+    /// Pool position of a row, if present.
+    #[must_use]
+    pub fn position_of(&self, class: &str, id: &str) -> Option<usize> {
+        self.position.get(&(class, id.to_owned())).copied()
+    }
+
+    /// Positions of rows whose id is exactly `id` (clickable
+    /// attribute values resolve through this).
+    #[must_use]
+    pub fn positions_with_id(&self, id: &str) -> &[usize] {
+        self.by_id.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    fn neighbours(&self, pos: usize, id: &str) -> impl Iterator<Item = usize> + '_ {
+        let forward = self
+            .refs
+            .get(pos)
             .into_iter()
-            .flat_map(|id| by_id.get(id).into_iter().flatten());
-        let backward = referrers.get(cur.id.as_str()).into_iter().flatten();
-        for cand in forward.chain(backward) {
+            .flatten()
+            .flat_map(|target| self.by_id.get(target).into_iter().flatten().copied());
+        let backward = self.referrers.get(id).into_iter().flatten().copied();
+        forward.chain(backward)
+    }
+
+    /// One layer around `start`: itself plus rows it directly
+    /// references and rows directly referencing it.
+    #[must_use]
+    pub fn direct_positions(&self, start: usize, start_id: &str) -> Vec<usize> {
+        let mut out = vec![start];
+        let mut seen = HashSet::from([start]);
+        for pos in self.neighbours(start, start_id) {
+            if seen.insert(pos) {
+                out.push(pos);
+            }
+        }
+        out
+    }
+
+    /// Whole connected bundle around `start` (BFS both directions,
+    /// capped to avoid pathological graphs).
+    #[must_use]
+    pub fn bundle_positions(
+        &self,
+        start: usize,
+        start_id: &str,
+        id_of: impl Fn(usize) -> String,
+    ) -> Vec<usize> {
+        let mut out = vec![start];
+        let mut seen = HashSet::from([start]);
+        let mut frontier = vec![(start, start_id.to_owned())];
+        while let Some((pos, id)) = frontier.pop() {
             if out.len() >= 50 {
                 break;
             }
-            if seen.insert((cand.entry.class, cand.id.as_str())) {
-                out.push(cand);
-                frontier.push(cand);
+            for cand in self.neighbours(pos, &id) {
+                if seen.insert(cand) {
+                    out.push(cand);
+                    frontier.push((cand, id_of(cand)));
+                    if out.len() >= 50 {
+                        break;
+                    }
+                }
             }
         }
+        out
     }
-    out
+}
+
+/// Borrowed bundle: no item clones. Builds a throwaway index; the
+/// GUI caches [`RelationIndex`] instead.
+#[must_use]
+pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModItem> {
+    let index = RelationIndex::build(pool.iter().copied());
+    let Some(start_pos) = index.position_of(start.entry.class, &start.id) else {
+        return vec![start];
+    };
+    index
+        .bundle_positions(start_pos, &start.id, |pos| pool[pos].id.clone())
+        .into_iter()
+        .map(|pos| pool[pos])
+        .collect()
 }
 
 /// Clone a bundle with fresh ids that collide with nothing in `taken`:
@@ -243,7 +394,11 @@ mod tests {
                 BUFF,
                 &[("buff_id", BUFF), ("buff_name", "perk_enthusiast")],
             ),
-            item("PerkBuff", PERK, &[("perk_id", PERK), ("buff_id", BUFF)]),
+            item(
+                "PerkBuff",
+                &format!("{PERK}+{BUFF}"),
+                &[("perk_id", PERK), ("buff_id", BUFF)],
+            ),
             item("Perk", "other", &[("perk_id", "other")]),
         ]
     }

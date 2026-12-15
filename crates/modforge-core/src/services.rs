@@ -5,10 +5,12 @@ use crate::catalog::{validate_item, validate_mod, Issue, ItemCatalog, Severity};
 use crate::cfg::{load_game_config, load_mod_config};
 use crate::error::Result;
 use crate::language::Language;
-use crate::localization::{load_game_localizations, write_table, LangMap};
+use crate::localization::{
+    load_game_localizations, load_localizations_for, load_one_language, write_table, LangMap,
+};
 use crate::model::{AttrValue, Attribute, Icon, ItemEntry, ItemPath, ModData, ModItem};
 use crate::mods::{export_backup, starting_inventory_read, starting_inventory_write_table};
-use crate::pak::{delete_recursively, pack_folder, read_entries_filtered, safe_join};
+use crate::pak::{delete_recursively, map_entries_parallel, pack_folder, safe_join};
 use crate::paths::{
     icons_pak, loc_export, mod_data_dir, mod_folder, mod_local_dir, mod_staging, mods_dir,
 };
@@ -23,13 +25,10 @@ use indexmap::IndexMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-const IGNORED_PAKS: &[&str] = &[
-    "scripts.pak",
-    "animations.pak",
-    "heads.pak",
-    "sounds.pak",
-    "shaders.pak",
-];
+/// Paks that cannot contain item tables. Scripts.pak is *not* here:
+/// its table-shaped XML loads like any other pak (the entry filter
+/// below keeps the thousands of dialogue/AI files out).
+const IGNORED_PAKS: &[&str] = &["animations.pak", "sounds.pak", "shaders.pak"];
 
 // ── Item loading ──────────────────────────────────────────────────────────
 
@@ -252,9 +251,8 @@ pub fn load_items(data_dir: &Path) -> Vec<ModItem> {
 }
 
 fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
-    let mut items = Vec::new();
     let Ok(rd) = std::fs::read_dir(data_dir) else {
-        return items;
+        return Vec::new();
     };
     let mut paks: Vec<PathBuf> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -269,74 +267,95 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
         })
         .collect();
     paks.sort();
+    // Paks in parallel too: Tables.pak dominates, but IPL/DLC paks
+    // each add their own central-directory + decompress time.
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(paks.len().max(1));
+    let parts: Vec<Vec<ModItem>> = if threads <= 1 || paks.len() <= 1 {
+        paks.iter()
+            .map(|pak| load_pak_items(pak, include_generic))
+            .collect()
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<Vec<ModItem>>>> =
+            paks.iter().map(|_| std::sync::Mutex::new(None)).collect();
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| loop {
+                    let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(pak) = paks.get(slot) else { return };
+                    *slots[slot].lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(load_pak_items(pak, include_generic));
+                });
+            }
+        });
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    let mut items = Vec::new();
     let mut seen = SeenItems::new();
-    for pak in &paks {
-        for item in load_pak_items(pak, include_generic) {
+    for part in parts {
+        for item in part {
             push_unique(&mut items, &mut seen, item);
         }
     }
     items
 }
 
-/// Parse one pak's XML tables. Entries are parsed in parallel across
-/// cores (base-game Tables.pak is the startup bottleneck) and merged in
-/// entry order, so the result is identical to the sequential load.
+/// Base-game entry filter: only XML that can hold registered table
+/// rows. Decompressing+parsing every XML in every pak (UI layouts,
+/// materials, dialogue, AI) and discarding the generic rows was most
+/// of the minute-long startup. Mods keep the unfiltered load.
+fn base_game_table_entry(name: &str) -> bool {
+    if name.len() < 4 || !name[name.len() - 4..].eq_ignore_ascii_case(".xml") {
+        return false;
+    }
+    let lower = name.to_lowercase();
+    if lower.contains("libs/tables/") || lower.contains("libs/storm/") {
+        return true;
+    }
+    let stem = stem_of(&lower);
+    ItemEntry::all()
+        .iter()
+        .any(|entry| entry.file_name.eq_ignore_ascii_case(stem))
+}
+
+/// Parse one pak's XML tables: decompress+parse fused in parallel
+/// across cores, merged in entry order.
 fn load_pak_items(pak: &Path, include_generic: bool) -> Vec<ModItem> {
     let pak_name = pak
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let Ok(entries) = read_entries_filtered(pak, |n| {
-        n.len() >= 4 && n[n.len() - 4..].eq_ignore_ascii_case(".xml")
-    }) else {
-        return Vec::new();
-    };
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(entries.len().max(1));
-    if threads <= 1 {
-        let mut items = Vec::new();
-        let mut seen = SeenItems::new();
-        for entry in &entries {
+    let parts = map_entries_parallel(
+        pak,
+        |n| {
+            if include_generic {
+                n.len() >= 4 && n[n.len() - 4..].eq_ignore_ascii_case(".xml")
+            } else {
+                base_game_table_entry(n)
+            }
+        },
+        |name, data| {
+            let mut items = Vec::new();
+            let mut seen = SeenItems::new();
             read_items_from_xml_inner(
-                &entry.data,
-                &ItemPath::new(Some(&pak_name), &entry.name),
+                data,
+                &ItemPath::new(Some(&pak_name), name),
                 &mut items,
                 &mut seen,
                 include_generic,
             );
-        }
-        return items;
-    }
-    let chunk = entries.len().div_ceil(threads);
-    let parts: Vec<Vec<ModItem>> = std::thread::scope(|scope| {
-        // collect spawns every chunk before any join waits on it
-        #[allow(clippy::needless_collect, reason = "spawn all chunks before joining")]
-        let handles: Vec<_> = entries
-            .chunks(chunk)
-            .map(|chunk| {
-                let pak_name = &pak_name;
-                scope.spawn(move || {
-                    let mut items = Vec::new();
-                    let mut seen = SeenItems::new();
-                    for entry in chunk {
-                        read_items_from_xml_inner(
-                            &entry.data,
-                            &ItemPath::new(Some(pak_name), &entry.name),
-                            &mut items,
-                            &mut seen,
-                            include_generic,
-                        );
-                    }
-                    items
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
+            items
+        },
+    );
     let mut items = Vec::new();
     let mut seen = SeenItems::new();
     for part in parts {
@@ -958,22 +977,22 @@ pub fn index_icons_from_pak_mode(pak_path: &Path, load_all: bool) -> Vec<Icon> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let Ok(entries) = read_entries_filtered(pak_path, |n| {
-        let lo = n.to_lowercase();
-        crate::util::ends_with_ignore_case(&lo, ".dds")
-            && lo.starts_with("libs/ui/textures")
-            && (load_all || stem_of(&lo) == FALLBACK_ICON_ID)
-    }) else {
-        return Vec::new();
-    };
-    entries
-        .into_iter()
-        .filter(|e| !stem_of(&e.name).is_empty())
-        .map(|e| Icon {
-            path: ItemPath::new(Some(&pak_name), &e.name),
-            data: e.data,
-        })
-        .collect()
+    map_entries_parallel(
+        pak_path,
+        |n| {
+            let lo = n.to_lowercase();
+            crate::util::ends_with_ignore_case(&lo, ".dds")
+                && lo.starts_with("libs/ui/textures")
+                && (load_all || stem_of(&lo) == FALLBACK_ICON_ID)
+        },
+        |name, data| Icon {
+            path: ItemPath::new(Some(&pak_name), name),
+            data: data.to_vec(),
+        },
+    )
+    .into_iter()
+    .filter(|e| !stem_of(e.path.inner()).is_empty())
+    .collect()
 }
 
 #[must_use]
@@ -1602,12 +1621,26 @@ impl Forge {
             return;
         }
         self.game.config = load_game_config(&game_dir);
-        self.game.localizations = load_game_localizations(&game_dir);
+        // Startup: configured language + English fallback only; the
+        // Lang page loads other languages on demand.
+        self.game.localizations =
+            load_localizations_for(&game_dir, [self.user_config.language, Language::ENGLISH]);
         self.game.items = load_items_inner(&Path::new(&game_dir).join("Data"), false);
         // Java passed the pak file to a directory scanner, so base icons
         // never loaded; index IPL_GameData.pak directly.
         self.game.icons =
             index_icons_from_pak_mode(&icons_pak(&game_dir), self.user_config.load_all_icons);
+    }
+
+    /// Load one game language on demand (Lang page).
+    pub fn ensure_game_language(&mut self, lang: Language) {
+        if self.game.localizations.contains_key(&lang) {
+            return;
+        }
+        let game_dir = self.user_config.game_dir.clone();
+        if let Some(map) = load_one_language(&game_dir, lang) {
+            self.game.localizations.insert(lang, map);
+        }
     }
 
     pub fn scan_mods(&mut self) {

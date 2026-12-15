@@ -64,7 +64,7 @@ impl XmlNode {
     fn lead_name(&self) -> &str {
         self.attrs
             .iter()
-            .find(|(name, _)| matches!(name.as_str(), "Name" | "Id" | "id" | "name"))
+            .find(|(name, _)| matches!(name.as_str(), "StringName" | "Name" | "Id" | "id" | "name"))
             .map_or(self.tag.as_str(), |(_, value)| value.as_str())
     }
 
@@ -102,7 +102,9 @@ impl XmlNode {
             if name.starts_with('_') {
                 continue;
             }
-            if lead.is_none() && matches!(name.as_str(), "Name" | "Id" | "id" | "name") {
+            if lead.is_none()
+                && matches!(name.as_str(), "StringName" | "Name" | "Id" | "id" | "name")
+            {
                 lead = Some(value);
             } else if parts.len() < MAX_ATTRS {
                 parts.push(format!("{name}={}", truncate(value, MAX_VALUE_CHARS)));
@@ -125,7 +127,7 @@ impl XmlNode {
             let descendants = self.descendant_count();
             if descendants <= 3 {
                 for child in &self.children {
-                    let _ = write!(out, " [{}: {}]", child.tag, child.summary());
+                    let _ = write!(out, " [{}]", child.summary());
                 }
             } else {
                 let child_label = if self.children.len() == 1 {
@@ -388,7 +390,7 @@ mod tests {
         parent.children = vec![leaf];
         assert_eq!(
             parent.summary(),
-            "Fur_dog_black [PresetItem: longswordTraining (Amount=1)]"
+            "Fur_dog_black [longswordTraining (Amount=1)]"
         );
     }
 }

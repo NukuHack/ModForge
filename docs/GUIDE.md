@@ -97,8 +97,16 @@ localisation.
 other by id. Copying one without the others (or with colliding ids) is the classic
 modding footgun. The detail pane shows the connected set; copying brings the whole
 bundle, optionally with fresh ids and every internal reference rewritten.
+**Related** is collapsed by default (relations run both ways, so it can be
+dozens of rows); referenced ids in the attribute list are clickable links
+instead. Copying offers **direct** (one layer: the row plus what it directly
+touches) or the **whole bundle** (transitive).
 
-*Technical:* base-game tables are parsed in parallel across cores; rows hold a
+*Technical:* base-game paks (Scripts.pak included) are decompressed and
+parsed in parallel across cores and paks, filtered to XML that can hold
+registered table rows; the relation index is built once per data load, not
+per selection. Startup loads only the configured localisation language plus
+English; other languages load when opened in Lang. Rows hold a
 pointer into a static registry of the 185 known table types instead of cloned
 metadata, attribute names and paths are interned, and the filter/bundle results
 are cached per frame (egui redraws constantly; rescanning tens of thousands of
@@ -130,8 +138,11 @@ including quirks like buff operators where `*` means "add relative to base" and
 of one enum, so invalid combinations don't exist in memory.
 
 ### Lang (Localisation)
-Browse/search every localisation key per language and source, see which item
-attribute uses it, jump to editing. 16 game languages.
+Browse/search every localisation key per language and source, jump to
+editing. The detail pane has a collapsed **Related** section listing every
+row referencing the key (including `StringName` child elements in menu and
+tutorial tables); clicking one opens that item. 16 game languages, loaded
+on demand.
 
 *Technical:* keys come from the game's `<Language>_xml.pak` tables and each mod's
 own; export writes both the legacy `text__<modid>.xml` and the ≥1.3
