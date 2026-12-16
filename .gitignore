@@ -31,3 +31,8 @@ out/
 *.orig
 *.tmp-*
 *~
+
+# cargo-fuzz working dirs (corpus cached in CI, not in git)
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/

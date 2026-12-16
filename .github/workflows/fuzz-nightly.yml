@@ -61,3 +61,40 @@ jobs:
           echo "Reproduce: MODFORGE_FUZZ_SEED=$SEED MODFORGE_FUZZ_ITERS=$ITERS cargo test --locked -p modforge-core --test fuzz_parsers"
           MODFORGE_FUZZ_SEED="$SEED" MODFORGE_FUZZ_ITERS="$ITERS" \
             cargo test --locked -p modforge-core --test fuzz_parsers -- --nocapture
+
+  # Coverage-guided cargo-fuzz on top of the seeded tests:
+  # libFuzzer mutates towards new parser states the seeded
+  # corpus cannot reach. Corpus is cached between runs; a crash
+  # artifact is uploaded for reproduction.
+  cargo-fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with: { toolchain: nightly }
+      - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-fuzz
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            fuzz/target
+            fuzz/corpus
+          key: cargo-fuzz-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: cargo-fuzz-
+      - name: fuzz targets (2 min each)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in pak_reader archive_install xml_table cfg_parse; do
+            echo "== $target =="
+            cargo +nightly fuzz run "$target" -- -max_total_time=120 -timeout=10
+          done
+      - name: upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts
+          if-no-files-found: ignore

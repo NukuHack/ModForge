@@ -102,7 +102,7 @@ small, but verify each:
 - [x] Run a CI job for `cargo build --no-default-features` so the new
   update-check feature can't silently rot (the stubs need to compile).
 - [x] Coverage reporting (weekly `coverage.yml`, informational).
-- [ ] Add `cargo-fuzz` targets and Criterion benches.
+- [x] Add `cargo-fuzz` targets and Criterion benches.
   All three are still roadmap items.
 
 ## Product and docs

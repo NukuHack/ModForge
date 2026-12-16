@@ -1,0 +1,41 @@
+[package]
+name = "modforge-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+# Standalone crate: cargo-fuzz needs nightly + libfuzzer, which
+# must never leak into the workspace build or MSRV check.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+modforge-core = { path = "../crates/modforge-core", default-features = false }
+
+[[bin]]
+name = "pak_reader"
+path = "fuzz_targets/pak_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_install"
+path = "fuzz_targets/archive_install.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml_table"
+path = "fuzz_targets/xml_table.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cfg_parse"
+path = "fuzz_targets/cfg_parse.rs"
+test = false
+doc = false
+bench = false

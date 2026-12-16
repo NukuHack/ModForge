@@ -43,3 +43,8 @@ workspace = true
 
 [dev-dependencies]
 zip = { version = "9", default-features = false, features = ["deflate"] }
+criterion = { version = "0.8", default-features = false }
+
+[[bench]]
+name = "hot_paths"
+harness = false
