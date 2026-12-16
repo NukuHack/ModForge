@@ -69,7 +69,12 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
         }
     }
     // Localization text paks.
-    for (lang, _entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
+    for lang in mod_data
+        .localizations
+        .iter()
+        .filter(|(_, e)| !e.is_empty())
+        .map(|(l, _)| l)
+    {
         let folder = mod_local_dir(game_dir, &mod_data.id).join(format!("{}_xml", lang.pak_stem()));
         writes.push(PathBuf::from(format!("{}.pak", folder.display())));
     }
@@ -268,7 +273,7 @@ fn stale_export_target(folder: &Path, rel: &str) -> Option<PathBuf> {
 }
 
 fn write_mod_localization(mod_data: &ModData, game_dir: &str) -> Result<()> {
-    for (lang, _entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
+    for (lang, entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
         let path = loc_export(game_dir, *lang, &mod_data.id);
         write_table(entries, &path)?;
         // game >= 1.3 inner name: <language>_xml__<modid>.xml
