@@ -23,14 +23,14 @@ them before acting, as they will drift.
 Direct `std::fs` calls remain in frame or event handlers. Most are probably
 small, but verify each:
 
-- [ ] `app.rs`: 594/596 (write), 861 (history read), 946 (history append on
+- [x] `app.rs`: 594/596 (write), 861 (history read), 946 (history append on
   click), 2015 (`read_dir`), 2063 (`fs::read` in a `filter_map`).
-- [ ] `pages/config.rs:285` reads a file with `read_to_string`.
-- [ ] `pages/scripts.rs:1010-1012` writes the script on save.
-- [ ] `pages/conflicts.rs:147` writes a report.
-- [ ] `pages/audio.rs:142` opens an audio file, which is probably fine if
+- [x] `pages/config.rs:285` reads a file with `read_to_string`.
+- [x] `pages/scripts.rs:1010-1012` writes the script on save.
+- [x] `pages/conflicts.rs:147` writes a report.
+- [x] `pages/audio.rs:142` opens an audio file, which is probably fine if
   decoding is on the rodio thread.
-- [ ] `app.rs:2063` is the one to check first. It reads multiple files in an
+- [x] `app.rs:2063` is the one to check first. It reads multiple files in an
   iterator, so confirm it isn't a batch of dropped files being read on the UI
   thread.
 - [x] Add a debug frame-time log for frames over 16ms, so any remaining

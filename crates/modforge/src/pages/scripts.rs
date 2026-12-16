@@ -1006,10 +1006,9 @@ impl App {
                 .join(&script.inner);
             &fallback
         };
-        if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::write(dest, &self.scripts.text) {
+        // Atomic: fs::write truncates in place, so a crash
+        // mid-save would lose the script being saved.
+        match modforge_core::util::write_atomic(dest, self.scripts.text.as_bytes()) {
             Ok(()) => {
                 self.scripts.dirty = false;
                 self.success(format!("Saved {}", dest.display()));

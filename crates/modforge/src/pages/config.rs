@@ -282,14 +282,26 @@ impl App {
                 .clicked()
             {
                 if let Some(file) = pick_file("Cvar dump", &["txt", "cfg"]) {
-                    match std::fs::read_to_string(&file) {
-                        Ok(text) => {
-                            self.config_dump = cfg::parse_cvar_dump(&text);
-                            let count = self.config_dump.len();
-                            self.config_dump_path = Some(file);
-                            self.success(format!("Loaded {count} cvars/commands from dump"));
+                    // A real dump is ~1 MB; refuse a wrong-file pick
+                    // (a pak, a log) instead of stalling the frame
+                    // reading and parsing it whole.
+                    let too_big =
+                        std::fs::metadata(&file).is_ok_and(|m| m.len() > 16 * 1024 * 1024);
+                    if too_big {
+                        self.error(
+                            "Cvar dump is larger than 16 MiB; that is not a DumpCommandsVars file"
+                                .to_owned(),
+                        );
+                    } else {
+                        match std::fs::read_to_string(&file) {
+                            Ok(text) => {
+                                self.config_dump = cfg::parse_cvar_dump(&text);
+                                let count = self.config_dump.len();
+                                self.config_dump_path = Some(file);
+                                self.success(format!("Loaded {count} cvars/commands from dump"));
+                            }
+                            Err(e) => self.error(format!("Cannot read dump: {e}")),
                         }
-                        Err(e) => self.error(format!("Cannot read dump: {e}")),
                     }
                 }
             }

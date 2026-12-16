@@ -227,20 +227,17 @@ impl App {
     }
 
     pub fn restore_mod(&mut self, entry: &std::path::Path) {
-        let result = trash_restore(entry, &mods_dir(&self.forge().user_config.game_dir));
-        match result {
-            Ok(target) => {
-                let name = target
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.success_key("ui_mod_restored", &[&name]);
-                self.rescan_mods();
-            }
-            Err(e) => {
-                self.error_key("ui_mod_restore_failed", &[&e.to_string()]);
-            }
+        if self.busy.is_some() {
+            return;
         }
+        // Worker thread, same cross-device copy reason as
+        // delete_mod; rescan happens on completion in poll_jobs.
+        let entry = entry.to_path_buf();
+        let mods_root = mods_dir(&self.forge().user_config.game_dir);
+        self.spawn_job("ui_loading", move |tx| {
+            let result = trash_restore(&entry, &mods_root);
+            let _ = tx.send(JobMsg::ModRestored(result));
+        });
     }
 
     /// Mod form differs from the stored mod it was opened from.
@@ -567,38 +564,28 @@ impl App {
     }
 
     pub fn delete_mod(&mut self, index: usize) {
+        if self.busy.is_some() {
+            return;
+        }
         let Some(id) = self.forge().mods.get(index).map(|m| m.id.clone()) else {
             return;
         };
-        let result = {
-            let forge = self.forge();
-            let folder = mod_folder(&forge.user_config.game_dir, &id);
-            folder.exists().then(|| {
-                trash_move(
-                    &mods_dir(&forge.user_config.game_dir),
-                    &folder,
-                    &forge.config_dir.join("Trash"),
-                )
-            })
-        };
-        if let Some(result) = result {
-            match result {
-                Ok(target) => {
-                    self.success_key("ui_mod_trashed", &[&id, &target.display().to_string()]);
-                }
-                Err(e) => {
-                    self.error_key("ui_delete_failed", &[&e.to_string()]);
-                    return;
-                }
-            }
-        }
-        let forge = self.forge_mut();
-        if index < forge.mods.len() {
-            forge.mods.remove(index);
-        }
-        self.unexported.remove(&id);
-        self.edit_mod = None;
-        self.navigate(Page::Mods);
+        // Worker thread: trash_move is a rename on the same
+        // device but a whole-mod copy_tree across devices (Trash
+        // in the config dir, game on another drive is common on
+        // Windows) — that must not stall the frame. Completion
+        // (list removal, navigation) happens in poll_jobs.
+        let forge = self.forge();
+        let folder = mod_folder(&forge.user_config.game_dir, &id);
+        let mods_root = mods_dir(&forge.user_config.game_dir);
+        let trash_root = forge.config_dir.join("Trash");
+        self.spawn_job("ui_loading", move |tx| {
+            let result = folder
+                .exists()
+                .then(|| trash_move(&mods_root, &folder, &trash_root))
+                .transpose();
+            let _ = tx.send(JobMsg::ModTrashed { id, result });
+        });
     }
 
     // ── Items ─────────────────────────────────────────────────────────────

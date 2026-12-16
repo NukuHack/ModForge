@@ -413,8 +413,23 @@ macro_rules! toast_methods {
 impl App {
     pub fn new(ctx: &egui::Context) -> App {
         apply_theme(ctx);
-        install_fonts(ctx);
+        // Embedded font subsets only, synchronously: discovering
+        // and reading system CJK fonts (fc-match subprocesses,
+        // font-dir scans, tens of MB of TTCs) used to delay the
+        // first frame/splash. They load on a thread and swap in
+        // via JobMsg::SystemFonts; the subsets cover UI text
+        // meanwhile, so the swap only widens game-text coverage.
+        install_fonts(ctx, Vec::new());
         let (tx, rx) = channel();
+        let font_tx = tx.clone();
+        let font_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let fonts = system_cjk_fonts();
+            if !fonts.is_empty() {
+                let _ = font_tx.send(JobMsg::SystemFonts(fonts));
+                font_ctx.request_repaint();
+            }
+        });
         // boot services off the UI thread, splash meanwhile
         let tx2 = tx.clone();
         let ctx2 = ctx.clone();
@@ -592,17 +607,18 @@ impl App {
         }
     }
 
-    /// Create parent dirs, write `contents`, toast success/error.
+    /// Write `contents` atomically (temp + rename, parents
+    /// created), toast success/error. Small click-triggered text
+    /// writes stay synchronous — the return value drives reload /
+    /// reselect sequencing — but a crash mid-write must not
+    /// truncate the previous file.
     pub fn write_file_toast(
         &mut self,
         dest: &Path,
         contents: impl AsRef<[u8]>,
         success_msg: String,
     ) -> bool {
-        if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::write(dest, contents) {
+        match modforge_core::util::write_atomic(dest, contents.as_ref()) {
             Ok(()) => {
                 self.success(success_msg);
                 true
@@ -1128,12 +1144,16 @@ impl App {
         while let Ok(msg) = self.rx.try_recv() {
             if !matches!(
                 msg,
-                JobMsg::ForgeReady(_) | JobMsg::UpdateAvailable(_) | JobMsg::Failed(_)
+                JobMsg::ForgeReady(_)
+                    | JobMsg::SystemFonts(_)
+                    | JobMsg::UpdateAvailable(_)
+                    | JobMsg::Failed(_)
             ) {
                 self.busy = None;
             }
             match msg {
                 JobMsg::ForgeReady(forge) => self.on_forge_ready(*forge, ctx),
+                JobMsg::SystemFonts(fonts) => install_fonts(ctx, fonts),
                 JobMsg::Reloaded(forge) => {
                     let msg = forge.text("ui_refresh_success", &[]);
                     let old = self.mod_ids();
@@ -1147,6 +1167,34 @@ impl App {
                         self.modal = Some(Modal::UpdateAvailable(release));
                     }
                 }
+                JobMsg::ModTrashed { id, result } => match result {
+                    Ok(target) => {
+                        if let Some(target) = target {
+                            self.success_key(
+                                "ui_mod_trashed",
+                                &[&id, &target.display().to_string()],
+                            );
+                        }
+                        if let Some(forge) = &mut self.forge {
+                            forge.mods.retain(|m| m.id != id);
+                        }
+                        self.unexported.remove(&id);
+                        self.edit_mod = None;
+                        self.navigate(Page::Mods);
+                    }
+                    Err(e) => self.error_key("ui_delete_failed", &[&e.to_string()]),
+                },
+                JobMsg::ModRestored(result) => match result {
+                    Ok(target) => {
+                        let name = target
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.success_key("ui_mod_restored", &[&name]);
+                        self.rescan_mods();
+                    }
+                    Err(e) => self.error_key("ui_mod_restore_failed", &[&e.to_string()]),
+                },
                 JobMsg::Installed(placed, errors) => {
                     for name in &placed {
                         self.success_key("ui_mod_installed", &[name]);
@@ -2081,7 +2129,7 @@ fn system_cjk_fonts() -> Vec<Vec<u8>> {
         .collect()
 }
 
-pub fn install_fonts(ctx: &egui::Context) {
+pub fn install_fonts(ctx: &egui::Context, system: Vec<Vec<u8>>) {
     // Embedded fallback subsets (assets/fonts/, scripts/subset-fonts.py):
     // egui's bundled font has no CJK/Cyrillic-ext/arrows, which rendered
     // as boxes on systems without a CJK font installed.
@@ -2103,7 +2151,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     }
     // System CJK fonts cover game/user text beyond the subset; they go
     // before the subset in the fallback list so full coverage wins.
-    let system = system_cjk_fonts();
+    // Loaded off-thread at startup (see App::new); empty on the
+    // first call.
     let system_count = system.len();
     for (i, bytes) in system.into_iter().enumerate() {
         fonts.font_data.insert(

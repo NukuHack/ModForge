@@ -127,7 +127,7 @@ ModForge is written in Rust and bundles the following crates. Each is used under
 | foreign-types | 0.5.0 | MIT/Apache-2.0 |
 | foreign-types-macros | 0.2.4 | MIT/Apache-2.0 |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 |
-| fs2 | 0.4.3 | MIT/Apache-2.0 |
+| fs4 | 1.1.1 | MIT OR Apache-2.0 |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 |
 | futures-io | 0.3.34 | MIT OR Apache-2.0 |
 | futures-lite | 2.7.0 | Apache-2.0 OR MIT |

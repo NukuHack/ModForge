@@ -16,7 +16,7 @@ impl App {
                 }
             }
             if ui.button("Open file…").clicked() {
-                if let Some(file) = pick_file("Audio", &["ogg", "wav", "mp3"]) {
+                if let Some(file) = pick_file("Audio", &["ogg", "wav"]) {
                     self.play_audio(&file);
                     self.audio.files = vec![file];
                     self.audio.filter_cache = None;
@@ -109,11 +109,10 @@ impl App {
             let mut files = Vec::new();
             modforge_core::pak::collect_files(&dir, &mut files);
             files.retain(|f| {
-                f.extension().is_some_and(|e| {
-                    e.eq_ignore_ascii_case("ogg")
-                        || e.eq_ignore_ascii_case("wav")
-                        || e.eq_ignore_ascii_case("mp3")
-                })
+                // Only what rodio is built to decode (lewton +
+                // wav): listing mp3 here only produced errors.
+                f.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ogg") || e.eq_ignore_ascii_case("wav"))
             });
             files.sort();
             let _ = tx.send(JobMsg::AudioScanDone(dir, files));

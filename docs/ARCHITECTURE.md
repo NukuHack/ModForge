@@ -60,6 +60,16 @@ The egui frame callback must never block on IO or heavy compute.
 - Inside core, bulk parsing uses scoped threads with per-thread result
   vectors merged after join — no shared mutex slots, no `Arc` payloads.
   The codebase has zero `Rc` and no `Arc` except egui's `Arc<FontData>`.
+- Small click-triggered writes stay synchronous on purpose (script
+  save, template/.ent writes, conflict report, item-history append):
+  they are kilobytes, the return value drives dirty-flag/reload
+  sequencing, and `spawn_job` is single-flight, so queueing them
+  would drop or reorder saves. They are still atomic where a crash
+  could truncate user data. Anything unbounded or whole-tree
+  (archive install, export, trash/restore across devices, conflict
+  scan, audio scan, system-font discovery) runs on a worker.
+  Debug builds log frames over the 16ms budget to `modforge.log`
+  (50ms in release), so new UI-thread blocking shows up in practice.
 - Writes that matter are atomic (temp file + rename): paks, manifests,
   config, loadouts, history. Pak writes are additionally verified by
   reading the temp file back (entry list, sizes, content hashes) before

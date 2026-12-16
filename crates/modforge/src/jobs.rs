@@ -18,6 +18,10 @@ pub struct ExportDone {
 
 pub enum JobMsg {
     ForgeReady(Box<Forge>),
+    /// System CJK font files discovered+read off the UI thread at
+    /// startup (tens of MB); installed into egui when they land.
+    /// The embedded subsets cover the first frames.
+    SystemFonts(Vec<Vec<u8>>),
     UpdateAvailable(Release),
     Installed(Vec<String>, Vec<String>), // placed, errors
     /// Mod id + outcome: Ok carries the bumped version if the
@@ -49,6 +53,15 @@ pub enum JobMsg {
         icon_id: String,
         result: Result<Vec<u8>, Error>,
     },
+    /// Mods page: trash move done (rename, or a whole-mod copy
+    /// when Trash is on another device). Ok = trash target, or
+    /// None when the mod folder was already gone.
+    ModTrashed {
+        id: String,
+        result: Result<Option<PathBuf>, Error>,
+    },
+    /// Mods page: trash restore done. Ok = restored folder.
+    ModRestored(Result<PathBuf, Error>),
     /// Settings: Trash/Backups recursive delete done.
     ClearConfigSubdirDone {
         name: &'static str,
