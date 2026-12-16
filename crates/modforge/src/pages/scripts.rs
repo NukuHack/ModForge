@@ -15,10 +15,8 @@ impl App {
         }
         let mut selector = self.scripts.source.mod_index();
         ui.horizontal(|ui| {
-            ui.label(self.t("ui_mod"));
             self.mod_selector(ui, "scripts_mod", &mut selector, true);
-            ui.label(self.t("ui_type"));
-            egui::ComboBox::from_id_salt("scripts_type")
+            egui::ComboBox::new("scripts_type", self.t("ui_type"))
                 .selected_text(match self.scripts.tab {
                     ScriptsTab::Scripts => "Lua (.lua)",
                     ScriptsTab::Entities => "Entities (.ent)",
@@ -296,6 +294,7 @@ impl App {
         );
         let mut output = egui::TextEdit::multiline(&mut self.scripts.text)
             .id_salt(editor_id)
+            .hint_text("Lua script")
             .code_editor()
             .desired_width(ui.available_width())
             .desired_rows(28)
@@ -991,7 +990,7 @@ impl App {
         }
     }
 
-    pub(super) fn scripts_save(&mut self, mod_id: &str) {
+    pub(crate) fn scripts_save(&mut self, mod_id: &str) {
         let Some(selected) = self.scripts.selected else {
             return;
         };

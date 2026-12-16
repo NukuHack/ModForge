@@ -17,14 +17,11 @@ impl App {
         }
         header(ui, &self.t("ui_local_loaded"));
         ui.horizontal(|ui| {
-            ui.label(self.t("ui_mod"));
             let mut source = self.lang_source;
             self.mod_selector(ui, "lang_mod", &mut source, true);
             self.lang_source = source;
-            ui.label(self.t("ui_lang"));
-            language_selector(ui, "lang_choice", &mut self.lang_choice);
-            ui.label(self.t("ui_type"));
-            egui::ComboBox::from_id_salt("lang_type")
+            language_selector(ui, "lang_choice", &self.t("ui_lang"), &mut self.lang_choice);
+            egui::ComboBox::new("lang_type", self.t("ui_type"))
                 .selected_text(self.lang_type_filter.label())
                 .show_ui(ui, |ui| {
                     for filter in [LangTypeFilter::All, LangTypeFilter::OnlyWithItem]

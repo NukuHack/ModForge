@@ -1,6 +1,8 @@
 //! Sidebar navigation, toasts and the loading splash.
 
-use super::{App, Page, ACCENT, BG, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING};
+use super::{
+    App, Page, ToastKind, ACCENT, BG, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
+};
 
 pub(super) fn splash(ui: &mut egui::Ui) {
     egui::CentralPanel::default()
@@ -82,12 +84,19 @@ impl App {
     }
 
     pub(super) fn toasts_ui(&mut self, ctx: &egui::Context) {
-        self.toasts.retain(|t| t.born.elapsed().as_secs_f32() < 3.5);
+        // Info/success expire; warning/error stay until clicked
+        // (click copies the text — errors are what users paste
+        // into bug reports).
+        self.toasts.retain(|t| {
+            matches!(t.kind, ToastKind::Warning | ToastKind::Error)
+                || t.born.elapsed().as_secs_f32() < 3.5
+        });
         if self.toasts.is_empty() {
             return;
         }
         let screen = ctx.content_rect();
         let mut y = screen.bottom() - 12.0;
+        let mut dismiss: Option<usize> = None;
         for (i, toast) in self.toasts.iter().enumerate().rev() {
             let color = [TEXT, SUCCESS, WARNING, DANGER][toast.kind as usize];
             y -= 50.0;
@@ -101,9 +110,21 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.set_width(296.0);
-                            ui.label(egui::RichText::new(&toast.text).color(TITLEBAR).size(13.0));
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&toast.text).color(TITLEBAR).size(13.0),
+                                )
+                                .sense(egui::Sense::click()),
+                            );
+                            if resp.clicked() {
+                                ui.ctx().copy_text(toast.text.clone());
+                                dismiss = Some(i);
+                            }
                         });
                 });
+        }
+        if let Some(i) = dismiss {
+            self.toasts.remove(i);
         }
     }
 }

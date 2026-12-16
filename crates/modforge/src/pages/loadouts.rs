@@ -45,6 +45,7 @@ impl App {
             combo_value(
                 ui,
                 "loadout_slot",
+                &self.t("ui_loadouts"),
                 self.loadout_slot.label(),
                 &mut self.loadout_slot,
                 LoadoutSlot::ALL.map(|slot| (slot, slot.label())),

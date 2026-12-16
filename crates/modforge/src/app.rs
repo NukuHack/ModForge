@@ -1520,18 +1520,24 @@ impl App {
             }
         }
         // QOL shortcuts: Ctrl/Cmd+F focuses the page search, Esc goes back
-        let (find, esc) = ctx.input(|i| {
+        let (find, esc, save) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(egui::Key::F),
                 i.key_pressed(egui::Key::Escape),
+                i.modifiers.command && i.key_pressed(egui::Key::S),
             )
         });
+        if save && self.modal.is_none() {
+            self.save_current_page();
+        }
         if find {
             let id = match self.page {
                 Page::Mods => "mod_search",
                 Page::Items => "item_search",
                 Page::Lang => "lang_search",
                 Page::Config => "config_search",
+                Page::Scripts => "scripts_search",
+                Page::Audio => "audio_search",
                 _ => "",
             };
             if !id.is_empty() {
@@ -1542,7 +1548,11 @@ impl App {
         if self.close_state == CloseState::Closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if esc && self.modal.is_none() && self.page != Page::Home {
+        if esc && self.modal.is_some() {
+            // Esc cancels the modal (never confirms it).
+            self.modal = None;
+            self.pending_discard = None;
+        } else if esc && self.page != Page::Home {
             self.navigate_back();
         }
         // Item history: mouse side buttons (Extra1 = back, Extra2 =
@@ -1713,11 +1723,10 @@ mod smoke_tests {
         // harness context, or glyphs like ▶ panic as missing.
         let mut harness = Harness::builder()
             .with_size(egui::Vec2::new(1280.0, 800.0))
-            // Crash-on-render smoke only: emoji in test data has
-            // no glyph in the embedded subsets, and some ComboBoxes
-            // still lack accessible names (tracked separately).
+            // Emoji in test data has no glyph in the embedded
+            // subsets; accessibility checking stays ON so unnamed
+            // widgets fail CI.
             .allow_missing_glyphs()
-            .with_accessibility_check(false)
             .with_context_setup(|ctx| {
                 apply_theme(ctx);
                 install_fonts(ctx, Vec::new());
@@ -1742,7 +1751,9 @@ mod smoke_tests {
         for page in Page::ALL {
             let mut app = test_app();
             app.page = page;
-            render(app);
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || render(app)));
+            assert!(result.is_ok(), "page {page:?} failed to render");
         }
     }
 

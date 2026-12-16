@@ -111,11 +111,14 @@ pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
 pub fn combo_value<T: PartialEq + Clone, L: Into<egui::WidgetText>>(
     ui: &mut egui::Ui,
     id_salt: &'static str,
+    label: &str,
     selected_text: impl Into<egui::WidgetText>,
     value: &mut T,
     options: impl IntoIterator<Item = (T, L)>,
 ) {
-    egui::ComboBox::from_id_salt(id_salt)
+    // Labeled constructor: the label is the accessible name
+    // (from_id_salt combos are unnamed to screen readers).
+    egui::ComboBox::new(id_salt, label)
         .selected_text(selected_text)
         .show_ui(ui, |ui| {
             for (option, label) in options {
@@ -124,10 +127,16 @@ pub fn combo_value<T: PartialEq + Clone, L: Into<egui::WidgetText>>(
         });
 }
 
-pub fn language_selector(ui: &mut egui::Ui, id_salt: &'static str, language: &mut Language) {
+pub fn language_selector(
+    ui: &mut egui::Ui,
+    id_salt: &'static str,
+    label: &str,
+    language: &mut Language,
+) {
     combo_value(
         ui,
         id_salt,
+        label,
         language.display_name(),
         language,
         Language::valid().map(|lang| (lang, lang.display_name())),
@@ -433,7 +442,11 @@ pub fn path_edit_row(
         if let Some(label) = label {
             ui.label(label);
         }
-        ui.add(egui::TextEdit::singleline(text).desired_width(width));
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .desired_width(width)
+                .hint_text(label.unwrap_or("Path")),
+        );
         for (i, (button, pick)) in buttons.iter().enumerate() {
             if path_pick_button(ui, button, text, *pick) {
                 picked = Some(i);

@@ -73,7 +73,7 @@ impl App {
                     grid_row(
                         ui,
                         language_label,
-                        |ui| language_selector(ui, "settings_lang", &mut self.settings.language),
+                        |ui| language_selector(ui, "settings_lang", &self.t("ui_lang"), &mut self.settings.language),
                         |ui| {
                             ui.label("");
                         },

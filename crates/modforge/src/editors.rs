@@ -178,6 +178,23 @@ impl StormEditor {
 }
 
 impl App {
+    /// Ctrl+S: save whatever editor page is showing.
+    pub fn save_current_page(&mut self) {
+        match self.page {
+            Page::ItemEdit => self.save_item_editor(),
+            Page::LangEdit => self.save_lang_editor(),
+            Page::Storm => self.save_storm_editor(),
+            Page::Scripts => {
+                let mod_id = self.scripts.mod_id.clone();
+                if !mod_id.is_empty() {
+                    self.scripts_save(&mod_id);
+                }
+            }
+            Page::Config => self.save_config(),
+            _ => {}
+        }
+    }
+
     pub fn open_item_editor(&mut self, item: ModItem, source: Option<usize>) {
         // Opening overwrites the same-kind editor; a dirty one
         // must be confirmed away first. (A dirty editor of the
@@ -642,7 +659,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(self.t("ui_lang"));
             let mut chosen = current;
-            language_selector(ui, "lang_edit_lang", &mut chosen);
+            language_selector(ui, "lang_edit_lang", &self.t("ui_lang"), &mut chosen);
             if chosen != current {
                 if self.lang_editor.as_ref().is_some_and(|e| e.dirty) {
                     // Java silently discarded edits here; refuse instead.
@@ -1172,7 +1189,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                 value,
             } => {
                 if let Some(values) = enum_values(enum_name) {
-                    egui::ComboBox::from_id_salt(("enum", &attr.name))
+                    egui::ComboBox::new(("enum", &attr.name), attr.name)
                         .selected_text(format!("[{value}] {constant}"))
                         .show_ui(ui, |ui| {
                             for entry in values {
@@ -1281,7 +1298,7 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
             .add(egui::TextEdit::singleline(param.key_mut()).desired_width(150.0))
             .changed();
         // searchable stat picker: filter by the typed key text
-        egui::ComboBox::from_id_salt(("buffstat", param.key()))
+        egui::ComboBox::new(("buffstat", param.key()), "Stat")
             .selected_text("▾")
             .width(36.0)
             .show_ui(ui, |ui| {
@@ -1317,7 +1334,7 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
         } else {
             None
         };
-        egui::ComboBox::from_id_salt(("buffop", param.key()))
+        egui::ComboBox::new(("buffop", param.key()), "Op")
             .selected_text(match current_op {
                 Some(op) => op.as_char().to_string(),
                 None => "flag".to_owned(),

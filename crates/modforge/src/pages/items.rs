@@ -41,15 +41,13 @@ impl App {
                 .on_hover_text("Item history — kept across restarts, entries only drop when their mod is deleted");
             }
             ui.separator();
-            ui.label(self.t("ui_mod"));
             let mut source = self.item_source;
             self.mod_selector(ui, "items_mod", &mut source, true);
             if source != self.item_source {
                 self.item_source = source;
                 self.selected_item = None;
             }
-            ui.label(self.t("ui_type"));
-            egui::ComboBox::from_id_salt("items_type")
+            egui::ComboBox::new("items_type", self.t("ui_type"))
                 .selected_text(match self.item_type_filter {
                     Some(entry) => std::borrow::Cow::Owned(entry.display_name()),
                     None => std::borrow::Cow::Borrowed("All Types"),

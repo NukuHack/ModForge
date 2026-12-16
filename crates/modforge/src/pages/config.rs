@@ -1517,7 +1517,7 @@ impl App {
                 320.0,
                 Some("config_catalog_search"),
             );
-            egui::ComboBox::from_id_salt("config_catalog_category")
+            egui::ComboBox::new("config_catalog_category", "Category")
                 .selected_text(catalog_category.unwrap_or("All"))
                 .show_ui(ui, |ui| {
                     if ui
@@ -1711,7 +1711,7 @@ impl App {
         self.config_reset_selection();
     }
 
-    pub(super) fn save_config(&mut self) {
+    pub(crate) fn save_config(&mut self) {
         let (Some(doc), Some(path)) = (&self.config_doc, &self.config_path) else {
             return;
         };

@@ -29,7 +29,13 @@ impl App {
                 }
                 self.audio.playing = None;
             }
-            search_field(ui, &mut self.audio.search, "filter", 220.0, None);
+            search_field(
+                ui,
+                &mut self.audio.search,
+                "filter",
+                220.0,
+                Some("audio_search"),
+            );
         });
         if let Some(dir) = &self.audio.dir {
             muted_small(

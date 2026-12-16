@@ -56,7 +56,7 @@ impl App {
     ) {
         let mods: &[modforge_core::model::ModData] =
             self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-        egui::ComboBox::from_id_salt(id_salt)
+        egui::ComboBox::new(id_salt, self.t("ui_mod"))
             .selected_text(mods.get(*selected).map_or("", |m| m.name.as_str()))
             .show_ui(ui, |ui| {
                 for (i, m) in mods.iter().enumerate() {

@@ -657,7 +657,7 @@ impl App {
         let current = value
             .and_then(|i| mods.get(i))
             .map_or(base.as_str(), name_of);
-        egui::ComboBox::from_id_salt(id)
+        egui::ComboBox::new(id, self.t("ui_mod"))
             .selected_text(current)
             .show_ui(ui, |ui| {
                 if include_base {
