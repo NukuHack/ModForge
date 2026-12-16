@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 pub enum ScanKind {
     Adb,
     Mtl,
+    BlendSpace,
+    Prefab,
+    Commands,
     Xml,
     Ent,
     Json,
@@ -36,6 +39,9 @@ impl ScanKind {
         match self {
             ScanKind::Adb => "adb",
             ScanKind::Mtl => "mtl",
+            ScanKind::BlendSpace => "bspace",
+            ScanKind::Prefab => "prefab",
+            ScanKind::Commands => "commands",
             ScanKind::Xml => "xml",
             ScanKind::Ent => "ent",
             ScanKind::Json => "json",
@@ -191,7 +197,7 @@ fn decode_text(data: &[u8]) -> Option<String> {
 /// Game JSON allows trailing commas (all three Animations/*.json
 /// use them); strip commas directly before `]`/`}` outside strings,
 /// then parse strictly.
-fn parse_json_lenient(data: &[u8]) -> Result<serde_json::Value, serde_json::Error> {
+pub fn parse_json_lenient(data: &[u8]) -> Result<serde_json::Value, serde_json::Error> {
     match serde_json::from_slice(data) {
         Ok(value) => Ok(value),
         Err(first) => {
@@ -256,8 +262,24 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                 .ok_or(ScanFailureReason::MtlParseFailed)?;
             Ok((ScanKind::Mtl, file.material_count()))
         }
+        "bspace" | "comb" => {
+            let file =
+                crate::formats::BlendSpace::parse(data).ok_or(ScanFailureReason::XmlParseFailed)?;
+            Ok((ScanKind::BlendSpace, file.animation_names().len()))
+        }
         "xml" | "ent" | "manifest" | "ui" => {
             let root = parse(data).ok_or(ScanFailureReason::XmlParseFailed)?;
+            if let Some(prefab) = crate::formats::Prefab::from_root(&root, true) {
+                return Ok((ScanKind::Prefab, prefab.objects().len()));
+            }
+            if let Some(commands) = crate::formats::CommandList::from_root(&root, true) {
+                return Ok((ScanKind::Commands, commands.commands.len()));
+            }
+            if crate::formats::KNOWN_COMMANDS.contains(&root.tag.as_str())
+                && let Some(commands) = crate::formats::CommandList::parse(data)
+            {
+                return Ok((ScanKind::Commands, commands.commands.len()));
+            }
             let mut items = Vec::new();
             let mut seen = SeenItems::new();
             read_items_from_root(
@@ -277,7 +299,11 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
             ))
         }
         "json" => parse_json_lenient(data)
-            .map(|_| (ScanKind::Json, 0))
+            .map(|value| {
+                let entries = crate::formats::AnimJson::from_value(&value)
+                    .map_or(0, |json| json.entries.len());
+                (ScanKind::Json, entries)
+            })
             .map_err(|e| ScanFailureReason::Message(format!("JSON parse failed: {e}"))),
         "lua" => decode_text(data)
             .map(|_| (ScanKind::Lua, 0))
@@ -576,6 +602,7 @@ pub enum AuditCategory {
     XmlUnknownRows,
     AdbNovel,
     MtlNovel,
+    FormatNovel,
     JsonUnused,
     XmlUnused,
 }
@@ -589,6 +616,7 @@ impl AuditCategory {
             AuditCategory::JsonUnused => "json-unused",
             AuditCategory::AdbNovel => "adb-novel",
             AuditCategory::MtlNovel => "mtl-novel",
+            AuditCategory::FormatNovel => "format-novel",
             AuditCategory::ParseFailed => "parse-failed",
         }
     }
@@ -672,9 +700,22 @@ fn unknown_row_shapes(root: &crate::xml::XmlNode) -> Vec<String> {
 
 fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     let Some(root) = parse(data) else {
+        // Vanilla has plain-text files with an .xml name
+        // (name/position pairs) and genuinely malformed XML
+        // (unclosed <Wait>); say which.
+        let plain_text = decode_text(data).is_some_and(|text| {
+            !text
+                .trim_start_matches('\u{feff}')
+                .trim_start()
+                .starts_with('<')
+        });
         return AuditOutcome::Findings(vec![(
             AuditCategory::ParseFailed,
-            format!(".{ext} XML parse failed"),
+            if plain_text {
+                format!(".{ext} not XML (plain text)")
+            } else {
+                format!(".{ext} XML parse failed")
+            },
         )]);
     };
     if root.tag == "AnimDB" {
@@ -682,6 +723,20 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     }
     if root.tag == "Material" {
         return audit_material_root(&root);
+    }
+    if let Some(prefab) = crate::formats::Prefab::from_root(&root, true) {
+        return novel_outcome(prefab.novel_shapes());
+    }
+    if let Some(commands) = crate::formats::CommandList::from_root(&root, true) {
+        return novel_outcome(commands.novel_shapes());
+    }
+    if crate::formats::KNOWN_COMMANDS.contains(&root.tag.as_str())
+        && let Some(commands) = crate::formats::CommandList::parse(data)
+    {
+        return novel_outcome(commands.novel_shapes());
+    }
+    if let Some(blend) = crate::formats::BlendSpace::from_root(&root, true) {
+        return novel_outcome(blend.novel_shapes());
     }
     if root.tag == "StatsConfig" {
         // Network stats config; its <stat> rows only
@@ -802,12 +857,28 @@ fn json_shape(value: &serde_json::Value) -> String {
     }
 }
 
+fn novel_outcome(shapes: Vec<String>) -> AuditOutcome {
+    if shapes.is_empty() {
+        AuditOutcome::Used
+    } else {
+        AuditOutcome::Findings(
+            shapes
+                .into_iter()
+                .map(|shape| (AuditCategory::FormatNovel, shape))
+                .collect(),
+        )
+    }
+}
+
 fn audit_json(data: &[u8]) -> AuditOutcome {
     match parse_json_lenient(data) {
-        Ok(value) => AuditOutcome::Findings(vec![(
-            AuditCategory::JsonUnused,
-            format!(".json {}", json_shape(&value)),
-        )]),
+        Ok(value) => match crate::formats::AnimJson::from_value(&value) {
+            Some(json) => novel_outcome(json.novel_shapes()),
+            None => AuditOutcome::Findings(vec![(
+                AuditCategory::JsonUnused,
+                format!(".json {}", json_shape(&value)),
+            )]),
+        },
         Err(_) => AuditOutcome::Findings(vec![(
             AuditCategory::ParseFailed,
             ".json JSON parse failed".to_owned(),
@@ -855,6 +926,13 @@ fn audit_entry(name: &str, data: &[u8]) -> AuditOutcome {
             None => AuditOutcome::Findings(vec![(
                 AuditCategory::ParseFailed,
                 ".mtl MTL parse failed".to_owned(),
+            )]),
+        },
+        "bspace" | "comb" => match crate::formats::BlendSpace::parse(data) {
+            Some(blend) => novel_outcome(blend.novel_shapes()),
+            None => AuditOutcome::Findings(vec![(
+                AuditCategory::ParseFailed,
+                format!(".{ext} blend space parse failed"),
             )]),
         },
         "xml" | "ent" | "manifest" | "ui" => audit_xml(name, &ext, data),

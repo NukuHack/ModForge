@@ -12,6 +12,8 @@ mod items;
 mod manifest;
 mod scan;
 
+pub use scan::parse_json_lenient;
+
 pub use checks::{check_mod_items, diff_table_rows, load_modified_tables, Finding};
 pub use export::{export_mod, export_plan, ExportOutcome, ExportPlan};
 pub use forge::Forge;
