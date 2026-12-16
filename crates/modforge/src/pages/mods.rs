@@ -199,7 +199,14 @@ impl App {
             let mut placed = Vec::new();
             let mut errors = Vec::new();
             for file in files {
-                match modforge_core::archive::install_archive(&file, &mods) {
+                // RAR extraction is native code: isolate it in a
+                // child process so a crash/hang there cannot take
+                // the GUI (and unsaved edits) down with it.
+                let rar = std::env::current_exe().map_or(
+                    modforge_core::archive::RarExtractor::InProcess,
+                    modforge_core::archive::RarExtractor::Subprocess,
+                );
+                match modforge_core::archive::install_archive_with(&file, &mods, &rar) {
                     Ok(names) => {
                         for name in &names {
                             let _ = modforge_core::mods::enable_in_mod_order(&mods, name);

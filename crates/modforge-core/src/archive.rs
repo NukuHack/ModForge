@@ -261,18 +261,47 @@ fn read_head(reader: &mut dyn Read) -> Result<([u8; 512], usize)> {
     Ok((head, n))
 }
 
+/// How RAR extraction runs. UnRAR is native C++ — the one
+/// memory-unsafe parser in the app — so the GUI isolates it in
+/// a child process (crash/hang containment, not a sandbox: the
+/// child runs with the user's privileges, but a native crash
+/// becomes a clean install error instead of taking the GUI and
+/// its unsaved editor state down, and a pathological archive
+/// can be timed out and killed).
+#[derive(Debug, Clone)]
+pub enum RarExtractor {
+    /// In-process (tests, fuzzing, CLI).
+    InProcess,
+    /// Re-exec this binary with `--extract-rar <archive> <staging>`.
+    Subprocess(PathBuf),
+}
+
 /// Install one archive into `mods_dir`; returns placed folder names.
 pub fn install_archive(archive: &Path, mods_dir: &Path) -> Result<Vec<String>> {
+    install_archive_with(archive, mods_dir, &RarExtractor::InProcess)
+}
+
+/// [`install_archive`] with an explicit RAR extraction strategy.
+pub fn install_archive_with(
+    archive: &Path,
+    mods_dir: &Path,
+    rar: &RarExtractor,
+) -> Result<Vec<String>> {
     std::fs::create_dir_all(mods_dir)?;
     let staging = mods_dir.join(format!(".install-{}", random_string(12)));
     std::fs::create_dir_all(&staging)?;
-    let result = install_inner(archive, mods_dir, &staging);
+    let result = install_inner(archive, mods_dir, &staging, rar);
     delete_tree_quiet(&staging);
     result
 }
 
-fn install_inner(archive: &Path, mods_dir: &Path, staging: &Path) -> Result<Vec<String>> {
-    extract(archive, staging)?;
+fn install_inner(
+    archive: &Path,
+    mods_dir: &Path,
+    staging: &Path,
+    rar: &RarExtractor,
+) -> Result<Vec<String>> {
+    extract(archive, staging, rar)?;
     let roots = find_mod_roots(staging);
     if roots.is_empty() {
         return Err(Error::msg(
@@ -446,7 +475,7 @@ impl ArchiveFormat {
     }
 }
 
-fn extract(archive: &Path, staging: &Path) -> Result<()> {
+fn extract(archive: &Path, staging: &Path, rar: &RarExtractor) -> Result<()> {
     let (head, head_len) = read_head(&mut std::fs::File::open(archive)?)?;
     let mut guard = Guard {
         staging: staging.to_path_buf(),
@@ -456,7 +485,10 @@ fn extract(archive: &Path, staging: &Path) -> Result<()> {
         Some(ArchiveFormat::Zip) => extract_zip(archive, staging, &mut guard),
         Some(ArchiveFormat::Gzip) => extract_gzip(archive, staging, &mut guard),
         Some(ArchiveFormat::SevenZip) => extract_7z(archive, staging, &mut guard),
-        Some(ArchiveFormat::Rar) => extract_rar(archive, staging, &mut guard),
+        Some(ArchiveFormat::Rar) => match rar {
+            RarExtractor::InProcess => extract_rar(archive, staging, &mut guard),
+            RarExtractor::Subprocess(exe) => extract_rar_subprocess(exe, archive, staging),
+        },
         Some(ArchiveFormat::Tar) => {
             let file = std::fs::File::open(archive)?;
             extract_tar(file, staging, &mut guard)
@@ -573,6 +605,66 @@ fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
     result.map_err(|e| Error::msg(format!("Cannot read 7z archive: {e}")))
 }
 
+/// Child-process entry point (`--extract-rar`): extract one RAR
+/// archive into an existing staging dir with the same guards.
+pub fn extract_rar_to_staging(archive: &Path, staging: &Path) -> Result<()> {
+    let mut guard = Guard {
+        staging: staging.to_path_buf(),
+        ..Guard::default()
+    };
+    extract_rar(archive, staging, &mut guard)
+}
+
+fn extract_rar_subprocess(exe: &Path, archive: &Path, staging: &Path) -> Result<()> {
+    let mut command = std::process::Command::new(exe);
+    command
+        .arg("--extract-rar")
+        .arg(archive)
+        .arg(staging)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| Error::msg(format!("Cannot start RAR extractor process: {e}")))?;
+    // Generous timeout: a big mod on a slow disk is legitimate,
+    // a hung native parser is not.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::msg(
+                    "RAR extraction timed out after 10 minutes and was stopped",
+                ));
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let mut detail = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        use std::io::Read as _;
+        let _ = stderr.read_to_string(&mut detail);
+    }
+    let detail = detail.trim();
+    Err(Error::msg(if detail.is_empty() {
+        format!("RAR extraction failed ({status})")
+    } else {
+        format!("RAR extraction failed: {detail}")
+    }))
+}
+
 fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
     let rar_err = |e| Error::msg(format!("Cannot read RAR archive: {e}"));
     let mut open = unrar::Archive::new(archive)
@@ -625,6 +717,22 @@ mod tests {
     use std::io::Write as _;
 
     use crate::util::temp_dir as temp;
+
+    #[test]
+    fn rar_subprocess_failure_is_clean_error() {
+        let dir = temp("rar-subprocess");
+        let archive = dir.join("x.rar");
+        std::fs::write(&archive, b"Rar!\x1a\x07\x01\x00junk").unwrap();
+        // Missing extractor binary: clean error, no panic.
+        let err = extract_rar_subprocess(&dir.join("no-such-exe"), &archive, &dir)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Cannot start RAR extractor"), "{err}");
+        // In-process on a truncated RAR must not panic (UnRAR
+        // treats it as an empty archive).
+        let _ = extract_rar_to_staging(&archive, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn make_zip(path: &Path, entries: &[(&str, &str)]) {
         let file = std::fs::File::create(path).unwrap();

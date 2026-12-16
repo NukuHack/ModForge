@@ -73,8 +73,9 @@ small, but verify each:
 - [x] Windows `tasklist` parsing depends on the locale and on the exe name.
   A false negative is the old behaviour, which is acceptable, but test the
   Proton and renamed-exe cases in the doc comment.
-- [ ] UnRAR: it's still the main native-code risk. Consider isolating RAR
-  extraction in a subprocess, or at least fuzzing it.
+- [x] UnRAR isolated in a child process (`--extract-rar`, 10 min timeout,
+  crash/hang containment) for GUI installs; cargo-fuzz archive target
+  covers it in the nightly. A valid RAR seed fixture is still wanted.
 
 ## Errors
 

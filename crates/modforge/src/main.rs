@@ -74,6 +74,25 @@ fn main() -> std::process::ExitCode {
     if argv0.contains("modforge-tex") {
         return tex_cli::main_entry(&args[1..]);
     }
+    if args.get(1).map(String::as_str) == Some("--extract-rar") {
+        // Child-process RAR extraction (see archive::RarExtractor).
+        // Paths come from args_os so non-UTF8 names survive.
+        let os_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        let (Some(archive), Some(staging)) = (os_args.get(2), os_args.get(3)) else {
+            eprintln!("usage: ModForge --extract-rar <archive> <staging-dir>");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match modforge_core::archive::extract_rar_to_staging(
+            std::path::Path::new(archive),
+            std::path::Path::new(staging),
+        ) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     match args.get(1).map(String::as_str) {
         Some("--version" | "-V") => {
             println!("ModForge {}", modforge_core::update::app_version());
