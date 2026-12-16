@@ -1,5 +1,8 @@
 # TODO
 
+Overnight sprint 2026-12-16: every item below is done except README
+screenshots, which need a real desktop session.
+
 New or remaining TODOs from an audit saved on 2026-12-16. File and line
 references are as noted at that time (around `730e5b5` on `master`); verify
 them before acting, as they will drift.
