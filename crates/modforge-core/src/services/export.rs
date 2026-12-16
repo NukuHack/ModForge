@@ -114,13 +114,13 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
     }
     // Loose Data/ files pack into data.pak.
     let data = mod_data_dir(game_dir, &mod_data.id);
-    if data.is_dir() {
-        if any_file(&data, |f| {
+    if data.is_dir()
+        && any_file(&data, |f| {
             f.strip_prefix(&data)
                 .is_ok_and(|r| loose_data_included(&data, &r.to_string_lossy().replace('\\', "/")))
-        }) {
-            writes.push(data.join("data.pak"));
-        }
+        })
+    {
+        writes.push(data.join("data.pak"));
     }
     writes.sort();
     writes.dedup();
