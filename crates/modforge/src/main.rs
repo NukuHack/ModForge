@@ -16,6 +16,25 @@
 //! under a Data/ tree (recursive) plus loose files and reports per pak
 //! what parsed and what did not; anything else starts the GUI.
 
+/// `println!` that ignores broken pipes: piping a scan report
+/// into `head` must exit quietly, not panic.
+macro_rules! println {
+    () => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout().lock());
+    }};
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout().lock(), $($arg)*);
+    }};
+}
+macro_rules! print {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout().lock(), $($arg)*);
+    }};
+}
+
 mod app;
 mod editors;
 mod jobs;

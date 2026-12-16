@@ -130,10 +130,13 @@ fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Err
         let mut failed = 0;
         for (file, r) in &results {
             match r {
-                Ok(out) => match out.last() {
-                    Some(p) => println!("ok    {} -> {}", file.display(), p.display()),
-                    None => println!("ok    {} -> ", file.display()),
-                },
+                Ok(out) => {
+                    if let Some(p) = out.last() {
+                        println!("ok    {} -> {}", file.display(), p.display());
+                    } else {
+                        println!("ok    {} -> ", file.display());
+                    }
+                }
                 Err(e) => {
                     failed += 1;
                     eprintln!("FAIL  {}: {e}", file.display());

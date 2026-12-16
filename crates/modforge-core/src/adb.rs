@@ -1283,7 +1283,7 @@ fn novel_fragment(
                                 && flags != "Loop"
                                 && flags != "FullRootPriority"
                             {
-                                out.insert(format!("Animation flags={flags:?}"));
+                                out.insert("Animation @flags value".to_owned());
                             }
                             for (name, _) in &animation.extra_attrs {
                                 if !["speed", "weight", "weightList"].contains(&name.as_str()) {
@@ -1339,7 +1339,7 @@ fn novel_blend_timing(blend: &BlendTiming, out: &mut std::collections::BTreeSet<
     if let Some(terminal) = &blend.terminal
         && terminal != "1"
     {
-        out.insert(format!("Blend terminal={terminal:?}"));
+        out.insert("Blend @terminal value".to_owned());
     }
     for (name, _) in &blend.extra_attrs {
         if name != "flags" {
@@ -1416,7 +1416,7 @@ fn novel_procedural(procedural: &Procedural, out: &mut std::collections::BTreeSe
             && let Some(value) = &param.value
             && !KNOWN_COLLIDER_MODES.contains(&value.as_str())
         {
-            out.insert(format!("ColliderMode value {value:?}"));
+            out.insert("ColliderMode @value".to_owned());
         }
     }
 }

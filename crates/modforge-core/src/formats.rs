@@ -494,7 +494,7 @@ impl CommandList {
 )]
 pub struct AnimJson {
     pub entries: Vec<serde_json::Value>,
-    pub extra_keys: Vec<String>,
+    pub extra: Vec<(String, serde_json::Value)>,
 }
 
 impl AnimJson {
@@ -509,13 +509,17 @@ impl AnimJson {
         let entries = object.get("entries")?.as_array()?.clone();
         Some(AnimJson {
             entries,
-            extra_keys: object.keys().filter(|k| *k != "entries").cloned().collect(),
+            extra: object
+                .iter()
+                .filter(|(k, _)| *k != "entries")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
         })
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
         let mut out = std::collections::BTreeSet::new();
-        for key in &self.extra_keys {
+        for (key, _) in &self.extra {
             out.insert(format!("top-level key {key:?}"));
         }
         for entry in &self.entries {
@@ -930,6 +934,7 @@ static GAME_XML_REGISTRY: &[GameXmlShape] = &[
 pub struct SkaldDatabase {
     pub has_declaration: bool,
     pub attrs: Vec<(String, String)>,
+    pub skald_attrs: Vec<(String, String)>,
     pub entries: Vec<Element>,
     pub extra_children: Vec<XmlNode>,
 }
@@ -948,17 +953,23 @@ impl SkaldDatabase {
         if root.tag != "Database" {
             return None;
         }
-        let skald = root.children.iter().find(|c| c.tag == "Skald")?;
+        let mut skald_iter = root.children.iter().filter(|c| c.tag == "Skald");
+        let skald = skald_iter.next()?;
+        let mut extra_children: Vec<XmlNode> = root
+            .children
+            .iter()
+            .filter(|c| c.tag != "Skald")
+            .map(clean_node)
+            .collect();
+        // A second <Skald> subtree is preserved (and flagged
+        // novel), not silently dropped.
+        extra_children.extend(skald_iter.map(clean_node));
         Some(SkaldDatabase {
             has_declaration,
             attrs: root.attrs.clone(),
+            skald_attrs: skald.attrs.clone(),
             entries: skald.children.iter().map(Element::from_node).collect(),
-            extra_children: root
-                .children
-                .iter()
-                .filter(|c| c.tag != "Skald")
-                .map(clean_node)
-                .collect(),
+            extra_children,
         })
     }
     #[must_use]
@@ -998,7 +1009,7 @@ impl SkaldDatabase {
     pub fn to_xml_node(&self) -> XmlNode {
         let mut children = vec![XmlNode {
             tag: "Skald".to_owned(),
-            attrs: Vec::new(),
+            attrs: self.skald_attrs.clone(),
             children: self.entries.iter().map(Element::to_node).collect(),
             text: String::new(),
         }];
