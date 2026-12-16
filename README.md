@@ -70,7 +70,7 @@ whitelist, `Trash/` and `Backups/`.
 
 ## Build from source
 
-Rust 1.85+ (plus a C/C++ compiler for the bundled UnRAR sources; Linux also needs the
+Rust 1.95+ (plus a C/C++ compiler for the bundled UnRAR sources; Linux also needs the
 GUI dev libraries listed in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)):
 
 ```sh

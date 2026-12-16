@@ -46,8 +46,16 @@ jobs:
           EXISTING=$(gh issue list --state open --search "\"$TITLE\" in:title" \
             --json number,title \
             --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          HASH=$(sha256sum audit.txt | cut -d' ' -f1)
+          echo "<!-- audit-hash: $HASH -->" >> issue-body.md
           if [ -n "$EXISTING" ]; then
-            gh issue comment "$EXISTING" --body-file issue-body.md
+            LAST=$(gh issue view "$EXISTING" --json body,comments \
+              --jq '[.body] + [.comments[].body] | map(select(contains("audit-hash:"))) | last // ""')
+            if printf '%s' "$LAST" | grep -q "audit-hash: $HASH"; then
+              echo "Advisories unchanged since last report; not commenting again."
+            else
+              gh issue comment "$EXISTING" --body-file issue-body.md
+            fi
           else
             gh issue create --title "$TITLE" --body-file issue-body.md
           fi

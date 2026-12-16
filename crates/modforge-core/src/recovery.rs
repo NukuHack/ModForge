@@ -30,7 +30,10 @@ pub fn set_recovery_snapshot(snapshot: Option<String>) {
 /// no snapshot or the write fails. The slot is cleared either way
 /// so a second panic does not dump the same state again.
 pub fn dump_recovery(config_dir: &Path) -> Option<PathBuf> {
-    let snapshot = SLOT.lock().ok()?.take()?;
+    // try_lock, not lock: this runs from the panic hook, and if the
+    // panicking thread somehow holds the slot lock, blocking here
+    // would hang the crash instead of reporting it.
+    let snapshot = SLOT.try_lock().ok()?.take()?;
     let stamp = crate::util::timestamp(crate::util::TimestampPrecision::Millis);
     let path = config_dir.join(format!("recovery-{stamp}.txt"));
     let header = format!(
@@ -40,7 +43,19 @@ pub fn dump_recovery(config_dir: &Path) -> Option<PathBuf> {
         crate::util::datetime_string()
     );
     crate::util::write_atomic(&path, format!("{header}{snapshot}").as_bytes()).ok()?;
+    prune_recovery_files(config_dir);
     Some(path)
+}
+
+/// Keep only the newest few recovery dumps; they can contain
+/// unsaved mod text and must not pile up forever.
+fn prune_recovery_files(config_dir: &Path) {
+    let files = recovery_files(config_dir);
+    if files.len() > 5 {
+        for old in &files[..files.len() - 5] {
+            let _ = std::fs::remove_file(old); // best effort prune
+        }
+    }
 }
 
 /// Existing recovery dumps in `config_dir`, oldest first (the
@@ -89,5 +104,14 @@ mod tests {
         std::fs::write(dir.join("recovery-notes.md"), "x").unwrap();
         assert_eq!(recovery_files(&dir).len(), 1);
         assert!(recovery_files(&dir.join("missing")).is_empty());
+
+        // Pruning keeps only the newest five dumps.
+        for i in 0..7 {
+            std::fs::write(dir.join(format!("recovery-2000-01-0{i}.txt")), "old").unwrap();
+        }
+        set_recovery_snapshot(Some("newest".into()));
+        dump_recovery(&dir).expect("dump written");
+        let files = recovery_files(&dir);
+        assert_eq!(files.len(), 5, "{files:?}");
     }
 }

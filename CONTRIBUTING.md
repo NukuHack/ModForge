@@ -5,7 +5,7 @@ ModForge is a Rust desktop toolkit for Kingdom Come: Deliverance II modders
 
 ## Build and test
 
-You need Rust 1.85+ (via [rustup](https://rustup.rs)) and a C/C++ compiler
+You need Rust 1.95+ (via [rustup](https://rustup.rs)) and a C/C++ compiler
 (Windows: Visual Studio Build Tools C++ workload; Linux: `build-essential`
 plus the GUI dev libraries; macOS: `xcode-select --install`). Full details,
 including the Linux package list, are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
