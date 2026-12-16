@@ -26,5 +26,4 @@ Ideas that are not implemented yet (pull requests welcome).
 - Full typed error kinds (`Parse { file, line }`, `UnsafePath`, `Limit`, ...) replacing the remaining `Error::Msg(String)` catch-all, if/when a caller needs to match on kinds rather than display text.
 - Per-page state structs with `fn ui(&mut self, ctx: &mut PageCtx)` so pages cannot reach any `App` field; split `pages/config.rs`/`pages/scripts.rs` when they grow.
 - Move `.properties` config files to a versioned format with migration, if a key ever needs changing incompatibly. (Current formats are stable and user-editable; migration risk outweighs benefit until then.)
-- Export preview: "files that will change" list before export, plus a CLI dry-run flag.
 - Game-patch regression snapshot: keep a local `--scan-paks` summary and diff it after each KCD2 update to catch parser breakage (CI can't ship game files).

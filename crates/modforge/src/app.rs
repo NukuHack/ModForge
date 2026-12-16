@@ -184,6 +184,11 @@ pub enum Modal {
         errors: usize,
         warnings: usize,
     },
+    /// "Files that will change" preview before a clean export.
+    ExportPreview {
+        mod_index: usize,
+        body: String,
+    },
 }
 
 #[derive(Debug, Clone)]

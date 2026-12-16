@@ -199,6 +199,15 @@ impl App {
                         });
                         close = self.modal_action(ui, "OK", || confirmed = true);
                     }
+                    Modal::ExportPreview { mod_index: _, body } => {
+                        ui.heading(self.t("ui_export_preview_title"));
+                        ui.add_space(8.0);
+                        Self::modal_scroll(ui, "modal_export_preview", 300.0, |ui| {
+                            ui.label(body.as_str());
+                        });
+                        let ok = self.t("ui_export");
+                        close = self.modal_action(ui, &ok, || confirmed = true);
+                    }
                 }
             });
 
@@ -240,7 +249,7 @@ impl App {
                 }
             }
             Modal::UpdateAvailable(release) => open_in_browser(&release.url),
-            Modal::ExportCheck { mod_index, .. } => {
+            Modal::ExportCheck { mod_index, .. } | Modal::ExportPreview { mod_index, .. } => {
                 self.start_export(mod_index, GameRunningGate::Ask);
             }
             Modal::Message { .. } => {}

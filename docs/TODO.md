@@ -104,8 +104,8 @@ small, but verify each:
 
 ## Product and docs
 
-- [ ] Export preview and `--dry-run` are still open. They pair naturally with
-  the new disk-space and game-running checks.
+- [x] Export preview ("files that will change" modal before export, also
+  appended to the checker findings) and `--export-plan <mod-id>` CLI dry-run.
 - [ ] Undo/redo is still the biggest everyday gap. Start with the script
   editor (`TextEdit` has undo built in).
 - [ ] README screenshots are still missing.

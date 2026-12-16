@@ -13,7 +13,7 @@ mod manifest;
 mod scan;
 
 pub use checks::{check_mod_items, diff_table_rows, load_modified_tables, Finding};
-pub use export::{export_mod, ExportOutcome};
+pub use export::{export_mod, export_plan, ExportOutcome, ExportPlan};
 pub use forge::Forge;
 pub use icons::{
     icon_rgba_by_id, index_icons_from_pak, index_icons_from_pak_mode, load_mod_icons_mode,
@@ -304,6 +304,44 @@ mod tests {
         assert_eq!(
             loaded.localizations[&Language::ENGLISH]["xx_my_apple"],
             "My Apple"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_plan_matches_real_export() {
+        let (dir, game) = game_fixture("export-plan");
+        let config = dir.join("config");
+        std::fs::create_dir_all(game.join("Mods/my_mod")).unwrap();
+        let mut m = my_mod();
+        let entry = ItemEntry::by_class("MiscItem").unwrap();
+        m.items.push(ModItem::new(
+            entry,
+            "aaaaaaaa-1111-2222-3333-444444444444",
+            "Tables.pak:Libs/Tables/item/item.xml",
+        ));
+        let mut lang = IndexMap::new();
+        lang.insert("xx_my_apple".to_owned(), "My Apple".to_owned());
+        m.localizations.insert(Language::ENGLISH, lang);
+        let plan = export_plan(&m, game.to_str().unwrap(), &config);
+        assert_eq!(
+            plan.writes,
+            vec![
+                game.join("Mods/my_mod/Data/Tables.pak"),
+                game.join("Mods/my_mod/Localization/English_xml.pak"),
+            ]
+        );
+        assert!(plan.prunes.is_empty());
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        for pak in &plan.writes {
+            assert!(pak.exists(), "planned pak missing: {}", pak.display());
+        }
+        // Removing the localization makes its pak a planned prune.
+        m.localizations.clear();
+        let plan = export_plan(&m, game.to_str().unwrap(), &config);
+        assert_eq!(
+            plan.prunes,
+            vec![game.join("Mods/my_mod/Localization/English_xml.pak")]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

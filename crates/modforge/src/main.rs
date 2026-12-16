@@ -81,6 +81,7 @@ fn main() -> std::process::ExitCode {
         }
         Some("tex") => return tex_cli::main_entry(&args[2..]),
         Some("--scan-paks") => return scan_paks(&args[2..]),
+        Some("--export-plan") => return export_plan_cli(&args[2..]),
         Some("--set") => return set_setting(&args[2..]),
         Some("--settings") => return show_settings(),
         Some("--help" | "-h") => {
@@ -90,6 +91,8 @@ fn main() -> std::process::ExitCode {
                  ModForge --scan-paks [path]  load every .pak under path (recursive, default:\n                               \
                  the configured game dir's Data/) plus loose files, and report\n                               \
                  per pak what parsed and what did not\n  \
+                 ModForge --export-plan MODID print what exporting that mod would write\n                               \
+                 and prune, without writing anything (dry-run)\n  \
                  ModForge --set KEY=VALUE     update one setting (see --settings)\n  \
                  ModForge --settings          show current settings and keys\n  \
                  ModForge --version           print version",
@@ -349,6 +352,44 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
 }
 
 /// `--settings`: print current settings and the keys `--set` takes.
+/// `--export-plan <mod-id>`: dry-run export — print the pak
+/// files an export would write and prune, writing nothing.
+/// Uses the configured game dir and scans mods only (no game
+/// data load), so it stays fast enough for scripts/CI.
+fn export_plan_cli(args: &[String]) -> std::process::ExitCode {
+    let Some(mod_id) = args.first() else {
+        eprintln!("usage: ModForge --export-plan <mod-id>");
+        return std::process::ExitCode::FAILURE;
+    };
+    let config_dir = modforge_core::paths::config_dir();
+    let mut forge = modforge_core::services::Forge::new(config_dir.clone());
+    if forge.user_config.game_dir.trim().is_empty() {
+        eprintln!("no game dir configured (see --settings)");
+        return std::process::ExitCode::FAILURE;
+    }
+    forge.scan_mods();
+    let Some(m) = forge.mods.iter().find(|m| &m.id == mod_id) else {
+        eprintln!(
+            "mod not found: {mod_id} ({} mods scanned)",
+            forge.mods.len()
+        );
+        return std::process::ExitCode::FAILURE;
+    };
+    let plan = modforge_core::services::export_plan(m, &forge.user_config.game_dir, &config_dir);
+    println!("Export plan for {} (dry-run, nothing written):", m.id);
+    if plan.writes.is_empty() {
+        println!("  write: (no pak files)");
+    }
+    for path in &plan.writes {
+        println!("  write: {}", path.display());
+    }
+    for path in &plan.prunes {
+        println!("  prune stale: {}", path.display());
+    }
+    println!("  rollback backup: {}", plan.backup_dir.display());
+    std::process::ExitCode::SUCCESS
+}
+
 fn show_settings() -> std::process::ExitCode {
     let (path, config) = load_config();
     println!("Settings ({})", path.display());

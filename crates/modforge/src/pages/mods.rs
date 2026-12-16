@@ -469,6 +469,47 @@ impl App {
         ok
     }
 
+    /// "Files that will change" text for the export preview:
+    /// pak writes, stale prunes and the rollback backup root.
+    fn export_plan_body(&self, index: usize) -> String {
+        use std::fmt::Write as _;
+        let Some(forge) = &self.forge else {
+            return String::new();
+        };
+        let Some(m) = forge.mods.get(index) else {
+            return String::new();
+        };
+        let plan =
+            modforge_core::services::export_plan(m, &forge.user_config.game_dir, &forge.config_dir);
+        let mut body = String::new();
+        if plan.writes.is_empty() {
+            let _ = writeln!(body, "{}", self.t("ui_export_preview_none"));
+        }
+        for path in &plan.writes {
+            let _ = writeln!(
+                body,
+                "{} {}",
+                self.t("ui_export_preview_write"),
+                path.display()
+            );
+        }
+        for path in &plan.prunes {
+            let _ = writeln!(
+                body,
+                "{} {}",
+                self.t("ui_export_preview_prune"),
+                path.display()
+            );
+        }
+        let _ = write!(
+            body,
+            "{} {}",
+            self.t("ui_export_preview_backup"),
+            plan.backup_dir.display()
+        );
+        body
+    }
+
     pub(super) fn export_clicked(&mut self, index: usize) {
         if !mod_id_valid(&self.mod_form.id) {
             let msg = self.tf("ui_modid_invalid", &[&self.mod_form.id]);
@@ -491,7 +532,11 @@ impl App {
             check_mod_items(m, &forge.user_config.game_dir)
         };
         if findings.is_empty() {
-            self.start_export(index, GameRunningGate::Ask);
+            let body = self.export_plan_body(index);
+            self.modal = Some(Modal::ExportPreview {
+                mod_index: index,
+                body,
+            });
         } else {
             let errors = findings
                 .iter()
@@ -516,6 +561,8 @@ impl App {
                     f.issue
                 );
             }
+            body.push_str("\n\n");
+            body.push_str(&self.export_plan_body(index));
             self.modal = Some(Modal::ExportCheck {
                 mod_index: index,
                 body,

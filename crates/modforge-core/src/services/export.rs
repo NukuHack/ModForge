@@ -23,6 +23,138 @@ pub struct ExportOutcome {
     pub backup_warning: Option<String>,
 }
 
+/// What an export will write and prune, computed without
+/// writing anything (export preview / CLI dry-run). Mirrors
+/// `export_mod`'s conditions at pak granularity; a test keeps
+/// the plan honest against a real export's recorded paks.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ExportPlan {
+    /// Pak files that will be (re)written, sorted.
+    pub writes: Vec<PathBuf>,
+    /// Previously exported paks that will be pruned as stale.
+    pub prunes: Vec<PathBuf>,
+    /// Rollback backup destination root (`Backups/<mod-id>`).
+    pub backup_dir: PathBuf,
+}
+
+#[must_use]
+pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> ExportPlan {
+    let folder = mod_folder(game_dir, &mod_data.id);
+    let mut writes: Vec<PathBuf> = Vec::new();
+    // Staged table/icon paks: one per origin-pak stem.
+    if !mod_data.items.is_empty() || !mod_data.icons.is_empty() {
+        let mut stems: Vec<String> = Vec::new();
+        let mut add_stem = |path: &crate::model::ItemPath| {
+            let stem = path
+                .pak_stem()
+                .unwrap_or(&mod_data.id)
+                .chars()
+                .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+                .collect::<String>();
+            if !stems.contains(&stem) {
+                stems.push(stem);
+            }
+        };
+        for item in &mod_data.items {
+            add_stem(&item.path);
+        }
+        for icon in &mod_data.icons {
+            add_stem(&icon.path);
+        }
+        if !starting_inventory_read(&folder).is_empty() && !stems.contains(&mod_data.id) {
+            stems.push(mod_data.id.clone());
+        }
+        for stem in stems {
+            writes.push(mod_data_dir(game_dir, &mod_data.id).join(format!("{stem}.pak")));
+        }
+    }
+    // Localization text paks.
+    for (lang, _entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
+        let folder = mod_local_dir(game_dir, &mod_data.id).join(format!("{}_xml", lang.pak_stem()));
+        writes.push(PathBuf::from(format!("{}.pak", folder.display())));
+    }
+    // Voiceover paks (same source detection as pack_voiceovers).
+    let local = mod_local_dir(game_dir, &mod_data.id);
+    let mut voice_langs: Vec<Language> = Vec::new();
+    if local.join("Dialog").is_dir() {
+        voice_langs.push(Language::ENGLISH);
+    }
+    if let Ok(rd) = std::fs::read_dir(&local) {
+        for entry in rd.filter_map(std::result::Result::ok) {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(lang) = Language::valid()
+                .find(|l| l.name() == name || l.pak_stem() == name || l.display_name() == name)
+                && path.join("Dialog").is_dir()
+                && !voice_langs.contains(&lang)
+            {
+                voice_langs.push(lang);
+            }
+        }
+    }
+    for lang in voice_langs {
+        let dialog = if lang == Language::ENGLISH && local.join("Dialog").is_dir() {
+            local.join("Dialog")
+        } else {
+            local.join(lang.pak_stem()).join("Dialog")
+        };
+        if any_file(&dialog, |f| {
+            f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogg"))
+        }) {
+            writes.push(local.join(format!("{}.pak", lang.pak_stem())));
+        }
+    }
+    // Loose Data/ files pack into data.pak.
+    let data = mod_data_dir(game_dir, &mod_data.id);
+    if data.is_dir() {
+        let loose = |rel: &str| {
+            let starts_ci = |prefix: &str| {
+                rel.get(..prefix.len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+            };
+            !starts_ci("_stage/")
+                && !crate::util::ends_with_ignore_case(rel, ".pak")
+                && !starts_ci("libs/tables/")
+        };
+        if any_file(&data, |f| {
+            f.strip_prefix(&data)
+                .is_ok_and(|r| loose(&r.to_string_lossy().replace('\\', "/")))
+        }) {
+            writes.push(data.join("data.pak"));
+        }
+    }
+    writes.sort();
+    writes.dedup();
+    // Stale prunes: recorded last time, not written this time.
+    let record = config_dir
+        .join("exported-paks")
+        .join(format!("{}.txt", mod_data.id));
+    let previous: Vec<String> = std::fs::read_to_string(&record)
+        .map(|t| t.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    let current: Vec<String> = writes
+        .iter()
+        .filter_map(|p| {
+            p.strip_prefix(&folder)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    let prunes = previous
+        .iter()
+        .filter(|rel| !current.contains(rel))
+        .filter_map(|rel| stale_export_target(&folder, rel))
+        .collect();
+    ExportPlan {
+        writes,
+        prunes,
+        backup_dir: config_dir.join("Backups").join(&mod_data.id),
+    }
+}
+
 pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Result<ExportOutcome> {
     if !crate::mods::mod_id_valid(&mod_data.id) {
         return Err(crate::error::Error::msg(format!(
@@ -136,7 +268,7 @@ fn stale_export_target(folder: &Path, rel: &str) -> Option<PathBuf> {
 }
 
 fn write_mod_localization(mod_data: &ModData, game_dir: &str) -> Result<()> {
-    for (lang, entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
+    for (lang, _entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
         let path = loc_export(game_dir, *lang, &mod_data.id);
         write_table(entries, &path)?;
         // game >= 1.3 inner name: <language>_xml__<modid>.xml
