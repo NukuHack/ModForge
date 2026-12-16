@@ -50,6 +50,29 @@ pub enum Page {
 }
 
 impl Page {
+    /// Every page, in declaration order (smoke tests render each).
+    #[cfg(test)]
+    pub const ALL: [Page; 18] = [
+        Page::Home,
+        Page::Mods,
+        Page::ModEdit,
+        Page::Items,
+        Page::ItemEdit,
+        Page::Storm,
+        Page::Lang,
+        Page::LangEdit,
+        Page::Archive,
+        Page::KcdConverter,
+        Page::Loadouts,
+        Page::Conflicts,
+        Page::Audio,
+        Page::Skin,
+        Page::Merge,
+        Page::Scripts,
+        Page::Config,
+        Page::Settings,
+    ];
+
     pub const fn title_key(self) -> &'static str {
         // in enum declaration order
         [
@@ -411,47 +434,16 @@ macro_rules! toast_methods {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context) -> App {
-        apply_theme(ctx);
-        // Embedded font subsets only, synchronously: discovering
-        // and reading system CJK fonts (fc-match subprocesses,
-        // font-dir scans, tens of MB of TTCs) used to delay the
-        // first frame/splash. They load on a thread and swap in
-        // via JobMsg::SystemFonts; the subsets cover UI text
-        // meanwhile, so the swap only widens game-text coverage.
-        install_fonts(ctx, Vec::new());
-        let (tx, rx) = channel();
-        let font_tx = tx.clone();
-        let font_ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let fonts = system_cjk_fonts();
-            if !fonts.is_empty() {
-                let _ = font_tx.send(JobMsg::SystemFonts(fonts));
-                font_ctx.request_repaint();
-            }
-        });
-        // boot services off the UI thread, splash meanwhile
-        let tx2 = tx.clone();
-        let ctx2 = ctx.clone();
-        std::thread::spawn(move || {
-            run_job_catching(
-                &tx2,
-                "Loading game data".to_owned(),
-                false,
-                JobRecovery::RestoreForge,
-                move |tx| {
-                    let mut forge = Forge::new(modforge_core::paths::config_dir());
-                    forge.init();
-                    let _ = tx.send(JobMsg::ForgeReady(Box::new(forge)));
-                },
-            );
-            ctx2.request_repaint();
-        });
-        let config_dir = modforge_core::paths::config_dir();
-        let log = modforge_core::log::LogFile::in_config_dir(&config_dir);
-        log.session_header(modforge_core::update::app_version());
-        let recovery_files = modforge_core::recovery::recovery_files(&config_dir);
-        let mut app = App {
+    /// App with default presentation state and no data loaded.
+    /// `new` adds boot/font threads and recovery notice; tests
+    /// use this directly so no thread touches the real config dir.
+    fn blank(
+        ctx: &egui::Context,
+        tx: Sender<JobMsg>,
+        rx: Receiver<JobMsg>,
+        log: modforge_core::log::LogFile,
+    ) -> App {
+        App {
             forge: None,
             log,
             recovery_refreshed: None,
@@ -533,7 +525,50 @@ impl App {
             conflict_scan: None,
             conflict_report: None,
             conflict_text: String::new(),
-        };
+        }
+    }
+
+    pub fn new(ctx: &egui::Context) -> App {
+        apply_theme(ctx);
+        // Embedded font subsets only, synchronously: discovering
+        // and reading system CJK fonts (fc-match subprocesses,
+        // font-dir scans, tens of MB of TTCs) used to delay the
+        // first frame/splash. They load on a thread and swap in
+        // via JobMsg::SystemFonts; the subsets cover UI text
+        // meanwhile, so the swap only widens game-text coverage.
+        install_fonts(ctx, Vec::new());
+        let (tx, rx) = channel();
+        let font_tx = tx.clone();
+        let font_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let fonts = system_cjk_fonts();
+            if !fonts.is_empty() {
+                let _ = font_tx.send(JobMsg::SystemFonts(fonts));
+                font_ctx.request_repaint();
+            }
+        });
+        // boot services off the UI thread, splash meanwhile
+        let tx2 = tx.clone();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            run_job_catching(
+                &tx2,
+                "Loading game data".to_owned(),
+                false,
+                JobRecovery::RestoreForge,
+                move |tx| {
+                    let mut forge = Forge::new(modforge_core::paths::config_dir());
+                    forge.init();
+                    let _ = tx.send(JobMsg::ForgeReady(Box::new(forge)));
+                },
+            );
+            ctx2.request_repaint();
+        });
+        let config_dir = modforge_core::paths::config_dir();
+        let log = modforge_core::log::LogFile::in_config_dir(&config_dir);
+        log.session_header(modforge_core::update::app_version());
+        let recovery_files = modforge_core::recovery::recovery_files(&config_dir);
+        let mut app = Self::blank(ctx, tx, rx, log);
         // A previous crash dumped unsaved editor state: point at
         // it (toast + log), never auto-apply.
         if let Some(latest) = recovery_files.last() {
@@ -2228,5 +2263,111 @@ mod job_panic_tests {
             Ok(JobMsg::ArchiveDone(Ok(text))) if text == "done"
         ));
         assert!(rx.try_recv().is_err(), "no spurious failure message");
+    }
+}
+
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    fn test_app() -> App {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        install_fonts(&ctx, Vec::new());
+        let (tx, rx) = channel();
+        let dir = std::env::temp_dir().join(format!("modforge-smoke-{}", std::process::id()));
+        let log = modforge_core::log::LogFile::in_config_dir(&dir);
+        let mut app = App::blank(&ctx, tx, rx, log);
+        app.forge = Some(Forge::new(dir));
+        app
+    }
+
+    fn render(app: App) {
+        // Install the app fonts (symbols subset) into the
+        // harness context, or glyphs like ▶ panic as missing.
+        let mut harness = Harness::builder()
+            .with_size(egui::Vec2::new(1280.0, 800.0))
+            // Crash-on-render smoke only: emoji in test data has
+            // no glyph in the embedded subsets, and some ComboBoxes
+            // still lack accessible names (tracked separately).
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_context_setup(|ctx| {
+                apply_theme(ctx);
+                install_fonts(ctx, Vec::new());
+            })
+            .build_ui_state(|ui, app: &mut App| app.ui_inner(ui), app);
+        // Bounded steps, not run(): the splash spinner repaints
+        // forever by design. Three frames settle caches/layout.
+        harness.run_steps(3);
+    }
+
+    #[test]
+    fn splash_renders_without_forge() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = channel();
+        let dir = std::env::temp_dir().join(format!("modforge-smoke-{}", std::process::id()));
+        let log = modforge_core::log::LogFile::in_config_dir(&dir);
+        render(App::blank(&ctx, tx, rx, log));
+    }
+
+    #[test]
+    fn every_page_renders_empty() {
+        for page in Page::ALL {
+            let mut app = test_app();
+            app.page = page;
+            render(app);
+        }
+    }
+
+    fn populated_app() -> App {
+        let mut app = test_app();
+        let perk = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
+        let mut m = modforge_core::model::ModData::new(
+            "smoke_mod",
+            "Smoke Mod ő🐾",
+            "desc",
+            "tester",
+            "1.0",
+            "2026",
+        );
+        m.add_item(ModItem::new(
+            perk,
+            "smoke_perk",
+            "data.pak:Libs/Tables/perk__smoke_mod.xml",
+        ));
+        if let Some(forge) = &mut app.forge {
+            forge.mods.push(m);
+            forge.game.add_item(ModItem::new(
+                perk,
+                "base_perk",
+                "Tables.pak:Libs/Tables/perk.xml",
+            ));
+        }
+        app
+    }
+
+    #[test]
+    fn pages_render_populated() {
+        for page in [
+            Page::Home,
+            Page::Mods,
+            Page::Items,
+            Page::Lang,
+            Page::Loadouts,
+        ] {
+            let mut app = populated_app();
+            app.page = page;
+            render(app);
+        }
+        let mut app = populated_app();
+        app.page = Page::Mods;
+        app.modal = Some(Modal::Confirm {
+            title: "Sure?".to_owned(),
+            body: "Really sure ő🐾".to_owned(),
+            action: ConfirmAction::EmptyTrash,
+        });
+        render(app);
     }
 }

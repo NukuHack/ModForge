@@ -98,6 +98,7 @@ ModForge is written in Rust and bundles the following crates. Each is used under
 | egui-wgpu | 0.38.0 | MIT OR Apache-2.0 |
 | egui-winit | 0.38.0 | MIT OR Apache-2.0 |
 | egui_glow | 0.38.0 | MIT OR Apache-2.0 |
+| egui_kittest | 0.38.0 | MIT OR Apache-2.0 |
 | either | 1.19.0 | MIT OR Apache-2.0 |
 | emath | 0.38.0 | MIT OR Apache-2.0 |
 | endi | 1.1.1 | MIT |
@@ -170,6 +171,7 @@ ModForge is written in Rust and bundles the following crates. Each is used under
 | jobserver | 0.1.35 | MIT OR Apache-2.0 |
 | jpeg-decoder | 0.3.2 | MIT OR Apache-2.0 |
 | js-sys | 0.3.107 | MIT OR Apache-2.0 |
+| kittest | 0.5.0 | MIT OR Apache-2.0 |
 | khronos_api | 3.1.0 | Apache-2.0 |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT |
 | libbz2-rs-sys | 0.2.7 | bzip2-1.0.6 |

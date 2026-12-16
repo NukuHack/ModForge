@@ -175,3 +175,52 @@ impl App {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn panic_payload_shapes() {
+        assert_eq!(panic_message(&"boom"), "boom");
+        assert_eq!(panic_message(&"boom".to_owned()), "boom");
+        assert_eq!(panic_message(&42_i32), "unknown panic payload");
+    }
+
+    #[test]
+    fn panic_without_recovery_does_not_restore_forge() {
+        let (tx, rx) = channel();
+        run_job_catching(&tx, "export".to_owned(), true, JobRecovery::None, |_tx| {
+            panic!("disk on fire")
+        });
+        match rx.try_recv() {
+            Ok(JobMsg::Failed(failure)) => {
+                assert_eq!(failure.message, "disk on fire");
+                assert!(failure.clears_busy);
+                assert!(!failure.restore_forge);
+            }
+            _ => panic!("expected JobMsg::Failed"),
+        }
+    }
+
+    #[test]
+    fn panic_with_non_string_payload_still_reports() {
+        let (tx, rx) = channel();
+        run_job_catching(
+            &tx,
+            "boot".to_owned(),
+            false,
+            JobRecovery::RestoreForge,
+            |_tx| std::panic::panic_any(7_i32),
+        );
+        match rx.try_recv() {
+            Ok(JobMsg::Failed(failure)) => {
+                assert_eq!(failure.message, "unknown panic payload");
+                assert!(!failure.clears_busy);
+                assert!(failure.restore_forge);
+            }
+            _ => panic!("expected JobMsg::Failed"),
+        }
+    }
+}

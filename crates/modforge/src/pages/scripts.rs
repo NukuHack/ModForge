@@ -1116,6 +1116,19 @@ mod pure_logic_tests {
         }
         assert_eq!(byte_to_char(text, 999), 5); // clamped
         assert_eq!(byte_to_char("", 0), 0);
+        // CJK (3 bytes each) and a combining mark (2 bytes, its
+        // own char): cursor math is per char, not per grapheme.
+        let cjk = "中文e\u{301}한";
+        assert_eq!(char_to_byte(cjk, 2), 6);
+        assert_eq!(char_to_byte(cjk, 3), 7);
+        assert_eq!(char_to_byte(cjk, 4), 9);
+        assert_eq!(byte_to_char(cjk, 6), 2);
+        // Mid-char byte index clamps back to the boundary.
+        assert_eq!(byte_to_char(cjk, 7), 3);
+        assert_eq!(byte_to_char(cjk, 8), 3);
+        for i in 0..=cjk.chars().count() {
+            assert_eq!(byte_to_char(cjk, char_to_byte(cjk, i)), i);
+        }
     }
 
     fn sections(source: &str) -> Vec<(String, egui::Color32)> {

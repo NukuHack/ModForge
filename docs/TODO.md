@@ -52,13 +52,13 @@ small, but verify each:
 
 ## Testing
 
-- [ ] The GUI crate still has about 8 tests against about 155 in core. Add
+- [x] The GUI crate still has about 8 tests against about 155 in core. Add
   `egui_kittest` render smoke tests per page (empty and populated state).
   This is now much easier because each page is its own file.
-- [ ] Extract the pure helpers (`cfg_line_matches`, `cfg_numeric_step`,
+- [x] Extract the pure helpers (`cfg_line_matches`, `cfg_numeric_step`,
   `char_to_byte`, `lua_highlight`) and unit test them. Check whether they
   moved into `widgets.rs`, and add multi-byte (CJK, emoji) cases.
-- [ ] Add tests for the new modules: `jobs.rs` (panic becomes `Failed`,
+- [x] Add tests for the new modules: `jobs.rs` (panic becomes `Failed`,
   single-flight refusal, `RestoreForge` recovery) can be tested without a
   window, and `game_process::is_kcd2_process_name` already looks testable.
 - [x] Add a symlink test for the directory-level code, not just archive
