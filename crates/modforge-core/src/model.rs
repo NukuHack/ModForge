@@ -895,6 +895,29 @@ impl ModItem {
             .filter(|a| LANG_ATTR_HINTS.contains(&a.name) && matches!(a.value, AttrValue::Str(_)))
             .collect()
     }
+    /// In-game console command that grants this row to the player,
+    /// for quick testing of a modded item/perk/buff (ported from
+    /// upstream Destuur/ModForge's "copy command" action). `None`
+    /// for table rows that cannot be granted this way, and for an
+    /// empty id. Ids are verbatim in this app, so the Lua forms
+    /// escape `\` and `'` instead of assuming a well-behaved id.
+    #[must_use]
+    pub fn console_command(&self) -> Option<String> {
+        if self.id.trim().is_empty() {
+            return None;
+        }
+        let lua_id = self.id.replace('\\', "\\\\").replace('\'', "\\'");
+        match self.entry.class {
+            "Perk" => Some(format!("#player.soul:AddPerk('{lua_id}')")),
+            "Buff" => Some(format!("#player.soul:AddBuff('{lua_id}')")),
+            // Inventory rows live in item.xml; STORM rows are
+            // item-like enough that upstream grants them the same way.
+            _ if self.entry.file_name == "item" || self.entry.is_storm() => {
+                Some(format!("wh_cheat_addItem {}", self.id))
+            }
+            _ => None,
+        }
+    }
     #[must_use]
     pub fn details(&self) -> String {
         let mut out = format!(
@@ -1133,6 +1156,42 @@ mod tests {
         // case-insensitive path beats case-insensitive stem
         assert_eq!(m.get_icon("sWoRd").unwrap().path.inner(), "SWORD");
         assert!(m.get_icon("axe").is_none());
+    }
+
+    #[test]
+    fn console_command_grants_items_perks_and_buffs_only() {
+        let command = |class: &str, id: &str| {
+            ModItem::new(ItemEntry::by_class(class).unwrap(), id, "x.pak:a.xml").console_command()
+        };
+        assert_eq!(
+            command("MeleeWeapon", "sword_01").as_deref(),
+            Some("wh_cheat_addItem sword_01")
+        );
+        assert_eq!(
+            command("Food", "bread").as_deref(),
+            Some("wh_cheat_addItem bread")
+        );
+        assert_eq!(
+            command("Storm", "storm_01").as_deref(),
+            Some("wh_cheat_addItem storm_01")
+        );
+        assert_eq!(
+            command("Perk", "perk_01").as_deref(),
+            Some("#player.soul:AddPerk('perk_01')")
+        );
+        assert_eq!(
+            command("Buff", "buff_01").as_deref(),
+            Some("#player.soul:AddBuff('buff_01')")
+        );
+        // verbatim ids: quotes/backslashes cannot break out of the Lua string
+        assert_eq!(
+            command("Perk", r"o'brien\test").as_deref(),
+            Some(r"#player.soul:AddPerk('o\'brien\\test')")
+        );
+        // rows that cannot be granted, and empty ids, get no command
+        assert_eq!(command("Skill", "alchemy"), None);
+        assert_eq!(command("PerkBuff", "x"), None);
+        assert_eq!(command("MeleeWeapon", "  "), None);
     }
 
     #[test]

@@ -351,6 +351,7 @@ impl App {
             "ui_attributes",
             "ui_attribute",
             "ui_live_preview",
+            "ui_copy_console_command",
         ]
         .map(|k| self.t(k));
         // add_to_mod above may have closed/replaced the editor;
@@ -399,6 +400,11 @@ impl App {
                 }
                 if ui.button(&labels[5]).clicked() {
                     ui.ctx().copy_text(editor.item.id.clone());
+                }
+                if let Some(command) = editor.item.console_command()
+                    && ui.button(&labels[9]).on_hover_text(&command).clicked()
+                {
+                    ui.ctx().copy_text(command);
                 }
             });
             ui.label(

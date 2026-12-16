@@ -29,7 +29,8 @@ On first start open **Settings** and select your Kingdom Come: Deliverance II fo
   non-colliding ids if you want.
 - **Items, perks, buffs, localisation (16 languages), STORM rules, Lua scripts** –
   editors with validation against the game's own `item.xsd` and vanilla value ranges,
-  undo/redo (buttons + Ctrl+Z) and Ctrl+S save.
+  undo/redo (buttons + Ctrl+Z) and Ctrl+S save. **Copy Console Command** gives
+  you the in-game command to grant an item/perk/buff to Henry for testing.
   Base-game rows load in parallel and stay searchable/filterable at full size.
 - **Loadouts** – mod list per save file (`Mods/mod_order.txt`), summed buff preview,
   conflict warning.

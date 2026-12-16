@@ -27,6 +27,7 @@
 | Path-prefix (separate `.pak`) per item | Manual |
 | Related items bundle (Perk ↔ PerkBuff ↔ Buff): copy/duplicate together with fresh random ids, references rewritten | Tested (logic), Manual (page) |
 | Item list shows class + human name (`perk_name`/`buff_name`), search matches name | Manual |
+| Copy console command (`wh_cheat_addItem`, `AddPerk`, `AddBuff`) from item detail/editor | Tested (command generation), Manual (button) |
 
 ## Load order and conflicts
 | Feature | Status |
@@ -60,7 +61,7 @@
 | Update notification once per version, opt-out (Settings toggle, env, properties; `--no-default-features` removes it) | Tested |
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
-| Audio | Browse/play .ogg/.wav/.mp3 (rodio) |
+| Audio | Browse/play .ogg/.wav (rodio) |
 | Config (.cfg) | Comment/bind-preserving editor; English details for 487 bundled cvars, DumpCommandsVars import for the full game list, red duplicate/already-present highlighting, clear-duplicates, documented-vs-suggested value guidance |
 | Skin / Hiding Groups | Patch .skin vertex-color alpha hiding groups, batch folders, generate missing color chunk |
 | Merge Paks | Merge many paks into one; identical duplicates auto-merge, differing entries are conflicts resolved by picking the winning source |

@@ -91,7 +91,12 @@ cached (can be turned off).
 The heart of the app. Pick a source (base game or a mod), filter by type, search by
 id or human name, inspect a row, then: edit it, add it to a mod, copy it **with its
 related rows**, toggle it in Henry's starting inventory, replace its icon, edit its
-localisation. Table edits export as XML table overrides — binary `.tbl`
+localisation. For rows the game can grant directly (inventory items, perks,
+buffs, STORM items), **Copy Console Command** in the detail pane and item
+editor copies the in-game command that gives it to Henry
+(`wh_cheat_addItem <id>`, `#player.soul:AddPerk('<id>')`,
+`#player.soul:AddBuff('<id>')`) — handy for testing a modded row without
+hunting for it in the world. Table edits export as XML table overrides — binary `.tbl`
 writing is not supported yet (`.tbl` files are read/parsed only).
 
 *Why bundles:* a perk is not one row — `Perk` + `PerkBuff` + `Buff` reference each
@@ -177,7 +182,7 @@ real game files can settle: whether BC5 `_ddna` normals are UNORM or SNORM —
 `ModForge tex info` on a real file answers it.
 
 ### Audio
-Browse a folder, filter, play/stop `.ogg`/`.wav`/`.mp3`. For checking voiceover
+Browse a folder, filter, play/stop `.ogg`/`.wav`. For checking voiceover
 and sound files before packing them (export packs `Localization/Dialog/**.ogg`
 into the right language pak automatically).
 

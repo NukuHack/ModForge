@@ -639,6 +639,7 @@
 	<!-- English -->
 	<Row><Cell>ui_copy_id</Cell><Cell/><Cell>Copy ID</Cell></Row>
 	<Row><Cell>ui_copy_all_details</Cell><Cell/><Cell>Copy All Details</Cell></Row>
+	<Row><Cell>ui_copy_console_command</Cell><Cell/><Cell>Copy Console Command</Cell></Row>
 	<Row><Cell>ui_edit_item</Cell><Cell/><Cell>Edit Item</Cell></Row>
 	<Row><Cell>ui_edit_lang</Cell><Cell/><Cell>Edit Lang</Cell></Row>
 	<Row><Cell>ui_add_to_mod</Cell><Cell/><Cell>Add to Mod</Cell></Row>
@@ -648,6 +649,7 @@
 	<Row><Cell>ui_cancel</Cell><Cell/><Cell>Cancel</Cell></Row>
 	<Row><Cell>ui_copied_id</Cell><Cell/><Cell>ID copied: {0}</Cell></Row>
 	<Row><Cell>ui_copied_all_details</Cell><Cell/><Cell>All details copied to clipboard</Cell></Row>
+	<Row><Cell>ui_copied_console_command</Cell><Cell/><Cell>Console command copied: {0}</Cell></Row>
 	<Row><Cell>ui_copied_key</Cell><Cell/><Cell>Key copied: {0}</Cell></Row>
 	<Row><Cell>ui_copied_value</Cell><Cell/><Cell>Value copied</Cell></Row>
 	<Row><Cell>ui_target_mod</Cell><Cell/><Cell>Target mod:</Cell></Row>

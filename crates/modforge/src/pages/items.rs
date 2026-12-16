@@ -454,6 +454,15 @@ impl App {
                         ui.ctx().copy_text(item.details());
                         self.success_key("ui_copied_all_details", &[]);
                     }
+                    if let Some(command) = item.console_command()
+                        && ui
+                            .button(self.t("ui_copy_console_command"))
+                            .on_hover_text(&command)
+                            .clicked()
+                    {
+                        ui.ctx().copy_text(command.clone());
+                        self.success_key("ui_copied_console_command", &[&command]);
+                    }
                     if ui.button(self.t("ui_edit_item")).clicked() {
                         self.open_item_editor(item.clone(), self.item_source);
                     }
