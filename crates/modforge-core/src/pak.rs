@@ -145,35 +145,40 @@ where
         return entries.iter().map(|e| map(&e.name, &e.data)).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<std::sync::Mutex<Option<T>>> =
-        wanted.iter().map(|_| std::sync::Mutex::new(None)).collect();
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                let Ok(mut zip) = open_pak(path) else {
-                    return;
-                };
-                loop {
-                    let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((index, name)) = wanted.get(slot) else {
-                        return;
+    // Workers return (slot, value) pairs through their join handles
+    // instead of writing into Mutex slots; order is restored after.
+    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    let Ok(mut zip) = open_pak(path) else {
+                        return mine;
                     };
-                    let data = zip
-                        .by_index(*index)
-                        .ok()
-                        .and_then(|mut entry| read_capped(&mut entry).ok().flatten());
-                    if let Some(data) = data {
-                        *slots[slot].lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(map(name, &data));
+                    loop {
+                        let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((index, name)) = wanted.get(slot) else {
+                            break;
+                        };
+                        let data = zip
+                            .by_index(*index)
+                            .ok()
+                            .and_then(|mut entry| read_capped(&mut entry).ok().flatten());
+                        if let Some(data) = data {
+                            mine.push((slot, map(name, &data)));
+                        }
                     }
-                }
-            });
-        }
+                    mine
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
     });
-    slots
-        .into_iter()
-        .filter_map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner()))
-        .collect()
+    done.sort_by_key(|(slot, _)| *slot);
+    done.into_iter().map(|(_, value)| value).collect()
 }
 
 /// Streaming variant of [`read_entries_filtered`]: `on_entry` runs per

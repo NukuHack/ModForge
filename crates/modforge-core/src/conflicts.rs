@@ -453,7 +453,9 @@ impl ConflictPrefs {
     }
 }
 
-pub type TitleFetcher = Box<dyn Fn(&str) -> Option<String> + Send>;
+/// Plain fn pointer: the only fetcher is `fetch_workshop_title`
+/// (plus test stubs), nothing captures state.
+pub type TitleFetcher = fn(&str) -> Option<String>;
 
 /// Steam Workshop title cache (`workshop-titles.properties`).
 pub struct WorkshopTitles {
@@ -485,7 +487,7 @@ impl WorkshopTitles {
     }
     pub fn with_http(path: PathBuf) -> Self {
         let mut t = Self::load(path);
-        t.fetcher = Some(Box::new(fetch_workshop_title));
+        t.fetcher = Some(fetch_workshop_title);
         t
     }
     pub fn title(&mut self, id: &str) -> Option<String> {
@@ -633,7 +635,7 @@ mod tests {
         let path = dir.join("workshop-titles.properties");
         let mut titles = WorkshopTitles::load(path.clone());
         assert_eq!(titles.title("not-a-number"), None);
-        titles.fetcher = Some(Box::new(|id| Some(format!("Title {id}"))));
+        titles.fetcher = Some(|id| Some(format!("Title {id}")));
         assert_eq!(titles.title("123").as_deref(), Some("Title 123"));
         titles.flush();
         let mut again = WorkshopTitles::load(path);

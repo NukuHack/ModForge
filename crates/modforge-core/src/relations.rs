@@ -8,7 +8,6 @@
 use crate::model::{AttrValue, ModItem};
 use indexmap::{IndexMap, IndexSet};
 use std::collections::HashSet;
-use std::sync::Arc;
 
 /// Attribute names known to reference another row's id.
 const REF_ATTRS: &[&str] = &[
@@ -91,15 +90,23 @@ fn tokens(value: &str) -> impl Iterator<Item = &str> {
 /// generation and reuses it for every selection.
 #[derive(Debug, Default)]
 pub struct RelationIndex {
-    by_id: IndexMap<String, Vec<usize>>,
-    referrers: IndexMap<Arc<str>, Vec<usize>>,
-    refs: Vec<Vec<Arc<str>>>,
+    /// Every distinct id (row ids and referenced ids) stored once;
+    /// everything below refers to it by index. Not `&'a str` borrows
+    /// from the pool: the GUI caches this index in the same struct
+    /// that owns the pool, which a lifetime cannot express
+    /// (self-referential), and not `Arc<str>`: one owned copy plus
+    /// `u32` indices is smaller and needs no refcounting.
+    ids: IndexSet<String>,
+    by_id: IndexMap<u32, Vec<usize>>,
+    referrers: IndexMap<u32, Vec<usize>>,
+    refs: Vec<Vec<u32>>,
     classes: Vec<&'static str>,
 }
 
 impl RelationIndex {
     fn with_capacity(rows: usize) -> RelationIndex {
         RelationIndex {
+            ids: IndexSet::with_capacity(rows),
             by_id: IndexMap::with_capacity(rows),
             referrers: IndexMap::new(),
             refs: Vec::with_capacity(rows),
@@ -107,32 +114,25 @@ impl RelationIndex {
         }
     }
 
-    fn index_one(&mut self, pos: usize, item: &ModItem) {
-        // get_mut first: entry() would clone the id even on a hit
-        // (duplicate ids across classes are common at base-game scale)
-        match self.by_id.get_mut(&item.id) {
-            Some(positions) => positions.push(pos),
-            None => {
-                self.by_id.insert(item.id.clone(), vec![pos]);
-            }
+    fn intern_id(&mut self, id: &str) -> u32 {
+        if let Some(index) = self.ids.get_index_of(id) {
+            return index as u32;
         }
+        self.ids.insert(id.to_owned());
+        (self.ids.len() - 1) as u32
+    }
+
+    fn index_one(&mut self, pos: usize, item: &ModItem) {
+        let own = self.intern_id(&item.id);
+        self.by_id.entry(own).or_default().push(pos);
         self.classes.push(item.entry.class);
         // A row's own single id attribute is not a reference to
         // itself; composite-key parts are references to other rows.
-        // Arc<str>: the same allocation keys `referrers` and sits in
-        // `refs`, instead of cloning the target id twice.
-        let refs: Vec<Arc<str>> = referenced_ids(item)
-            .into_iter()
-            .filter(|id| item.entry.id_key.contains('+') || *id != item.id)
-            .map(Arc::from)
-            .collect();
-        for target in &refs {
-            match self.referrers.get_mut(target.as_ref()) {
-                Some(positions) => positions.push(pos),
-                None => {
-                    self.referrers.insert(Arc::clone(target), vec![pos]);
-                }
-            }
+        let mut targets = referenced_ids(item);
+        targets.retain(|id| item.entry.id_key.contains('+') || *id != item.id);
+        let refs: Vec<u32> = targets.into_iter().map(|id| self.intern_id(id)).collect();
+        for &target in &refs {
+            self.referrers.entry(target).or_default().push(pos);
         }
         self.refs.push(refs);
     }
@@ -182,13 +182,25 @@ impl RelationIndex {
         });
         let mut out = RelationIndex::with_capacity(pool.len());
         for part in parts {
+            // Translate the chunk's id indices into the merged table.
+            let remap: Vec<u32> = part.ids.iter().map(|id| out.intern_id(id)).collect();
             for (id, positions) in part.by_id {
-                out.by_id.entry(id).or_default().extend(positions);
+                out.by_id
+                    .entry(remap[id as usize])
+                    .or_default()
+                    .extend(positions);
             }
             for (id, positions) in part.referrers {
-                out.referrers.entry(id).or_default().extend(positions);
+                out.referrers
+                    .entry(remap[id as usize])
+                    .or_default()
+                    .extend(positions);
             }
-            out.refs.extend(part.refs);
+            out.refs.extend(
+                part.refs
+                    .into_iter()
+                    .map(|refs| refs.into_iter().map(|id| remap[id as usize]).collect()),
+            );
             out.classes.extend(part.classes);
         }
         out
@@ -200,8 +212,9 @@ impl RelationIndex {
         // by_id + the per-position class table replaces a second
         // (class, id) map: one less id clone per row at build, and
         // no owned key allocation per lookup.
+        let id = self.ids.get_index_of(id)? as u32;
         self.by_id
-            .get(id)?
+            .get(&id)?
             .iter()
             .copied()
             .find(|&pos| self.classes.get(pos) == Some(&class))
@@ -211,7 +224,10 @@ impl RelationIndex {
     /// attribute values resolve through this).
     #[must_use]
     pub fn positions_with_id(&self, id: &str) -> &[usize] {
-        self.by_id.get(id).map_or(&[], Vec::as_slice)
+        self.ids
+            .get_index_of(id)
+            .and_then(|id| self.by_id.get(&(id as u32)))
+            .map_or(&[], Vec::as_slice)
     }
 
     fn neighbours(&self, pos: usize, id: &str) -> impl Iterator<Item = usize> + '_ {
@@ -220,8 +236,14 @@ impl RelationIndex {
             .get(pos)
             .into_iter()
             .flatten()
-            .flat_map(|target| self.by_id.get(&**target).into_iter().flatten().copied());
-        let backward = self.referrers.get(id).into_iter().flatten().copied();
+            .flat_map(|target| self.by_id.get(target).into_iter().flatten().copied());
+        let backward = self
+            .ids
+            .get_index_of(id)
+            .and_then(|id| self.referrers.get(&(id as u32)))
+            .into_iter()
+            .flatten()
+            .copied();
         forward.chain(backward)
     }
 

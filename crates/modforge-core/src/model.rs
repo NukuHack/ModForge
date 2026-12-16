@@ -6,7 +6,7 @@ use crate::data_tables::{BUFF_PARAMS, ENTRIES, VALUE_ENUMS};
 use crate::language::Language;
 use crate::util::{format_double, format_double_java, parse_double, stem_of};
 use crate::xml::XmlNode;
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -327,15 +327,15 @@ pub fn intern(text: &str) -> &'static str {
     // attribute names millions of times; even a shared RwLock read
     // per attribute serializes cores.
     thread_local! {
-        static CACHE: std::cell::RefCell<IndexMap<String, &'static str>> =
-            std::cell::RefCell::new(IndexMap::new());
+        static CACHE: std::cell::RefCell<IndexSet<&'static str>> =
+            std::cell::RefCell::new(IndexSet::new());
     }
     if let Some(s) = CACHE.with(|c| c.borrow().get(text).copied()) {
         return s;
     }
     let interned = intern_global(text);
     CACHE.with(|c| {
-        c.borrow_mut().insert(text.to_owned(), interned);
+        c.borrow_mut().insert(interned);
     });
     interned
 }

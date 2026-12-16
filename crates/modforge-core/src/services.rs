@@ -157,20 +157,30 @@ fn generic_entry(
         .or_else(|| element.attrs.first().map(|(n, _)| n.as_str()))
         .unwrap_or("name")
         .to_owned();
-    static CACHE: OnceLock<Mutex<HashMap<String, &'static ItemEntry>>> = OnceLock::new();
+    // Keyed by interned strings: no formatted key allocation per
+    // generic row, and the entry reuses the same interned copies.
+    // The entry itself is leaked once per distinct kind: items hold
+    // `&'static ItemEntry` and outlive the parse (and the mod), so a
+    // lifetime here would infect ModItem and everything above it.
+    type Key = (&'static str, &'static str, &'static str, &'static str);
+    static CACHE: OnceLock<Mutex<HashMap<Key, &'static ItemEntry>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = format!("{tag}|{parent}|{file_stem}|{id_key}");
+    let key: Key = (
+        crate::model::intern(tag),
+        crate::model::intern(parent),
+        crate::model::intern(file_stem),
+        crate::model::intern(&id_key),
+    );
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(e) = cache.get(&key) {
         return e;
     }
-    let leak = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
     let entry: &'static ItemEntry = Box::leak(Box::new(ItemEntry {
-        class: leak(tag),
-        id_key: leak(&id_key),
-        file_name: leak(file_stem),
-        xml_obj_name: leak(tag),
-        parent_name: leak(parent),
+        class: key.0,
+        id_key: key.3,
+        file_name: key.2,
+        xml_obj_name: key.0,
+        parent_name: key.1,
         table_version: "1",
         show_in_display: true,
         is_tree: true,
@@ -304,26 +314,29 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
             .collect()
     } else {
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let slots: Vec<std::sync::Mutex<Option<Vec<ModItem>>>> =
-            paks.iter().map(|_| std::sync::Mutex::new(None)).collect();
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| loop {
-                    let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(pak) = paks.get(slot) else { return };
-                    *slots[slot].lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(load_pak_items(pak, include_generic));
-                });
-            }
+        // Workers return (slot, items) through their join handles
+        // instead of writing into Mutex slots; order restored after.
+        let mut done: Vec<(usize, Vec<ModItem>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut mine = Vec::new();
+                        loop {
+                            let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(pak) = paks.get(slot) else { break };
+                            mine.push((slot, load_pak_items(pak, include_generic)));
+                        }
+                        mine
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect()
         });
-        slots
-            .into_iter()
-            .map(|slot| {
-                slot.into_inner()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .unwrap_or_default()
-            })
-            .collect()
+        done.sort_by_key(|(slot, _)| *slot);
+        done.into_iter().map(|(_, items)| items).collect()
     };
     merge_item_parts(parts)
 }

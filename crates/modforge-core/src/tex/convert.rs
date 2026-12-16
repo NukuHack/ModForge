@@ -9,7 +9,7 @@
 use crate::tex::kcd::{self, header_len, suffixed, KcdTexture};
 use crate::tex::{Result, TexError};
 use rusty_dds::{Dds, DecodeContent, SubresourceId};
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use tiff::encoder::{colortype, TiffEncoder};
 
@@ -59,37 +59,19 @@ fn stem(p: &Path) -> String {
         .map_or_else(|| "texture".into(), |s| s.to_string_lossy().into_owned())
 }
 
-#[derive(Clone, Default)]
-struct SharedBuf(std::rc::Rc<std::cell::RefCell<Cursor<Vec<u8>>>>);
-impl Write for SharedBuf {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().write(buf)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-impl Seek for SharedBuf {
-    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.0.borrow_mut().seek(pos)
-    }
-}
-
-fn write_all<F: FnOnce(&mut TiffEncoder<SharedBuf>) -> Result<()>>(
+fn write_all<F: FnOnce(&mut TiffEncoder<&mut Cursor<Vec<u8>>>) -> Result<()>>(
     path: &Path,
     f: F,
 ) -> Result<()> {
-    // encode in memory, then atomic write: a disk-full error is reported
-    // instead of leaving a truncated TIFF (BufWriter drop swallows it)
-    let buf = SharedBuf::default();
-    let mut enc = TiffEncoder::new(buf.clone())?;
+    // Encode in memory, then atomic write: a disk-full error is
+    // reported instead of leaving a truncated TIFF (BufWriter drop
+    // swallows it). `&mut Cursor` is already Write + Seek, so the
+    // encoder borrows the buffer and hands it back on drop — no
+    // Rc<RefCell<..>> needed to recover it.
+    let mut cursor = Cursor::new(Vec::new());
+    let mut enc = TiffEncoder::new(&mut cursor)?;
     f(&mut enc)?;
-    drop(enc);
-    let bytes = std::rc::Rc::try_unwrap(buf.0).map_or_else(
-        |rc| rc.borrow().get_ref().clone(),
-        |cell| cell.into_inner().into_inner(),
-    );
-    write_atomic(path, &bytes)
+    write_atomic(path, cursor.get_ref())
 }
 
 fn write_png<P>(path: &Path, w: u32, h: u32, pixels: &[P::Subpixel]) -> Result<()>
@@ -359,35 +341,45 @@ fn batch_with(
         )));
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let results = std::sync::Mutex::new(Vec::with_capacity(inputs.len()));
     let workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(inputs.len());
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(file) = inputs.get(i) else { break };
-                let mut o = opts.clone();
-                o.output = match output_dir {
-                    Some(root) => {
-                        let rel = file.parent().and_then(|p| p.strip_prefix(input_dir).ok());
-                        Output::Dir(rel.map_or_else(|| root.to_path_buf(), |r| root.join(r)))
+    // Each worker returns its own results through the join handle:
+    // no Mutex around a shared Vec for disjoint work.
+    let mut v: Vec<(PathBuf, Result<Vec<PathBuf>>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(file) = inputs.get(i) else { break };
+                        let mut o = opts.clone();
+                        o.output = match output_dir {
+                            Some(root) => {
+                                let rel =
+                                    file.parent().and_then(|p| p.strip_prefix(input_dir).ok());
+                                Output::Dir(
+                                    rel.map_or_else(|| root.to_path_buf(), |r| root.join(r)),
+                                )
+                            }
+                            None => Output::BesideInput,
+                        };
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            convert_one(file, &o)
+                        }))
+                        .unwrap_or_else(|_| Err(TexError::msg("internal error (panic)")));
+                        mine.push((file.clone(), r));
                     }
-                    None => Output::BesideInput,
-                };
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    convert_one(file, &o)
-                }))
-                .unwrap_or_else(|_| Err(TexError::msg("internal error (panic)")));
-                results
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((file.clone(), r));
-            });
-        }
+                    mine
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
     });
-    let mut v = results.into_inner().unwrap_or_else(|e| e.into_inner());
     v.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(v)
 }

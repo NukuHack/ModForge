@@ -837,12 +837,12 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
             egui::vec2(210.0, 20.0),
             egui::Layout::left_to_right(egui::Align::TOP),
             |ui| {
-                let hover: std::borrow::Cow<'_, str> = if info.help.is_empty() {
-                    attr.name.into()
+                let label = ui.strong(label);
+                if info.help.is_empty() {
+                    label.on_hover_text(attr.name);
                 } else {
-                    format!("{} — {}", attr.name, info.help).into()
-                };
-                ui.strong(label).on_hover_text(hover);
+                    label.on_hover_text(format!("{} — {}", attr.name, info.help));
+                }
             },
         );
         match &mut attr.value {

@@ -97,11 +97,14 @@ pub enum Modal {
         body: String,
     },
     AddToMod {
-        item: std::rc::Rc<ModItem>,
+        // Owned snapshot: the modal outlives the frame that opened
+        // it and must copy what was shown, even if the pool changes
+        // behind it — no lifetime can express that.
+        item: ModItem,
         selected: usize,
     },
     AddBundleToMod {
-        items: std::rc::Rc<Vec<ModItem>>,
+        items: Vec<ModItem>,
         selected: usize,
         new_ids: bool,
     },
@@ -126,7 +129,9 @@ pub enum ConfirmAction {
     DeleteMod(usize),
     DeleteItem {
         mod_index: usize,
-        item: std::rc::Rc<ModItem>,
+        // Owned snapshot for exact-equality retain + id toast;
+        // boxed so the enum stays pointer-sized.
+        item: Box<ModItem>,
     },
     DeleteStormRule(usize),
     DiscardAndGo(Page),
@@ -180,7 +185,7 @@ pub struct BundleKey {
 /// One localization row: key, value, and every referencing item as
 /// (attribute name, class, label, id) for the Related section.
 pub type LangRow = (String, String, Vec<(String, &'static str, String, String)>);
-pub type LangRows = std::rc::Rc<Vec<LangRow>>;
+pub type LangRows = Vec<LangRow>;
 /// Cache key for localization rows: (generation, source, language,
 /// type filter, search).
 pub type LangCacheKey = (u64, Option<usize>, Language, String, String);
@@ -223,7 +228,10 @@ pub struct App {
     pub item_source: Option<usize>, // None = base game
     pub item_type_filter: Option<&'static modforge_core::model::ItemEntry>,
     pub item_search: String,
-    pub selected_item: Option<std::rc::Rc<ModItem>>,
+    // Owned snapshot (detail takes it out for the frame and puts it
+    // back); a pool index/handle would change what survives edits,
+    // deletes and rescans.
+    pub selected_item: Option<ModItem>,
     pub item_history: Vec<ItemHistoryEntry>,
     pub item_history_pos: Option<usize>,
     /// Icon textures by (source, icon id); `None` is a cached miss, so
@@ -235,9 +243,9 @@ pub struct App {
     /// Bumped whenever item data may have changed; cache keys include it
     /// so stale filter/bundle results are unrepresentable.
     pub items_generation: u64,
-    pub filter_cache: Option<(FilterKey, std::rc::Rc<Vec<usize>>)>,
-    pub bundle_cache: Option<(BundleKey, std::rc::Rc<Vec<ModItem>>)>,
-    pub direct_bundle_cache: Option<(BundleKey, std::rc::Rc<Vec<ModItem>>)>,
+    pub filter_cache: Option<(FilterKey, Vec<usize>)>,
+    pub bundle_cache: Option<(BundleKey, Vec<ModItem>)>,
+    pub direct_bundle_cache: Option<(BundleKey, Vec<ModItem>)>,
     /// Relation index over the current pool, built once per data
     /// generation (rebuilding per selection was the item-open hitch).
     pub relation_cache: Option<crate::pages::RelationCache>,
@@ -292,11 +300,7 @@ pub struct App {
     pub loadout_active_sel: Option<String>,
     /// Buff sums for the active loadout, keyed by (generation, ids):
     /// recomputing scanned every item of every active mod per frame.
-    pub loadout_sums_cache: Option<(
-        u64,
-        Vec<String>,
-        std::rc::Rc<Vec<modforge_core::mods::BuffParamSum>>,
-    )>,
+    pub loadout_sums_cache: Option<(u64, Vec<String>, Vec<modforge_core::mods::BuffParamSum>)>,
     pub conflict_prefs: ConflictPrefs,
     pub conflict_scan: Option<ScanResult>,
     pub conflict_report: Option<ConflictReport>,
@@ -664,7 +668,7 @@ impl App {
             class: item.entry.class.to_owned(),
             id: item.id.clone(),
         };
-        self.selected_item = Some(std::rc::Rc::new(item));
+        self.selected_item = Some(item);
         if self.item_history.last() != Some(&entry) {
             self.item_history.push(entry);
             // "never clear" — but bound the file at a generous 10k
@@ -694,7 +698,7 @@ impl App {
             match self.resolve_history_entry(&entry) {
                 Ok(Some((source, item))) => {
                     self.item_source = source;
-                    self.selected_item = Some(std::rc::Rc::new(item));
+                    self.selected_item = Some(item);
                     self.item_history_pos = Some(pos as usize);
                     self.save_item_history();
                     return;

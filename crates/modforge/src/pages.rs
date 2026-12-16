@@ -18,7 +18,6 @@ use modforge_core::services::{
     check_mod_items, export_mod, icon_rgba_by_id, load_mod, write_manifest,
 };
 use std::path::PathBuf;
-use std::rc::Rc;
 
 #[derive(Default, Clone)]
 pub struct ModForm {
@@ -67,7 +66,7 @@ pub struct AudioState {
     pub files: Vec<PathBuf>,
     /// Filtered row indices, keyed by search text; cleared when
     /// the file list is replaced.
-    pub filter_cache: Option<(String, Rc<Vec<usize>>)>,
+    pub filter_cache: Option<(String, Vec<usize>)>,
     pub dir: Option<PathBuf>,
     pub search: String,
     pub playing: Option<PathBuf>,
@@ -108,7 +107,7 @@ pub struct ScriptsState {
     pub missing_refs: Vec<String>,
     /// Lowercased script paths, computed on reload for the
     /// entities tab's known-script checks.
-    pub known_scripts: Rc<std::collections::HashSet<String>>,
+    pub known_scripts: std::collections::HashSet<String>,
     pub scripts: Vec<modforge_core::lua::LuaScript>,
     pub selected: Option<usize>,
     pub text: String,
@@ -241,17 +240,17 @@ pub struct ConfigCatalogEntry {
 #[derive(Default)]
 pub struct ConfigCache {
     hash: Option<u64>,
-    pub analysis: Rc<Vec<cfg::CfgLineAnalysis>>,
+    pub analysis: Vec<cfg::CfgLineAnalysis>,
     pub summary: cfg::CfgSummary,
-    pub active_counts: Rc<std::collections::BTreeMap<String, usize>>,
-    pub commented: Rc<std::collections::BTreeSet<String>>,
-    groups: Option<Rc<Vec<cfg::CfgDuplicateGroup>>>,
+    pub active_counts: std::collections::BTreeMap<String, usize>,
+    pub commented: std::collections::BTreeSet<String>,
+    groups: Option<Vec<cfg::CfgDuplicateGroup>>,
     filtered_key: Option<(String, bool, bool)>,
-    filtered: Rc<Vec<usize>>,
+    filtered: Vec<usize>,
     catalog_key: Option<(String, String, u64)>,
     categories_key: u64,
-    categories: Rc<Vec<&'static str>>,
-    entries: Rc<Vec<ConfigCatalogEntry>>,
+    categories: Vec<&'static str>,
+    entries: Vec<ConfigCatalogEntry>,
 }
 
 fn fnv_hash(parts: impl Iterator<Item = impl AsRef<[u8]>>) -> u64 {
@@ -1579,7 +1578,12 @@ impl App {
             search_field(ui, &mut self.item_search, &hint, 260.0, Some("item_search"));
         });
         ui.add_space(8.0);
-        let items = self.filtered_item_indices();
+        // Take the cached indices out for the frame: the list and
+        // detail closures need &mut self, so a plain &[usize] borrow
+        // of the cache cannot span them. Restored below if the key
+        // still matches (detail actions may bump the generation).
+        self.ensure_filtered_item_indices();
+        let (filter_key, items) = self.filter_cache.take().unwrap();
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.42).max(280.0);
             ui.vertical(|ui| {
@@ -1602,10 +1606,8 @@ impl App {
                                 // was the scroll lag.
                                 let (selected, label, icon_id) = {
                                     let item = &self.source_items(self.item_source)[idx];
-                                    let selected = self
-                                        .selected_item
-                                        .as_ref()
-                                        .is_some_and(|s| s.as_ref() == item);
+                                    let selected =
+                                        self.selected_item.as_ref().is_some_and(|s| s == item);
                                     let text = format!(
                                         "{} · {}",
                                         item.entry.class,
@@ -1641,24 +1643,32 @@ impl App {
                 self.item_detail(ui);
             });
         });
+        if self.filter_cache.is_none() && self.filter_key_matches(&filter_key) {
+            self.filter_cache = Some((filter_key, items));
+        }
     }
 
-    fn filtered_item_indices(&mut self) -> Rc<Vec<usize>> {
+    fn filter_key_matches(&self, key: &crate::app::FilterKey) -> bool {
+        key.generation == self.items_generation
+            && key.source == self.item_source
+            && key.search == self.item_search
+            && match (key.entry, self.item_type_filter) {
+                (Some(a), Some(b)) => std::ptr::eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    fn ensure_filtered_item_indices(&mut self) {
         // egui is immediate-mode: this ran a full scan + sort over every
         // base-game row on every frame. Cache keyed by generation (item
         // mutations bump it), source, type filter and search text.
-        if let Some((key, indices)) = &self.filter_cache {
-            if key.generation == self.items_generation
-                && key.source == self.item_source
-                && key.search == self.item_search
-                && match (key.entry, self.item_type_filter) {
-                    (Some(a), Some(b)) => std::ptr::eq(a, b),
-                    (None, None) => true,
-                    _ => false,
-                }
-            {
-                return Rc::clone(indices);
-            }
+        if self
+            .filter_cache
+            .as_ref()
+            .is_some_and(|(key, _)| self.filter_key_matches(key))
+        {
+            return;
         }
         let key = crate::app::FilterKey {
             generation: self.items_generation,
@@ -1681,9 +1691,7 @@ impl App {
             .map(|(idx, _)| idx)
             .collect();
         indices.sort_by(|&a, &b| source[a].id.cmp(&source[b].id));
-        let indices = Rc::new(indices);
-        self.filter_cache = Some((key, Rc::clone(&indices)));
-        indices
+        self.filter_cache = Some((key, indices));
     }
 
     fn ensure_relation_cache(&mut self) {
@@ -1740,20 +1748,26 @@ impl App {
         self.pool_item(pos)
     }
 
-    fn related_bundle(&mut self, item: &ModItem, direct: bool) -> Rc<Vec<ModItem>> {
+    /// Take the (direct or whole) bundle out of its cache for the
+    /// frame; the caller puts it back unless it moved into a modal.
+    /// Plain owned Vec + take/restore instead of Rc sharing.
+    fn take_related_bundle(
+        &mut self,
+        item: &ModItem,
+        direct: bool,
+    ) -> (crate::app::BundleKey, Vec<ModItem>) {
         let cache_slot = if direct {
-            &self.direct_bundle_cache
+            &mut self.direct_bundle_cache
         } else {
-            &self.bundle_cache
+            &mut self.bundle_cache
         };
-        if let Some((key, bundle)) = cache_slot {
-            if key.generation == self.items_generation
+        if cache_slot.as_ref().is_some_and(|(key, _)| {
+            key.generation == self.items_generation
                 && key.source == self.item_source
                 && key.class == item.entry.class
                 && key.id == item.id
-            {
-                return Rc::clone(bundle);
-            }
+        }) {
+            return cache_slot.take().unwrap();
         }
         let key = crate::app::BundleKey {
             generation: self.items_generation,
@@ -1791,17 +1805,14 @@ impl App {
         if bundle.is_empty() {
             bundle.push(item.clone());
         }
-        let bundle = Rc::new(bundle);
-        if direct {
-            self.direct_bundle_cache = Some((key, Rc::clone(&bundle)));
-        } else {
-            self.bundle_cache = Some((key, Rc::clone(&bundle)));
-        }
-        bundle
+        (key, bundle)
     }
 
     fn item_detail(&mut self, ui: &mut egui::Ui) {
-        let Some(item) = self.selected_item.clone() else {
+        // Take the selection snapshot out for the frame (detail
+        // actions need &mut self); restored below unless a jump
+        // replaced it.
+        let Some(item) = self.selected_item.take() else {
             ui.strong(self.t("ui_select_item"));
             muted_label(ui, self.t("ui_details_appear_here"));
             return;
@@ -1826,8 +1837,9 @@ impl App {
         // item itself — it is already on screen, listing it again under
         // Related was a duplicate. The full bundle (with self) is still
         // what the copy-bundle actions operate on.
-        let bundle = self.related_bundle(&item, false);
-        let direct_bundle = self.related_bundle(&item, true);
+        let (bundle_key, bundle) = self.take_related_bundle(&item, false);
+        let (direct_key, direct_bundle) = self.take_related_bundle(&item, true);
+        let mut pending_bundle_modal: Option<(bool, usize)> = None;
         // Pre-rendered detail rows, rebuilt only when the selection
         // or item data changes — not on every frame while scrolling.
         let detail_fresh = self.detail_cache.as_ref().is_some_and(|cache| {
@@ -1921,7 +1933,7 @@ impl App {
                         self.success_key("ui_copied_all_details", &[]);
                     }
                     if ui.button(self.t("ui_edit_item")).clicked() {
-                        self.open_item_editor((*item).clone(), self.item_source);
+                        self.open_item_editor(item.clone(), self.item_source);
                     }
                     if ui.button(self.t("ui_add_to_mod")).clicked() {
                         self.modal = Some(Modal::AddToMod {
@@ -1950,7 +1962,7 @@ impl App {
                                 body,
                                 ConfirmAction::DeleteItem {
                                     mod_index,
-                                    item: item.clone(),
+                                    item: Box::new(item.clone()),
                                 },
                             );
                         }
@@ -1978,30 +1990,26 @@ impl App {
                         // button instead of two doing the same thing.
                         let same = direct_bundle.len() == bundle.len();
                         ui.horizontal_wrapped(|ui| {
-                            let copies: [(String, &str, &Rc<Vec<ModItem>>); 2] = if same {
+                            let copies: [(String, &str, bool); 2] = if same {
                                 [
-                                    (
-                                        format!("Copy bundle ({}) to mod…", bundle.len()),
-                                        "",
-                                        &bundle,
-                                    ),
-                                    (String::new(), "", &bundle),
+                                    (format!("Copy bundle ({}) to mod…", bundle.len()), "", false),
+                                    (String::new(), "", false),
                                 ]
                             } else {
                                 [
                                     (
                                         format!("Copy direct ({}) to mod…", direct_bundle.len()),
                                         "This item plus rows directly connected to it (one layer)",
-                                        &direct_bundle,
+                                        true,
                                     ),
                                     (
                                         format!("Copy whole bundle ({}) to mod…", bundle.len()),
                                         "Everything connected, transitively",
-                                        &bundle,
+                                        false,
                                     ),
                                 ]
                             };
-                            for (label, hover, items) in
+                            for (label, hover, direct) in
                                 copies.iter().take(if same { 1 } else { 2 })
                             {
                                 let mut button = ui.button(label);
@@ -2009,15 +2017,15 @@ impl App {
                                     button = button.on_hover_text(*hover);
                                 }
                                 if button.clicked() {
-                                    self.modal = Some(Modal::AddBundleToMod {
-                                        items: Rc::clone(items),
-                                        selected: self.item_source.unwrap_or(0),
-                                        new_ids: true,
-                                    });
+                                    // Deferred: the bundle Vec moves
+                                    // into the modal after the scroll
+                                    // closure, no clone.
+                                    pending_bundle_modal =
+                                        Some((*direct, self.item_source.unwrap_or(0)));
                                 }
                             }
                             if let Some(mod_index) = self.item_source {
-                                let duplicates: [(&str, &Rc<Vec<ModItem>>); 2] = if same {
+                                let duplicates: [(&str, &Vec<ModItem>); 2] = if same {
                                     [("Duplicate bundle here (new ids)", &bundle), ("", &bundle)]
                                 } else {
                                     [
@@ -2090,8 +2098,34 @@ impl App {
             jump = self.item_by_id(id);
         }
         self.detail_cache = Some(detail);
+        let mut bundle = Some(bundle);
+        let mut direct_bundle = Some(direct_bundle);
+        if let Some((direct, selected)) = pending_bundle_modal {
+            let items = if direct {
+                direct_bundle.take().unwrap()
+            } else {
+                bundle.take().unwrap()
+            };
+            self.modal = Some(Modal::AddBundleToMod {
+                items,
+                selected,
+                new_ids: true,
+            });
+        }
+        if let Some(bundle) = bundle {
+            if self.bundle_cache.is_none() {
+                self.bundle_cache = Some((bundle_key, bundle));
+            }
+        }
+        if let Some(direct_bundle) = direct_bundle {
+            if self.direct_bundle_cache.is_none() {
+                self.direct_bundle_cache = Some((direct_key, direct_bundle));
+            }
+        }
         if let Some(target) = jump {
             self.select_item(target);
+        } else if self.selected_item.is_none() {
+            self.selected_item = Some(item);
         }
     }
 
@@ -2262,7 +2296,8 @@ impl App {
             search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
         });
         ui.add_space(8.0);
-        let entries = self.lang_entries();
+        self.ensure_lang_entries();
+        let (lang_key, entries) = self.lang_cache.take().unwrap();
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.55).max(320.0);
             ui.vertical(|ui| {
@@ -2355,6 +2390,15 @@ impl App {
                 }
             });
         });
+        if self.lang_cache.is_none()
+            && lang_key.0 == self.items_generation
+            && lang_key.1 == self.lang_source
+            && lang_key.2 == self.lang_choice
+            && lang_key.3 == self.lang_type_filter
+            && lang_key.4 == self.lang_search
+        {
+            self.lang_cache = Some((lang_key, entries));
+        }
     }
 
     fn find_item(&self, class: &str, id: &str) -> Option<ModItem> {
@@ -2373,16 +2417,15 @@ impl App {
             .cloned()
     }
 
-    fn lang_entries(&mut self) -> crate::app::LangRows {
-        if let Some((key, entries)) = &self.lang_cache {
-            if key.0 == self.items_generation
+    fn ensure_lang_entries(&mut self) {
+        if self.lang_cache.as_ref().is_some_and(|(key, _)| {
+            key.0 == self.items_generation
                 && key.1 == self.lang_source
                 && key.2 == self.lang_choice
                 && key.3 == self.lang_type_filter
                 && key.4 == self.lang_search
-            {
-                return Rc::clone(entries);
-            }
+        }) {
+            return;
         }
         let key = (
             self.items_generation,
@@ -2391,9 +2434,8 @@ impl App {
             self.lang_type_filter.clone(),
             self.lang_search.clone(),
         );
-        let entries = Rc::new(self.build_lang_entries());
-        self.lang_cache = Some((key, Rc::clone(&entries)));
-        entries
+        let entries = self.build_lang_entries();
+        self.lang_cache = Some((key, entries));
     }
 
     fn build_lang_entries(&self) -> Vec<crate::app::LangRow> {
@@ -2947,12 +2989,18 @@ impl App {
             }
         }
         ui.add_space(10.0);
-        card(ui, &self.t("ui_loadout_buffs"), |ui| {
-            let sums = self.loadout_buff_sums(&active);
+        self.ensure_loadout_buff_sums(&active);
+        let buffs_title = self.t("ui_loadout_buffs");
+        // Plain borrow of the cache: the card closure only reads it.
+        let sums: &[modforge_core::mods::BuffParamSum] = self
+            .loadout_sums_cache
+            .as_ref()
+            .map_or(&[], |(_, _, sums)| sums.as_slice());
+        card(ui, &buffs_title, |ui| {
             if sums.is_empty() {
                 muted_label(ui, "—");
             }
-            for sum in sums.iter() {
+            for sum in sums {
                 ui.label(
                     egui::RichText::new(format!(
                         "{}{}{}",
@@ -2966,18 +3014,14 @@ impl App {
         });
     }
 
-    fn loadout_buff_sums(
-        &mut self,
-        active: &[String],
-    ) -> Rc<Vec<modforge_core::mods::BuffParamSum>> {
-        if let Some((generation, ids, sums)) = &self.loadout_sums_cache {
+    fn ensure_loadout_buff_sums(&mut self, active: &[String]) {
+        if let Some((generation, ids, _)) = &self.loadout_sums_cache {
             if *generation == self.items_generation && ids.as_slice() == active {
-                return Rc::clone(sums);
+                return;
             }
         }
-        let sums = Rc::new(self.compute_loadout_buff_sums(active));
-        self.loadout_sums_cache = Some((self.items_generation, active.to_vec(), Rc::clone(&sums)));
-        sums
+        let sums = self.compute_loadout_buff_sums(active);
+        self.loadout_sums_cache = Some((self.items_generation, active.to_vec(), sums));
     }
 
     fn compute_loadout_buff_sums(
@@ -3415,39 +3459,46 @@ impl App {
         ui.add_space(8.0);
         // Filtered indices cached by search text: cloning every
         // path and lowercasing each one per frame was the cost.
-        let files: Rc<Vec<usize>> = match &self.audio.filter_cache {
-            Some((search, indices)) if *search == self.audio.search => Rc::clone(indices),
-            _ => {
-                let needle = self.audio.search.clone();
-                let indices: Vec<usize> = self
-                    .audio
-                    .files
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| {
-                        needle.is_empty()
-                            || modforge_core::util::contains_ignore_case(
-                                &f.to_string_lossy(),
-                                &needle,
-                            )
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                let indices = Rc::new(indices);
-                self.audio.filter_cache = Some((needle, Rc::clone(&indices)));
-                indices
-            }
-        };
+        if !self
+            .audio
+            .filter_cache
+            .as_ref()
+            .is_some_and(|(search, _)| *search == self.audio.search)
+        {
+            let needle = self.audio.search.clone();
+            let indices: Vec<usize> = self
+                .audio
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| {
+                    needle.is_empty()
+                        || modforge_core::util::contains_ignore_case(&f.to_string_lossy(), &needle)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            self.audio.filter_cache = Some((needle, indices));
+        }
+        // Disjoint plain borrows: rows only read files/playing and
+        // defer the play click, so no Rc is needed to span the closure.
+        let list_height = self.page_list_height(170.0);
+        let AudioState {
+            files: audio_files,
+            filter_cache,
+            playing: audio_playing,
+            ..
+        } = &self.audio;
+        let files: &[usize] = filter_cache.as_ref().map_or(&[], |(_, indices)| indices);
         let mut play: Option<usize> = None;
-        vscroll_min("audio_list", 320.0, self.page_list_height(170.0)).show_rows(
+        vscroll_min("audio_list", 320.0, list_height).show_rows(
             ui,
             24.0,
             files.len(),
             |ui, range| {
                 for &idx in &files[range] {
-                    let file = &self.audio.files[idx];
+                    let file = &audio_files[idx];
                     ui.horizontal(|ui| {
-                        let playing = self.audio.playing.as_ref() == Some(file);
+                        let playing = audio_playing.as_ref() == Some(file);
                         if ui.button(if playing { "⏸" } else { "▶" }).clicked() {
                             play = Some(idx);
                         }
@@ -3560,39 +3611,38 @@ impl App {
         // Match CfgDocument::commented_keys exactly, including its
         // raw-line fallback for semicolon settings inside block
         // comments (analysis only parses those as plain settings).
-        self.config_cache.commented = Rc::new(
-            doc.lines
-                .iter()
-                .zip(&analysis)
-                .filter_map(|(line, a)| {
-                    a.commented_key
-                        .as_deref()
-                        .map(std::borrow::Cow::Borrowed)
-                        .or_else(|| match line {
-                            cfg::CfgLine::Raw(text) => {
-                                cfg::commented_setting(text).map(|(key, _)| key.into())
-                            }
-                            _ => None,
-                        })
-                })
-                .map(|key| key.to_ascii_lowercase())
-                .collect(),
-        );
-        self.config_cache.active_counts = Rc::new(doc.active_key_counts());
-        self.config_cache.analysis = Rc::new(analysis);
+        self.config_cache.commented = doc
+            .lines
+            .iter()
+            .zip(&analysis)
+            .filter_map(|(line, a)| {
+                a.commented_key
+                    .as_deref()
+                    .map(std::borrow::Cow::Borrowed)
+                    .or_else(|| match line {
+                        cfg::CfgLine::Raw(text) => {
+                            cfg::commented_setting(text).map(|(key, _)| key.into())
+                        }
+                        _ => None,
+                    })
+            })
+            .map(|key| key.to_ascii_lowercase())
+            .collect();
+        self.config_cache.active_counts = doc.active_key_counts();
+        self.config_cache.analysis = analysis;
     }
 
-    fn config_filtered(&mut self) -> Rc<Vec<usize>> {
+    fn ensure_config_filtered(&mut self) {
         self.config_snapshot();
         if self.config_cache.filtered_key.as_ref().is_some_and(|key| {
             key.0 == self.config_search
                 && key.1 == self.config_issues_only
                 && key.2 == self.config_duplicates_only
         }) {
-            return Rc::clone(&self.config_cache.filtered);
+            return;
         }
         let search = self.config_search.to_ascii_lowercase();
-        let analysis = Rc::clone(&self.config_cache.analysis);
+        let analysis = &self.config_cache.analysis;
         let filtered: Vec<usize> = match &self.config_doc {
             Some(doc) => doc
                 .lines
@@ -3612,26 +3662,24 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
-        let filtered = Rc::new(filtered);
         self.config_cache.filtered_key = Some((
             self.config_search.clone(),
             self.config_issues_only,
             self.config_duplicates_only,
         ));
-        self.config_cache.filtered = Rc::clone(&filtered);
-        filtered
+        self.config_cache.filtered = filtered;
     }
 
-    fn config_groups(&mut self) -> Rc<Vec<cfg::CfgDuplicateGroup>> {
+    fn ensure_config_groups(&mut self) {
         self.config_snapshot();
-        Rc::clone(self.config_cache.groups.get_or_insert_with(|| {
-            Rc::new(
+        if self.config_cache.groups.is_none() {
+            self.config_cache.groups = Some(
                 self.config_doc
                     .as_ref()
                     .map(|doc| doc.duplicate_groups())
                     .unwrap_or_default(),
-            )
-        }))
+            );
+        }
     }
 
     fn config_dump_hash(&self) -> u64 {
@@ -3644,11 +3692,11 @@ impl App {
         }))
     }
 
-    fn config_categories(&mut self) -> Rc<Vec<&'static str>> {
+    fn ensure_config_categories(&mut self) {
         let dump_hash = self.config_dump_hash();
         if self.config_cache.categories_key == dump_hash && !self.config_cache.categories.is_empty()
         {
-            return Rc::clone(&self.config_cache.categories);
+            return;
         }
         let mut categories: Vec<&'static str> = vec!["All"];
         let mut push = |category: &'static str| {
@@ -3664,20 +3712,18 @@ impl App {
         }
         drop(push);
         categories[1..].sort();
-        let categories = Rc::new(categories);
         self.config_cache.categories_key = dump_hash;
-        self.config_cache.categories = Rc::clone(&categories);
-        categories
+        self.config_cache.categories = categories;
     }
 
-    fn config_catalog_entries(&mut self) -> Rc<Vec<ConfigCatalogEntry>> {
+    fn ensure_config_catalog_entries(&mut self) {
         let dump_hash = self.config_dump_hash();
         if self.config_cache.catalog_key.as_ref().is_some_and(|key| {
             key.0 == self.config_catalog_search
                 && key.1 == self.config_catalog_category
                 && key.2 == dump_hash
         }) {
-            return Rc::clone(&self.config_cache.entries);
+            return;
         }
         let search = self.config_catalog_search.to_ascii_lowercase();
         let category_filter = &self.config_catalog_category;
@@ -3735,8 +3781,7 @@ impl App {
             self.config_catalog_category.clone(),
             dump_hash,
         ));
-        self.config_cache.entries = Rc::new(entries);
-        Rc::clone(&self.config_cache.entries)
+        self.config_cache.entries = entries;
     }
 
     fn config_page(&mut self, ui: &mut egui::Ui) {
@@ -3844,7 +3889,6 @@ impl App {
             return;
         }
         self.config_snapshot();
-        let analysis = Rc::clone(&self.config_cache.analysis);
         let summary = self.config_cache.summary.clone();
         let line_count = self.config_doc.as_ref().map_or(0, |d| d.lines.len());
         ui.horizontal_wrapped(|ui| {
@@ -3911,10 +3955,18 @@ impl App {
             }
         });
         if self.config_merge_open {
-            let groups = self.config_groups();
+            // Take the groups out: merge needs &mut self, so a plain
+            // borrow of the cache cannot span it. Restored unless a
+            // doc edit refreshed the cache in the meantime (snapshot
+            // reset also drops stale groups on the next ensure).
+            self.ensure_config_groups();
+            let groups = self.config_cache.groups.take().unwrap_or_default();
             if let Some(mut doc) = self.config_doc.take() {
                 self.config_duplicate_merge(ui, &mut doc, &groups);
                 self.config_doc = Some(doc);
+            }
+            if self.config_cache.groups.is_none() {
+                self.config_cache.groups = Some(groups);
             }
         }
         ui.horizontal_wrapped(|ui| {
@@ -3934,7 +3986,11 @@ impl App {
             );
         });
 
-        let filtered = self.config_filtered();
+        self.ensure_config_filtered();
+        // Disjoint plain borrows: filtered/analysis read the cache
+        // while rows edit config_doc in place; actions are deferred.
+        let filtered: &[usize] = &self.config_cache.filtered;
+        let analysis: &[cfg::CfgLineAnalysis] = &self.config_cache.analysis;
         muted_small(
             ui,
             format!("Showing {} of {} lines", filtered.len(), line_count),
@@ -4595,8 +4651,11 @@ impl App {
             return;
         };
         self.config_snapshot();
-        // Clone the one selected line, not the doc; analysis is Rc.
-        let analysis = Rc::clone(&self.config_cache.analysis);
+        // Clone the one selected line, not the doc. Take the
+        // analysis out: the card needs &mut self, so a plain borrow
+        // of the cache cannot span it; restored below unless a doc
+        // edit refreshed the cache in the meantime.
+        let analysis = std::mem::take(&mut self.config_cache.analysis);
         let a = &analysis[index];
         let line = self.config_doc.as_ref().unwrap().lines[index].clone();
         card(ui, "Details", |ui| match &line {
@@ -4638,6 +4697,9 @@ impl App {
                 }
             }
         });
+        if self.config_cache.analysis.is_empty() {
+            self.config_cache.analysis = analysis;
+        }
     }
 
     fn config_catalog_details(
@@ -4918,39 +4980,51 @@ impl App {
         muted_small(ui, "Bundled English details cover every configurable key in cleanup.cfg plus modding cvars. \
                  Load a DumpCommandsVars dump for every cvar/command in your exact game build. \
                  Entries already active in the file are red.");
-        let categories = self.config_categories();
+        self.ensure_config_categories();
+        // Disjoint plain borrows: categories read the cache while
+        // the search/category/dump fields edit in place.
+        let categories: &[&'static str] = &self.config_cache.categories;
+        let catalog_search = &mut self.config_catalog_search;
+        let catalog_category = &mut self.config_catalog_category;
+        let config_dump = &mut self.config_dump;
+        let config_dump_path = &mut self.config_dump_path;
         ui.horizontal_wrapped(|ui| {
             ui.label("Search catalog:");
             search_field(
                 ui,
-                &mut self.config_catalog_search,
+                catalog_search,
                 "key, category, description…",
                 320.0,
                 Some("config_catalog_search"),
             );
             egui::ComboBox::from_id_salt("config_catalog_category")
-                .selected_text(self.config_catalog_category.as_str())
+                .selected_text(catalog_category.as_str())
                 .show_ui(ui, |ui| {
-                    for category in categories.iter() {
+                    for category in categories {
                         if ui
-                            .selectable_label(self.config_catalog_category == *category, *category)
+                            .selectable_label(catalog_category == category, *category)
                             .clicked()
                         {
-                            self.config_catalog_category = (*category).to_owned();
+                            *catalog_category = (*category).to_owned();
                         }
                     }
                 });
-            if !self.config_dump.is_empty() && ui.button("Clear dump").clicked() {
-                self.config_dump.clear();
-                self.config_dump_path = None;
+            if !config_dump.is_empty() && ui.button("Clear dump").clicked() {
+                config_dump.clear();
+                *config_dump_path = None;
             }
         });
 
-        let entries = self.config_catalog_entries();
-        muted_small(ui, format!("{} catalog entries", entries.len()));
+        self.ensure_config_catalog_entries();
+        muted_small(
+            ui,
+            format!("{} catalog entries", self.config_cache.entries.len()),
+        );
         self.config_snapshot();
-        let active_counts = Rc::clone(&self.config_cache.active_counts);
-        let commented_keys = Rc::clone(&self.config_cache.commented);
+        // Plain borrows; row actions are deferred past the closure.
+        let entries: &[ConfigCatalogEntry] = &self.config_cache.entries;
+        let active_counts = &self.config_cache.active_counts;
+        let commented_keys = &self.config_cache.commented;
         #[derive(Clone)]
         enum CatalogAction {
             Details(String),
@@ -5742,9 +5816,22 @@ impl App {
         );
         ui.add_space(6.0);
         // Take the list instead of cloning every entity per frame;
-        // restored at the end. Known-script set is reload-cached.
+        // restored at the end. Known-script set is reload-cached and
+        // borrowed plainly via disjoint field borrows below.
         let entities = std::mem::take(&mut self.scripts.entities);
-        let known = Rc::clone(&self.scripts.known_scripts);
+        let list_height = self.page_list_height(190.0);
+        let list_width = (self.page_width * 0.30).clamp(300.0, 520.0);
+        let ScriptsState {
+            known_scripts: known,
+            entity_selected,
+            entity_name,
+            entity_script,
+            entity_invisible,
+            new_entity_name,
+            new_entity_script,
+            ..
+        } = &mut self.scripts;
+        let known: &std::collections::HashSet<String> = known;
         let mut select: Option<usize> = None;
         let mut save = false;
         let mut create = false;
@@ -5753,8 +5840,8 @@ impl App {
         let mut pick_for_edit = false;
         let mut pick_for_new = false;
         ui.horizontal_top(|ui| {
-            vscroll_min("entities_list", 320.0, self.page_list_height(190.0))
-                .max_width((self.page_width * 0.30).clamp(300.0, 520.0))
+            vscroll_min("entities_list", 320.0, list_height)
+                .max_width(list_width)
                 .show(ui, |ui| {
                     for (i, ent) in entities.iter().enumerate() {
                         let tag = match &ent.script {
@@ -5765,7 +5852,7 @@ impl App {
                             Some(_) if ent.loose.is_none() => " (pak)",
                             Some(_) => "",
                         };
-                        let selected = self.scripts.entity_selected == Some(i);
+                        let selected = *entity_selected == Some(i);
                         if ui
                             .selectable_label(selected, format!("{}{tag}", ent.name))
                             .clicked()
@@ -5778,24 +5865,21 @@ impl App {
                     }
                 });
             ui.vertical(|ui| {
-                if let Some(ent) = self.scripts.entity_selected.and_then(|i| entities.get(i)) {
+                if let Some(ent) = entity_selected.and_then(|i| entities.get(i)) {
                     ui.label(egui::RichText::new(&ent.inner).monospace().color(MUTED));
                     pick_for_edit = entity_form(
                         ui,
-                        &mut self.scripts.entity_name,
+                        entity_name,
                         "",
-                        &mut self.scripts.entity_script,
+                        entity_script,
                         "Scripts/Entities/MyThing.lua (made-up is fine)",
                         !read_only,
                     );
-                    ui.checkbox(
-                        &mut self.scripts.entity_invisible,
-                        "Invisible (editor helper)",
-                    );
+                    ui.checkbox(entity_invisible, "Invisible (editor helper)");
                     for (attr, value) in &ent.extra_attrs {
                         muted_small(ui, format!("{attr}=\"{value}\" (preserved)"));
                     }
-                    let script = normalize_script_path(&self.scripts.entity_script);
+                    let script = normalize_script_path(entity_script);
                     match &script {
                         None => {
                             muted_label(ui, "No script — valid for area/volume-style entities.");
@@ -5836,17 +5920,16 @@ impl App {
                     return;
                 }
                 ui.label(egui::RichText::new("New entity").strong().color(TEXT));
-                let hint: std::borrow::Cow<'_, str> =
-                    if self.scripts.new_entity_name.trim().is_empty() {
-                        "Scripts/Entities/MyThing.lua".into()
-                    } else {
-                        default_script_path(self.scripts.new_entity_name.trim()).into()
-                    };
+                let hint: std::borrow::Cow<'_, str> = if new_entity_name.trim().is_empty() {
+                    "Scripts/Entities/MyThing.lua".into()
+                } else {
+                    default_script_path(new_entity_name.trim()).into()
+                };
                 pick_for_new = entity_form(
                     ui,
-                    &mut self.scripts.new_entity_name,
+                    new_entity_name,
                     "MyThing",
-                    &mut self.scripts.new_entity_script,
+                    new_entity_script,
                     &hint,
                     true,
                 );
@@ -6102,8 +6185,8 @@ impl App {
             .iter()
             .map(|s| s.inner.to_lowercase())
             .collect();
-        let known = Rc::new(known);
-        self.scripts.known_scripts = Rc::clone(&known);
+        self.scripts.known_scripts = known;
+        let known = &self.scripts.known_scripts;
         let mut missing: Vec<String> = Vec::new();
         for script in &self.scripts.scripts {
             if let Ok(text) = script.read() {
