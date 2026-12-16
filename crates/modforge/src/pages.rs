@@ -5646,27 +5646,44 @@ impl App {
         }
         let mut selector = self.scripts.source.mod_index();
         ui.horizontal(|ui| {
+            ui.label(self.t("ui_mod"));
             self.mod_selector(ui, "scripts_mod", &mut selector, true);
+            ui.label(self.t("ui_type"));
+            egui::ComboBox::from_id_salt("scripts_type")
+                .selected_text(match self.scripts.tab {
+                    ScriptsTab::Scripts => "Lua (.lua)",
+                    ScriptsTab::Entities => "Entities (.ent)",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.scripts.tab, ScriptsTab::Scripts, "Lua (.lua)");
+                    ui.selectable_value(
+                        &mut self.scripts.tab,
+                        ScriptsTab::Entities,
+                        "Entities (.ent)",
+                    );
+                });
+            let hint = match self.scripts.tab {
+                ScriptsTab::Scripts => "filter scripts",
+                ScriptsTab::Entities => "filter entities",
+            };
+            search_field(
+                ui,
+                &mut self.scripts.search,
+                hint,
+                260.0,
+                Some("scripts_search"),
+            );
             if ui.button("Reload").clicked() {
                 self.scripts_reload();
             }
-            ui.separator();
-            ui.selectable_value(&mut self.scripts.tab, ScriptsTab::Scripts, "Scripts");
-            ui.selectable_value(
-                &mut self.scripts.tab,
-                ScriptsTab::Entities,
-                "Entities (.ent)",
-            );
             if self.scripts.tab == ScriptsTab::Scripts && selector.is_some() {
                 ui.separator();
                 if ui.button("New entry point").clicked() {
                     self.scripts_new_entry();
                 }
             }
-            if self.scripts.tab == ScriptsTab::Scripts {
-                search_field(ui, &mut self.scripts.search, "filter scripts", 200.0, None);
-            }
         });
+        ui.add_space(8.0);
         if selector != self.scripts.source.mod_index() {
             self.scripts.source = ScriptsSource::from_mod_index(selector);
             self.scripts_reload();
@@ -5704,13 +5721,16 @@ impl App {
             );
         }
         if !self.scripts.missing_refs.is_empty() {
-            ui.label(
-                egui::RichText::new(format!(
-                    "LoadScript targets not in this {}: {}",
-                    if is_base { "game data" } else { "mod" },
-                    self.scripts.missing_refs_joined
-                ))
-                .color(WARNING),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "LoadScript targets not in this {}: {}",
+                        if is_base { "game data" } else { "mod" },
+                        self.scripts.missing_refs_joined
+                    ))
+                    .color(WARNING),
+                )
+                .wrap(),
             );
         }
         ui.add_space(6.0);
@@ -5726,46 +5746,67 @@ impl App {
             .unwrap_or_default();
         let mut open: Option<usize> = None;
         ui.horizontal_top(|ui| {
-            vscroll_min("scripts_list", 320.0, self.page_list_height(190.0))
-                .max_width((self.page_width * 0.30).clamp(300.0, 520.0))
-                .show_rows(ui, 22.0, filtered.len(), |ui, range| {
-                    for &i in &filtered[range] {
-                        let script = &self.scripts.scripts[i];
-                        let tag = if self.scripts.entry_index == Some(i) {
-                            " ★"
-                        } else if script.loose.is_none() {
-                            " (pak)"
-                        } else {
-                            ""
-                        };
-                        let selected = self.scripts.selected == Some(i);
-                        if ui
-                            .selectable_label(selected, format!("{}{tag}", script.inner))
-                            .clicked()
-                        {
-                            open = Some(i);
-                        }
-                    }
-                });
-            if self.scripts.scripts.is_empty() {
-                muted_label(ui, "No .lua scripts in this mod");
-            }
+            // Left picker column with a bounded width, like the items
+            // page: long .pak paths used to expand the scroll area
+            // and push the editor off-screen (horizontal page scroll).
+            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
             ui.vertical(|ui| {
+                ui.set_width(list_width);
+                if self.scripts.scripts.is_empty() {
+                    muted_label(ui, "No .lua scripts in this mod");
+                }
+                vscroll_min("scripts_list", 320.0, self.page_list_height(190.0)).show_rows(
+                    ui,
+                    22.0,
+                    filtered.len(),
+                    |ui, range| {
+                        for &i in &filtered[range] {
+                            let script = &self.scripts.scripts[i];
+                            let tag = if self.scripts.entry_index == Some(i) {
+                                " ★"
+                            } else if script.loose.is_none() {
+                                " (pak)"
+                            } else {
+                                ""
+                            };
+                            let selected = self.scripts.selected == Some(i);
+                            let full = format!("{}{tag}", script.inner);
+                            let label = truncate_ellipsis(full.clone(), label_chars, label_chars);
+                            if ui
+                                .selectable_label(selected, label)
+                                .on_hover_text(full)
+                                .clicked()
+                            {
+                                open = Some(i);
+                            }
+                        }
+                    },
+                );
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
                 if let Some(selected) = self.scripts.selected {
                     if let Some(script) = self.scripts.scripts.get(selected) {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{}{}",
-                                script.inner,
-                                if self.scripts.dirty {
-                                    "  (unsaved)"
-                                } else {
-                                    ""
-                                }
-                            ))
-                            .monospace()
-                            .color(MUTED),
+                        let full = format!(
+                            "{}{}",
+                            script.inner,
+                            if self.scripts.dirty {
+                                "  (unsaved)"
+                            } else {
+                                ""
+                            }
                         );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(truncate_ellipsis(full.clone(), 110, 109))
+                                    .monospace()
+                                    .color(MUTED),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(full);
                     }
                 }
                 self.scripts_editor(ui);
@@ -5864,7 +5905,7 @@ impl App {
         };
         let mut output = egui::TextEdit::multiline(&mut self.scripts.text)
             .code_editor()
-            .desired_width(760.0)
+            .desired_width(ui.available_width())
             .desired_rows(28)
             .layouter(&mut layouter)
             .show(ui);
@@ -5989,7 +6030,6 @@ impl App {
         // borrowed plainly via disjoint field borrows below.
         let entities = std::mem::take(&mut self.scripts.entities);
         let list_height = self.page_list_height(190.0);
-        let list_width = (self.page_width * 0.30).clamp(300.0, 520.0);
         let ScriptsState {
             known_scripts: known,
             entity_selected,
@@ -5998,8 +6038,25 @@ impl App {
             entity_invisible,
             new_entity_name,
             new_entity_script,
+            search,
             ..
         } = &mut self.scripts;
+        // Search filters entities by name/inner path, like scripts.
+        // Indices into `entities`, so selection/actions keep using
+        // the real position.
+        let filtered: Vec<usize> = if search.is_empty() {
+            (0..entities.len()).collect()
+        } else {
+            entities
+                .iter()
+                .enumerate()
+                .filter(|(_, ent)| {
+                    modforge_core::util::contains_ignore_case(&ent.name, search)
+                        || modforge_core::util::contains_ignore_case(&ent.inner, search)
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
         let known: &std::collections::HashSet<String> = known;
         let mut select: Option<usize> = None;
         let mut save = false;
@@ -6009,34 +6066,57 @@ impl App {
         let mut pick_for_edit = false;
         let mut pick_for_new = false;
         ui.horizontal_top(|ui| {
-            vscroll_min("entities_list", 320.0, list_height)
-                .max_width(list_width)
-                .show_rows(ui, 22.0, entities.len(), |ui, range| {
-                    for i in range {
-                        let ent = &entities[i];
-                        let tag = match &ent.script {
-                            None => " (no script)",
-                            Some(script) if !known.contains(&script.to_lowercase()) => {
-                                " (script missing)"
-                            }
-                            Some(_) if ent.loose.is_none() => " (pak)",
-                            Some(_) => "",
-                        };
-                        let selected = *entity_selected == Some(i);
-                        if ui
-                            .selectable_label(selected, format!("{}{tag}", ent.name))
-                            .clicked()
-                        {
-                            select = Some(i);
-                        }
-                    }
-                });
-            if entities.is_empty() {
-                muted_label(ui, "No .ent entities in this mod yet");
-            }
+            // Bounded left picker column, same as scripts/items:
+            // long names must not push the detail column off-screen.
+            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
             ui.vertical(|ui| {
+                ui.set_width(list_width);
+                if entities.is_empty() {
+                    muted_label(ui, "No .ent entities in this mod yet");
+                }
+                vscroll_min("entities_list", 320.0, list_height).show_rows(
+                    ui,
+                    22.0,
+                    filtered.len(),
+                    |ui, range| {
+                        for &i in &filtered[range] {
+                            let ent = &entities[i];
+                            let tag = match &ent.script {
+                                None => " (no script)",
+                                Some(script) if !known.contains(&script.to_lowercase()) => {
+                                    " (script missing)"
+                                }
+                                Some(_) if ent.loose.is_none() => " (pak)",
+                                Some(_) => "",
+                            };
+                            let selected = *entity_selected == Some(i);
+                            let full = format!("{}{tag}", ent.name);
+                            let label = truncate_ellipsis(full.clone(), label_chars, label_chars);
+                            if ui
+                                .selectable_label(selected, label)
+                                .on_hover_text(format!("{}\n{}", ent.inner, full))
+                                .clicked()
+                            {
+                                select = Some(i);
+                            }
+                        }
+                    },
+                );
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
                 if let Some(ent) = entity_selected.and_then(|i| entities.get(i)) {
-                    ui.label(egui::RichText::new(&ent.inner).monospace().color(MUTED));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(truncate_ellipsis(ent.inner.clone(), 110, 109))
+                                .monospace()
+                                .color(MUTED),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&ent.inner);
                     pick_for_edit = entity_form(
                         ui,
                         entity_name,
