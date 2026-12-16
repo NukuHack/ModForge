@@ -5,7 +5,7 @@
 
 use crate::error::{Error, Result};
 use crate::pak::{copy_tree, delete_tree_quiet, safe_join};
-use crate::util::random_string;
+use crate::util::{os_string, random_string};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -240,10 +240,7 @@ pub fn safe_name(name: &str) -> String {
 
 #[must_use]
 pub fn archive_stem(archive: &Path) -> String {
-    let name = archive
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = os_string(archive.file_name());
     let lo = name.to_lowercase();
     [".tar.gz", ".tgz", ".tar", ".zip", ".7z", ".rar", ".gz"]
         .iter()
@@ -271,10 +268,7 @@ fn extract(archive: &Path, staging: &Path) -> Result<()> {
     } else {
         Err(Error::msg(format!(
             "Unsupported or corrupt archive (not zip/tar/gz/7z/rar): {}",
-            archive
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
+            os_string(archive.file_name())
         )))
     }
 }

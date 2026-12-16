@@ -4,7 +4,7 @@
 use crate::error::{Error, Result};
 use crate::pak::{delete_tree_quiet, move_tree};
 use crate::props::Properties;
-use crate::util::{escape_xml, random_letters, timestamp, XML_HEADER};
+use crate::util::{escape_xml, os_string, random_letters, timestamp, XML_HEADER};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -456,10 +456,7 @@ pub fn trash_list(trash_root: &Path) -> Vec<PathBuf> {
 
 #[must_use]
 pub fn trash_original_name(entry: &Path) -> String {
-    let name = entry
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = os_string(entry.file_name());
     // strip _yyyyMMdd-HHmmss(-n)?
     if name.len() > 16 && name.is_char_boundary(name.len() - 16) {
         let tail = &name[name.len() - 16..];
@@ -547,10 +544,7 @@ pub fn export_backup(
             if rel.contains("_stage") {
                 return false;
             }
-            let name = f
-                .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
+            let name = os_string(f.file_name()).to_lowercase();
             crate::util::ends_with_ignore_case(&name, ".pak")
                 || name == "mod.manifest"
                 || name == "mod.cfg"

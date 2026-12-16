@@ -454,7 +454,7 @@ impl App {
                     ui.label(egui::RichText::new(attr).color(ACCENT).strong());
                 }
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(&entry.key).monospace());
+                    ui.monospace(&entry.key);
                     if ui.small_button("❐").clicked() {
                         ui.ctx().copy_text(entry.key.clone());
                     }
@@ -651,7 +651,7 @@ impl App {
     fn storm_rule_detail(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         let Some(selected) = self.storm_editor.as_ref().and_then(|e| e.selected) else {
-            ui.label(egui::RichText::new(self.t("ui_select_item")).color(MUTED));
+            ui.colored_label(MUTED, self.t("ui_select_item"));
             return false;
         };
         if selected >= self.storm_editor.as_ref().unwrap().storm().rules.len() {
@@ -677,7 +677,7 @@ impl App {
                     continue;
                 }
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{name}:")).color(MUTED));
+                    ui.colored_label(MUTED, format!("{name}:"));
                     changed |= ui.text_edit_singleline(value).changed();
                     if remove_button(ui) {
                         remove = Some(i);
@@ -824,13 +824,11 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
             egui::vec2(210.0, 20.0),
             egui::Layout::left_to_right(egui::Align::TOP),
             |ui| {
-                ui.label(egui::RichText::new(label).strong()).on_hover_text(
-                    if info.help.is_empty() {
-                        attr.name.to_owned()
-                    } else {
-                        format!("{} — {}", attr.name, info.help)
-                    },
-                );
+                ui.strong(label).on_hover_text(if info.help.is_empty() {
+                    attr.name.to_owned()
+                } else {
+                    format!("{} — {}", attr.name, info.help)
+                });
             },
         );
         match &mut attr.value {
@@ -847,7 +845,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                     changed = true;
                 }
                 if !info.unit.is_empty() {
-                    ui.label(egui::RichText::new(info.unit).color(MUTED));
+                    ui.colored_label(MUTED, info.unit);
                 }
             }
             AttrValue::Enum(enum_name, constant, value) => {
@@ -1073,7 +1071,7 @@ fn xml_node_editor_at(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> bool
 fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("<").color(MUTED));
+        ui.colored_label(MUTED, "<");
         changed |= ui
             .add(egui::TextEdit::singleline(&mut node.tag).desired_width(150.0))
             .changed();
@@ -1094,7 +1092,7 @@ fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> b
                 row_changed
             },
         );
-        ui.label(egui::RichText::new(">").color(MUTED));
+        ui.colored_label(MUTED, ">");
     });
     if node.children.is_empty() {
         ui.horizontal(|ui| {

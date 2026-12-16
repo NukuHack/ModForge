@@ -998,7 +998,7 @@ fn splash(ui: &mut egui::Ui) {
                         .color(ACCENT),
                 );
                 ui.add_space(12.0);
-                ui.label(egui::RichText::new("Loading game data …").color(MUTED));
+                ui.colored_label(MUTED, "Loading game data …");
                 ui.add_space(16.0);
                 ui.spinner();
             });

@@ -3,7 +3,7 @@
 use crate::error::Result;
 use crate::pak::{collect_files, entry_names};
 use crate::props::Properties;
-use crate::util::{datetime_string, unescape_xml};
+use crate::util::{datetime_string, os_string, unescape_xml};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -125,10 +125,7 @@ fn scan_inner(
         };
         let subdirs = crate::util::sorted_unique(subdirs);
         for mod_dir in subdirs {
-            let folder = mod_dir
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let folder = os_string(mod_dir.file_name());
             let folder_lo = folder.to_lowercase();
             if folder_lo == "ptf" || folder_lo.starts_with("ptf_") || folder_lo.ends_with("_ptf") {
                 continue;
@@ -177,24 +174,14 @@ fn scan_inner(
                 let entries = match entry_names(&pak) {
                     Ok(e) => e,
                     Err(e) => {
-                        result.warnings.push(format!(
-                            "Cannot read {}: {e}",
-                            pak.file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default()
-                        ));
+                        result
+                            .warnings
+                            .push(format!("Cannot read {}: {e}", os_string(pak.file_name())));
                         continue;
                     }
                 };
-                let mount = pak
-                    .parent()
-                    .and_then(|d| d.file_name())
-                    .map(|n| n.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                let pak_stem_lo = pak
-                    .file_stem()
-                    .map(|n| n.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
+                let mount = os_string(pak.parent().and_then(|d| d.file_name())).to_lowercase();
+                let pak_stem_lo = os_string(pak.file_stem()).to_lowercase();
                 // key by mount point so Data and Localization entries (and
                 // different languages) never conflate; patch tables merge
                 // in game, so they never conflict
@@ -219,10 +206,7 @@ fn scan_inner(
                     continue;
                 }
                 let idx = mod_idx!();
-                let stem = pak
-                    .file_stem()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let stem = os_string(pak.file_stem());
                 pak_labels.push((idx, stem));
                 for entry in normalized {
                     by_file.entry(entry).or_default().insert(idx);

@@ -16,7 +16,9 @@ use crate::paths::{
 };
 use crate::storm::Storm;
 use crate::user_config::UserConfig;
-use crate::util::{capital_start, mod_xml_file, random_string, stem_of, write_xml, STORM_HEADER};
+use crate::util::{
+    capital_start, mod_xml_file, os_string, random_string, stem_of, write_xml, STORM_HEADER,
+};
 use crate::xml::{parse, XmlNode};
 use indexmap::IndexMap;
 use std::fmt::Write as _;
@@ -370,10 +372,7 @@ fn base_game_table_entry(name: &str) -> bool {
 /// Parse one pak's XML tables: decompress+parse fused in parallel
 /// across cores, merged in entry order.
 fn load_pak_items(pak: &Path, include_generic: bool) -> Vec<ModItem> {
-    let pak_name = pak
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let pak_name = os_string(pak.file_name());
     let parts = map_entries_parallel(
         pak,
         |n| {
@@ -986,10 +985,7 @@ pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
 /// settings toggle.
 #[must_use]
 pub fn index_icons_from_pak_mode(pak_path: &Path, load_all: bool) -> Vec<Icon> {
-    let pak_name = pak_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let pak_name = os_string(pak_path.file_name());
     map_entries_parallel(
         pak_path,
         |n| {
@@ -1295,10 +1291,7 @@ fn create_mod_paks(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
         .filter(|p| p.is_dir())
         .collect();
     for stage_dir in stage_dirs {
-        let stem = stage_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let stem = os_string(stage_dir.file_name());
         let dest = mod_data_dir(game_dir, &mod_data.id).join(format!("{stem}.pak"));
         pack_folder(&stage_dir, &dest, |_| true)?;
         exported.push(dest);
@@ -1462,10 +1455,7 @@ pub fn load_modified_tables(folder: &Path) -> Vec<ModItem> {
     files.sort();
     let mut pak_dirs = std::collections::HashSet::new();
     for file in files {
-        let ext = file
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
+        let ext = os_string(file.extension()).to_lowercase();
         match ext.as_str() {
             "xml" => {
                 if let Ok(bytes) = std::fs::read(&file) {

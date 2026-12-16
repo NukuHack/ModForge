@@ -477,7 +477,7 @@ pub fn entity_form(
 }
 
 pub fn muted_label(ui: &mut egui::Ui, text: impl Into<String>) {
-    ui.label(egui::RichText::new(text).color(MUTED));
+    ui.colored_label(MUTED, text.into());
 }
 
 /// Strong accent section heading inside a page/card.
@@ -506,6 +506,17 @@ pub fn cfg_badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).color(color).size(11.0).strong());
         });
+}
+
+fn cfg_duplicate_badge(ui: &mut egui::Ui, a: &cfg::CfgLineAnalysis) {
+    if a.duplicate {
+        let label = if a.effective {
+            "duplicate · effective"
+        } else {
+            "duplicate · shadowed"
+        };
+        cfg_badge(ui, label, CFG_RED);
+    }
 }
 
 fn cfg_badge_if(ui: &mut egui::Ui, count: usize, label: &str, color: egui::Color32) {
@@ -986,7 +997,7 @@ impl App {
                                     } else {
                                         (external_label.as_str(), WARNING)
                                     };
-                                    ui.label(egui::RichText::new(text).color(color));
+                                    ui.colored_label(color, text);
                                     if ui.small_button(copy_label.as_str()).clicked() {
                                         ui.ctx().copy_text(id.clone());
                                     }
@@ -1762,7 +1773,7 @@ impl App {
 
     fn item_detail(&mut self, ui: &mut egui::Ui) {
         let Some(item) = self.selected_item.clone() else {
-            ui.label(egui::RichText::new(self.t("ui_select_item")).strong());
+            ui.strong(self.t("ui_select_item"));
             muted_label(ui, self.t("ui_details_appear_here"));
             return;
         };
@@ -2424,7 +2435,7 @@ impl App {
                 self.t("ui_archive_input_hint_decompress")
             });
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&self.archive.input).monospace());
+                ui.monospace(&self.archive.input);
                 if ui.button(self.t("ui_browse")).clicked() {
                     if compress {
                         if let Some(p) = pick_folder() {
@@ -2446,7 +2457,7 @@ impl App {
                 self.t("ui_archive_output_hint_decompress")
             });
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&self.archive.output).monospace());
+                ui.monospace(&self.archive.output);
                 if ui.button(self.t("ui_browse")).clicked() {
                     if compress {
                         if let Some(p) = PathPick::Save("PAK", &["pak", "zip"]).run() {
@@ -3960,17 +3971,7 @@ impl App {
                                             if cfg_comment_field(ui, comment, comment_width) {
                                                 changed = true;
                                             }
-                                            if a.duplicate {
-                                                cfg_badge(
-                                                    ui,
-                                                    if a.effective {
-                                                        "duplicate · effective"
-                                                    } else {
-                                                        "duplicate · shadowed"
-                                                    },
-                                                    CFG_RED,
-                                                );
-                                            }
+                                            cfg_duplicate_badge(ui, a);
                                             if a.empty_value {
                                                 cfg_badge(ui, "empty", WARNING);
                                             }
@@ -4043,29 +4044,24 @@ impl App {
                 self.config_selected_catalog = None;
             }
             Some(RowAction::Remove(i)) => {
-                if let Some(doc) = &mut self.config_doc {
-                    if i < doc.lines.len() {
+                if self.config_edit(|doc| {
+                    i < doc.lines.len() && {
                         doc.lines.remove(i);
-                        self.config_dirty = true;
-                        self.config_selected = None;
+                        true
                     }
+                }) {
+                    self.config_selected = None;
                 }
             }
             Some(RowAction::CommentOut(i)) => {
-                if let Some(doc) = &mut self.config_doc {
-                    if doc.comment_out(i) {
-                        self.config_dirty = true;
-                        self.config_selected = Some(i);
-                    }
+                if self.config_edit(|doc| doc.comment_out(i)) {
+                    self.config_selected = Some(i);
                 }
             }
             Some(RowAction::Enable(i)) => {
-                if let Some(doc) = &mut self.config_doc {
-                    if doc.enable_commented(i) {
-                        self.config_dirty = true;
-                        self.config_selected = Some(i);
-                        self.config_selected_catalog = None;
-                    }
+                if self.config_edit(|doc| doc.enable_commented(i)) {
+                    self.config_selected = Some(i);
+                    self.config_selected_catalog = None;
                 }
             }
             None => {}
@@ -4105,7 +4101,7 @@ impl App {
     ) {
         use cfg::{CfgDuplicateOthers, CfgDuplicatePlacement};
         if groups.is_empty() {
-            ui.label(egui::RichText::new("No duplicates left.").color(SUCCESS));
+            ui.colored_label(SUCCESS, "No duplicates left.");
             return;
         }
         // Seed decisions: effective (last) line, same-value groups
@@ -4581,11 +4577,7 @@ impl App {
                 ui.horizontal(|ui| {
                     copy_button(ui, "Copy bind", format!("bind {key} {command}"));
                     if ui.button("Comment out").clicked() {
-                        if let Some(doc) = &mut self.config_doc {
-                            if doc.comment_out(index) {
-                                self.config_dirty = true;
-                            }
-                        }
+                        self.config_edit(|doc| doc.comment_out(index));
                     }
                 });
             }
@@ -4593,11 +4585,7 @@ impl App {
                 if let Some(key) = &a.commented_key {
                     self.config_cvar_details(ui, key, Some((index, "", &a)), None);
                     if ui.button("Enable commented setting").clicked() {
-                        if let Some(doc) = &mut self.config_doc {
-                            if doc.enable_commented(index) {
-                                self.config_dirty = true;
-                            }
-                        }
+                        self.config_edit(|doc| doc.enable_commented(index));
                     }
                 } else {
                     muted_label(ui, text.as_str());
@@ -4618,6 +4606,13 @@ impl App {
         });
     }
 
+    fn config_dump_entry(&self, key: &str) -> Option<cfg::DumpedCvar> {
+        self.config_dump
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(key))
+            .cloned()
+    }
+
     fn config_cvar_details(
         &mut self,
         ui: &mut egui::Ui,
@@ -4626,11 +4621,7 @@ impl App {
         presence: Option<(bool, bool)>,
     ) {
         let info = cfg::cvar_info(key);
-        let dump = self
-            .config_dump
-            .iter()
-            .find(|d| d.name.eq_ignore_ascii_case(key))
-            .cloned();
+        let dump = self.config_dump_entry(key);
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(key).size(16.0).strong().color(ACCENT));
             if let Some(info) = info {
@@ -4643,17 +4634,7 @@ impl App {
                 cfg_badge(ui, "not in bundled catalog", WARNING);
             }
             if let Some((_, _, a)) = line_context {
-                if a.duplicate {
-                    cfg_badge(
-                        ui,
-                        if a.effective {
-                            "duplicate · effective"
-                        } else {
-                            "duplicate · shadowed"
-                        },
-                        CFG_RED,
-                    );
-                }
+                cfg_duplicate_badge(ui, a);
                 if a.commented_key.is_some() {
                     cfg_badge(ui, "commented out", WARNING);
                 }
@@ -4696,7 +4677,7 @@ impl App {
                     );
                 }
                 if dump.flags.iter().any(|f| f == "READONLY") {
-                    ui.label(egui::RichText::new("Dump marks this read-only.").color(CFG_RED));
+                    ui.colored_label(CFG_RED, "Dump marks this read-only.");
                 }
             }
         }
@@ -4704,7 +4685,7 @@ impl App {
             if a.commented_key.is_none() {
                 if let Some(info) = info {
                     for warning in info.warnings_for(value) {
-                        ui.label(egui::RichText::new(warning).color(WARNING));
+                        ui.colored_label(WARNING, warning);
                     }
                 } else if value.trim().is_empty() {
                     ui.label(
@@ -4760,11 +4741,7 @@ impl App {
                         self.config_clear_duplicates();
                     }
                     if ui.button("Comment out").clicked() {
-                        if let Some(doc) = &mut self.config_doc {
-                            if doc.comment_out(index) {
-                                self.config_dirty = true;
-                            }
-                        }
+                        self.config_edit(|doc| doc.comment_out(index));
                     }
                 });
             }
@@ -4832,11 +4809,7 @@ impl App {
 
     fn config_add_catalog_entry(&mut self, key: &str) {
         let info = cfg::cvar_info(key);
-        let dump = self
-            .config_dump
-            .iter()
-            .find(|d| d.name.eq_ignore_ascii_case(key))
-            .cloned();
+        let dump = self.config_dump_entry(key);
         let Some(doc) = &mut self.config_doc else {
             self.warn("Open a cfg file first".to_owned());
             return;
@@ -5038,6 +5011,14 @@ impl App {
         self.config_clear_merge();
     }
 
+    /// Apply an edit to the open cfg document; mark dirty and
+    /// return true when the edit reports it changed something.
+    fn config_edit(&mut self, edit: impl FnOnce(&mut cfg::CfgDocument) -> bool) -> bool {
+        let changed = self.config_doc.as_mut().is_some_and(edit);
+        self.config_dirty |= changed;
+        changed
+    }
+
     fn config_push_line(&mut self, line: cfg::CfgLine) {
         if let Some(doc) = &mut self.config_doc {
             doc.lines.push(line);
@@ -5202,6 +5183,16 @@ impl App {
         }
     }
 
+    fn merge_add_sources(&mut self, files: Vec<PathBuf>) {
+        for f in files {
+            if !self.merge.sources.contains(&f) {
+                self.merge.sources.push(f);
+            }
+        }
+        self.merge.plan = None;
+        self.merge.choices.clear();
+    }
+
     fn merge_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_merge"));
         muted_label(ui, "Merge several .pak files into one. Identical duplicates merge automatically; entries with different content are conflicts you resolve by picking the winning source.");
@@ -5211,13 +5202,7 @@ impl App {
                     .add_filter("Pak", &["pak", "zip"])
                     .pick_files()
                 {
-                    for f in files {
-                        if !self.merge.sources.contains(&f) {
-                            self.merge.sources.push(f);
-                        }
-                    }
-                    self.merge.plan = None;
-                    self.merge.choices.clear();
+                    self.merge_add_sources(files);
                 }
             }
             if ui.button("Add folder…").clicked() {
@@ -5226,13 +5211,7 @@ impl App {
                     modforge_core::pak::collect_files(&dir, &mut files);
                     files.retain(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")));
                     files.sort();
-                    for f in files {
-                        if !self.merge.sources.contains(&f) {
-                            self.merge.sources.push(f);
-                        }
-                    }
-                    self.merge.plan = None;
-                    self.merge.choices.clear();
+                    self.merge_add_sources(files);
                 }
             }
             if ui.button("Clear").clicked() {
@@ -5286,7 +5265,7 @@ impl App {
             vscroll("conflict_keys", self.page_list_height(320.0)).show(ui, |ui| {
                 for key in &conflicts {
                     let display = plan.display_names.get(key).unwrap_or(key);
-                    ui.label(egui::RichText::new(display.as_str()).monospace());
+                    ui.monospace(display.as_str());
                     ui.horizontal_wrapped(|ui| {
                         for candidate in &plan.entries[key] {
                             let source_name =
@@ -5471,7 +5450,7 @@ impl App {
                 }
                 self.scripts_editor(ui);
                 for problem in modforge_core::lua::syntax_problems(&self.scripts.text) {
-                    ui.label(egui::RichText::new(problem).color(DANGER));
+                    ui.colored_label(DANGER, problem);
                 }
                 ui.horizontal(|ui| {
                     if is_base {
@@ -5733,7 +5712,7 @@ impl App {
                             muted_label(ui, "No script — valid for area/volume-style entities.");
                         }
                         Some(script) if known.contains(&script.to_lowercase()) => {
-                            ui.label(egui::RichText::new("Script is in this mod.").color(SUCCESS));
+                            ui.colored_label(SUCCESS, "Script is in this mod.");
                         }
                         Some(_) => {
                             ui.label(

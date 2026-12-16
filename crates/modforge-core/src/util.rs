@@ -33,6 +33,12 @@ pub fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
     text.len() >= suffix.len() && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
+/// `file_name()`/`file_stem()` as a lossy String, empty when absent.
+#[must_use]
+pub fn os_string(s: Option<&std::ffi::OsStr>) -> String {
+    s.map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
 #[must_use]
 pub fn capital_start(s: &str) -> String {
     let mut chars = s.chars();
