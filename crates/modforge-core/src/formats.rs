@@ -915,3 +915,262 @@ static GAME_XML_REGISTRY: &[GameXmlShape] = &[
     GameXmlShape { root: "xml", children: &["ATI", "NVIDIA", "all", "other"], rows: &["ATI/Process"], children_open: false, rows_open: false },
     GameXmlShape { root: "xs:schema", children: &["xs:complexType", "xs:element", "xs:group", "xs:import", "xs:include", "xs:simpleType"], rows: &["xs:complexType/xs:attribute", "xs:complexType/xs:choice", "xs:complexType/xs:complexContent", "xs:complexType/xs:sequence", "xs:complexType/xs:simpleContent", "xs:element/xs:complexType", "xs:group/xs:sequence", "xs:simpleType/xs:restriction"], children_open: false, rows_open: false },
 ];
+
+// ── Skald quest/dialog databases ──────────────────────────────────────────
+
+/// `<Database Name="…"><Skald>…</Skald></Database>`: quest,
+/// dialog and gameplay graph files (24k in the full game).
+/// Entries are typed by kind (Module/Dialog/Quest/Project/…)
+/// with verbatim attributes and preserved section subtrees
+/// (Nodes/Ports/Dialogue/Definitions/…); graph accessors count
+/// vertices, edges and responses without modelling every node
+/// type. `novel_shapes()` flags unknown entry kinds/sections
+/// beyond the Quest sample set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkaldDatabase {
+    pub has_declaration: bool,
+    pub attrs: Vec<(String, String)>,
+    pub entries: Vec<Element>,
+    pub extra_children: Vec<XmlNode>,
+}
+
+impl SkaldDatabase {
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        Self::parse_str(&crate::xml::decode_bytes(bytes)?)
+    }
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
+    }
+    #[must_use]
+    pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
+        if root.tag != "Database" {
+            return None;
+        }
+        let skald = root.children.iter().find(|c| c.tag == "Skald")?;
+        Some(SkaldDatabase {
+            has_declaration,
+            attrs: root.attrs.clone(),
+            entries: skald.children.iter().map(Element::from_node).collect(),
+            extra_children: root
+                .children
+                .iter()
+                .filter(|c| c.tag != "Skald")
+                .map(clean_node)
+                .collect(),
+        })
+    }
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        attr_in(&self.attrs, "Name")
+    }
+    /// (kind, name) per entry, e.g. ("Quest", "barbora_…").
+    #[must_use]
+    pub fn entry_kinds(&self) -> Vec<(&str, Option<&str>)> {
+        self.entries
+            .iter()
+            .map(|e| (e.tag.as_str(), e.attr("Name")))
+            .collect()
+    }
+    fn count_tag(&self, tag: &str) -> usize {
+        fn walk(node: &XmlNode, tag: &str) -> usize {
+            usize::from(node.tag == tag) + node.children.iter().map(|c| walk(c, tag)).sum::<usize>()
+        }
+        self.entries
+            .iter()
+            .map(|e| e.children.iter().map(|c| walk(c, tag)).sum::<usize>())
+            .sum()
+    }
+    #[must_use]
+    pub fn vertex_count(&self) -> usize {
+        self.count_tag("Vertex")
+    }
+    #[must_use]
+    pub fn edge_count(&self) -> usize {
+        self.count_tag("Edge")
+    }
+    #[must_use]
+    pub fn response_count(&self) -> usize {
+        self.count_tag("Response")
+    }
+    #[must_use]
+    pub fn to_xml_node(&self) -> XmlNode {
+        let mut children = vec![XmlNode {
+            tag: "Skald".to_owned(),
+            attrs: Vec::new(),
+            children: self.entries.iter().map(Element::to_node).collect(),
+            text: String::new(),
+        }];
+        children.extend(self.extra_children.iter().cloned());
+        XmlNode {
+            tag: "Database".to_owned(),
+            attrs: self.attrs.clone(),
+            children,
+            text: String::new(),
+        }
+    }
+    #[must_use]
+    pub fn serialize(&self) -> String {
+        serialize_root(&self.to_xml_node(), self.has_declaration)
+    }
+    #[must_use]
+    pub fn novel_shapes(&self) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for node in &self.extra_children {
+            out.insert(format!("unknown element <{}> in Database", node.tag));
+        }
+        for entry in &self.entries {
+            let Some(sections) = SKALD_SECTIONS
+                .iter()
+                .find(|(kind, _)| *kind == entry.tag)
+                .map(|(_, sections)| *sections)
+            else {
+                out.insert(format!("Skald entry kind <{}>", entry.tag));
+                continue;
+            };
+            for child in &entry.children {
+                if !sections.contains(&child.tag.as_str()) {
+                    out.insert(format!(
+                        "unknown section <{}> in Skald {}",
+                        child.tag, entry.tag
+                    ));
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+}
+
+static SKALD_SECTIONS: &[(&str, &[&str])] = &[
+    (
+        "Dialog",
+        &[
+            "Assets",
+            "Dialogue",
+            "Elements",
+            "Ports",
+            "ReviewNotesConcept",
+            "ReviewNotesStylistic",
+            "Text",
+        ],
+    ),
+    (
+        "DialogWrapper",
+        &[
+            "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "MapVizLocation",
+            "Nodes",
+            "Ports",
+        ],
+    ),
+    ("FaderDialog", &["Dialogue", "Elements", "Ports", "Text"]),
+    ("ForcedDialog", &["Dialogue", "Elements", "Ports", "Text"]),
+    (
+        "Gameplay",
+        &[
+            "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "Nodes",
+            "Notes",
+            "Ports",
+            "ReviewNotesStylistic",
+            "Text",
+            "Types",
+        ],
+    ),
+    ("GenericRandomEvent", &["Definitions", "Nodes", "Text"]),
+    (
+        "GenericRandomEventVariant",
+        &["Definitions", "Nodes", "Text"],
+    ),
+    (
+        "Level",
+        &[
+            "Assets",
+            "Definitions",
+            "Elements",
+            "Nodes",
+            "Ports",
+            "Text",
+            "Types",
+        ],
+    ),
+    (
+        "Library",
+        &[
+            "Assets",
+            "Definitions",
+            "Elements",
+            "Nodes",
+            "Ports",
+            "ReviewNotesStylistic",
+            "Text",
+            "Types",
+        ],
+    ),
+    ("ManualRandomEvent", &["Definitions", "Nodes", "Text"]),
+    (
+        "Module",
+        &[
+            "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "Nodes",
+            "Notes",
+            "Ports",
+            "Text",
+            "Types",
+        ],
+    ),
+    (
+        "Project",
+        &[
+            "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "Nodes",
+            "Notes",
+            "ObjectiveValueTypes",
+            "Text",
+            "Types",
+        ],
+    ),
+    (
+        "Quest",
+        &[
+            "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "Nodes",
+            "Notes",
+            "Objectives",
+            "Ports",
+            "QuestDescription",
+            "QuestName",
+            "Text",
+            "Types",
+        ],
+    ),
+    (
+        "RandomEvent",
+        &["Definitions", "Nodes", "Ports", "Tags", "Text", "include"],
+    ),
+    (
+        "RandomEventPlace",
+        &["EventCache", "Nodes", "Ports", "Text"],
+    ),
+    ("RandomEventVariant", &["Text"]),
+    (
+        "Scene",
+        &["Definitions", "Elements", "Nodes", "Ports", "Text"],
+    ),
+];

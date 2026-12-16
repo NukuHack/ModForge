@@ -26,6 +26,7 @@ pub enum ScanKind {
     CharacterDefinition,
     GameXml,
     Prefab,
+    Skald,
     Commands,
     Xml,
     Ent,
@@ -44,6 +45,7 @@ impl ScanKind {
             ScanKind::BlendSpace => "bspace",
             ScanKind::CharacterDefinition => "cdf",
             ScanKind::GameXml => "game-xml",
+            ScanKind::Skald => "skald",
             ScanKind::Prefab => "prefab",
             ScanKind::Commands => "commands",
             ScanKind::Xml => "xml",
@@ -283,6 +285,9 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                 && let Some(commands) = crate::formats::CommandList::parse(data)
             {
                 return Ok((ScanKind::Commands, commands.commands.len()));
+            }
+            if let Some(skald) = crate::formats::SkaldDatabase::from_root(&root, true) {
+                return Ok((ScanKind::Skald, skald.entries.len()));
             }
             if let Some(doc) = crate::formats::GameXml::from_root(&root, true) {
                 return Ok((ScanKind::GameXml, doc.entry_count()));
@@ -786,6 +791,9 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
                 capped_shapes(&unknown_rows)
             ),
         )]);
+    }
+    if let Some(skald) = crate::formats::SkaldDatabase::from_root(&root, true) {
+        return novel_outcome(skald.novel_shapes());
     }
     // Generic game-XML registry, after typed table items so a
     // `database` file with registered rows keeps that verdict.
