@@ -72,6 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-audit
+        with: { tool: cargo-audit }
       - run: cargo audit
 
   # License/ban/source policy (deny.toml), blocking on plain
@@ -84,6 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-deny
+        with: { tool: cargo-deny }
       - name: cargo deny (licenses, bans, sources)
         shell: bash
         run: |

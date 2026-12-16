@@ -20,6 +20,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { toolchain: stable, components: llvm-tools-preview }
       - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-llvm-cov
+        with: { tool: cargo-llvm-cov }
       - name: linux gui build dependencies
         run: |
           sudo apt-get update

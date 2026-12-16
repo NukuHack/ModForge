@@ -855,13 +855,21 @@ mod tests {
         std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
         std::fs::write(mod_dir.join("Data/real.txt"), "real").unwrap();
         let junction = mod_dir.join("Data/linkdir");
-        let status = std::process::Command::new("cmd")
+        // ComSpec is the documented cmd.exe path; bare "cmd"
+        // failed to spawn on the Windows CI runner.
+        let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
+        let output = std::process::Command::new(&comspec)
             .args(["/C", "mklink", "/J"])
             .arg(&junction)
             .arg(&outside)
-            .status()
-            .unwrap();
-        assert!(status.success(), "mklink /J failed");
+            .output()
+            .unwrap_or_else(|e| panic!("spawning {comspec} for mklink /J: {e}"));
+        assert!(
+            output.status.success(),
+            "mklink /J failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(!is_plain_dir(&junction));
         assert!(is_plain_dir(&mod_dir));
         let mut files = Vec::new();
