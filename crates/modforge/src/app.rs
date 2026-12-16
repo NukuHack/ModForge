@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
+use crate::jobs::run_job_catching;
+pub use crate::jobs::{ExportDone, JobMsg, JobRecovery};
+
 pub const BG: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1e, 0x2e);
 pub const SURFACE: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x25);
 pub const TITLEBAR: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x1b);
@@ -167,97 +170,13 @@ pub enum ConfirmAction {
     /// and then perform that pending open/reload/switch.
     DiscardPending,
     QuitAnyway,
+    /// Export/install confirmed despite KCD2 running (file locks).
+    ExportAnyway(usize),
+    InstallAnyway(Vec<PathBuf>),
     EmptyTrash,
     ClearBackups,
 }
 
-/// Successful export job result.
-pub struct ExportDone {
-    pub bumped_version: Option<String>,
-    pub backup_warning: Option<String>,
-}
-
-pub enum JobMsg {
-    ForgeReady(Box<Forge>),
-    UpdateAvailable(Release),
-    Installed(Vec<String>, Vec<String>), // placed, errors
-    /// Mod id + outcome: Ok carries the bumped version if the
-    /// build changed (bumping only happens on success, so the
-    /// old (name, Option<version>, Option<error>) triple had an
-    /// unrepresentable both-set state) plus a rollback-backup
-    /// warning when the backup failed but the export succeeded.
-    Exported(String, Result<ExportDone, String>),
-    ConflictScan(Box<ScanResult>),
-    /// Modal body text, Ok = done title, Err = error title.
-    ArchiveDone(Result<String, String>),
-    /// Converter log either way; Err marks failure for the toast.
-    KcdDone(Result<Vec<String>, Vec<String>>),
-    Reloaded(Box<Forge>),
-    /// A worker thread panicked. Without this the channel just
-    /// went silent: `busy` stayed set forever and the UI waited
-    /// on a job that would never report back.
-    Failed(JobFailure),
-}
-
-/// What the poll handler must do about a panicked worker.
-pub struct JobFailure {
-    /// Human-readable job name for the error toast.
-    pub job: String,
-    /// Panic payload text.
-    pub message: String,
-    /// This job owned the `busy` label, so clear it. Boot and
-    /// update-check run beside busy jobs and must not clear theirs.
-    pub clears_busy: bool,
-    /// Boot/reload took the `Forge` with them; if it never came
-    /// back, install a minimal one so the UI is not stuck on the
-    /// splash screen forever.
-    pub restore_forge: bool,
-}
-
-/// Whether a panicked job must restore a minimal `Forge`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum JobRecovery {
-    None,
-    RestoreForge,
-}
-
-/// Panic payload as text (same shapes the panic hook handles).
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic payload".to_owned()
-    }
-}
-
-/// Run `job`, converting a panic into a `JobMsg::Failed` on the
-/// same channel its result would have used. The panic hook still
-/// logs the crash (with recovery dump); this is what un-sticks
-/// the UI. Channel-disconnect monitoring cannot do this job:
-/// `App` holds its own `tx` clone, so `rx` never disconnects.
-fn run_job_catching(
-    tx: &Sender<JobMsg>,
-    job_name: String,
-    clears_busy: bool,
-    recovery: JobRecovery,
-    job: impl FnOnce(Sender<JobMsg>),
-) {
-    let tx_job = tx.clone();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || job(tx_job)));
-    if let Err(payload) = result {
-        let _ = tx.send(JobMsg::Failed(JobFailure {
-            job: job_name,
-            message: panic_message(&*payload),
-            clears_busy,
-            restore_forge: recovery == JobRecovery::RestoreForge,
-        }));
-    }
-}
-
-/// An open/reload/switch that would overwrite dirty state,
-/// parked while the discard-confirm modal is up. The payload
 /// lives here (not in `ConfirmAction`) because it can carry a
 /// whole item; cancelling the modal clears it.
 pub enum PendingDiscard {
@@ -339,9 +258,18 @@ pub struct App {
     pub toasts: Vec<Toast>,
     pub modal: Option<Modal>,
     pub pending_discard: Option<PendingDiscard>,
+    /// One-shot acknowledgement of the KCD2-running warning, set by
+    /// the confirm modal and consumed by the export/install gate.
+    pub game_running_ack: bool,
     pub tx: Sender<JobMsg>,
     pub rx: Receiver<JobMsg>,
     pub busy: Option<String>,
+    /// egui context clone for waking the UI when a background job
+    /// finishes (set at startup, refreshed every frame).
+    pub egui_ctx: Option<egui::Context>,
+    /// Last slow-frame log line, throttling frame-time logging
+    /// to at most one entry per second.
+    pub last_slow_frame_log: Option<Instant>,
     /// Central-panel size from the current frame. Pages live inside a
     /// vertical ScrollArea (whose content height is not the viewport),
     /// so list heights derive from this instead of fixed caps that
@@ -508,9 +436,12 @@ impl App {
             toasts: Vec::new(),
             modal: None,
             pending_discard: None,
+            game_running_ack: false,
             tx,
             rx,
             busy: None,
+            egui_ctx: Some(ctx.clone()),
+            last_slow_frame_log: None,
             page_width: 1100.0,
             page_height: 760.0,
             edit_mod: None,
@@ -641,38 +572,6 @@ impl App {
     }
     toast_methods!();
 
-    /// Set the busy label and run `job` on a thread with a sender
-    /// for its result message. Single-flight: while a job is
-    /// busy, further jobs are refused (`false`) instead of
-    /// overwriting the label and having the first finisher clear
-    /// it under the second. Callers with side effects before the
-    /// spawn (taking the forge, clearing a log) must check
-    /// `busy` themselves first. A panic in `job` comes back as
-    /// `JobMsg::Failed`, which clears `busy` and toasts.
-    pub fn spawn_job(
-        &mut self,
-        busy_key: &str,
-        job: impl FnOnce(Sender<JobMsg>) + Send + 'static,
-    ) -> bool {
-        self.spawn_job_with_recovery(busy_key, JobRecovery::None, job)
-    }
-
-    pub fn spawn_job_with_recovery(
-        &mut self,
-        busy_key: &str,
-        recovery: JobRecovery,
-        job: impl FnOnce(Sender<JobMsg>) + Send + 'static,
-    ) -> bool {
-        if self.busy.is_some() {
-            return false;
-        }
-        let label = self.t(busy_key);
-        self.busy = Some(label.clone());
-        let tx = self.tx.clone();
-        std::thread::spawn(move || run_job_catching(&tx, label, true, recovery, job));
-        true
-    }
-
     /// Configured game dir, or warn (loadout wording) and None.
     pub fn game_dir_or_warn(&mut self) -> Option<String> {
         let game_dir = self.forge().user_config.game_dir.clone();
@@ -712,6 +611,27 @@ impl App {
             body,
             action,
         });
+    }
+
+    /// Gate for export/install: if KCD2 is running it may lock mod
+    /// files (Windows), so ask first. Returns `true` to proceed —
+    /// game not running, or the user just confirmed (one-shot ack,
+    /// consumed here). On `false` a confirm modal is open whose
+    /// action re-enters the entry point.
+    pub fn game_running_gate(&mut self, action: ConfirmAction) -> bool {
+        if std::mem::take(&mut self.game_running_ack) {
+            return true;
+        }
+        if !modforge_core::game_process::is_kcd2_running() {
+            return true;
+        }
+        let title = self.t("ui_game_running_title");
+        let body = self.t(match action {
+            ConfirmAction::ExportAnyway(_) => "ui_game_running_export_confirm",
+            _ => "ui_game_running_install_confirm",
+        });
+        self.confirm(title, body, action);
+        false
     }
 
     pub fn navigate(&mut self, page: Page) {
@@ -1239,7 +1159,7 @@ impl App {
                             done.bumped_version
                         }
                         Err(error) => {
-                            self.error(error);
+                            self.error(error.to_string());
                             None
                         }
                     };
@@ -1272,9 +1192,71 @@ impl App {
                 JobMsg::ArchiveDone(result) => {
                     let (title, body) = match result {
                         Ok(text) => (self.t("ui_archive_done_title"), text),
-                        Err(text) => (self.t("ui_archive_error_title"), text),
+                        Err(e) => (self.t("ui_archive_error_title"), e.to_string()),
                     };
                     self.modal = Some(Modal::Message { title, body });
+                }
+                JobMsg::MergePlanDone(result) => match result {
+                    Ok(plan) => {
+                        self.merge.choices.clear();
+                        self.merge.identical = plan.identical_duplicates();
+                        self.merge.plan = Some(*plan);
+                    }
+                    Err(e) => self.error(e.to_string()),
+                },
+                JobMsg::MergeDone(dest, result) => match result {
+                    Ok(report) => self.success(format!(
+                        "Merged {} entries ({} conflicts resolved) into {}",
+                        report.entries,
+                        report.conflicts_resolved,
+                        dest.display()
+                    )),
+                    Err(e) => self.error(e.to_string()),
+                },
+                JobMsg::MergeSourcesFound(files) => self.merge_add_sources(files),
+                JobMsg::AudioScanDone(dir, files) => {
+                    self.audio.files = files;
+                    self.audio.filter_cache = None;
+                    self.audio.dir = Some(dir);
+                }
+                JobMsg::SkinPatchDone(result) => match result {
+                    Ok(msg) => self.success(msg),
+                    Err(e) => self.error(e.to_string()),
+                },
+                JobMsg::IconReplaced {
+                    mod_index,
+                    icon_id,
+                    result,
+                } => match result {
+                    Ok(dds) => {
+                        if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index))
+                        {
+                            let path = modforge_core::model::ItemPath::new(
+                                Some(&format!("{}.pak", m.id)),
+                                &format!("Libs/UI/Textures/Icons/{}.dds", icon_id.to_lowercase()),
+                            );
+                            m.icons.retain(|i| i.path != path);
+                            m.icons.push(modforge_core::model::Icon { data: dds, path });
+                            if let Some(by_id) = self.icon_cache.get_mut(&self.item_source) {
+                                by_id.remove(&icon_id);
+                                by_id.remove(&icon_id.to_lowercase());
+                            }
+                            self.success_key("ui_icon_replaced", &[&icon_id]);
+                        }
+                    }
+                    Err(e) => self.error(e.to_string()),
+                },
+                JobMsg::ClearConfigSubdirDone {
+                    name,
+                    done_key,
+                    failed,
+                } => {
+                    self.settings_usage = None; // recompute on next settings show
+                    if failed == 0 {
+                        self.success_key(done_key, &[]);
+                    } else {
+                        self.error(format!("{failed} item(s) in {name} could not be deleted"));
+                    }
                 }
                 JobMsg::Failed(failure) => {
                     if failure.clears_busy {
@@ -1315,7 +1297,37 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let started = Instant::now();
+        self.ui_inner(ui);
+        // Slow-frame logging (no overlay): frames over 50ms land
+        // in modforge.log with the page name, at most once a
+        // second, so jank regressions are visible in bug reports
+        // without spamming the log during a sustained stall.
+        let elapsed = started.elapsed();
+        if elapsed > std::time::Duration::from_millis(50)
+            && self
+                .last_slow_frame_log
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+        {
+            self.last_slow_frame_log = Some(Instant::now());
+            self.log.warn(&format!(
+                "slow frame: {:.1}ms on page {:?}",
+                elapsed.as_secs_f64() * 1000.0,
+                self.page
+            ));
+        }
+    }
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(forge) = &self.forge {
+            let _ = forge.save_user_config();
+        }
+    }
+}
+
+impl App {
+    fn ui_inner(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.egui_ctx = Some(ctx.clone());
         // Scrollbar/slider drags that leave the window used to stick:
         // egui never saw the release, the widget stayed captured and
         // unresponsive on re-entry, then jumped on the next release.
@@ -1426,12 +1438,6 @@ impl eframe::App for App {
         self.refresh_recovery_snapshot();
         if self.busy.is_some() || !self.toasts.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Some(forge) = &self.forge {
-            let _ = forge.save_user_config();
         }
     }
 }
@@ -1773,22 +1779,25 @@ impl App {
     /// Delete every entry inside `config_dir/<name>` (Trash or
     /// Backups), keeping the directory itself. Only ever called
     /// with those two fixed names from the confirm modal.
-    fn clear_config_subdir(&mut self, name: &str, done_key: &str) {
+    fn clear_config_subdir(&mut self, name: &'static str, done_key: &'static str) {
+        // Trash/Backups can hold whole mod trees: recursive
+        // delete on a worker, result via ClearConfigSubdirDone.
         let dir = self.forge().config_dir.join(name);
-        let mut failed = 0usize;
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                if modforge_core::pak::delete_recursively(&entry.path()).is_err() {
-                    failed += 1;
+        self.spawn_job("ui_loading", move |tx| {
+            let mut failed = 0usize;
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if modforge_core::pak::delete_recursively(&entry.path()).is_err() {
+                        failed += 1;
+                    }
                 }
             }
-        }
-        self.settings_usage = None; // recompute on next settings show
-        if failed == 0 {
-            self.success_key(done_key, &[]);
-        } else {
-            self.error(format!("{failed} item(s) in {name} could not be deleted"));
-        }
+            let _ = tx.send(JobMsg::ClearConfigSubdirDone {
+                name,
+                done_key,
+                failed,
+            });
+        });
     }
 
     fn run_confirm(&mut self, action: ConfirmAction) {
@@ -1863,6 +1872,14 @@ impl App {
                     Some(PendingDiscard::NewMod) => self.new_mod(),
                     None => {}
                 }
+            }
+            ConfirmAction::ExportAnyway(index) => {
+                self.game_running_ack = true;
+                self.start_export(index);
+            }
+            ConfirmAction::InstallAnyway(files) => {
+                self.game_running_ack = true;
+                self.install_archives(files);
             }
             ConfirmAction::QuitAnyway => {
                 // ctx not available here; the Closing state is acted on

@@ -1,0 +1,1164 @@
+//! scripts page.
+
+use super::{
+    entity_form, header, mod_folder, muted_label, muted_small, primary_button, search_field,
+    truncate_ellipsis, vscroll_min, App, PathBuf, ScriptsSource, ScriptsState, ScriptsTab, ACCENT,
+    DANGER, MUTED, SUCCESS, TEXT, WARNING,
+};
+
+impl App {
+    pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_scripts"));
+        if self.scripts.source == ScriptsSource::Unchosen {
+            self.scripts.source = ScriptsSource::from_mod_index(self.edit_mod);
+            self.scripts_reload();
+        }
+        let mut selector = self.scripts.source.mod_index();
+        ui.horizontal(|ui| {
+            ui.label(self.t("ui_mod"));
+            self.mod_selector(ui, "scripts_mod", &mut selector, true);
+            ui.label(self.t("ui_type"));
+            egui::ComboBox::from_id_salt("scripts_type")
+                .selected_text(match self.scripts.tab {
+                    ScriptsTab::Scripts => "Lua (.lua)",
+                    ScriptsTab::Entities => "Entities (.ent)",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.scripts.tab, ScriptsTab::Scripts, "Lua (.lua)");
+                    ui.selectable_value(
+                        &mut self.scripts.tab,
+                        ScriptsTab::Entities,
+                        "Entities (.ent)",
+                    );
+                });
+            let hint = match self.scripts.tab {
+                ScriptsTab::Scripts => "filter scripts",
+                ScriptsTab::Entities => "filter entities",
+            };
+            search_field(
+                ui,
+                &mut self.scripts.search,
+                hint,
+                260.0,
+                Some("scripts_search"),
+            );
+            if ui.button("Reload").clicked() {
+                if self.scripts.dirty {
+                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+                } else {
+                    self.scripts_reload();
+                }
+            }
+            if self.scripts.tab == ScriptsTab::Scripts && selector.is_some() {
+                ui.separator();
+                if ui.button("New entry point").clicked() {
+                    self.scripts_new_entry();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if selector != self.scripts.source.mod_index() {
+            if self.scripts.dirty {
+                // Not applying the selector reverts the combo next
+                // frame; confirm runs the switch for real.
+                self.confirm_discard(crate::app::PendingDiscard::SwitchScriptsSource(selector));
+            } else {
+                self.scripts.source = ScriptsSource::from_mod_index(selector);
+                self.scripts_reload();
+            }
+        }
+        let is_base = self.scripts.source == ScriptsSource::BaseGame;
+        {
+            let Some(forge) = self.forge.as_ref() else {
+                return;
+            };
+            match self
+                .scripts
+                .source
+                .mod_index()
+                .and_then(|i| forge.mods.get(i))
+            {
+                Some(m) => {
+                    if self.scripts.mod_id != m.id {
+                        self.scripts.mod_id.clone_from(&m.id);
+                    }
+                }
+                None if is_base => self.scripts.mod_id.clear(),
+                None => return,
+            }
+        }
+        let mod_id = std::mem::take(&mut self.scripts.mod_id);
+        if self.scripts.tab == ScriptsTab::Entities {
+            self.entities_section(ui, &mod_id);
+            self.scripts.mod_id = mod_id;
+            return;
+        }
+        if !is_base && self.scripts.entry_index.is_none() {
+            ui.label(
+                egui::RichText::new(format!(
+                    "No entry point Scripts/Mods/{mod_id}.lua — Lua code will not run"
+                ))
+                .color(WARNING),
+            );
+        }
+        if !self.scripts.missing_refs.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "LoadScript targets not in this {}: {}",
+                        if is_base { "game data" } else { "mod" },
+                        self.scripts.missing_refs_joined
+                    ))
+                    .color(WARNING),
+                )
+                .wrap(),
+            );
+        }
+        ui.add_space(6.0);
+        // Virtualized list over cached filtered indices: base game
+        // is 26k scripts, laying out every row per frame (the old
+        // code) made this tab slower than Localization.
+        self.ensure_scripts_filtered();
+        let filtered = self
+            .scripts
+            .filtered_cache
+            .take()
+            .map(|(_, indices)| indices)
+            .unwrap_or_default();
+        let mut open: Option<usize> = None;
+        ui.horizontal_top(|ui| {
+            // Left picker column with a bounded width, like the items
+            // page: long .pak paths used to expand the scroll area
+            // and push the editor off-screen (horizontal page scroll).
+            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
+            ui.vertical(|ui| {
+                ui.set_width(list_width);
+                if self.scripts.scripts.is_empty() {
+                    muted_label(ui, "No .lua scripts in this mod");
+                }
+                vscroll_min("scripts_list", 320.0, self.page_list_height(190.0)).show_rows(
+                    ui,
+                    22.0,
+                    filtered.len(),
+                    |ui, range| {
+                        for &i in &filtered[range] {
+                            let script = &self.scripts.scripts[i];
+                            let tag = if self.scripts.entry_index == Some(i) {
+                                " ★"
+                            } else if script.loose.is_none() {
+                                " (pak)"
+                            } else {
+                                ""
+                            };
+                            let selected = self.scripts.selected == Some(i);
+                            let full = format!("{}{tag}", script.inner);
+                            let label = truncate_ellipsis(full.clone(), label_chars, label_chars);
+                            if ui
+                                .selectable_label(selected, label)
+                                .on_hover_text(full)
+                                .clicked()
+                            {
+                                open = Some(i);
+                            }
+                        }
+                    },
+                );
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                if let Some(selected) = self.scripts.selected {
+                    if let Some(script) = self.scripts.scripts.get(selected) {
+                        let full = format!(
+                            "{}{}",
+                            script.inner,
+                            if self.scripts.dirty {
+                                "  (unsaved)"
+                            } else {
+                                ""
+                            }
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(truncate_ellipsis(full.clone(), 110, 109))
+                                    .monospace()
+                                    .color(MUTED),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(full);
+                    }
+                }
+                self.scripts_editor(ui);
+                for problem in self.scripts_syntax_problems() {
+                    ui.colored_label(DANGER, problem);
+                }
+                ui.horizontal(|ui| {
+                    if is_base {
+                        muted_label(
+                            ui,
+                            "Base game scripts are read-only — copy one into a mod to change it",
+                        );
+                    } else if primary_button(ui, "Save").clicked() {
+                        self.scripts_save(&mod_id);
+                    }
+                });
+            });
+        });
+        // Restore the filtered cache unless a reload cleared it
+        // (and the search text still matches what it was built for).
+        if self.scripts.filtered_cache.is_none() {
+            self.scripts.filtered_cache = Some((self.scripts.search.clone(), filtered));
+        }
+        self.scripts.mod_id = mod_id;
+        if let Some(i) = open {
+            self.scripts_open(i);
+        }
+    }
+
+    /// Current autocomplete candidates, honouring Esc dismissal and
+    /// resetting the selection when the typed prefix changes.
+    pub(super) fn scripts_completions(&mut self) -> Option<modforge_core::lua::Completions> {
+        let cursor = self.scripts.editor_cursor?;
+        let comp = modforge_core::lua::completions(&self.scripts.text, cursor)?;
+        if self
+            .scripts
+            .completion_dismissed
+            .as_ref()
+            .is_some_and(|(c, p)| *c == cursor && *p == comp.prefix)
+        {
+            return None;
+        }
+        if comp.prefix != self.scripts.completion_prefix {
+            self.scripts.completion_prefix.clone_from(&comp.prefix);
+            self.scripts.completion_selected = 0;
+        }
+        self.scripts.completion_selected = self
+            .scripts
+            .completion_selected
+            .min(comp.items.len().saturating_sub(1));
+        Some(comp)
+    }
+
+    /// The Lua code editor with API autocomplete popup. Keys are consumed
+    /// before the TextEdit sees them while the popup is open, so Tab/Enter
+    /// accept instead of indenting/newline and arrows move the selection
+    /// instead of the cursor. The GUI cannot be screenshot-verified in
+    /// the sandbox; this needs nukuhack's eyes on a real machine.
+    pub(super) fn scripts_editor(&mut self, ui: &mut egui::Ui) {
+        let mut accept: Option<usize> = None;
+        if self.scripts.editor_focused {
+            if let Some(comp) = self.scripts_completions() {
+                let count = comp.items.len();
+                let (down, up, esc, tab, enter) = ui.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    )
+                });
+                if down {
+                    self.scripts.completion_selected =
+                        (self.scripts.completion_selected + 1) % count;
+                }
+                if up {
+                    self.scripts.completion_selected =
+                        (self.scripts.completion_selected + count - 1) % count;
+                }
+                if esc {
+                    if let Some(cursor) = self.scripts.editor_cursor {
+                        self.scripts.completion_dismissed = Some((cursor, comp.prefix));
+                    }
+                }
+                if tab || enter {
+                    accept = Some(self.scripts.completion_selected);
+                }
+            }
+        }
+
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+            let mut job = lua_highlight(text.as_str());
+            job.wrap.max_width = wrap_width;
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let mut output = egui::TextEdit::multiline(&mut self.scripts.text)
+            .code_editor()
+            .desired_width(ui.available_width())
+            .desired_rows(28)
+            .layouter(&mut layouter)
+            .show(ui);
+        if output.response.changed() {
+            self.scripts.dirty = true;
+        }
+        self.scripts.editor_focused = output.response.has_focus();
+        let cursor_char = output.cursor_range.map(|r| r.primary.index.0);
+        self.scripts.editor_cursor = cursor_char.map(|c| char_to_byte(&self.scripts.text, c));
+
+        if accept.is_none() && self.scripts.editor_focused {
+            if let (Some(comp), Some(cursor_char)) = (self.scripts_completions(), cursor_char) {
+                accept = self.scripts_completion_popup(ui, &output, &comp, cursor_char);
+            }
+        }
+
+        if let Some(index) = accept {
+            if let (Some(cursor), Some(comp)) =
+                (self.scripts.editor_cursor, self.scripts_completions())
+            {
+                if let Some(item) = comp.items.get(index) {
+                    let new_cursor = modforge_core::lua::apply_completion(
+                        &mut self.scripts.text,
+                        cursor,
+                        &comp,
+                        item,
+                    );
+                    self.scripts.dirty = true;
+                    self.scripts.editor_cursor = Some(new_cursor);
+                    self.scripts.completion_dismissed = None;
+                    let char_index = byte_to_char(&self.scripts.text, new_cursor);
+                    let range = egui::text::CCursorRange::one(egui::text::CCursor::new(char_index));
+                    output.state.cursor.set_char_range(Some(range));
+                    output.state.store(ui.ctx(), output.response.id);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        ui.label(
+            egui::RichText::new(
+                "Autocomplete: type a name or System. — ↑↓ select, Tab/Enter accept, Esc dismiss",
+            )
+            .color(MUTED)
+            .size(11.0),
+        );
+    }
+
+    /// Draw the completion popup under the cursor; returns the clicked
+    /// item index, if any.
+    pub(super) fn scripts_completion_popup(
+        &mut self,
+        ui: &egui::Ui,
+        output: &egui::text_edit::TextEditOutput,
+        comp: &modforge_core::lua::Completions,
+        cursor_char: usize,
+    ) -> Option<usize> {
+        let cursor_rect = output
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(cursor_char));
+        let mut pos = output.galley_pos + cursor_rect.left_bottom().to_vec2();
+        let screen = ui.ctx().content_rect();
+        pos.x = pos.x.min(screen.right() - 460.0).max(screen.left());
+        if pos.y + 340.0 > screen.bottom() {
+            pos.y = (output.galley_pos.y + cursor_rect.top() - 340.0).max(screen.top());
+        }
+        let selected = self.scripts.completion_selected;
+        let start = selected
+            .saturating_sub(5)
+            .min(comp.items.len().saturating_sub(12));
+        let mut hovered: Option<usize> = None;
+        let mut clicked: Option<usize> = None;
+        egui::Area::new(egui::Id::unique("lua_completion_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(440.0);
+                    for (i, item) in comp.items.iter().enumerate().skip(start).take(12) {
+                        let label =
+                            truncate_ellipsis(format!("{}  {}", item.insert, item.detail), 64, 63);
+                        let resp = ui.selectable_label(
+                            i == selected,
+                            egui::RichText::new(label).monospace().size(12.5),
+                        );
+                        if resp.hovered() {
+                            hovered = Some(i);
+                        }
+                        if resp.clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                    if let Some(item) = comp.items.get(selected) {
+                        if !item.summary.is_empty() {
+                            ui.separator();
+                            muted_small(ui, &item.summary);
+                        }
+                    }
+                });
+            });
+        if let Some(i) = hovered {
+            self.scripts.completion_selected = i;
+        }
+        clicked
+    }
+
+    /// Entities (.ent) tab: list, edit, create, and jump to the Lua.
+    /// A script path that does not exist yet is a warning with a
+    /// "Create script" button, never a rejection — the .ent can be
+    /// made first and the Lua second, with made-up names throughout.
+    pub(super) fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str) {
+        use modforge_core::entities::{default_script_path, normalize_script_path};
+        self.ensure_entities_loaded();
+        let read_only = mod_id.is_empty();
+        muted_label(
+            ui,
+            "Entity classes: Data/Entities/<Name>.ent points at a Lua class script. \
+                 Names and script paths can be made up — create the .ent first, the script after.",
+        );
+        ui.add_space(6.0);
+        // Take the list instead of cloning every entity per frame;
+        // restored at the end. Known-script set is reload-cached and
+        // borrowed plainly via disjoint field borrows below.
+        let entities = std::mem::take(&mut self.scripts.entities);
+        let list_height = self.page_list_height(190.0);
+        let ScriptsState {
+            known_scripts: known,
+            entity_selected,
+            entity_name,
+            entity_script,
+            entity_invisible,
+            new_entity_name,
+            new_entity_script,
+            search,
+            ..
+        } = &mut self.scripts;
+        // Search filters entities by name/inner path, like scripts.
+        // Indices into `entities`, so selection/actions keep using
+        // the real position.
+        let filtered: Vec<usize> = if search.is_empty() {
+            (0..entities.len()).collect()
+        } else {
+            entities
+                .iter()
+                .enumerate()
+                .filter(|(_, ent)| {
+                    modforge_core::util::contains_ignore_case(&ent.name, search)
+                        || modforge_core::util::contains_ignore_case(&ent.inner, search)
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let known: &std::collections::HashSet<String> = known;
+        let mut select: Option<usize> = None;
+        let mut save = false;
+        let mut create = false;
+        let mut open_script = false;
+        let mut create_script = false;
+        let mut pick_for_edit = false;
+        let mut pick_for_new = false;
+        ui.horizontal_top(|ui| {
+            // Bounded left picker column, same as scripts/items:
+            // long names must not push the detail column off-screen.
+            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
+            ui.vertical(|ui| {
+                ui.set_width(list_width);
+                if entities.is_empty() {
+                    muted_label(ui, "No .ent entities in this mod yet");
+                }
+                vscroll_min("entities_list", 320.0, list_height).show_rows(
+                    ui,
+                    22.0,
+                    filtered.len(),
+                    |ui, range| {
+                        for &i in &filtered[range] {
+                            let ent = &entities[i];
+                            let tag = match &ent.script {
+                                None => " (no script)",
+                                Some(script) if !known.contains(&script.to_lowercase()) => {
+                                    " (script missing)"
+                                }
+                                Some(_) if ent.loose.is_none() => " (pak)",
+                                Some(_) => "",
+                            };
+                            let selected = *entity_selected == Some(i);
+                            let full = format!("{}{tag}", ent.name);
+                            let label = truncate_ellipsis(full.clone(), label_chars, label_chars);
+                            if ui
+                                .selectable_label(selected, label)
+                                .on_hover_text(format!("{}\n{}", ent.inner, full))
+                                .clicked()
+                            {
+                                select = Some(i);
+                            }
+                        }
+                    },
+                );
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                if let Some(ent) = entity_selected.and_then(|i| entities.get(i)) {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(truncate_ellipsis(ent.inner.clone(), 110, 109))
+                                .monospace()
+                                .color(MUTED),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&ent.inner);
+                    pick_for_edit = entity_form(
+                        ui,
+                        entity_name,
+                        "",
+                        entity_script,
+                        "Scripts/Entities/MyThing.lua (made-up is fine)",
+                        !read_only,
+                    );
+                    ui.checkbox(entity_invisible, "Invisible (editor helper)");
+                    for (attr, value) in &ent.extra_attrs {
+                        muted_small(ui, format!("{attr}=\"{value}\" (preserved)"));
+                    }
+                    let script = normalize_script_path(entity_script);
+                    match &script {
+                        None => {
+                            muted_label(ui, "No script — valid for area/volume-style entities.");
+                        }
+                        Some(script) if known.contains(&script.to_lowercase()) => {
+                            ui.colored_label(SUCCESS, "Script is in this mod.");
+                        }
+                        Some(_) => {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Script not in this mod yet — save the .ent anyway, \
+                                     or create the script now.",
+                                )
+                                .color(WARNING),
+                            );
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if read_only {
+                            muted_label(ui, "Base game entities are read-only");
+                        } else if primary_button(ui, "Save .ent").clicked() {
+                            save = true;
+                        }
+                        if let Some(script) = &script {
+                            if known.contains(&script.to_lowercase()) {
+                                if ui.button("Open script").clicked() {
+                                    open_script = true;
+                                }
+                            } else if !read_only && ui.button("Create script").clicked() {
+                                create_script = true;
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.separator();
+                }
+                if read_only {
+                    return;
+                }
+                ui.label(egui::RichText::new("New entity").strong().color(TEXT));
+                let hint: std::borrow::Cow<'_, str> = if new_entity_name.trim().is_empty() {
+                    "Scripts/Entities/MyThing.lua".into()
+                } else {
+                    default_script_path(new_entity_name.trim()).into()
+                };
+                pick_for_new = entity_form(
+                    ui,
+                    new_entity_name,
+                    "MyThing",
+                    new_entity_script,
+                    &hint,
+                    true,
+                );
+                muted_small(
+                    ui,
+                    "Leave Script empty for the default path. The file does not \
+                         need to exist yet.",
+                );
+                if primary_button(ui, "Create .ent").clicked() {
+                    create = true;
+                }
+            });
+        });
+        self.scripts.entities = entities;
+        if let Some(i) = select {
+            self.scripts.entity_selected = Some(i);
+            if let Some(ent) = self.scripts.entities.get(i) {
+                self.scripts.entity_name.clone_from(&ent.name);
+                match &ent.script {
+                    Some(script) => self.scripts.entity_script.clone_from(script),
+                    None => self.scripts.entity_script.clear(),
+                }
+                self.scripts.entity_invisible = ent.invisible;
+            }
+        }
+        if pick_for_edit {
+            if let Some(path) = self.pick_lua_script(mod_id) {
+                self.scripts.entity_script = path;
+            }
+        }
+        if pick_for_new {
+            if let Some(path) = self.pick_lua_script(mod_id) {
+                self.scripts.new_entity_script = path;
+            }
+        }
+        if save {
+            self.entity_save(mod_id);
+        }
+        if create {
+            self.entity_create(mod_id);
+        }
+        if open_script {
+            if let Some(script) = normalize_script_path(&self.scripts.entity_script) {
+                if !self.scripts_open_inner(&script) {
+                    self.warn(format!("{script} is not in this mod"));
+                }
+            }
+        }
+        if create_script {
+            self.entity_create_script(mod_id);
+        }
+    }
+
+    /// Optional file picker to connect an existing .lua: a file inside
+    /// the mod's Data folder becomes its inner path; a file elsewhere
+    /// becomes `Scripts/Entities/<file name>` (copy/create it there).
+    pub(super) fn pick_lua_script(&mut self, mod_id: &str) -> Option<String> {
+        let forge = self.forge();
+        let data = mod_folder(&forge.user_config.game_dir, mod_id).join("Data");
+        let start = data.join("Scripts");
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Pick entity Lua script")
+            .add_filter("Lua scripts", &["lua"]);
+        if start.is_dir() {
+            dialog = dialog.set_directory(&start);
+        } else if data.is_dir() {
+            dialog = dialog.set_directory(&data);
+        }
+        let picked = dialog.pick_file()?;
+        if let Ok(rel) = picked.strip_prefix(&data) {
+            return modforge_core::entities::normalize_script_path(&rel.to_string_lossy());
+        }
+        let file_name = picked.file_name()?.to_string_lossy();
+        self.warn(format!(
+            "Picked file is outside the mod's Data folder — using \
+             Scripts/Entities/{file_name}; copy it there or use Create script"
+        ));
+        modforge_core::entities::normalize_script_path(&format!("Scripts/Entities/{file_name}"))
+    }
+
+    pub(super) fn entity_save(&mut self, mod_id: &str) {
+        if self.scripts.dirty {
+            self.warn(
+                "Unsaved script changes: save the script before entity changes reload it."
+                    .to_owned(),
+            );
+            return;
+        }
+        use modforge_core::entities::{entity_name_valid, normalize_script_path};
+        let Some(selected) = self.scripts.entity_selected else {
+            return;
+        };
+        let Some(mut ent) = self.scripts.entities.get(selected).cloned() else {
+            return;
+        };
+        let name = self.scripts.entity_name.trim().to_owned();
+        if !entity_name_valid(&name) {
+            self.warn("Entity name is empty or contains path characters".to_owned());
+            return;
+        }
+        ent.name = name;
+        ent.script = if self.scripts.entity_script.trim().is_empty() {
+            None
+        } else {
+            let Some(script) = normalize_script_path(&self.scripts.entity_script) else {
+                self.warn("Script path escapes the mod (\"..\") — not saved".to_owned());
+                return;
+            };
+            Some(script)
+        };
+        ent.invisible = self.scripts.entity_invisible;
+        let forge = self.forge();
+        // loose .ent saves in place; pak .ent becomes a loose override
+        let fallback;
+        let dest: &std::path::Path = if let Some(p) = &ent.loose {
+            p
+        } else {
+            fallback = mod_folder(&forge.user_config.game_dir, mod_id)
+                .join("Data")
+                .join(&ent.inner);
+            &fallback
+        };
+        if self.write_file_toast(dest, ent.render(), format!("Saved {}", dest.display())) {
+            let inner = ent.inner;
+            self.scripts_reload();
+            self.entity_reselect(&inner);
+        }
+    }
+
+    pub(super) fn entity_create(&mut self, mod_id: &str) {
+        if self.scripts.dirty {
+            self.warn(
+                "Unsaved script changes: save the script before entity changes reload it."
+                    .to_owned(),
+            );
+            return;
+        }
+        use modforge_core::entities::{
+            default_script_path, entity_name_valid, normalize_script_path, EntityDef,
+        };
+        let name = self.scripts.new_entity_name.trim().to_owned();
+        if !entity_name_valid(&name) {
+            self.warn("Give the entity a name without path characters".to_owned());
+            return;
+        }
+        let script_input: std::borrow::Cow<'_, str> =
+            if self.scripts.new_entity_script.trim().is_empty() {
+                default_script_path(&name).into()
+            } else {
+                self.scripts.new_entity_script.as_str().into()
+            };
+        let Some(script) = normalize_script_path(&script_input) else {
+            self.warn("Script path escapes the mod (\"..\") — not created".to_owned());
+            return;
+        };
+        let forge = self.forge();
+        let dest = mod_folder(&forge.user_config.game_dir, mod_id)
+            .join("Data/Entities")
+            .join(format!("{name}.ent"));
+        if dest.exists() {
+            self.warn(format!("{} already exists", dest.display()));
+            return;
+        }
+        let msg = format!(
+            "Created {} — script does not need to exist yet",
+            dest.display()
+        );
+        let ent = EntityDef {
+            inner: format!("Entities/{name}.ent"),
+            loose: Some(dest.clone()),
+            pak: None,
+            name,
+            script: Some(script),
+            invisible: false,
+            extra_attrs: Vec::new(),
+        };
+        if self.write_file_toast(&dest, ent.render(), msg) {
+            self.scripts.new_entity_name.clear();
+            self.scripts.new_entity_script.clear();
+            let inner = ent.inner;
+            self.scripts_reload();
+            self.scripts.tab = ScriptsTab::Entities;
+            self.entity_reselect(&inner);
+        }
+    }
+
+    /// Create the selected entity's Lua from the entity template and
+    /// open it in the script editor immediately.
+    pub(super) fn entity_create_script(&mut self, mod_id: &str) {
+        if self.scripts.dirty {
+            self.warn(
+                "Unsaved script changes: save the script before creating another.".to_owned(),
+            );
+            return;
+        }
+        use modforge_core::entities::{entity_script_template, normalize_script_path};
+        let Some(script) = normalize_script_path(&self.scripts.entity_script) else {
+            self.warn("No script path to create".to_owned());
+            return;
+        };
+        let forge = self.forge();
+        let dest = mod_folder(&forge.user_config.game_dir, mod_id)
+            .join("Data")
+            .join(&script);
+        if dest.exists() {
+            self.warn(format!("{} already exists", dest.display()));
+            return;
+        }
+        let template = entity_script_template(self.scripts.entity_name.trim());
+        if self.write_file_toast(&dest, template, format!("Created {}", dest.display())) {
+            // reload scripts but stay able to open the new file;
+            // scripts_reload clears selections, so reopen by path
+            let entity_inner = self
+                .scripts
+                .entity_selected
+                .and_then(|i| self.scripts.entities.get(i))
+                .map(|e| e.inner.clone());
+            self.scripts_reload();
+            if let Some(inner) = entity_inner {
+                self.entity_reselect(&inner);
+            }
+            if !self.scripts_open_inner(&script) {
+                self.warn(format!("Created {script} but could not open it"));
+            }
+        }
+    }
+
+    pub(super) fn entity_reselect(&mut self, inner: &str) {
+        self.ensure_entities_loaded();
+        self.scripts.entity_selected = self
+            .scripts
+            .entities
+            .iter()
+            .position(|e| e.inner.eq_ignore_ascii_case(inner));
+        if let Some(ent) = self
+            .scripts
+            .entity_selected
+            .and_then(|i| self.scripts.entities.get(i))
+        {
+            self.scripts.entity_name.clone_from(&ent.name);
+            match &ent.script {
+                Some(script) => self.scripts.entity_script.clone_from(script),
+                None => self.scripts.entity_script.clear(),
+            }
+            self.scripts.entity_invisible = ent.invisible;
+        }
+    }
+
+    /// Folder the current scripts source collects from (mod folder,
+    /// or the game dir for base game — same shape, `Data/` inside).
+    pub(super) fn scripts_folder(&self) -> Option<PathBuf> {
+        let forge = self.forge.as_ref()?;
+        match self.scripts.source.mod_index() {
+            Some(index) => {
+                let m = forge.mods.get(index)?;
+                Some(mod_folder(&forge.user_config.game_dir, &m.id))
+            }
+            None => Some(PathBuf::from(&forge.user_config.game_dir)),
+        }
+    }
+
+    pub(crate) fn scripts_reload(&mut self) {
+        let Some(folder) = self.scripts_folder() else {
+            return;
+        };
+        self.scripts.scripts = modforge_core::lua::collect_scripts(&folder);
+        self.scripts.selected = None;
+        self.scripts.text.clear();
+        self.scripts.dirty = false;
+        self.scripts.editor_cursor = None;
+        self.scripts.completion_dismissed = None;
+        self.scripts.filtered_cache = None;
+        self.scripts.syntax_cache = None;
+        // Entities are lazy: only collected when the Entities tab
+        // is actually shown (or a reselect needs them).
+        self.scripts.entities.clear();
+        self.scripts.entities_loaded = false;
+        self.scripts.entity_selected = None;
+        // Entry point index, once (was a 26k scan per frame).
+        self.scripts.entry_index = self
+            .scripts
+            .source
+            .mod_index()
+            .and_then(|i| self.forge.as_ref()?.mods.get(i))
+            .and_then(|m| {
+                self.scripts
+                    .scripts
+                    .iter()
+                    .position(|s| s.is_entry_point(&m.id))
+            });
+        let known: std::collections::HashSet<String> = self
+            .scripts
+            .scripts
+            .iter()
+            .map(|s| s.inner.to_lowercase())
+            .collect();
+        // Bulk parallel pak read in core (was one pak reopen +
+        // central-directory scan per script: 26k opens for base).
+        self.scripts.missing_refs =
+            modforge_core::lua::missing_load_script_refs(&self.scripts.scripts, &known);
+        self.scripts.missing_refs_joined = self.scripts.missing_refs.join(", ");
+        self.scripts.known_scripts = known;
+    }
+
+    /// Collect entities on first need after a reload.
+    pub(super) fn ensure_entities_loaded(&mut self) {
+        if self.scripts.entities_loaded {
+            return;
+        }
+        self.scripts.entities_loaded = true;
+        if let Some(folder) = self.scripts_folder() {
+            self.scripts.entities = modforge_core::entities::collect_entities(&folder);
+        }
+    }
+
+    /// Filtered script indices for the current search text, cached
+    /// (filtering 26k paths per frame was the other half of the
+    /// list lag; the rows themselves are virtualized).
+    pub(super) fn ensure_scripts_filtered(&mut self) {
+        let fresh = self
+            .scripts
+            .filtered_cache
+            .as_ref()
+            .is_some_and(|(search, _)| search == &self.scripts.search);
+        if fresh {
+            return;
+        }
+        let needle = &self.scripts.search;
+        let indices: Vec<usize> = self
+            .scripts
+            .scripts
+            .iter()
+            .enumerate()
+            .filter(|(_, script)| {
+                needle.is_empty()
+                    || modforge_core::util::contains_ignore_case(&script.inner, needle)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        self.scripts.filtered_cache = Some((self.scripts.search.clone(), indices));
+    }
+
+    /// Syntax problems for the editor text, cached by hash+len so
+    /// an unchanged buffer is not rescanned every frame.
+    pub(super) fn scripts_syntax_problems(&mut self) -> Vec<String> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.scripts.text.hash(&mut hasher);
+        let key = (hasher.finish(), self.scripts.text.len());
+        if let Some((hash, len, problems)) = &self.scripts.syntax_cache {
+            if (*hash, *len) == key {
+                return problems.clone();
+            }
+        }
+        let problems = modforge_core::lua::syntax_problems(&self.scripts.text);
+        self.scripts.syntax_cache = Some((key.0, key.1, problems.clone()));
+        problems
+    }
+
+    /// Open a script in the editor by index into `scripts.scripts`.
+    pub(crate) fn scripts_open(&mut self, index: usize) {
+        if self.scripts.dirty && self.scripts.selected != Some(index) {
+            self.confirm_discard(crate::app::PendingDiscard::OpenScript(index));
+            return;
+        }
+        let Some(result) = self.scripts.scripts.get(index).map(|s| s.read()) else {
+            return;
+        };
+        self.scripts.selected = Some(index);
+        self.scripts.tab = ScriptsTab::Scripts;
+        match result {
+            Ok(text) => {
+                self.scripts.text = text;
+                self.scripts.dirty = false;
+                self.scripts.editor_cursor = None;
+                self.scripts.completion_dismissed = None;
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    /// Open the script at an inner path (e.g. from an .ent) in the
+    /// editor. Returns false when the mod has no such script yet.
+    pub(super) fn scripts_open_inner(&mut self, inner: &str) -> bool {
+        if let Some(i) = self
+            .scripts
+            .scripts
+            .iter()
+            .position(|s| s.inner.eq_ignore_ascii_case(inner))
+        {
+            self.scripts_open(i);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn scripts_new_entry(&mut self) {
+        if self.scripts.dirty {
+            self.warn(
+                "Unsaved script changes: save the script before creating the entry point."
+                    .to_owned(),
+            );
+            return;
+        }
+        let Some(index) = self.scripts.source.mod_index() else {
+            return;
+        };
+        let forge = self.forge();
+        let Some(m) = forge.mods.get(index) else {
+            return;
+        };
+        let path = mod_folder(&forge.user_config.game_dir, &m.id)
+            .join("Data/Scripts/Mods")
+            .join(format!("{}.lua", m.id));
+        if path.exists() {
+            self.warn("Entry point already exists".to_owned());
+            return;
+        }
+        let template = modforge_core::lua::entry_point_template(&m.id, &m.name);
+        if self.write_file_toast(&path, template, format!("Created {}", path.display())) {
+            self.scripts_reload();
+        }
+    }
+
+    pub(super) fn scripts_save(&mut self, mod_id: &str) {
+        let Some(selected) = self.scripts.selected else {
+            return;
+        };
+        let Some(script) = self.scripts.scripts.get(selected) else {
+            return;
+        };
+        let was_pak = script.loose.is_none();
+        let forge = self.forge();
+        // loose scripts save in place; pak scripts become a loose override
+        // under Data/ (export packs it into data.pak, which wins by path)
+        let fallback;
+        let dest: &std::path::Path = if let Some(p) = &script.loose {
+            p
+        } else {
+            fallback = mod_folder(&forge.user_config.game_dir, mod_id)
+                .join("Data")
+                .join(&script.inner);
+            &fallback
+        };
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(dest, &self.scripts.text) {
+            Ok(()) => {
+                self.scripts.dirty = false;
+                self.success(format!("Saved {}", dest.display()));
+                if was_pak {
+                    self.scripts_reload();
+                }
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+}
+
+pub(super) fn char_to_byte(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+pub(super) fn byte_to_char(text: &str, byte_index: usize) -> usize {
+    // Clamp to a char boundary: a mid-char byte index (stale
+    // cursor after an edit) must not panic the frame.
+    let mut end = byte_index.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].chars().count()
+}
+
+/// Minimal Lua syntax highlighting for the script editor.
+pub(super) fn lua_highlight(source: &str) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    const KEYWORDS: &[&str] = &[
+        "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
+        "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+    ];
+    let font = egui::FontId::monospace(13.0);
+    let mut job = LayoutJob::default();
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    let mut start = 0;
+    let push = |job: &mut LayoutJob, text: &str, color: egui::Color32| {
+        if !text.is_empty() {
+            job.append(text, 0.0, TextFormat::simple(font.clone(), color));
+        }
+    };
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            push(&mut job, &source[start..i], TEXT);
+            let end = source[i..].find('\n').map_or(source.len(), |n| i + n);
+            push(&mut job, &source[i..end], MUTED);
+            i = end;
+            start = i;
+        } else if c == b'"' || c == b'\'' {
+            push(&mut job, &source[start..i], TEXT);
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end] != c && bytes[end] != b'\n' {
+                if bytes[end] == b'\\' {
+                    end += 1;
+                }
+                end += 1;
+            }
+            let end = (end + 1).min(source.len());
+            push(&mut job, &source[i..end], SUCCESS);
+            i = end;
+            start = i;
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let mut end = i;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            if KEYWORDS.contains(&&source[i..end]) {
+                push(&mut job, &source[start..i], TEXT);
+                push(&mut job, &source[i..end], ACCENT);
+                start = end;
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    push(&mut job, &source[start..], TEXT);
+    job
+}
+
+#[cfg(test)]
+mod pure_logic_tests {
+    use super::{byte_to_char, char_to_byte, lua_highlight};
+    use crate::app::{ACCENT, MUTED, SUCCESS, TEXT};
+
+    #[test]
+    fn char_byte_round_trip_multibyte() {
+        // ő/ű are 2 bytes, 🐾 is 4: classic off-by-one territory.
+        let text = "aőb🐾c";
+        assert_eq!(char_to_byte(text, 0), 0);
+        assert_eq!(char_to_byte(text, 1), 1);
+        assert_eq!(char_to_byte(text, 2), 3);
+        assert_eq!(char_to_byte(text, 3), 4);
+        assert_eq!(char_to_byte(text, 4), 8);
+        assert_eq!(char_to_byte(text, 5), text.len());
+        assert_eq!(char_to_byte(text, 99), text.len()); // clamped
+        assert_eq!(char_to_byte("", 3), 0);
+        for i in 0..=5 {
+            assert_eq!(byte_to_char(text, char_to_byte(text, i)), i);
+        }
+        assert_eq!(byte_to_char(text, 999), 5); // clamped
+        assert_eq!(byte_to_char("", 0), 0);
+    }
+
+    fn sections(source: &str) -> Vec<(String, egui::Color32)> {
+        lua_highlight(source)
+            .sections
+            .iter()
+            .map(|s| {
+                (
+                    source[s.byte_range.start.0..s.byte_range.end.0].to_owned(),
+                    s.format.color,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lua_highlight_keywords_strings_comments() {
+        let src = "local x = \"héllo\" -- megjegyzés ő\nreturn x";
+        let secs = sections(src);
+        // Sections tile the whole source exactly.
+        assert_eq!(
+            secs.iter().map(|(t, _)| t.as_str()).collect::<String>(),
+            src
+        );
+        assert!(secs.contains(&("local".into(), ACCENT)), "{secs:?}");
+        assert!(secs.contains(&("return".into(), ACCENT)), "{secs:?}");
+        assert!(secs.contains(&("\"héllo\"".into(), SUCCESS)), "{secs:?}");
+        assert!(
+            secs.contains(&("-- megjegyzés ő".into(), MUTED)),
+            "{secs:?}"
+        );
+        // Identifiers containing keywords are not keywords.
+        let secs = sections("locally = 1");
+        assert!(secs.iter().all(|(_, c)| *c == TEXT), "{secs:?}");
+        // Escaped quote does not end the string; unterminated
+        // string at EOF does not panic or overrun.
+        let secs = sections("s = \"a\\\"b\" t = 'x");
+        assert!(secs.contains(&("\"a\\\"b\"".into(), SUCCESS)), "{secs:?}");
+        assert_eq!(
+            secs.iter().map(|(t, _)| t.as_str()).collect::<String>(),
+            "s = \"a\\\"b\" t = 'x"
+        );
+        assert!(sections("").is_empty());
+    }
+}

@@ -1,0 +1,652 @@
+//! mods page.
+
+use super::{
+    bump_version, card, cfg, check_mod_items, danger_button, dropped_files, export_mod,
+    filled_frame, form_row, generate_mod_id, header, is_user_mod, load_mod, mod_folder,
+    mod_id_valid, mods_dir, muted_label, muted_small, open_in_file_manager, pak_fingerprint,
+    primary_button, search_field, section_label, trash_list, trash_move, trash_restore,
+    write_manifest, App, ConfirmAction, JobMsg, ModData, ModForm, ModItem, Modal, Page, PathBuf,
+    SettingsForm, SUCCESS, TITLEBAR, WARNING,
+};
+
+impl App {
+    // ── Mods ──────────────────────────────────────────────────────────────
+
+    pub(super) fn mods_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_mods"));
+        // drag & drop archives onto the page
+        let dropped = dropped_files(ui);
+        if !dropped.is_empty() {
+            self.install_archives(dropped);
+        }
+        ui.horizontal(|ui| {
+            if primary_button(ui, &self.t("ui_mod_new")).clicked() {
+                self.new_mod();
+            }
+            if ui.button(self.t("ui_refresh")).clicked() {
+                {
+                    self.rescan_mods();
+                    let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
+                    self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
+                }
+            }
+            if ui.button(self.t("ui_mod_import")).clicked() {
+                self.import_mod();
+            }
+            if ui.button(self.t("ui_mod_install")).clicked() {
+                self.pick_and_install();
+            }
+            if ui.button(self.t("ui_mod_restore")).clicked() {
+                self.restore_pick();
+            }
+        });
+        ui.add_space(8.0);
+        let hint = self.t("ui_search_all");
+        search_field(ui, &mut self.mod_search, &hint, 280.0, Some("mod_search"));
+        ui.add_space(8.0);
+        let (unknown, editable_label, external_label, copy_label) = (
+            self.t("ui_unknown"),
+            self.t("ui_editable"),
+            self.t("ui_external"),
+            self.t("ui_copy_id"),
+        );
+        // Indices only: cloning five strings per mod (and lowercasing
+        // the search per mod) every frame was pure waste.
+        let q = self.mod_search.trim();
+        let user = &self.forge().user_config.user_name;
+        let mods: Vec<(usize, bool)> = self
+            .forge()
+            .mods
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                q.is_empty()
+                    || modforge_core::util::contains_ignore_case(&m.name, q)
+                    || modforge_core::util::contains_ignore_case(&m.id, q)
+                    || modforge_core::util::contains_ignore_case(&m.author, q)
+            })
+            .map(|(idx, m)| {
+                let author = if m.author.is_empty() {
+                    unknown.as_str()
+                } else {
+                    m.author.as_str()
+                };
+                (idx, is_user_mod(author, user))
+            })
+            .collect();
+        let mut open: Option<usize> = None;
+        card(ui, "", |ui| {
+            if mods.is_empty() {
+                muted_label(ui, self.t("ui_mods_not_Found"));
+            }
+            for &(i, editable) in &mods {
+                let m = &self.forge().mods[i];
+                let (name, version, id) = (
+                    if m.name.is_empty() { &m.id } else { &m.name },
+                    &m.mod_version,
+                    &m.id,
+                );
+                let author = if m.author.is_empty() {
+                    unknown.as_str()
+                } else {
+                    m.author.as_str()
+                };
+                let resp = filled_frame(TITLEBAR, 8.0, (14, 10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(name.as_str()).strong().size(16.0));
+                                muted_small(ui, format!("v{version} • {author}"));
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let (text, color) = if editable {
+                                        (editable_label.as_str(), SUCCESS)
+                                    } else {
+                                        (external_label.as_str(), WARNING)
+                                    };
+                                    ui.colored_label(color, text);
+                                    if ui.small_button(copy_label.as_str()).clicked() {
+                                        ui.ctx().copy_text(id.clone());
+                                    }
+                                },
+                            );
+                        });
+                    })
+                    .response;
+                if resp.interact(egui::Sense::click()).double_clicked() {
+                    open = Some(i);
+                }
+                ui.add_space(6.0);
+            }
+        });
+        if let Some(i) = open {
+            self.open_mod_edit(i);
+        }
+    }
+
+    pub(crate) fn new_mod(&mut self) {
+        if self.mod_form_dirty() {
+            self.confirm_discard(crate::app::PendingDiscard::NewMod);
+            return;
+        }
+        let forge = self.forge_mut();
+        let id = generate_mod_id("new_mod", 8);
+        let mut m = ModData::new(
+            &id,
+            "New Mod",
+            "Your mod description",
+            &forge.user_config.user_name,
+            "1.0",
+            &modforge_core::util::today(),
+        );
+        m.supports_game_versions = vec!["1.0".into(), "1.1".into(), "1.2".into()];
+        forge.mods.push(m);
+        let index = forge.mods.len() - 1;
+        self.mark_unexported(index);
+        self.open_mod_edit(index);
+    }
+
+    pub(super) fn import_mod(&mut self) {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title(self.t("ui_select_mod_folder"))
+            .pick_folder()
+        else {
+            return;
+        };
+        if let Some(m) = load_mod(&folder) {
+            if self.forge().mods.iter().any(|x| x.id == m.id) {
+                self.warn_key("ui_mod_already_exists", &[&m.id]);
+            } else {
+                let msg = self.tf("ui_mod_imported", &[&m.name]);
+                let forge = self.forge_mut();
+                forge.mods.push(m);
+                let idx = forge.mods.len() - 1;
+                self.mark_unexported(idx);
+                self.success(msg);
+            }
+        } else {
+            self.warn_key("ui_import_failed_mod_null", &[]);
+        }
+    }
+
+    pub(super) fn pick_and_install(&mut self) {
+        let start = self.forge().user_config.nexus_mods_dir.clone();
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(self.t("ui_mod_install"))
+            .add_filter("Mod archives", &["zip", "7z", "rar", "tar", "gz", "tgz"]);
+        if !start.trim().is_empty() {
+            dialog = dialog.set_directory(start);
+        }
+        if let Some(files) = dialog.pick_files() {
+            self.install_archives(files);
+        }
+    }
+
+    pub(crate) fn install_archives(&mut self, files: Vec<PathBuf>) {
+        if self.busy.is_some() {
+            return;
+        }
+        if !self.game_running_gate(ConfirmAction::InstallAnyway(files.clone())) {
+            return;
+        }
+        let Some(game_dir) = self.game_dir_or_warn() else {
+            return;
+        };
+        self.spawn_job("ui_loading", move |tx| {
+            let mods = mods_dir(&game_dir);
+            let mut placed = Vec::new();
+            let mut errors = Vec::new();
+            for file in files {
+                match modforge_core::archive::install_archive(&file, &mods) {
+                    Ok(names) => {
+                        for name in &names {
+                            let _ = modforge_core::mods::enable_in_mod_order(&mods, name);
+                        }
+                        placed.extend(names);
+                    }
+                    Err(e) => errors.push(e.to_string()),
+                }
+            }
+            let _ = tx.send(JobMsg::Installed(placed, errors));
+        });
+    }
+
+    pub(super) fn restore_pick(&mut self) {
+        let trash = self.forge().config_dir.join("Trash");
+        let entries = trash_list(&trash);
+        if entries.is_empty() {
+            self.info_key("ui_mod_trash_empty", &[]);
+        } else {
+            self.modal = Some(Modal::RestoreMod {
+                entries,
+                selected: 0,
+            });
+        }
+    }
+
+    pub fn restore_mod(&mut self, entry: &std::path::Path) {
+        let result = trash_restore(entry, &mods_dir(&self.forge().user_config.game_dir));
+        match result {
+            Ok(target) => {
+                let name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.success_key("ui_mod_restored", &[&name]);
+                self.rescan_mods();
+            }
+            Err(e) => {
+                self.error_key("ui_mod_restore_failed", &[&e.to_string()]);
+            }
+        }
+    }
+
+    /// Mod form differs from the stored mod it was opened from.
+    pub fn mod_form_dirty(&self) -> bool {
+        self.edit_mod
+            .and_then(|i| self.forge.as_ref()?.mods.get(i))
+            .is_some_and(|m| ModForm::from_mod(m) != self.mod_form)
+    }
+
+    /// Settings form differs from the saved config. (Before the
+    /// forge loads there is nothing to compare; not dirty.)
+    pub fn settings_dirty(&self) -> bool {
+        self.forge
+            .as_ref()
+            .is_some_and(|f| SettingsForm::from_config(&f.user_config) != self.settings)
+    }
+
+    /// Open Settings, resetting the form from config — guarded
+    /// when that reset would discard unsaved settings edits.
+    pub fn open_settings(&mut self) {
+        if self.page != Page::Settings && self.settings_dirty() {
+            self.confirm_discard(crate::app::PendingDiscard::OpenSettings);
+            return;
+        }
+        self.settings = SettingsForm::from_config(&self.forge().user_config);
+        self.navigate(Page::Settings);
+    }
+
+    pub fn open_mod_edit(&mut self, index: usize) {
+        if self.edit_mod != Some(index) && self.mod_form_dirty() {
+            self.confirm_discard(crate::app::PendingDiscard::OpenModEdit(index));
+            return;
+        }
+        if let Some(m) = self.forge.as_ref().and_then(|f| f.mods.get(index)) {
+            self.mod_form = ModForm::from_mod(m);
+            self.edit_mod = Some(index);
+            self.recent.push(&m.id);
+            if let Some(forge) = &self.forge {
+                let _ = self
+                    .recent
+                    .save(&forge.config_dir.join("recent-mods.properties"));
+            }
+            self.navigate(Page::ModEdit);
+        }
+    }
+
+    pub(super) fn mod_edit_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_mod_editor"));
+        let Some(index) = self.edit_mod else {
+            ui.label(self.t("ui_no_item"));
+            return;
+        };
+        if self.forge.as_ref().is_none_or(|f| index >= f.mods.len()) {
+            ui.label(self.t("ui_no_item"));
+            return;
+        }
+        let labels = [
+            self.t("ui_mod_id"),
+            self.t("ui_mod_name"),
+            self.t("ui_mod_author"),
+            self.t("ui_mod_version"),
+            self.t("ui_mod_creation"),
+            self.t("ui_mod_description"),
+            self.t("ui_mod_modifies_level"),
+            self.t("ui_mod_supported_versions"),
+            self.t("ui_add_version"),
+        ];
+        let form = &mut self.mod_form;
+        card(ui, "", |ui| {
+            egui::Grid::new("mod_form")
+                .num_columns(2)
+                .spacing([12.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label(&labels[0]);
+                    ui.horizontal(|ui| {
+                        ui.text_edit_singleline(&mut form.id);
+                        if ui
+                            .button("Auto")
+                            .on_hover_text("Normalized name from mod name")
+                            .clicked()
+                        {
+                            form.id = modforge_core::mods::slugify(&form.name);
+                        }
+                    });
+                    ui.end_row();
+                    form_row(ui, &labels[1], &mut form.name);
+                    form_row(ui, &labels[2], &mut form.author);
+                    form_row(ui, &labels[3], &mut form.version);
+                    form_row(ui, &labels[4], &mut form.created_on);
+                    ui.label(&labels[5]);
+                    ui.text_edit_multiline(&mut form.description);
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut form.modifies_level, &labels[6]);
+                    ui.end_row();
+                });
+            ui.add_space(8.0);
+            section_label(ui, &labels[7]);
+            let mut remove: Option<usize> = None;
+            for (i, v) in form.supported.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(v);
+                    if ui.button("✕").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                form.supported.remove(i);
+            }
+            if ui.button(&labels[8]).clicked() {
+                form.supported.push(String::new());
+            }
+        });
+        ui.horizontal(|ui| {
+            if primary_button(ui, &self.t("ui_settings_save")).clicked() {
+                self.save_mod(index);
+            }
+            if primary_button(ui, &self.t("ui_mod_export")).clicked() {
+                self.export_clicked(index);
+            }
+            if danger_button(ui, &self.t("ui_mod_delete")).clicked() {
+                let title = self.t("ui_confirm_delete");
+                let body = self.tf("ui_delete_mod_confirm", &[&self.mod_form.name]);
+                self.confirm(title, body, ConfirmAction::DeleteMod(index));
+            }
+            if ui
+                .button("Import table diff…")
+                .on_hover_text(
+                    "Diff modified full tables (folder of XML/paks) against the base game; keep changed rows",
+                )
+                .clicked()
+            {
+                self.import_table_diff(index);
+            }
+            if ui.button(self.t("ui_open_folder")).clicked() {
+                let forge = self.forge();
+                let folder = mod_folder(
+                    &forge.user_config.game_dir,
+                    forge.mods.get(index).map_or("", |m| &m.id),
+                );
+                open_in_file_manager(&folder);
+            }
+            if ui.button(self.t("ui_back")).clicked() {
+                self.navigate_back();
+            }
+        });
+    }
+
+    pub(super) fn validate_mod_form(&mut self) -> bool {
+        if self.mod_form.name.trim().is_empty() {
+            self.error_key("ui_error_mod_name_required", &[]);
+            return false;
+        }
+        if self.mod_form.version.trim().is_empty() {
+            self.error_key("ui_error_mod_version_required", &[]);
+            return false;
+        }
+        if !mod_id_valid(&self.mod_form.id) {
+            let msg = self.tf("ui_modid_invalid", &[&self.mod_form.id]);
+            self.error(msg);
+            return false;
+        }
+        for v in &self.mod_form.supported {
+            let v = v.trim();
+            if v.is_empty() {
+                continue;
+            }
+            // game expects ^\d+\.\d+(\.\d+|\*)?$
+            let mut parts = v.split('.');
+            let numeric = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+            let ok = parts.next().is_some_and(numeric)
+                && parts.next().is_some_and(numeric)
+                && parts.next().is_none_or(|p| p == "*" || numeric(p))
+                && parts.next().is_none();
+            if !ok {
+                self.error(format!(
+                    "Invalid game version: {v} (expected e.g. 1.2 or 1.2.*)"
+                ));
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) fn save_mod(&mut self, index: usize) -> bool {
+        if !self.validate_mod_form() {
+            return false;
+        }
+        // renaming onto another mod's id would overwrite it
+        if self.forge.as_ref().is_some_and(|f| {
+            f.mods
+                .iter()
+                .enumerate()
+                .any(|(i, m)| i != index && m.id == self.mod_form.id)
+        }) {
+            let msg = self.tf("ui_mod_already_exists", &[&self.mod_form.id]);
+            self.error(msg);
+            return false;
+        }
+        {
+            let Some(forge) = self.forge.as_mut() else {
+                return false;
+            };
+            let Some(slot) = forge.mods.get_mut(index) else {
+                return false;
+            };
+            self.mod_form.apply(slot);
+        };
+        if self.forge().user_config.game_dir.trim().is_empty() {
+            self.warn_key("ui_loadout_no_gamedir", &[]);
+            return false;
+        }
+        let (ok, msg) = {
+            let forge = self.forge();
+            let Some(m) = forge.mods.get(index) else {
+                return false;
+            };
+            let ok = write_manifest(&forge.user_config.game_dir, m).is_ok();
+            let folder = mod_folder(&forge.user_config.game_dir, &m.id);
+            let _ = cfg::save_mod_config(&folder, &m.id, &m.config);
+            (ok, ok.then(|| self.tf("ui_manifest_saved", &[&m.name])))
+        };
+        if let Some(msg) = msg {
+            self.success(msg);
+        } else {
+            self.error_key("ui_manifest_save_failed", &[]);
+        }
+        ok
+    }
+
+    pub(super) fn export_clicked(&mut self, index: usize) {
+        if !mod_id_valid(&self.mod_form.id) {
+            let msg = self.tf("ui_modid_invalid", &[&self.mod_form.id]);
+            self.error(msg);
+            return;
+        }
+        // apply form first so checks run on what will be exported
+        // (Java checked the pre-edit state)
+        let findings = {
+            let Some(forge) = self.forge.as_mut() else {
+                return;
+            };
+            let Some(slot) = forge.mods.get_mut(index) else {
+                return;
+            };
+            self.mod_form.apply(slot);
+            let Some(m) = forge.mods.get(index) else {
+                return;
+            };
+            check_mod_items(m, &forge.user_config.game_dir)
+        };
+        if findings.is_empty() {
+            self.start_export(index);
+        } else {
+            let errors = findings
+                .iter()
+                .filter(|f| f.issue.severity == modforge_core::catalog::Severity::Error)
+                .count();
+            let warnings = findings.len() - errors;
+            let mut body = String::new();
+            for f in findings.iter().take(40) {
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                let mark = if f.issue.severity == modforge_core::catalog::Severity::Error {
+                    "✖"
+                } else {
+                    "⚠"
+                };
+                use std::fmt::Write as _;
+                let _ = write!(
+                    body,
+                    "{mark} {} {}",
+                    f.item_id.as_deref().unwrap_or(""),
+                    f.issue
+                );
+            }
+            self.modal = Some(Modal::ExportCheck {
+                mod_index: index,
+                body,
+                errors,
+                warnings,
+            });
+        }
+    }
+
+    pub fn start_export(&mut self, index: usize) {
+        if self.busy.is_some() {
+            return;
+        }
+        if !self.game_running_gate(ConfirmAction::ExportAnyway(index)) {
+            return;
+        }
+        let forge = self.forge();
+        let Some(mut m) = forge.mods.get(index).cloned() else {
+            return;
+        };
+        let config_dir = forge.config_dir.clone();
+        let Some(game_dir) = self.game_dir_or_warn() else {
+            return;
+        };
+        // manifest first, like Java
+        let _ = write_manifest(&game_dir, &m);
+        let _ = cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config);
+        self.spawn_job("ui_loading", move |tx| {
+            // roadmap: automatic version bump when the build changes
+            let folder = mod_folder(&game_dir, &m.id);
+            let before = pak_fingerprint(&folder);
+            let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
+            let exported = export_mod(&m, &game_dir, &config_dir);
+            let after = pak_fingerprint(&folder);
+            let bumped = (exported.is_ok() && had_paks && after != before).then(|| {
+                m.mod_version = bump_version(&m.mod_version);
+                let _ = write_manifest(&game_dir, &m);
+                std::mem::take(&mut m.mod_version)
+            });
+            let outcome = exported.map(|done| crate::app::ExportDone {
+                bumped_version: bumped,
+                backup_warning: done.backup_warning,
+            });
+            let _ = tx.send(JobMsg::Exported(m.id, outcome));
+        });
+    }
+
+    pub fn delete_mod(&mut self, index: usize) {
+        let Some(id) = self.forge().mods.get(index).map(|m| m.id.clone()) else {
+            return;
+        };
+        let result = {
+            let forge = self.forge();
+            let folder = mod_folder(&forge.user_config.game_dir, &id);
+            folder.exists().then(|| {
+                trash_move(
+                    &mods_dir(&forge.user_config.game_dir),
+                    &folder,
+                    &forge.config_dir.join("Trash"),
+                )
+            })
+        };
+        if let Some(result) = result {
+            match result {
+                Ok(target) => {
+                    self.success_key("ui_mod_trashed", &[&id, &target.display().to_string()]);
+                }
+                Err(e) => {
+                    self.error_key("ui_delete_failed", &[&e.to_string()]);
+                    return;
+                }
+            }
+        }
+        let forge = self.forge_mut();
+        if index < forge.mods.len() {
+            forge.mods.remove(index);
+        }
+        self.unexported.remove(&id);
+        self.edit_mod = None;
+        self.navigate(Page::Mods);
+    }
+
+    // ── Items ─────────────────────────────────────────────────────────────
+
+    pub fn mod_selector(
+        &self,
+        ui: &mut egui::Ui,
+        id: &str,
+        value: &mut Option<usize>,
+        include_base: bool,
+    ) {
+        // Borrow names instead of cloning every mod name per frame.
+        let mods: &[ModData] = self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
+        const fn name_of(m: &ModData) -> &str {
+            if m.name.is_empty() {
+                m.id.as_str()
+            } else {
+                m.name.as_str()
+            }
+        }
+        let base = self.t("ui_base_game");
+        let current = value
+            .and_then(|i| mods.get(i))
+            .map_or(base.as_str(), name_of);
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                if include_base {
+                    ui.selectable_value(value, None, base.as_str());
+                }
+                if mods.is_empty() {
+                    ui.label(self.t("ui_mods_not_Found"));
+                }
+                for (i, m) in mods.iter().enumerate() {
+                    ui.selectable_value(value, Some(i), name_of(m));
+                }
+            });
+    }
+
+    pub fn source_data(&self, source: Option<usize>) -> &ModData {
+        let forge = self.forge();
+        match source {
+            Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
+            None => &forge.game,
+        }
+    }
+
+    pub fn source_items(&self, source: Option<usize>) -> &[ModItem] {
+        &self.source_data(source).items
+    }
+}

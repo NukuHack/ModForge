@@ -71,6 +71,11 @@
 		<Cell>Storm</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_items_tbl_note</Cell>
+		<Cell/>
+		<Cell>Table edits export as XML table overrides; binary .tbl writing is not supported yet.</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_items_loaded</Cell>
 		<Cell/>
 		<Cell>Loaded Items</Cell>
@@ -915,6 +920,21 @@
 		<Cell>ui_mod_trashed</Cell>
 		<Cell/>
 		<Cell>{0} was moved to the Trash folder: {1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_title</Cell>
+		<Cell/>
+		<Cell>Kingdom Come: Deliverance II is running</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_export_confirm</Cell>
+		<Cell/>
+		<Cell>The game may lock mod files while it runs, so the export could fail partway. Export anyway?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_install_confirm</Cell>
+		<Cell/>
+		<Cell>The game may lock mod files while it runs, so installing could fail partway. Install anyway?</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_export_check_errors</Cell>

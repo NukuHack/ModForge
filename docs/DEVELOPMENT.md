@@ -28,10 +28,15 @@ cargo run --release -p modforge-core --example perf   # synthetic scale benchmar
 ./target/release/ModForge --version
 ```
 
-Local builds report version `dev` and never nag about updates. Release builds get the
-version stamped in by CI through the `MODFORGE_VERSION` environment variable at
-compile time. The update check can be turned off with `enabled=false` in
-`update-check.properties` (in the config folder) or `MODFORGE_NO_UPDATE_CHECK=1`.
+Local builds report version `dev` (shown as `vdev` in the UI) and never nag about
+updates. Release builds get the version stamped in by CI through the
+`MODFORGE_VERSION` environment variable at compile time. The `version` in
+`Cargo.toml` is only the release line plus a patch *floor* (see
+[ARCHITECTURE.md](ARCHITECTURE.md#versioning)), so it normally lags the latest
+release — that is expected, not drift. The update check can be turned off in
+Settings, with `enabled=false` in `update-check.properties` (in the config
+folder), or with `MODFORGE_NO_UPDATE_CHECK=1`; building with
+`--no-default-features` removes it (and workshop-title fetching) entirely.
 
 ## Project layout
 
@@ -41,6 +46,7 @@ crates/modforge-core/   everything except the GUI: data model, XML/PAK services,
                         trash, backups, update check, textures (split-DDS/TIFF),
                         Lua, skin/hiding groups, cfg, audio data
 crates/modforge/        egui GUI (pages + editors) + `tex` CLI
+docs/ARCHITECTURE.md    job/worker model, caches, data flow, versioning
 assets/localization/    UI translations (plain XML)
 assets/icons/           app icon (.png/.ico)
 assets/fonts/           embedded font subsets (scripts/subset-fonts.py)
@@ -64,7 +70,7 @@ fails on malformed files, duplicate keys and keys that the code uses but
 
 | Trigger | What runs |
 |---|---|
-| push / PR (default) | `lint`: rustfmt, clippy `-D warnings`, translation check, `cargo test --workspace` |
+| push / PR (default) | `lint`: rustfmt, clippy `-D warnings`, translation check, `cargo test --workspace`; plus MSRV check, core tests + GUI compile check on Windows/macOS, and non-blocking `cargo audit` / `cargo deny` |
 | commit message starts with `[Testing]` | basic lint (no tests — package jobs run them) + `version` + `package` on all 6 platforms (Windows/Linux/macOS × x64/ARM64, tests + binary, zip/tar, macOS as `ModForge.app`) |
 | commit message starts with `[Release]` (master only) | basic lint + `version` + `package` + `release`: tag + GitHub release with all 6 packages, `SHA256SUMS.txt`, and the download notes from `.github/release-notes.md` |
 | manual `workflow_dispatch` | counts as `[Testing]` |
@@ -77,7 +83,10 @@ the first thing in the message.
 
 The version job reads `MAJOR.MINOR` from `Cargo.toml` (`[workspace.package] version`;
 bump it there for a new minor, and update `Cargo.lock` with `cargo update --workspace`)
-and picks the next free `v<MAJOR.MINOR>.<n>` tag. Linux packages are built on
+and picks `max(Cargo patch, last tag patch + 1)` as the next `v<MAJOR.MINOR>.<n>` tag,
+so bumping the Cargo patch deliberately skips a number. Weekly workflows run
+`cargo audit` + `cargo deny` (blocking, with a tracking issue for advisories) and a
+deep-seed fuzz run (100x iterations, random seed logged). Linux packages are built on
 Ubuntu 22.04 so they run on glibc 2.35+. Nothing needs secrets: the release uses the
 workflow's own `GITHUB_TOKEN`. Dependabot proposes updates for GitHub Actions and
 Cargo once a month.

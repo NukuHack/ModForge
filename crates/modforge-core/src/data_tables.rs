@@ -1,5 +1,5 @@
-//! Data tables ported verbatim from the Java sources (E.java, BuffParamMap.java,
-//! FieldInfo.java, ItemEntry.java) during the Rust rewrite. Values, gaps and
+//! Data tables carried over verbatim from the original implementation.
+//! Values, gaps and
 //! misspellings are intentional: they mirror the game's data.
 
 #[derive(Debug, Clone, Copy)]

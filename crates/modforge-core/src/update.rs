@@ -1,6 +1,7 @@
-//! Update checker (`UpdateChecker.java`): GitHub latest release, notify at
-//! most once per version, opt-out via `enabled=false` or
-//! `MODFORGE_NO_UPDATE_CHECK=1` (Java: `-Dmodforge.noupdatecheck=true`).
+//! Update checker: GitHub latest release, notify at most once per
+//! version, opt-out via `enabled=false` or `MODFORGE_NO_UPDATE_CHECK=1`.
+//! Behind the default-on `update-check` cargo feature; without it
+//! [`fetch_latest`] is a no-op and no TLS stack is linked.
 
 use crate::props::Properties;
 use std::path::Path;
@@ -71,6 +72,8 @@ pub fn parse_github_release(json: &str) -> Option<Release> {
 
 /// ureq is built without a bundled crypto provider (aws-lc needs
 /// cmake/nasm on Windows); install the ring provider once.
+/// No-op without the `update-check` feature (nothing to provide for).
+#[cfg(feature = "update-check")]
 pub fn ensure_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -82,6 +85,10 @@ pub fn ensure_crypto_provider() {
     });
 }
 
+#[cfg(not(feature = "update-check"))]
+pub const fn ensure_crypto_provider() {}
+
+#[cfg(feature = "update-check")]
 #[must_use]
 pub fn fetch_latest() -> Option<Release> {
     ensure_crypto_provider();
@@ -101,6 +108,13 @@ pub fn fetch_latest() -> Option<Release> {
     parse_github_release(&body)
 }
 
+/// Built without the `update-check` feature: never any network call.
+#[cfg(not(feature = "update-check"))]
+#[must_use]
+pub const fn fetch_latest() -> Option<Release> {
+    None
+}
+
 /// `MODFORGE_NO_UPDATE_CHECK=1`/`true` in the environment: wins over
 /// the persisted opt-out, so the Settings toggle is inert while set.
 #[must_use]
@@ -110,7 +124,7 @@ pub fn env_disabled() -> bool {
 }
 
 /// Persisted opt-out only (`enabled` in the state file; missing =
-/// enabled, matching the original Java default). The environment
+/// enabled by default). The environment
 /// override is separate: see [`env_disabled`].
 #[must_use]
 pub fn enabled(state_file: &Path) -> bool {

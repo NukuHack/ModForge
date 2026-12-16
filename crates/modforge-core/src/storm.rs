@@ -1,4 +1,4 @@
-//! STORM script model, parser and serializer (`StormService.java`).
+//! STORM script model, parser and serializer.
 
 use crate::xml::{parse, XmlNode};
 

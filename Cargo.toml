@@ -10,7 +10,9 @@ license = "MIT"
 repository = "https://github.com/NukuHack/ModForge"
 
 [workspace.dependencies]
-modforge-core = { path = "crates/modforge-core" }
+# default-features off here so the GUI crate's own
+# `update-check` feature (default on) is the single switch.
+modforge-core = { path = "crates/modforge-core", default-features = false }
 
 # Debug builds are what actually gets run day to day; unoptimized
 # core parsing made startup take a minute. Optimize the hot crates

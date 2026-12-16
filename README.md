@@ -64,11 +64,14 @@ ModForge tex info rock_dif.dds
 
 ## Privacy
 
-No telemetry, no accounts, no tracking. The only network call ModForge
-makes is an optional update check against the GitHub releases API for
-this repository — it only notifies, never downloads or installs
-anything. Turn it off in **Settings**, with `enabled=false` in
-`update-check.properties`, or with `MODFORGE_NO_UPDATE_CHECK=1`.
+No telemetry, no accounts, no tracking. ModForge makes two optional
+network calls: an update check against the GitHub releases API for
+this repository (notify only, never downloads or installs; turn it off
+in **Settings**, with `enabled=false` in `update-check.properties`, or
+with `MODFORGE_NO_UPDATE_CHECK=1`), and a Steam Workshop title lookup
+for the conflict checker, cached locally so each title is fetched at
+most once. Building from source with `--no-default-features` removes
+both (and the TLS stack) entirely.
 Everything else (your game folder, mods, settings, log) stays on your
 machine; the log file in the config folder below is only ever shared
 if you attach it to a bug report yourself.
@@ -91,7 +94,8 @@ cargo run --release -p modforge
 ```
 
 Contributing, project layout, translations and how CI/releases work:
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). How the pieces fit together:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Credits
 

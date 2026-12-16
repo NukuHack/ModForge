@@ -1,0 +1,453 @@
+//! Page UIs: Home, Mods, Mod Edit, Items, Localization, Archive,
+//! Image Convert, KCD Converter, Loadouts, Conflicts, Settings.
+
+use crate::app::{
+    open_in_file_manager, App, BundleIds, ConfirmAction, JobMsg, LangTypeFilter, Modal, Page,
+    ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
+};
+use modforge_core::cfg;
+use modforge_core::language::Language;
+use modforge_core::model::{ItemEntry, ModData, ModItem, LANG_ATTR_HINTS};
+use modforge_core::mods::{
+    author_name_problem, bump_version, game_dir_problems, generate_mod_id, invalid_mod_ids,
+    is_user_mod, mod_id_valid, pak_fingerprint, starting_inventory_read, starting_inventory_write,
+    trash_list, trash_move, trash_restore, write_mod_order, LoadoutSlot,
+};
+use modforge_core::paths::{mod_folder, mods_dir};
+use modforge_core::services::{
+    check_mod_items, export_mod, icon_rgba_by_id, load_mod, write_manifest,
+};
+use std::path::PathBuf;
+
+mod archive;
+mod audio;
+mod config;
+mod conflicts;
+mod items;
+mod lang;
+mod loadouts;
+mod merge;
+mod mods;
+mod scripts;
+mod settings;
+mod skin;
+mod textures;
+mod widgets;
+
+pub use widgets::{
+    card, cfg_badge, combo_value, danger_button, entity_form, form_row, grid_row, header,
+    language_selector, muted_label, muted_small, path_edit_row, path_pick_button, pick_file,
+    pick_folder, primary_button, primary_button_sized, related_row, removable_list, search_field,
+    section_label, truncate_ellipsis, vscroll, vscroll_min, wide_text, PathPick, CFG_RED,
+};
+use widgets::{
+    cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
+    cfg_line_has_issue, cfg_line_matches, cfg_numeric_step, cfg_text_field, copy_button,
+    dropped_files, filled_frame, fnv_hash, radio_pair, related_section, sized_button,
+    small_hover_button,
+};
+
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct ModForm {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub created_on: String,
+    pub description: String,
+    pub modifies_level: bool,
+    pub supported: Vec<String>,
+}
+
+impl ModForm {
+    pub(crate) fn from_mod(m: &ModData) -> Self {
+        ModForm {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            author: m.author.clone(),
+            version: m.mod_version.clone(),
+            created_on: m.created_on.clone(),
+            description: m.description.clone(),
+            modifies_level: m.modifies_level,
+            supported: m.supports_game_versions.clone(),
+        }
+    }
+    fn apply(&self, m: &mut ModData) {
+        m.id.clone_from(&self.id);
+        m.name.clone_from(&self.name);
+        m.author.clone_from(&self.author);
+        m.mod_version.clone_from(&self.version);
+        m.created_on.clone_from(&self.created_on);
+        m.description.clone_from(&self.description);
+        m.modifies_level = self.modifies_level;
+        m.supports_game_versions = self
+            .supported
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+}
+
+#[derive(Default)]
+pub struct AudioState {
+    pub files: Vec<PathBuf>,
+    /// Filtered row indices, keyed by search text; cleared when
+    /// the file list is replaced.
+    pub filter_cache: Option<(String, Vec<usize>)>,
+    pub dir: Option<PathBuf>,
+    pub search: String,
+    pub playing: Option<PathBuf>,
+    pub stream: Option<rodio::OutputStream>,
+    pub sink: Option<rodio::Sink>,
+}
+
+#[derive(Default)]
+pub struct SkinState {
+    pub input: String,
+    pub output: String,
+    pub groups: [bool; 8],
+    pub current: Option<String>,
+}
+
+#[derive(Default)]
+pub struct MergeState {
+    pub sources: Vec<PathBuf>,
+    pub plan: Option<modforge_core::pak::MergePlan>,
+    /// Identical-duplicate count from the plan, computed once on
+    /// Analyze instead of scanning per frame.
+    pub identical: usize,
+    pub choices: std::collections::HashMap<String, usize>,
+    pub output: String,
+}
+
+/// Scripts page source: not yet picked (first visit inherits the
+/// mod being edited), the base game, or a mod. Was
+/// `source_chosen: bool` + `mod_index: Option<usize>`, where
+/// (false, Some(_)) was meaningless.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptsSource {
+    #[default]
+    Unchosen,
+    BaseGame,
+    Mod(usize),
+}
+
+impl ScriptsSource {
+    pub const fn mod_index(self) -> Option<usize> {
+        match self {
+            ScriptsSource::Mod(index) => Some(index),
+            ScriptsSource::Unchosen | ScriptsSource::BaseGame => None,
+        }
+    }
+    pub const fn from_mod_index(index: Option<usize>) -> Self {
+        match index {
+            Some(index) => ScriptsSource::Mod(index),
+            None => ScriptsSource::BaseGame,
+        }
+    }
+}
+
+/// Scripts page tab (was `show_entities: bool`).
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptsTab {
+    #[default]
+    Scripts,
+    Entities,
+}
+
+#[derive(Default)]
+pub struct ScriptsState {
+    pub source: ScriptsSource,
+    /// Cached id of the source mod (empty for base game),
+    /// refreshed when it no longer matches the forge.
+    pub mod_id: String,
+    /// LoadScript targets missing from the current source, computed
+    /// on reload (reading every script per frame is not an option
+    /// at base-game scale).
+    pub missing_refs: Vec<String>,
+    /// `missing_refs` pre-joined for the warning label (joining
+    /// per frame allocated a fresh string every frame).
+    pub missing_refs_joined: String,
+    /// Index of the entry-point script, computed on reload
+    /// (scanning 26k scripts per frame for the warning + star
+    /// tag was pure waste).
+    pub entry_index: Option<usize>,
+    /// Filtered script indices for the virtualized list, keyed by
+    /// search text; cleared on reload.
+    pub filtered_cache: Option<(String, Vec<usize>)>,
+    /// Syntax problems cached by (text hash, text len): the check
+    /// ran over the whole editor buffer every frame.
+    pub syntax_cache: Option<(u64, usize, Vec<String>)>,
+    /// Lowercased script paths, computed on reload for the
+    /// entities tab's known-script checks.
+    pub known_scripts: std::collections::HashSet<String>,
+    pub scripts: Vec<modforge_core::lua::LuaScript>,
+    pub selected: Option<usize>,
+    pub text: String,
+    pub dirty: bool,
+    pub search: String,
+    /// Autocomplete popup state for the script editor.
+    pub completion_selected: usize,
+    pub completion_prefix: String,
+    /// Editor cursor as a byte offset into `text`, from the last frame.
+    pub editor_cursor: Option<usize>,
+    pub editor_focused: bool,
+    /// (cursor, prefix) the user dismissed with Esc; the popup stays
+    /// hidden until either changes.
+    pub completion_dismissed: Option<(usize, String)>,
+    /// Entities (.ent) tab of the Scripts page.
+    pub tab: ScriptsTab,
+    pub entities: Vec<modforge_core::entities::EntityDef>,
+    /// Entities load lazily on first Entities-tab show (collecting
+    /// them on every reload taxed the Scripts tab too); reload
+    /// clears this.
+    pub entities_loaded: bool,
+    pub entity_selected: Option<usize>,
+    pub entity_name: String,
+    pub entity_script: String,
+    pub entity_invisible: bool,
+    pub new_entity_name: String,
+    pub new_entity_script: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SettingsForm {
+    pub game_dir: String,
+    pub user_name: String,
+    pub nexus_dir: String,
+    pub language: Language,
+    pub auto_load: bool,
+    pub load_all_icons: bool,
+}
+
+impl Default for SettingsForm {
+    fn default() -> Self {
+        // mirror UserConfig defaults so an untouched form never
+        // silently flips a toggle off
+        SettingsForm {
+            game_dir: String::new(),
+            user_name: String::new(),
+            nexus_dir: String::new(),
+            language: Language::default(),
+            auto_load: true,
+            load_all_icons: true,
+        }
+    }
+}
+
+impl SettingsForm {
+    pub fn from_config(c: &modforge_core::user_config::UserConfig) -> Self {
+        SettingsForm {
+            game_dir: c.game_dir.clone(),
+            user_name: c.user_name.clone(),
+            nexus_dir: c.nexus_mods_dir.clone(),
+            language: c.language,
+            auto_load: c.auto_load_game_data,
+            load_all_icons: c.load_all_icons,
+        }
+    }
+}
+
+/// Archive page mode (was a bare `compress: bool`).
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveMode {
+    #[default]
+    Decompress,
+    Compress,
+}
+
+#[derive(Default, Clone)]
+pub struct ArchiveState {
+    pub mode: ArchiveMode,
+    pub input: String,
+    pub output: String,
+    pub done_output: Option<PathBuf>,
+}
+
+/// Pre-rendered item-detail rows, computed once per selection.
+/// Rebuilding these every frame (serializing every attribute,
+/// counting XML descendants, labelling every related item) made
+/// scrolling the items list crawl whenever an item was selected.
+pub struct ItemDetailCache {
+    pub key: crate::app::BundleKey,
+    /// (bundle index, class, label, id), excluding the item itself.
+    pub related: Vec<(usize, &'static str, String, String)>,
+    /// (attribute index, name, shown value, has Copy-XML button,
+    /// referenced item id when the value itself is a link).
+    pub attrs: Vec<(usize, &'static str, String, bool, Option<String>)>,
+    pub storm_xml: Option<String>,
+}
+
+/// Cached relation index over the current item pool (source rows
+/// first, then base game). Pool entries are (source, row index);
+/// the index itself is built once per generation in parallel.
+pub struct RelationCache {
+    pub generation: u64,
+    pub source: Option<usize>,
+    pub pool: Vec<(Option<usize>, usize)>,
+    pub index: modforge_core::relations::RelationIndex,
+}
+
+/// Which layer of the related-items graph a copy operates on
+/// (was a bare `direct: bool`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BundleScope {
+    Direct,
+    Whole,
+}
+
+/// Whether a cvar key is in the open cfg file, and how
+/// (was `Option<(bool, bool)>` = (present, commented); both can
+/// be true at once, so this is a struct, not an enum).
+#[derive(Clone, Copy)]
+pub struct ConfigPresence {
+    pub present: bool,
+    pub commented: bool,
+}
+
+/// One duplicate-merge decision in the cfg editor: which occurrence
+/// survives, where it ends up, and what happens to the others.
+#[derive(Clone)]
+pub struct ConfigDuplicateDecision {
+    pub keep_index: usize,
+    pub use_last_position: bool,
+    pub comment_others: bool,
+    /// Hand-merged surviving line pieces: key spelling, value and
+    /// inline comment can each come from a different (even deleted)
+    /// occurrence, or be typed manually.
+    pub key: String,
+    pub value: String,
+    pub comment: String,
+    /// True once the user explicitly chose (same-value groups are
+    /// obvious and count as resolved without a click).
+    pub explicit: bool,
+}
+
+/// One cvar-catalog row, pre-rendered for the catalog list.
+pub struct ConfigCatalogEntry {
+    pub key: std::borrow::Cow<'static, str>,
+    pub category: std::borrow::Cow<'static, str>,
+    pub description: std::borrow::Cow<'static, str>,
+    pub kind: &'static str,
+    pub is_command: bool,
+}
+
+/// Per-frame caches for the config page. The page used to clone
+/// the whole document, re-run analysis+summary (twice), rebuild
+/// the filtered line list, the duplicate groups and the entire
+/// 487-entry catalog with cloned strings on every frame. All of
+/// it is keyed by a hash of the document (plus the relevant
+/// search/filter text), so an unchanged file costs one hash pass
+/// over its strings and no allocations.
+#[derive(Default)]
+pub struct ConfigCache {
+    hash: Option<u64>,
+    pub analysis: Vec<cfg::CfgLineAnalysis>,
+    pub summary: cfg::CfgSummary,
+    pub active_counts: std::collections::BTreeMap<String, usize>,
+    pub commented: std::collections::BTreeSet<String>,
+    groups: Option<Vec<cfg::CfgDuplicateGroup>>,
+    filtered_key: Option<(String, bool, bool)>,
+    filtered: Vec<usize>,
+    catalog_key: Option<(String, Option<&'static str>, u64)>,
+    categories_key: u64,
+    categories: Vec<&'static str>,
+    entries: Vec<ConfigCatalogEntry>,
+}
+
+impl App {
+    /// Height for a page's main list: the viewport minus the chrome
+    /// above it, with a floor for small windows. Replaces fixed caps
+    /// (560px etc.) that made tall windows scroll for no reason.
+    pub fn page_list_height(&self, reserved: f32) -> f32 {
+        (self.page_height - reserved).max(340.0)
+    }
+
+    pub fn page_ui(&mut self, ui: &mut egui::Ui) {
+        match self.page {
+            Page::Home => self.home_page(ui),
+            Page::Mods => self.mods_page(ui),
+            Page::ModEdit => self.mod_edit_page(ui),
+            Page::Items => self.items_page(ui),
+            Page::ItemEdit => self.item_edit_page(ui),
+            Page::Storm => self.storm_page(ui),
+            Page::Lang => self.lang_page(ui),
+            Page::LangEdit => self.lang_edit_page(ui),
+            Page::Archive => self.archive_page(ui),
+            Page::KcdConverter => self.kcd_page(ui),
+            Page::Loadouts => self.loadouts_page(ui),
+            Page::Conflicts => self.conflicts_page(ui),
+            Page::Audio => self.audio_page(ui),
+            Page::Skin => self.skin_page(ui),
+            Page::Merge => self.merge_page(ui),
+            Page::Scripts => self.scripts_page(ui),
+            Page::Config => self.config_page(ui),
+            Page::Settings => self.settings_page(ui),
+        }
+    }
+
+    pub(super) fn home_page(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(60.0);
+            ui.label(
+                egui::RichText::new("ModForge")
+                    .size(36.0)
+                    .strong()
+                    .color(ACCENT),
+            );
+            muted_label(ui, self.t("ui_app_subtitle"));
+            ui.add_space(24.0);
+            let btn = egui::vec2(320.0, 38.0);
+            if primary_button_sized(ui, &self.t("ui_open_mods"), btn).clicked() {
+                self.navigate(Page::Mods);
+            }
+            if primary_button_sized(ui, &self.t("ui_open_items"), btn).clicked() {
+                self.navigate(Page::Items);
+            }
+            if sized_button(ui, btn, self.t("ui_settings")) {
+                self.open_settings();
+            }
+            // recently opened mods (roadmap): indices only, names
+            // borrowed at render time instead of cloned per frame
+            let mut open = None;
+            let mut shown_recent = false;
+            for id in &self.recent.ids {
+                let Some(i) = self
+                    .forge
+                    .as_ref()
+                    .and_then(|f| f.mods.iter().position(|m| &m.id == id))
+                else {
+                    continue;
+                };
+                if !shown_recent {
+                    ui.add_space(16.0);
+                    muted_label(ui, self.t("ui_recent_mods"));
+                    shown_recent = true;
+                }
+                let m = &self.forge().mods[i];
+                let name = if m.name.is_empty() { &m.id } else { &m.name };
+                if sized_button(ui, btn, name.as_str()) {
+                    open = Some(i);
+                }
+            }
+            if shown_recent {
+                if let Some(i) = open {
+                    self.open_mod_edit(i);
+                    return;
+                }
+            }
+            ui.add_space(12.0);
+            if sized_button(ui, btn, "▶ Launch game (Steam)") {
+                crate::app::open_in_browser("steam://rungameid/1771300");
+            }
+            if sized_button(ui, btn, self.t("ui_open_game_dir")) {
+                if self.forge().user_config.game_dir.trim().is_empty() {
+                    self.warn_key("ui_loadout_no_gamedir", &[]);
+                } else {
+                    open_in_file_manager(std::path::Path::new(&self.forge().user_config.game_dir));
+                }
+            }
+        });
+    }
+}

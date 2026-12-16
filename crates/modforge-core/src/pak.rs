@@ -387,6 +387,16 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
         }
     }
     ensure_parent(dest)?;
+    // Free-space precheck: staged total is an upper bound on the
+    // pak (stored entries equal it, deflated are smaller), plus
+    // per-entry zip overhead. Fail before writing the temp file,
+    // not halfway through it.
+    let needed = entries
+        .iter()
+        .map(|(_, data)| data.len() as u64)
+        .sum::<u64>()
+        .saturating_add((entries.len() as u64).saturating_mul(256));
+    crate::util::ensure_disk_space(dest.parent().unwrap_or(dest), needed, "writing this pak")?;
     // Atomic: a failed pack must not destroy the previous pak.
     // Unique temp name, never a fixed path a planted symlink
     // could redirect into another file.
@@ -455,10 +465,20 @@ pub fn unpack_archive(
     let Ok(entries) = read_entries(src) else {
         return Ok(false);
     };
+    // Free-space precheck against the declared (here: actual,
+    // already decompressed) total, before writing anything.
+    let total: u64 = entries.iter().map(|e| e.data.len() as u64).sum();
+    crate::util::ensure_disk_space(dest, total, "unpacking this archive")?;
     for entry in entries {
         let Some(target) = safe_join(dest, &entry.name) else {
             continue;
         };
+        // Lexical containment is not enough: a pre-existing
+        // symlinked directory inside dest would redirect the
+        // write outside it.
+        if has_symlink_component(dest, &target) {
+            continue;
+        }
         if !filter(&target) {
             continue;
         }
@@ -517,8 +537,16 @@ pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
     any.then_some(out)
 }
 
-/// Every file under `dir`, recursively, sorted per directory.
-/// Unreadable directories are skipped, never an error.
+/// Every regular file under `dir`, recursively, sorted per
+/// directory. Unreadable directories are skipped, never an error.
+///
+/// Symlinks (to files, dirs, or dangling; Windows junctions count
+/// as symlinks here) are *never* followed or returned: a link
+/// planted inside a mod folder must not let scanning, packing,
+/// copying or trashing reach outside that folder, and a link
+/// loop must not hang the walk. The root `dir` itself is the
+/// caller's explicit choice and may be a link (e.g. a symlinked
+/// game install); only children are distrusted.
 pub fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -530,12 +558,35 @@ pub fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
             continue;
         };
         let ft = meta.file_type();
+        if ft.is_symlink() {
+            continue;
+        }
         if ft.is_dir() {
             collect_files(&path, out);
-        } else if ft.is_file() || ft.is_symlink() {
+        } else if ft.is_file() {
             out.push(path);
         }
     }
+}
+
+/// True when any existing component of `target` below `base`
+/// (excluding `base` itself, which the caller chose) is a
+/// symlink/junction — writing through it would escape `base`.
+fn has_symlink_component(base: &Path, target: &Path) -> bool {
+    let Ok(rel) = target.strip_prefix(base) else {
+        return true; // not under base at all: treat as escape
+    };
+    let mut cur = base.to_path_buf();
+    for part in rel.components() {
+        cur.push(part);
+        if cur
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Shared loose+pak collector (Lua scripts, `.ent` entities): loose
@@ -594,6 +645,11 @@ pub fn absolute(path: &Path) -> PathBuf {
     }
 }
 
+/// Delete a file, symlink, or directory tree. A symlink (or
+/// junction) at `path` is unlinked itself, never followed;
+/// `remove_dir_all` likewise unlinks symlinks inside the tree
+/// instead of descending into their targets, so a link planted
+/// in a mod/Trash folder cannot make deletion escape it.
 pub fn delete_recursively(path: &Path) -> Result<()> {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return Ok(());
@@ -614,13 +670,36 @@ pub fn delete_tree_quiet(path: &Path) {
 /// Plain per-file copy: callers copy into a fresh staging/trash
 /// tree and only swap/delete the source after this succeeds, so a
 /// partial copy never replaces good data.
+///
+/// Symlinks in `src` are skipped (see [`collect_files`]), so a
+/// cross-device trash/install copy never pulls in files from
+/// outside the mod folder; the links themselves are not
+/// recreated. A symlinked `dest`, symlinked directory inside
+/// `dest`, or symlinked target file is an error rather than a
+/// write through the link to somewhere else.
 pub fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
+    if dest
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(Error::msg(format!(
+            "Refusing to copy into symlinked folder {}",
+            dest.display()
+        )));
+    }
+    std::fs::create_dir_all(dest)?;
     let mut files = Vec::new();
     collect_files(src, &mut files);
     for file in files {
         let rel = file.strip_prefix(src).unwrap_or(&file);
         let target = dest.join(rel);
         ensure_parent(&target)?;
+        if has_symlink_component(dest, &target) {
+            return Err(Error::msg(format!(
+                "Refusing to copy through symlink {}",
+                target.display()
+            )));
+        }
         std::fs::copy(&file, &target)?;
     }
     Ok(())
@@ -658,6 +737,84 @@ mod tests {
         );
         assert!(safe_join(&dest, "../evil").is_none());
         assert!(safe_join(&dest, "/abs").is_some()); // leading slash stripped into dest
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Symlinks inside a mod folder must not let collect/copy/
+    /// delete/pack/unpack escape it, and a link loop must not
+    /// hang the walk.
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_never_escape() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::util::temp_dir("pak-symlinks");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        let mod_dir = dir.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+        std::fs::write(mod_dir.join("mod.manifest"), "<kcd_mod/>").unwrap();
+        std::fs::write(mod_dir.join("Data/real.txt"), "real").unwrap();
+        symlink(outside.join("secret.txt"), mod_dir.join("Data/link.txt")).unwrap();
+        symlink(&outside, mod_dir.join("Data/linkdir")).unwrap();
+        symlink(&mod_dir, mod_dir.join("Data/loop")).unwrap();
+        symlink(dir.join("missing"), mod_dir.join("Data/dangling")).unwrap();
+
+        // collect: only real files, loop does not hang.
+        let mut files = Vec::new();
+        collect_files(&mod_dir, &mut files);
+        let names: Vec<String> = files
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["real.txt", "mod.manifest"], "{files:?}");
+
+        // copy: links skipped, outside content not pulled in.
+        let dest = dir.join("copy");
+        copy_tree(&mod_dir, &dest).unwrap();
+        assert!(dest.join("Data/real.txt").exists());
+        dest.join("Data/link.txt").symlink_metadata().unwrap_err();
+        dest.join("Data/linkdir").symlink_metadata().unwrap_err();
+
+        // copy into/through a symlinked dest is refused.
+        let link_dest = dir.join("link-dest");
+        symlink(&outside, &link_dest).unwrap();
+        copy_tree(&mod_dir, &link_dest).unwrap_err();
+        let dest2 = dir.join("copy2");
+        std::fs::create_dir_all(&dest2).unwrap();
+        symlink(&outside, dest2.join("Data")).unwrap();
+        copy_tree(&mod_dir, &dest2).unwrap_err();
+        assert!(!outside.join("real.txt").exists());
+
+        // pack: no secret in the pak.
+        let pak = dir.join("out.pak");
+        pack_folder(&mod_dir, &pak, |_| true).unwrap();
+        assert_eq!(
+            entry_names(&pak).unwrap(),
+            ["Data/real.txt", "mod.manifest"]
+        );
+
+        // unpack: a pre-existing symlinked dir in dest is not
+        // written through.
+        let unpack_dest = dir.join("unpack");
+        std::fs::create_dir_all(&unpack_dest).unwrap();
+        symlink(&outside, unpack_dest.join("Data")).unwrap();
+        assert!(unpack_archive(&pak, &unpack_dest, |_| true, true).unwrap());
+        assert!(!outside.join("real.txt").exists());
+        assert!(unpack_dest.join("mod.manifest").exists());
+
+        // delete: tree with links deletes links, outside intact;
+        // deleting a link itself unlinks only the link.
+        delete_recursively(&mod_dir).unwrap();
+        assert!(!mod_dir.exists());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "secret"
+        );
+        let lone = dir.join("lone-link");
+        symlink(&outside, &lone).unwrap();
+        delete_recursively(&lone).unwrap();
+        assert!(outside.join("secret.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

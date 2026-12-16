@@ -1,6 +1,9 @@
 //! `userconfig.json` in the config dir. Same keys/order as Java:
 //! gameDir, userName, nexusModsDir, language (ISO code), autoLoadGameData.
-//! `loadAllIcons` is a Rust-side addition (Java ignores unknown keys).
+//! `loadAllIcons` and the leading `"version": 1` format stamp are
+//! Rust-side additions (Java ignores unknown keys). Reading
+//! tolerates a missing version (old files) and a higher one
+//! (newer ModForge, logged, best-effort).
 
 use crate::error::Result;
 use crate::language::Language;
@@ -81,6 +84,20 @@ impl UserConfig {
         let Some(obj) = value.as_object() else {
             return cfg;
         };
+        if obj
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|v| v > 1)
+        {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                crate::log::LogFile::in_config_dir(parent).warn(&format!(
+                    "{} has config version {} (this ModForge understands 1); \
+                     reading it best-effort",
+                    path.display(),
+                    obj["version"]
+                ));
+            }
+        }
         let get_str = |key: &str| match obj.get(key) {
             Some(serde_json::Value::String(s)) => Some(s.clone()),
             Some(serde_json::Value::Null) => Some(String::new()),
@@ -111,6 +128,7 @@ impl UserConfig {
     pub fn to_json(&self) -> String {
         // Insertion-ordered keys, compact, like the Java JsonIO writer.
         let mut obj = serde_json::Map::new();
+        obj.insert("version".into(), 1.into());
         obj.insert("gameDir".into(), self.game_dir.clone().into());
         obj.insert("userName".into(), self.user_name.clone().into());
         obj.insert("nexusModsDir".into(), self.nexus_mods_dir.clone().into());

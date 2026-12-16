@@ -5,6 +5,7 @@
 //! ModForge tex convert <file.dds | folder> [-o <out file|folder>] [-r] [--raw] [--gloss] [--delete]
 //! ModForge tex info <file.dds>
 //! ```
+use modforge_core::error::Error;
 use modforge_core::tex::convert::{self, Options};
 use modforge_core::tex::kcd;
 use std::path::PathBuf;
@@ -43,14 +44,14 @@ pub fn main_entry(args: &[String]) -> ExitCode {
         Ok(code) => code,
         Err(msg) => {
             modforge_core::log::LogFile::in_config_dir(&modforge_core::paths::config_dir())
-                .error(&msg);
+                .error(&msg.to_string());
             eprintln!("error: {msg}");
             ExitCode::from(2)
         }
     }
 }
 
-fn run(args: &[String]) -> Result<ExitCode, String> {
+fn run(args: &[String]) -> Result<ExitCode, Error> {
     match args.first().map(String::as_str) {
         None | Some("-h" | "--help" | "help") => {
             print!("{HELP}");
@@ -60,16 +61,21 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             println!("ModForge {}", modforge_core::update::app_version());
             Ok(ExitCode::SUCCESS)
         }
-        Some("info") => info(args.get(1).ok_or("info needs a file")?),
+        Some("info") => info(args.get(1).ok_or_else(|| Error::msg("info needs a file"))?),
         Some("convert") => convert_cmd(&args[1..], TexDirection::Convert),
         Some("import") => convert_cmd(&args[1..], TexDirection::Import),
-        Some(other) => Err(format!("unknown command '{other}' (try --help)")),
+        Some(other) => Err(Error::msg(format!(
+            "unknown command '{other}' (try --help)"
+        ))),
     }
 }
 
-fn info(path: &str) -> Result<ExitCode, String> {
-    let tex = kcd::load(&PathBuf::from(path)).map_err(|e| e.to_string())?;
-    let (w, h, _) = tex.color.mip_dimensions(0).map_err(|e| e.to_string())?;
+fn info(path: &str) -> Result<ExitCode, Error> {
+    let tex = kcd::load(&PathBuf::from(path))?;
+    let (w, h, _) = tex
+        .color
+        .mip_dimensions(0)
+        .map_err(|e| Error::msg(e.to_string()))?;
     println!(
         "file:     {path}\nsize:     {w}x{h}\nmips:     {}\nformat:   {:?}\nparts:    {} extra mip file(s)\nalpha:    {}",
         tex.color.header.mip_map_count.unwrap_or(1),
@@ -80,7 +86,7 @@ fn info(path: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, String> {
+fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Error> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut recursive = false;
@@ -88,23 +94,31 @@ fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Str
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "-o" | "--output" => output = Some(it.next().ok_or("-o needs a path")?.into()),
+            "-o" | "--output" => {
+                output = Some(
+                    it.next()
+                        .ok_or_else(|| Error::msg("-o needs a path"))?
+                        .into(),
+                );
+            }
             "-r" | "--recursive" => recursive = true,
             "--raw" => opts.save_raw_dds = true,
             "--gloss" => opts.separate_gloss = true,
             "--delete" => opts.delete_sources = true,
             "--png" => opts.format = convert::ImageFormat::Png,
-            s if s.starts_with('-') => return Err(format!("unknown option '{s}'")),
+            s if s.starts_with('-') => {
+                return Err(Error::msg(format!("unknown option '{s}'")));
+            }
             s => {
                 if input.replace(s.into()).is_some() {
-                    return Err("only one input is allowed".into());
+                    return Err(Error::msg("only one input is allowed"));
                 }
             }
         }
     }
-    let input = input.ok_or("convert needs an input file or folder")?;
+    let input = input.ok_or_else(|| Error::msg("convert needs an input file or folder"))?;
     if !input.exists() {
-        return Err(format!("{} does not exist", input.display()));
+        return Err(Error::msg(format!("{} does not exist", input.display())));
     }
     if input.is_dir() {
         let run_batch = if direction == TexDirection::Import {
@@ -112,8 +126,7 @@ fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Str
         } else {
             convert::batch
         };
-        let results =
-            run_batch(&input, output.as_deref(), &opts, recursive).map_err(|e| e.to_string())?;
+        let results = run_batch(&input, output.as_deref(), &opts, recursive)?;
         let mut failed = 0;
         for (file, r) in &results {
             match r {
@@ -164,6 +177,6 @@ fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Str
             }
             Ok(ExitCode::SUCCESS)
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(Error::from(e)),
     }
 }

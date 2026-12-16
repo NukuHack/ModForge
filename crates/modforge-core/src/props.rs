@@ -4,15 +4,37 @@
 //! `workshop-titles.properties`, `update-check.properties`,
 //! `kcd-converter.properties`) were written by Java; this module reads them
 //! and writes the same escaping so downgrading still works.
+//!
+//! Every file written now carries `version=1` as its first key,
+//! so a future format change has something to migrate from.
+//! Reading tolerates a missing version (pre-versioning files)
+//! and a higher one (newer ModForge): unknown keys are kept,
+//! known keys are read best-effort, and a warning is logged.
+//! The `version` key itself is not part of the map, so map
+//! consumers (loadout names, workshop ids) never see it.
 
 use crate::error::Result;
 use indexmap::IndexMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Format version written by [`Properties::store`].
+pub const PROPERTIES_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Properties {
     pub map: IndexMap<String, String>,
+    /// `version=` as read from disk; 0 = missing (old file).
+    pub version: u32,
+}
+
+impl Default for Properties {
+    fn default() -> Self {
+        Properties {
+            map: IndexMap::new(),
+            version: PROPERTIES_VERSION,
+        }
+    }
 }
 
 impl Properties {
@@ -24,12 +46,25 @@ impl Properties {
     }
 
     /// Missing/corrupt file -> empty (every Java loader behaved this way).
+    /// A `version=` newer than this build understands is logged
+    /// and read best-effort, never refused.
     #[must_use]
     pub fn load(path: &Path) -> Properties {
-        std::fs::read_to_string(path).map_or_else(
+        let props = std::fs::read_to_string(path).map_or_else(
             |_| Properties::default(),
             |text| Properties::parse(&text).unwrap_or_default(),
-        )
+        );
+        if props.version > PROPERTIES_VERSION {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                crate::log::LogFile::in_config_dir(parent).warn(&format!(
+                    "{} has properties version {} (this ModForge understands {});                      reading it best-effort",
+                    path.display(),
+                    props.version,
+                    PROPERTIES_VERSION
+                ));
+            }
+        }
+        props
     }
 
     #[must_use]
@@ -59,7 +94,13 @@ impl Properties {
         if !logical.is_empty() {
             parse_line(&logical, &mut map)?;
         }
-        Some(Properties { map })
+        // `version` is format metadata, not a data key: lift it
+        // out of the map. Unparseable/missing = 0 (old file).
+        let version = map
+            .shift_remove("version")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        Some(Properties { map, version })
     }
 
     #[must_use]
@@ -71,6 +112,7 @@ impl Properties {
             out.push('\n');
         }
         let _ = writeln!(out, "#{}", crate::util::datetime_string());
+        let _ = writeln!(out, "version={PROPERTIES_VERSION}");
         for (k, v) in &self.map {
             let _ = writeln!(
                 out,
@@ -248,6 +290,32 @@ mod tests {
         let text = p.store("test");
         assert!(text.contains("Savefile\\ 1=mod_one\\nmod two"), "{text}");
         assert_eq!(Properties::parse(&text).unwrap(), p);
+    }
+
+    #[test]
+    fn version_written_and_tolerated() {
+        // Written first, lifted out of the map on read.
+        let mut p = Properties::default();
+        p.set("enabled", "true");
+        let text = p.store("test");
+        assert!(text.contains("\nversion=1\n"), "{text}");
+        let back = Properties::parse(&text).unwrap();
+        assert_eq!(back, p);
+        assert_eq!(back.version, 1);
+        assert_eq!(back.get("version"), None);
+        // Old file without version: reads fine, version 0, and
+        // the next save stamps version=1.
+        let old = Properties::parse("enabled=false\n").unwrap();
+        assert_eq!(old.version, 0);
+        assert_eq!(old.get("enabled"), Some("false"));
+        assert!(old.store("t").contains("version=1"));
+        // Newer version: best-effort read, keys kept.
+        let newer = Properties::parse("version=99\nenabled=true\nfutureKey=x\n").unwrap();
+        assert_eq!(newer.version, 99);
+        assert_eq!(newer.get("enabled"), Some("true"));
+        assert_eq!(newer.get("futureKey"), Some("x"));
+        // Garbage version counts as missing, not corrupt.
+        assert_eq!(Properties::parse("version=abc\na=1\n").unwrap().version, 0);
     }
 
     #[test]

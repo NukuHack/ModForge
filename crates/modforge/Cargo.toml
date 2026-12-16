@@ -11,6 +11,13 @@ description = "ModForge: desktop toolkit for Kingdom Come: Deliverance II modder
 name = "ModForge"
 path = "src/main.rs"
 
+[features]
+default = ["update-check"]
+# Forwarded to core; `--no-default-features` builds without the
+# ureq/rustls TLS stack and the update check and
+# workshop-title fetching are no-ops.
+update-check = ["modforge-core/update-check"]
+
 [dependencies]
 modforge-core.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "accesskit", "clipboard", "default_fonts"] }

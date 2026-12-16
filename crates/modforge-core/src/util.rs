@@ -1,4 +1,4 @@
-//! String/number helpers ported from `Util.java` (bugs fixed where noted).
+//! String/number helpers (legacy formatting quirks kept where noted).
 
 use crate::error::Result;
 use std::fmt::Write as _;
@@ -400,6 +400,38 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
+/// Free bytes on the filesystem holding `path` (nearest existing
+/// ancestor), or `None` when the query fails — callers treat
+/// unknown as "proceed", never as "full".
+#[must_use]
+pub fn available_space(path: &Path) -> Option<u64> {
+    let mut dir = path;
+    loop {
+        if let Ok(free) = fs2::available_space(dir) {
+            return Some(free);
+        }
+        dir = dir.parent()?;
+    }
+}
+
+/// Fail before writing when `needed` bytes plainly do not fit on
+/// the filesystem holding `path`, instead of dying mid-extraction
+/// / mid-export with a half-written tree. A failed free-space
+/// query does not block the operation.
+pub fn ensure_disk_space(path: &Path, needed: u64, what: &str) -> Result<()> {
+    if let Some(free) = available_space(path) {
+        if free < needed {
+            return Err(crate::error::Error::msg(format!(
+                "Not enough disk space for {what}: needs {}, only {} free on {}",
+                human_bytes(needed),
+                human_bytes(free),
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Unique temp dir for one test (pid + counter, so parallel tests
 /// and repeated calls never collide), created empty.
 #[cfg(test)]
@@ -447,6 +479,20 @@ mod tests {
         assert!(x.contains("<c />"), "{x}");
         assert!(x.starts_with(XML_HEADER));
         assert_eq!(random_string(8).len(), 8);
+    }
+
+    #[test]
+    fn disk_space_precheck() {
+        let dir = temp_dir("disk-space");
+        assert!(available_space(&dir).is_some());
+        // Nearest existing ancestor is queried for a missing path.
+        assert!(available_space(&dir.join("no/such/dir")).is_some());
+        ensure_disk_space(&dir, 0, "testing").unwrap();
+        let err = ensure_disk_space(&dir, u64::MAX / 2, "testing")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Not enough disk space"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

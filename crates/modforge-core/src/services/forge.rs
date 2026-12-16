@@ -1,0 +1,121 @@
+use super::items::{load_items_inner, sorted_dir_entries, GenericItems};
+use crate::cfg::load_game_config;
+use crate::error::Result;
+use crate::language::Language;
+use crate::localization::{load_localizations_for, load_one_language};
+use crate::model::ModData;
+use crate::paths::{icons_pak, mods_dir};
+use crate::user_config::UserConfig;
+use std::path::{Path, PathBuf};
+
+use super::icons::{index_icons_from_pak_mode, IconLoading};
+use super::manifest::load_mod_with_icon_loading;
+
+// ── Forge state ───────────────────────────────────────────────────────────
+
+#[derive(Debug)]
+pub struct Forge {
+    pub config_dir: PathBuf,
+    pub user_config: UserConfig,
+    pub game: ModData,
+    pub mods: Vec<ModData>,
+    pub ui: crate::localization::UiStrings,
+}
+
+impl Forge {
+    #[must_use]
+    pub fn new(config_dir: PathBuf) -> Forge {
+        // Best-effort: config load falls back to defaults and the
+        // first save surfaces any real error.
+        let _ = std::fs::create_dir_all(&config_dir);
+        let user_config = UserConfig::load(&UserConfig::path_in(&config_dir));
+        Forge {
+            config_dir,
+            user_config,
+            game: ModData::game(),
+            mods: Vec::new(),
+            ui: crate::localization::UiStrings::load(),
+        }
+    }
+
+    /// Load game data (if configured + auto-load) and scan mods.
+    pub fn init(&mut self) {
+        if self.user_config.auto_load_game_data {
+            self.load_game_data();
+        }
+        self.scan_mods();
+    }
+
+    pub fn reload(&mut self) {
+        // Best-effort flush before reload; Settings save is the
+        // user-visible path and reports its own errors.
+        let _ = self.save_user_config();
+        self.load_game_data();
+        self.scan_mods();
+    }
+
+    pub fn load_game_data(&mut self) {
+        let game_dir = self.user_config.game_dir.clone();
+        if game_dir.trim().is_empty() {
+            return;
+        }
+        self.game.config = load_game_config(&game_dir);
+        // Startup: configured language + English fallback only; the
+        // Lang page loads other languages on demand.
+        self.game.localizations =
+            load_localizations_for(&game_dir, [self.user_config.language, Language::ENGLISH]);
+        self.game.items = load_items_inner(&Path::new(&game_dir).join("Data"), GenericItems::Skip);
+        // Java passed the pak file to a directory scanner, so base icons
+        // never loaded; index IPL_GameData.pak directly.
+        self.game.icons = index_icons_from_pak_mode(
+            &icons_pak(&game_dir),
+            IconLoading::from_bool(self.user_config.load_all_icons),
+        );
+    }
+
+    /// Load one game language on demand (Lang page).
+    pub fn ensure_game_language(&mut self, lang: Language) {
+        if self.game.localizations.contains_key(&lang) {
+            return;
+        }
+        let game_dir = self.user_config.game_dir.clone();
+        if let Some(map) = load_one_language(&game_dir, lang) {
+            self.game.localizations.insert(lang, map);
+        }
+    }
+
+    pub fn scan_mods(&mut self) {
+        self.mods.clear();
+        let game_dir = self.user_config.game_dir.clone();
+        if game_dir.trim().is_empty() {
+            return;
+        }
+        let mods_folder = mods_dir(&game_dir);
+        // Best-effort: a missing Mods folder just scans as empty.
+        let _ = std::fs::create_dir_all(&mods_folder);
+        let dirs: Vec<PathBuf> = sorted_dir_entries(&mods_folder)
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .collect();
+        for dir in dirs {
+            if let Some(mod_data) = load_mod_with_icon_loading(
+                &dir,
+                IconLoading::from_bool(self.user_config.load_all_icons),
+            ) {
+                if !self.mods.iter().any(|m| m.id == mod_data.id) {
+                    self.mods.push(mod_data);
+                }
+            }
+        }
+    }
+
+    pub fn save_user_config(&self) -> Result<()> {
+        self.user_config
+            .save(&UserConfig::path_in(&self.config_dir))
+    }
+
+    #[must_use]
+    pub fn text(&self, key: &str, args: &[&str]) -> String {
+        self.ui.get(self.user_config.language, key, args)
+    }
+}

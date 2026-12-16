@@ -1,5 +1,4 @@
 //! Texture import profiles and KCD converter prefs.
-//! Ported from `com.nukuhack.image/*`.
 
 use crate::error::Result;
 use crate::props::Properties;
@@ -23,7 +22,7 @@ pub enum FormatProfile {
 
 impl FormatProfile {
     /// (profile, display name, target, sRGB, filename suffixes) in
-    /// suffix-detection order (the Java order).
+    /// suffix-detection order (first match wins).
     #[rustfmt::skip]
     const TABLE: &[(Self, &str, Target, bool, &[&str])] = &[
         (Self::Diffuse, "Diffuse", Target::Bc7, true, &["_dif", "_d", "_diffuse", "_albedo", "_color", "_colour"]),
@@ -65,7 +64,7 @@ impl FormatProfile {
             Target::Bc4 => "BC4",
         }
     }
-    /// Suffix detection, in the Java order.
+    /// Suffix detection by filename suffix, first table match wins.
     #[must_use]
     pub fn detect(file_name: &str) -> FormatProfile {
         let stem = crate::util::stem_of(file_name).to_lowercase();

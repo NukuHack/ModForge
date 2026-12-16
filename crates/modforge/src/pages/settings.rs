@@ -1,0 +1,299 @@
+//! settings page.
+
+use super::{
+    author_name_problem, card, game_dir_problems, grid_row, header, language_selector, muted_label,
+    path_pick_button, pick_folder, primary_button, wide_text, App, ConfirmAction, JobMsg, PathPick,
+    MUTED,
+};
+
+impl App {
+    // ── Settings ──────────────────────────────────────────────────────────
+
+    pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_settings"));
+        let (user_hint, auto_label, nexus_hint) = (
+            self.t("ui_username_placeholder"),
+            self.t("ui_load_game_data_startup"),
+            self.t("ui_nexus_dir_placeholder"),
+        );
+        card(ui, "", |ui| {
+            egui::Grid::new("settings_form")
+                .num_columns(3)
+                .spacing([12.0, 12.0])
+                .show(ui, |ui| {
+                    ui.label(self.t("ui_game_directory"));
+                    wide_text(
+                        ui,
+                        &mut self.settings.game_dir,
+                        "e.g. C:/SteamLibrary/…/KingdomComeDeliverance2",
+                    );
+                    if ui.button(self.t("ui_browse")).clicked() {
+                        if let Some(p) = pick_folder() {
+                            self.settings.game_dir = p.display().to_string();
+                            let problems = game_dir_problems(&self.settings.game_dir);
+                            if modforge_core::paths::is_mods_only_workspace(
+                                &self.settings.game_dir,
+                            ) {
+                                self.warn(
+                                    "Mods-only folder: browsing/editing mods works,                                      base-game data is unavailable"
+                                        .to_owned(),
+                                );
+                            } else if let Some(first) = problems.first() {
+                                let problem = self.t(first);
+                                self.error_key("ui_gamedir_invalid", &[&problem]);
+                            } else {
+                                self.success_key("ui_gamedir_set", &[]);
+                            }
+                        }
+                    }
+                    ui.end_row();
+                    ui.label("");
+                    if ui.button("Detect via Steam").clicked() {
+                        match modforge_core::steam::detect_game_dir() {
+                            Some(dir) => {
+                                self.settings.game_dir = dir.display().to_string();
+                                self.success_key("ui_gamedir_set", &[]);
+                            }
+                            None => {
+                                self.warn("KCD2 not found in any Steam library".to_owned());
+                            }
+                        }
+                    }
+                    ui.label("");
+                    ui.end_row();
+                    let author_label = self.t("ui_author_name");
+                    grid_row(
+                        ui,
+                        author_label,
+                        |ui| wide_text(ui, &mut self.settings.user_name, &user_hint),
+                        |ui| {
+                            ui.label("");
+                        },
+                    );
+                    let language_label = self.t("ui_language");
+                    grid_row(
+                        ui,
+                        language_label,
+                        |ui| language_selector(ui, "settings_lang", &mut self.settings.language),
+                        |ui| {
+                            ui.label("");
+                        },
+                    );
+                    grid_row(
+                        ui,
+                        "",
+                        |ui| {
+                            ui.checkbox(&mut self.settings.auto_load, &auto_label);
+                        },
+                        |ui| {
+                            ui.label("");
+                        },
+                    );
+                    ui.label("");
+                    ui.checkbox(
+                        &mut self.settings.load_all_icons,
+                        "Load all icons (off: only the placeholder fallback icon)",
+                    )
+                    .on_hover_text(
+                        "Scanning every UI texture out of the game/mod paks and keeping \
+                         it in RAM. Turn off to save memory/startup time; items then \
+                         show no icon except the placeholder fallback.",
+                    );
+                    ui.label("");
+                    ui.end_row();
+                    ui.label(self.t("ui_nexus_dir"));
+                    wide_text(ui, &mut self.settings.nexus_dir, &nexus_hint);
+                    let browse_label = self.t("ui_browse");
+                    path_pick_button(
+                        ui,
+                        &browse_label,
+                        &mut self.settings.nexus_dir,
+                        PathPick::Folder,
+                    );
+                    ui.end_row();
+                });
+        });
+        ui.horizontal(|ui| {
+            if primary_button(ui, &self.t("ui_settings_save")).clicked() {
+                self.save_settings();
+            }
+            if ui.button(self.t("ui_refresh_all")).clicked() {
+                self.reload_all();
+            }
+        });
+        ui.add_space(12.0);
+        // Bug reports: point at the log file and make its path
+        // copyable in one click.
+        ui.horizontal(|ui| {
+            ui.label("Log file (attach to bug reports):");
+            ui.label(
+                egui::RichText::new(self.log.path().display().to_string())
+                    .monospace()
+                    .color(MUTED),
+            );
+            if ui.button("Copy path").clicked() {
+                ui.ctx().copy_text(self.log.path().display().to_string());
+                self.success("Log path copied".to_owned());
+            }
+        });
+        ui.add_space(12.0);
+        self.settings_update_and_usage(ui);
+    }
+
+    /// Update-check opt-out + Trash/Backups disk usage. Both read
+    /// from disk once and cache in `App` (the usage walk must not
+    /// run per frame over what can be gigabytes of paks).
+    pub(super) fn settings_update_and_usage(&mut self, ui: &mut egui::Ui) {
+        let config_dir = self.forge().config_dir.clone();
+        let state_file = config_dir.join("update-check.properties");
+        let enabled = *self
+            .update_check_enabled
+            .get_or_insert_with(|| modforge_core::update::enabled(&state_file));
+        let env_off = modforge_core::update::env_disabled();
+        ui.horizontal(|ui| {
+            let mut checked = enabled && !env_off;
+            let resp = ui.add_enabled(
+                !env_off,
+                egui::Checkbox::new(&mut checked, self.t("ui_update_check")),
+            );
+            if resp.changed() {
+                match modforge_core::update::set_enabled(&state_file, checked) {
+                    Ok(()) => self.update_check_enabled = Some(checked),
+                    Err(e) => self.error(e.to_string()),
+                }
+            }
+            if env_off {
+                muted_label(ui, self.t("ui_update_check_env"));
+            }
+        });
+        let (trash, backups) = *self.settings_usage.get_or_insert_with(|| {
+            (
+                modforge_core::util::dir_usage(&config_dir.join("Trash")),
+                modforge_core::util::dir_usage(&config_dir.join("Backups")),
+            )
+        });
+        let usage = |u: (u64, usize)| {
+            format!(
+                "{} ({} file(s))",
+                modforge_core::util::human_bytes(u.0),
+                u.1
+            )
+        };
+        ui.horizontal(|ui| {
+            ui.label(self.tf("ui_trash_usage", &[&usage(trash)]));
+            if ui
+                .add_enabled(trash.1 > 0, egui::Button::new(self.t("ui_empty_trash")))
+                .clicked()
+            {
+                let title = self.t("ui_empty_trash");
+                let body = self.t("ui_empty_trash_confirm");
+                self.confirm(title, body, ConfirmAction::EmptyTrash);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(self.tf("ui_backups_usage", &[&usage(backups)]));
+            if ui
+                .add_enabled(backups.1 > 0, egui::Button::new(self.t("ui_clear_backups")))
+                .clicked()
+            {
+                let title = self.t("ui_clear_backups");
+                let body = self.t("ui_clear_backups_confirm");
+                self.confirm(title, body, ConfirmAction::ClearBackups);
+            }
+            if ui.button(self.t("ui_refresh")).clicked() {
+                self.settings_usage = None;
+            }
+        });
+    }
+
+    pub(super) fn save_settings(&mut self) {
+        if let Some(problem) = author_name_problem(&self.settings.user_name) {
+            self.error_key(&problem, &[]);
+            return;
+        }
+        let problems = game_dir_problems(&self.settings.game_dir);
+        if !self.settings.game_dir.trim().is_empty()
+            && !modforge_core::paths::is_mods_only_workspace(&self.settings.game_dir)
+        {
+            if let Some(first) = problems.first() {
+                let problem = self.t(first);
+                self.error_key("ui_gamedir_invalid", &[&problem]);
+                return;
+            }
+        }
+        let game_dir_changed = self
+            .forge
+            .as_ref()
+            .is_some_and(|f| f.user_config.game_dir != self.settings.game_dir.trim());
+        let icons_changed = self
+            .forge
+            .as_ref()
+            .is_some_and(|f| f.user_config.load_all_icons != self.settings.load_all_icons);
+        let Some(forge) = self.forge.as_mut() else {
+            return;
+        };
+        forge.user_config.game_dir = self.settings.game_dir.trim().to_owned();
+        forge.user_config.user_name = self.settings.user_name.trim().to_owned();
+        forge.user_config.nexus_mods_dir = self.settings.nexus_dir.trim().to_owned();
+        forge.user_config.language = self.settings.language;
+        forge.user_config.auto_load_game_data = self.settings.auto_load;
+        forge.user_config.load_all_icons = self.settings.load_all_icons;
+        let _ = forge.save_user_config();
+        self.lang_choice = self.settings.language;
+        self.success_key("ui_settings_saved", &[]);
+        if game_dir_changed || icons_changed {
+            // loaded mods belong to the old install / icon set is
+            // stale; reload everything (also clears the icon cache)
+            self.reload_all();
+        }
+    }
+
+    pub(super) fn reload_all(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        // take the forge out, reload on a thread, swap back;
+        // RestoreForge so a panic mid-reload installs a minimal
+        // forge instead of leaving the splash up forever
+        if let Some(mut forge) = self.forge.take() {
+            self.spawn_job_with_recovery(
+                "ui_loading",
+                crate::app::JobRecovery::RestoreForge,
+                move |tx| {
+                    forge.reload();
+                    let _ = tx.send(JobMsg::Reloaded(Box::new(forge)));
+                },
+            );
+        }
+    }
+
+    pub(super) fn import_table_diff(&mut self, index: usize) {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Folder with modified tables (XML or paks)")
+            .pick_folder()
+        else {
+            return;
+        };
+        let forge = self.forge();
+        if forge.game.items.is_empty() {
+            self.warn("Base game data not loaded — set game folder and reload first".to_owned());
+            return;
+        }
+        let modified = modforge_core::services::load_modified_tables(&folder);
+        if modified.is_empty() {
+            self.warn("No table rows found in that folder".to_owned());
+            return;
+        }
+        let diff = modforge_core::services::diff_table_rows(&modified, &forge.game.items);
+        let count = diff.len();
+        let forge = self.forge_mut();
+        if let Some(m) = forge.mods.get_mut(index) {
+            m.add_items(diff);
+        }
+        self.mark_unexported(index);
+        self.success(format!(
+            "Imported {count} changed row(s) from {} modified",
+            modified.len()
+        ));
+    }
+}

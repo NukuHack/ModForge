@@ -430,7 +430,9 @@ pub fn trash_move(mods_root: &Path, mod_dir: &Path, trash_root: &Path) -> Result
     let stamp = timestamp(crate::util::TimestampPrecision::Seconds);
     let mut target = trash_root.join(format!("{folder}_{stamp}"));
     let mut n = 2;
-    while target.exists() {
+    // symlink_metadata, not exists(): a dangling symlink at the
+    // target name is still taken (rename/copy must not land on it).
+    while target.symlink_metadata().is_ok() {
         target = trash_root.join(format!("{folder}_{stamp}-{n}"));
         n += 1;
     }
@@ -443,7 +445,13 @@ fn sorted_subdirs(root: &Path) -> Vec<PathBuf> {
         |_| Vec::new(),
         |rd| {
             rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.is_dir())
+                // Plain dirs only: a symlinked Trash/Backups entry
+                // is not restorable/prunable as a folder (deleting
+                // it unlinks the link, handled elsewhere).
+                .filter(|p| {
+                    p.symlink_metadata()
+                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                })
                 .collect()
         },
     );
@@ -486,9 +494,37 @@ pub fn trash_original_name(entry: &Path) -> String {
 }
 
 pub fn trash_restore(entry: &Path, mods_root: &Path) -> Result<PathBuf> {
+    // Mirror trash_move's checks: the entry must be a plain
+    // folder directly inside its parent (the Trash root), never
+    // a symlink — restoring a link would plant a mod folder that
+    // points outside Mods/, and every later scan/export/delete
+    // would follow it.
+    let meta = std::fs::symlink_metadata(entry).map_err(|_| {
+        Error::msg(format!(
+            "Refusing to restore: not a plain trash folder: {}",
+            entry.display()
+        ))
+    })?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(Error::msg(format!(
+            "Refusing to restore: not a plain trash folder: {}",
+            entry.display()
+        )));
+    }
+    if let (Ok(real_entry), Some(parent)) = (entry.canonicalize(), entry.parent()) {
+        if let Ok(real_parent) = parent.canonicalize() {
+            if real_entry.parent() != Some(real_parent.as_path()) {
+                return Err(Error::msg(format!(
+                    "Refusing to restore: {} is not directly inside {}",
+                    entry.display(),
+                    parent.display()
+                )));
+            }
+        }
+    }
     let name = trash_original_name(entry);
     let target = mods_root.join(&name);
-    if target.exists() {
+    if target.symlink_metadata().is_ok() {
         return Err(Error::msg(format!(
             "A mod folder named '{name}' already exists."
         )));
@@ -760,6 +796,47 @@ mod tests {
         // refuses nested / outside
         trash_move(&mods, &mod_dir.join("Data"), &trash).unwrap_err();
         trash_move(&mods, &dir, &trash).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trash_symlink_refused() {
+        use std::os::unix::fs::symlink;
+        let dir = temp("trash-symlink");
+        let mods = dir.join("Mods");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        // A symlinked mod folder cannot be trashed, and a
+        // symlinked Trash entry cannot be restored into Mods/.
+        symlink(&outside, mods.join("evil_mod")).unwrap();
+        let trash = dir.join("Trash");
+        trash_move(&mods, &mods.join("evil_mod"), &trash).unwrap_err();
+        std::fs::create_dir_all(&trash).unwrap();
+        symlink(&outside, trash.join("evil_mod_20260101-000000")).unwrap();
+        trash_restore(&trash.join("evil_mod_20260101-000000"), &mods).unwrap_err();
+        assert!(trash_list(&trash).is_empty(), "link not listed as a folder");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "secret"
+        );
+        // Inner symlink: rename-based trash keeps the link as a
+        // link inside Trash; deleting the trash entry unlinks it
+        // without touching the target.
+        let mod_dir = mods.join("my_mod");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        symlink(outside.join("secret.txt"), mod_dir.join("link.txt")).unwrap();
+        let moved = trash_move(&mods, &mod_dir, &trash).unwrap();
+        assert!(moved
+            .join("link.txt")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        crate::pak::delete_recursively(&moved).unwrap();
+        assert!(outside.join("secret.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

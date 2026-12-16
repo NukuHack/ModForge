@@ -523,6 +523,7 @@ pub fn parse_workshop_title(html: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
+#[cfg(feature = "update-check")]
 fn fetch_workshop_title(id: &str) -> Option<String> {
     crate::update::ensure_crypto_provider();
     let url = format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}");
@@ -538,6 +539,13 @@ fn fetch_workshop_title(id: &str) -> Option<String> {
     }
     let body = resp.body_mut().read_to_string().ok()?;
     parse_workshop_title(&body)
+}
+
+/// Without the `update-check` feature there is no TLS stack linked,
+/// so workshop titles come from the cache only.
+#[cfg(not(feature = "update-check"))]
+const fn fetch_workshop_title(_id: &str) -> Option<String> {
+    None
 }
 
 #[must_use]

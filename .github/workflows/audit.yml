@@ -1,6 +1,6 @@
 name: audit
 
-# Weekly dependency-advisory check. The audit job in build.yml is
+# Weekly dependency-advisory + license/ban/source check. The audit job in build.yml is
 # deliberately non-blocking on plain pushes (an unrelated upstream
 # advisory must not fail a release), which also makes it invisible:
 # the job shows green either way. This scheduled run is the visible
@@ -64,3 +64,10 @@ jobs:
           fi
           # Fail the scheduled run too: red run + issue, not just one.
           exit 1
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-deny
+      - run: cargo deny check licenses bans sources

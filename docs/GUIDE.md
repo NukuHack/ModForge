@@ -91,7 +91,8 @@ cached (can be turned off).
 The heart of the app. Pick a source (base game or a mod), filter by type, search by
 id or human name, inspect a row, then: edit it, add it to a mod, copy it **with its
 related rows**, toggle it in Henry's starting inventory, replace its icon, edit its
-localisation.
+localisation. Table edits export as XML table overrides — binary `.tbl`
+writing is not supported yet (`.tbl` files are read/parsed only).
 
 *Why bundles:* a perk is not one row — `Perk` + `PerkBuff` + `Buff` reference each
 other by id. Copying one without the others (or with colliding ids) is the classic
@@ -299,6 +300,9 @@ icon ids, e.g. buffs) is loaded. From a terminal,
 `ModForge --set KEY=VALUE` updates one setting at a time
 (e.g. `--set loadAllIcons=false`, `--set language=hu`). Author names the game
 reserves (Henry, Hans, …) are rejected here instead of at export time.
+Settings also has the **Check for updates on startup** toggle (inert while
+`MODFORGE_NO_UPDATE_CHECK` is set) and shows how much disk `Trash/` and
+`Backups/` use, with empty/clear buttons.
 
 ## Things that are true everywhere
 
@@ -321,5 +325,7 @@ reserves (Henry, Hans, …) are rejected here instead of at export time.
   conflicts readable. Use Merge Paks if you need the Workshop form.
 - **Safety caps:** archive entry count/size limits, path-escape protection,
   mod-id rule (`^[a-z][a-z_]{0,63}$`) enforced before the game can ignore your mod.
-- **Update check** once per version, opt-out via `update-check.properties` or
-  `MODFORGE_NO_UPDATE_CHECK=1`. Local/dev builds never nag.
+- **Update check** once per version, opt-out in Settings, via
+  `update-check.properties`, or `MODFORGE_NO_UPDATE_CHECK=1`. Local/dev
+  builds never nag. The only other network call is the cached Steam
+  Workshop title lookup in the conflict checker.

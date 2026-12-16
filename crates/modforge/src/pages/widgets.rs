@@ -1,0 +1,655 @@
+//! Shared page widgets and small helpers.
+
+use super::{cfg, Language, PathBuf, ACCENT, DANGER, MUTED, SURFACE, TEXT, TITLEBAR};
+
+pub(in crate::pages) fn fnv_hash(parts: impl Iterator<Item = impl AsRef<[u8]>>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for part in parts {
+        for &byte in part.as_ref() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+pub(in crate::pages) fn cfg_doc_hash(doc: &cfg::CfgDocument) -> u64 {
+    use cfg::CfgLine;
+    fnv_hash(doc.lines.iter().flat_map(|line| {
+        let (tag, a, b, c): (&[u8], &str, &str, &str) = match line {
+            CfgLine::Setting {
+                key,
+                value,
+                comment,
+            } => (b"s", key, value, comment.as_deref().unwrap_or("")),
+            CfgLine::Bind {
+                key,
+                command,
+                comment,
+            } => (b"b", key, command, comment.as_deref().unwrap_or("")),
+            CfgLine::Raw(text) => (b"r", text, "", ""),
+        };
+        [tag, a.as_bytes(), b.as_bytes(), c.as_bytes()]
+    }))
+}
+
+/// Search/filter text field with an ✕ clear button (shown only when
+/// there is text to clear). Returns true when the text changed.
+pub fn search_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    id_source: Option<&str>,
+) -> bool {
+    let mut edit = egui::TextEdit::singleline(text)
+        .hint_text(hint)
+        .desired_width(width);
+    if let Some(id) = id_source {
+        edit = edit.id_source(id);
+    }
+    let edited = ui.add(edit).changed();
+    let cleared = !text.is_empty() && small_hover_button(ui, "✕", "Clear search");
+    if cleared {
+        text.clear();
+    }
+    edited || cleared
+}
+
+pub fn header(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).size(22.0).strong().color(TEXT));
+    ui.add_space(8.0);
+}
+
+pub fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            // Cards span the available width instead of hugging their
+            // widest child at whatever the default window size was.
+            ui.set_min_width(ui.available_width());
+            if !title.is_empty() {
+                ui.label(egui::RichText::new(title).size(16.0).strong().color(ACCENT));
+                ui.add_space(8.0);
+            }
+            body(ui);
+        });
+    ui.add_space(12.0);
+}
+
+pub fn colored_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    fill: egui::Color32,
+    size: Option<egui::Vec2>,
+) -> egui::Response {
+    let button = egui::Button::new(egui::RichText::new(text).strong().color(TITLEBAR))
+        .fill(fill)
+        .corner_radius(6.0);
+    match size {
+        Some(size) => ui.add_sized(size, button),
+        None => ui.add(button),
+    }
+}
+
+pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    colored_button(ui, text, ACCENT, None)
+}
+
+pub fn primary_button_sized(ui: &mut egui::Ui, text: &str, size: egui::Vec2) -> egui::Response {
+    colored_button(ui, text, ACCENT, Some(size))
+}
+
+pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    colored_button(ui, text, DANGER, None)
+}
+
+pub fn combo_value<T: PartialEq + Clone, L: Into<egui::WidgetText>>(
+    ui: &mut egui::Ui,
+    id_salt: &'static str,
+    selected_text: impl Into<egui::WidgetText>,
+    value: &mut T,
+    options: impl IntoIterator<Item = (T, L)>,
+) {
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(selected_text)
+        .show_ui(ui, |ui| {
+            for (option, label) in options {
+                ui.selectable_value(value, option, label);
+            }
+        });
+}
+
+pub fn language_selector(ui: &mut egui::Ui, id_salt: &'static str, language: &mut Language) {
+    combo_value(
+        ui,
+        id_salt,
+        language.display_name(),
+        language,
+        Language::valid().map(|lang| (lang, lang.display_name())),
+    );
+}
+
+pub fn vscroll(id_salt: &'static str, max_height: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink([false, false])
+        .max_height(max_height)
+}
+
+pub fn vscroll_min(id_salt: &'static str, min_height: f32, max_height: f32) -> egui::ScrollArea {
+    vscroll(id_salt, max_height).min_scrolled_height(min_height)
+}
+
+pub fn truncate_ellipsis(mut text: String, limit: usize, keep: usize) -> String {
+    if text.chars().count() > limit {
+        let end = text.char_indices().nth(keep).map_or(text.len(), |(i, _)| i);
+        text.truncate(end);
+        text.push('…');
+    }
+    text
+}
+
+/// One Related row: class, clickable label, muted detail.
+pub fn related_row(ui: &mut egui::Ui, class: &str, label: &str, detail: &str) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        muted_small(ui, class);
+        clicked = ui.selectable_label(false, label).clicked();
+        ui.label(
+            egui::RichText::new(detail)
+                .color(MUTED)
+                .size(11.0)
+                .monospace(),
+        );
+    });
+    clicked
+}
+
+/// Collapsed-by-default Related section (items + localisation).
+pub(in crate::pages) fn related_section(
+    ui: &mut egui::Ui,
+    count: usize,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("Related ({count})"))
+            .strong()
+            .color(ACCENT),
+    )
+    .id_salt(id_salt)
+    .default_open(false)
+    .show(ui, body);
+}
+
+/// Filled rounded frame (config rows, merge groups, mod cards).
+pub(in crate::pages) fn filled_frame(
+    fill: egui::Color32,
+    radius: f32,
+    margin: (i8, i8),
+) -> egui::Frame {
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(radius)
+        .inner_margin(egui::Margin::symmetric(margin.0, margin.1))
+}
+
+/// Entity Name/Script rows (edit + new forms); returns Pick clicked.
+pub fn entity_form(
+    ui: &mut egui::Ui,
+    name: &mut String,
+    name_hint: &str,
+    script: &mut String,
+    script_hint: &str,
+    show_pick: bool,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        ui.add(
+            egui::TextEdit::singleline(name)
+                .hint_text(name_hint)
+                .desired_width(300.0),
+        );
+    });
+    let mut pick = false;
+    ui.horizontal(|ui| {
+        ui.label("Script");
+        ui.add(
+            egui::TextEdit::singleline(script)
+                .hint_text(script_hint)
+                .desired_width(420.0),
+        );
+        if show_pick && ui.button("Pick .lua…").clicked() {
+            pick = true;
+        }
+    });
+    pick
+}
+
+pub fn muted_label(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.colored_label(MUTED, text.into());
+}
+
+/// Strong accent section heading inside a page/card.
+pub fn section_label(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(egui::RichText::new(text).strong().color(ACCENT));
+}
+
+/// Muted 12px note text.
+pub fn muted_small(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(egui::RichText::new(text).color(MUTED).size(12.0));
+}
+
+pub const CFG_RED: egui::Color32 = egui::Color32::from_rgb(255, 70, 70);
+
+pub fn cfg_badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            28,
+        ))
+        .stroke(egui::Stroke::new(1.0, color))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).color(color).size(11.0).strong());
+        });
+}
+
+pub(in crate::pages) fn cfg_duplicate_badge(ui: &mut egui::Ui, a: &cfg::CfgLineAnalysis) {
+    let label = match a.duplicate {
+        cfg::DuplicateState::Unique => return,
+        cfg::DuplicateState::Effective => "duplicate · effective",
+        cfg::DuplicateState::Shadowed => "duplicate · shadowed",
+    };
+    cfg_badge(ui, label, CFG_RED);
+}
+
+pub(in crate::pages) fn cfg_badge_if(
+    ui: &mut egui::Ui,
+    count: usize,
+    label: &str,
+    color: egui::Color32,
+) {
+    if count > 0 {
+        cfg_badge(ui, label, color);
+    }
+}
+
+pub(in crate::pages) fn cfg_text_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    width: f32,
+    color: egui::Color32,
+) -> bool {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .desired_width(width)
+            .text_color(color),
+    )
+    .changed()
+}
+
+pub(in crate::pages) fn cfg_comment_field(
+    ui: &mut egui::Ui,
+    comment: &mut Option<String>,
+    width: f32,
+) -> bool {
+    // Edit in place (cloning the comment per visible row per frame
+    // was pure waste); an empty result collapses back to None.
+    let was_none = comment.is_none();
+    let c = comment.get_or_insert_with(String::new);
+    let changed = ui
+        .add(
+            egui::TextEdit::singleline(c)
+                .hint_text("; comment")
+                .desired_width(width),
+        )
+        .changed();
+    if (was_none || changed) && comment.as_deref().is_some_and(|c| c.trim().is_empty()) {
+        *comment = None;
+    }
+    changed
+}
+
+/// False/true radio pair; returns true when either was clicked.
+pub(in crate::pages) fn radio_pair(
+    ui: &mut egui::Ui,
+    value: &mut bool,
+    false_label: &str,
+    true_label: &str,
+) -> bool {
+    let false_clicked = ui.radio(!*value, false_label).clicked();
+    let true_clicked = ui.radio(*value, true_label).clicked();
+    if false_clicked {
+        *value = false;
+    }
+    if true_clicked {
+        *value = true;
+    }
+    false_clicked || true_clicked
+}
+
+pub(in crate::pages) fn small_hover_button(
+    ui: &mut egui::Ui,
+    label: impl Into<egui::WidgetText>,
+    hover: &str,
+) -> bool {
+    ui.small_button(label).on_hover_text(hover).clicked()
+}
+
+pub(in crate::pages) fn copy_button(ui: &mut egui::Ui, label: &str, text: &str) -> bool {
+    if ui.button(label).clicked() {
+        ui.ctx().copy_text(text.to_owned());
+        true
+    } else {
+        false
+    }
+}
+
+/// File-dialog shortcuts: the one-liner form of the rfd builder
+/// chains that used to repeat at every Browse button.
+pub fn pick_file(filter: &str, exts: &[&str]) -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter(filter, exts).pick_file()
+}
+
+pub fn pick_folder() -> Option<PathBuf> {
+    rfd::FileDialog::new().pick_folder()
+}
+
+/// Paths dropped onto the window this frame.
+pub(in crate::pages) fn dropped_files(ui: &egui::Ui) -> Vec<PathBuf> {
+    ui.ctx().input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .map(|f| f.path().to_path_buf())
+            .collect()
+    })
+}
+
+pub(in crate::pages) fn sized_button(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    label: impl Into<egui::WidgetText>,
+) -> bool {
+    ui.add_sized(size, egui::Button::new(label)).clicked()
+}
+
+#[derive(Clone, Copy)]
+pub enum PathPick<'a> {
+    File(&'a str, &'a [&'a str]),
+    Save(&'a str, &'a [&'a str]),
+    Folder,
+}
+
+impl PathPick<'_> {
+    pub(in crate::pages) fn run(&self) -> Option<PathBuf> {
+        match self {
+            PathPick::File(filter, exts) => pick_file(filter, exts),
+            PathPick::Save(filter, exts) => {
+                rfd::FileDialog::new().add_filter(*filter, exts).save_file()
+            }
+            PathPick::Folder => pick_folder(),
+        }
+    }
+}
+
+/// Browse button that writes the picked path into `target`;
+/// true when a path was picked.
+pub fn path_pick_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    target: &mut String,
+    pick: PathPick,
+) -> bool {
+    if ui.button(label).clicked() {
+        if let Some(path) = pick.run() {
+            *target = path.display().to_string();
+            return true;
+        }
+    }
+    false
+}
+
+/// Label + path text field + browse buttons row. Returns the index
+/// of the button that picked a path, for follow-up actions.
+pub fn path_edit_row(
+    ui: &mut egui::Ui,
+    label: Option<&str>,
+    text: &mut String,
+    width: f32,
+    buttons: &[(&str, PathPick)],
+) -> Option<usize> {
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        if let Some(label) = label {
+            ui.label(label);
+        }
+        ui.add(egui::TextEdit::singleline(text).desired_width(width));
+        for (i, (button, pick)) in buttons.iter().enumerate() {
+            if path_pick_button(ui, button, text, *pick) {
+                picked = Some(i);
+            }
+        }
+    });
+    picked
+}
+
+/// Removable list: each row rendered by `row`, followed by its ✕
+/// button (in a top-aligned horizontal when `side_by_side`, else
+/// below the row), optional separator, optional add button.
+/// Returns true when anything changed.
+pub fn removable_list<T>(
+    ui: &mut egui::Ui,
+    items: &mut Vec<T>,
+    side_by_side: bool,
+    separator: bool,
+    add: Option<(&str, bool, impl FnOnce() -> T)>,
+    mut row: impl FnMut(&mut egui::Ui, usize, &mut T) -> bool,
+) -> bool {
+    let mut changed = false;
+    let mut remove: Option<usize> = None;
+    for (i, item) in items.iter_mut().enumerate() {
+        if side_by_side {
+            ui.horizontal_top(|ui| {
+                changed |= row(ui, i, item);
+                if ui.small_button("✕").clicked() {
+                    remove = Some(i);
+                }
+            });
+        } else {
+            changed |= row(ui, i, item);
+            if ui.small_button("✕").clicked() {
+                remove = Some(i);
+            }
+        }
+        if separator {
+            ui.separator();
+        }
+    }
+    if let Some(i) = remove {
+        items.remove(i);
+        changed = true;
+    }
+    if let Some((label, small, make)) = add {
+        let clicked = if small {
+            ui.small_button(label).clicked()
+        } else {
+            ui.button(label).clicked()
+        };
+        if clicked {
+            items.push(make());
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Three-column grid row: label, body, trailing cell.
+pub fn grid_row(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    body: impl FnOnce(&mut egui::Ui),
+    trailing: impl FnOnce(&mut egui::Ui),
+) {
+    ui.label(label.into());
+    body(ui);
+    trailing(ui);
+    ui.end_row();
+}
+
+/// Wide single-line text field with hint (settings form).
+pub fn wide_text(ui: &mut egui::Ui, text: &mut String, hint: &str) {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text(hint)
+            .desired_width(460.0),
+    );
+}
+
+/// Grid form row: label + single-line field.
+pub fn form_row(ui: &mut egui::Ui, label: &str, text: &mut String) {
+    ui.label(label);
+    ui.text_edit_singleline(text);
+    ui.end_row();
+}
+
+pub(in crate::pages) fn cfg_line_has_issue(
+    line: &cfg::CfgLine,
+    analysis: &cfg::CfgLineAnalysis,
+) -> bool {
+    if analysis.duplicate.is_duplicate() || analysis.empty_value {
+        return true;
+    }
+    match line {
+        cfg::CfgLine::Setting { key, value, .. } => {
+            cfg::cvar_info(key).is_none_or(|info| !info.warnings_for(value).is_empty())
+        }
+        cfg::CfgLine::Bind { .. } | cfg::CfgLine::Raw(_) => false,
+    }
+}
+
+pub(in crate::pages) fn cfg_line_matches(
+    line: &cfg::CfgLine,
+    analysis: &cfg::CfgLineAnalysis,
+    search_lower: &str,
+) -> bool {
+    let mut haystack: std::borrow::Cow<'_, str> = match line {
+        cfg::CfgLine::Setting {
+            key,
+            value,
+            comment,
+        } => format!("{key} {value} {}", comment.as_deref().unwrap_or_default()).into(),
+        cfg::CfgLine::Bind {
+            key,
+            command,
+            comment,
+        } => format!(
+            "bind {key} {command} {}",
+            comment.as_deref().unwrap_or_default()
+        )
+        .into(),
+        cfg::CfgLine::Raw(text) => text.as_str().into(),
+    };
+    if let Some(key) = line.setting_key().or(analysis.commented_key.as_deref()) {
+        if let Some(info) = cfg::cvar_info(key) {
+            let haystack = haystack.to_mut();
+            haystack.push(' ');
+            haystack.push_str(&info.category);
+            haystack.push(' ');
+            haystack.push_str(&info.description);
+        }
+    }
+    modforge_core::util::contains_ignore_case(&haystack, search_lower)
+}
+
+pub(in crate::pages) fn cfg_numeric_step(value: &str) -> f64 {
+    let value = value.trim();
+    if let Some((_, decimals)) = value.split_once('.') {
+        let places = decimals
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .count()
+            .min(6);
+        10_f64.powi(-(places as i32))
+    } else {
+        1.0
+    }
+}
+
+pub(in crate::pages) fn cfg_format_number(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        let mut text = format!("{n:.6}");
+        let len = text.trim_end_matches('0').trim_end_matches('.').len();
+        text.truncate(len);
+        text
+    }
+}
+
+#[cfg(test)]
+mod pure_logic_tests {
+    use super::{cfg_format_number, cfg_line_matches, cfg_numeric_step};
+    use modforge_core::cfg::{CfgLine, CfgLineAnalysis, DuplicateState};
+
+    fn analysis() -> CfgLineAnalysis {
+        CfgLineAnalysis {
+            duplicate: DuplicateState::Unique,
+            empty_value: false,
+            commented_key: None,
+            in_block_comment: false,
+        }
+    }
+
+    #[test]
+    fn cfg_line_matches_setting_bind_raw_and_case() {
+        let setting = CfgLine::Setting {
+            key: "r_Width".into(),
+            value: "1920".into(),
+            comment: Some("képernyő".into()),
+        };
+        assert!(cfg_line_matches(&setting, &analysis(), "r_width"));
+        assert!(cfg_line_matches(&setting, &analysis(), "1920"));
+        assert!(cfg_line_matches(&setting, &analysis(), "KÉPERNYŐ"));
+        assert!(!cfg_line_matches(&setting, &analysis(), "height"));
+        let bind = CfgLine::Bind {
+            key: "f9".into(),
+            command: "save".into(),
+            comment: None,
+        };
+        assert!(cfg_line_matches(&bind, &analysis(), "bind f9"));
+        assert!(!cfg_line_matches(&bind, &analysis(), "load"));
+        let raw = CfgLine::Raw("; just a comment ő".into());
+        assert!(cfg_line_matches(&raw, &analysis(), "comment"));
+        assert!(!cfg_line_matches(&raw, &analysis(), "setting"));
+    }
+
+    #[test]
+    fn cfg_numeric_step_scales_with_decimals() {
+        assert_eq!(cfg_numeric_step("5"), 1.0);
+        assert_eq!(cfg_numeric_step("-3"), 1.0);
+        assert_eq!(cfg_numeric_step("1.5"), 0.1);
+        assert_eq!(cfg_numeric_step(" 0.25 "), 0.01);
+        assert_eq!(cfg_numeric_step("0.1234567"), 0.000_001); // capped
+        assert_eq!(cfg_numeric_step("1."), 1.0);
+        assert_eq!(cfg_numeric_step("abc"), 1.0);
+        assert_eq!(cfg_numeric_step(""), 1.0);
+    }
+
+    #[test]
+    fn cfg_format_number_trims() {
+        assert_eq!(cfg_format_number(5.0), "5");
+        assert_eq!(cfg_format_number(-2.5), "-2.5");
+        assert_eq!(cfg_format_number(0.1 + 0.2), "0.3");
+        assert_eq!(cfg_format_number(1.0 / 3.0), "0.333333");
+    }
+}

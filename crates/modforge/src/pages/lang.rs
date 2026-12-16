@@ -1,0 +1,228 @@
+//! lang page.
+
+use super::{
+    header, language_selector, muted_label, related_row, related_section, search_field,
+    vscroll_min, App, LangTypeFilter, ModItem, Page, LANG_ATTR_HINTS,
+};
+
+impl App {
+    // ── Localization browser ──────────────────────────────────────────────
+
+    pub(super) fn lang_page(&mut self, ui: &mut egui::Ui) {
+        // Languages other than configured+English load on demand.
+        if self.lang_source.is_none() {
+            if let Some(forge) = &mut self.forge {
+                forge.ensure_game_language(self.lang_choice);
+            }
+        }
+        header(ui, &self.t("ui_local_loaded"));
+        ui.horizontal(|ui| {
+            ui.label(self.t("ui_mod"));
+            let mut source = self.lang_source;
+            self.mod_selector(ui, "lang_mod", &mut source, true);
+            self.lang_source = source;
+            ui.label(self.t("ui_lang"));
+            language_selector(ui, "lang_choice", &mut self.lang_choice);
+            ui.label(self.t("ui_type"));
+            egui::ComboBox::from_id_salt("lang_type")
+                .selected_text(self.lang_type_filter.label())
+                .show_ui(ui, |ui| {
+                    for filter in [LangTypeFilter::All, LangTypeFilter::OnlyWithItem]
+                        .into_iter()
+                        .chain(LANG_ATTR_HINTS.iter().copied().map(LangTypeFilter::Attr))
+                    {
+                        if ui
+                            .selectable_label(self.lang_type_filter == filter, filter.label())
+                            .clicked()
+                        {
+                            self.lang_type_filter = filter;
+                        }
+                    }
+                });
+            let hint = self.t("ui_search_keys_or_values");
+            search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
+        });
+        ui.add_space(8.0);
+        self.ensure_lang_entries();
+        let Some((lang_key, entries)) = self.lang_cache.take() else {
+            return;
+        };
+        ui.horizontal_top(|ui| {
+            let list_width = (ui.available_width() * 0.55).max(320.0);
+            ui.vertical(|ui| {
+                ui.set_width(list_width);
+                if entries.is_empty() {
+                    muted_label(
+                        ui,
+                        self.tf(
+                            "ui_no_localization_data",
+                            &[self.lang_choice.display_name()],
+                        ),
+                    );
+                }
+                // Virtualized rows: base-game localization is tens of
+                // thousands of entries; laying out even 2000 labels per
+                // frame made this page run at ~2fps. Only the visible
+                // rows exist as widgets now.
+                let mut clicked: Option<usize> = None;
+                vscroll_min("lang_list", 320.0, self.page_list_height(150.0)).show_rows(
+                    ui,
+                    22.0,
+                    entries.len(),
+                    |ui, range| {
+                        for idx in range {
+                            let (key, _value, _related) = &entries[idx];
+                            let selected = self
+                                .lang_selected
+                                .as_ref()
+                                .is_some_and(|(k, _, _)| k == key);
+                            if ui
+                                .selectable_label(
+                                    selected,
+                                    egui::RichText::new(key).monospace().size(12.0),
+                                )
+                                .clicked()
+                            {
+                                clicked = Some(idx);
+                            }
+                        }
+                    },
+                );
+                if let Some(idx) = clicked {
+                    self.lang_selected = Some(entries[idx].clone());
+                }
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                // take instead of cloning the row (related list and
+                // all) every frame; restored below
+                let selected = self.lang_selected.take();
+                if let Some((key, value, related)) = &selected {
+                    ui.label(egui::RichText::new(key.as_str()).strong().monospace());
+                    ui.add_space(6.0);
+                    ui.label(value.as_str());
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(self.t("ui_copy_key")).clicked() {
+                            ui.ctx().copy_text(key.clone());
+                            self.success_key("ui_copied_key", &[key.as_str()]);
+                        }
+                        if ui.button(self.t("ui_copy_value")).clicked() {
+                            ui.ctx().copy_text(value.clone());
+                            self.success_key("ui_copied_value", &[]);
+                        }
+                        if ui.button(self.t("ui_edit_lang")).clicked() {
+                            self.open_lang_editor_standalone(key.clone(), value.clone());
+                        }
+                    });
+                    if !related.is_empty() {
+                        ui.add_space(8.0);
+                        // Same shape as item Related: collapsed by
+                        // default, opens to every referencing row.
+                        related_section(ui, related.len(), ("lang_related", key.as_str()), |ui| {
+                            for (attr, class, label, id) in related {
+                                if related_row(ui, class, label, &format!("{attr} · {id}")) {
+                                    if let Some(item) = self.find_item(class, id) {
+                                        self.item_source = self.lang_source;
+                                        self.page = Page::Items;
+                                        self.select_item(item);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                } else {
+                    muted_label(ui, self.t("ui_select_entry"));
+                }
+                if self.lang_selected.is_none() {
+                    self.lang_selected = selected;
+                }
+            });
+        });
+        if self.lang_cache.is_none()
+            && lang_key.0 == self.items_generation
+            && lang_key.1 == self.lang_source
+            && lang_key.2 == self.lang_choice
+            && lang_key.3 == self.lang_type_filter
+            && lang_key.4 == self.lang_search
+        {
+            self.lang_cache = Some((lang_key, entries));
+        }
+    }
+
+    pub(super) fn find_item(&self, class: &str, id: &str) -> Option<ModItem> {
+        let forge = self.forge.as_ref()?;
+        let sources: Vec<&Vec<ModItem>> = match self.lang_source {
+            Some(i) => vec![
+                &forge.mods.get(i).unwrap_or(&forge.game).items,
+                &forge.game.items,
+            ],
+            None => vec![&forge.game.items],
+        };
+        sources
+            .into_iter()
+            .flatten()
+            .find(|item| item.entry.class == class && item.id == id)
+            .cloned()
+    }
+
+    pub(super) fn ensure_lang_entries(&mut self) {
+        if self.lang_cache.as_ref().is_some_and(|(key, _)| {
+            key.0 == self.items_generation
+                && key.1 == self.lang_source
+                && key.2 == self.lang_choice
+                && key.3 == self.lang_type_filter
+                && key.4 == self.lang_search
+        }) {
+            return;
+        }
+        let key = (
+            self.items_generation,
+            self.lang_source,
+            self.lang_choice,
+            self.lang_type_filter,
+            self.lang_search.clone(),
+        );
+        let entries = self.build_lang_entries();
+        self.lang_cache = Some((key, entries));
+    }
+
+    pub(super) fn build_lang_entries(&self) -> Vec<crate::app::LangRow> {
+        let data = self.source_data(self.lang_source);
+        let Some(map) = data.localizations.get(&self.lang_choice) else {
+            return Vec::new();
+        };
+        // every row referencing each key, for the Related section
+        let mut by_key: std::collections::HashMap<
+            String,
+            Vec<(String, &'static str, String, String)>,
+        > = std::collections::HashMap::new();
+        for item in &data.items {
+            for (attr, key) in item.lang_keys() {
+                by_key.entry(key).or_default().push((
+                    attr.to_owned(),
+                    item.entry.class,
+                    item.display_label(),
+                    item.id.clone(),
+                ));
+            }
+        }
+        let needle = self.lang_search.to_lowercase();
+        let mut out: Vec<crate::app::LangRow> = map
+            .iter()
+            .filter(|(k, v)| {
+                needle.is_empty()
+                    || k.to_lowercase().contains(&needle)
+                    || v.to_lowercase().contains(&needle)
+            })
+            .map(|(k, v)| (k.clone(), v.clone(), by_key.remove(k).unwrap_or_default()))
+            .filter(|(_, _, related)| match self.lang_type_filter {
+                LangTypeFilter::All => true,
+                LangTypeFilter::OnlyWithItem => !related.is_empty(),
+                LangTypeFilter::Attr(hint) => related.iter().any(|(attr, _, _, _)| attr == hint),
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+}

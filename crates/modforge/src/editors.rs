@@ -13,6 +13,7 @@ use crate::pages::{
 use indexmap::IndexMap;
 use modforge_core::catalog::field_info;
 use modforge_core::data_tables::BUFF_PARAMS;
+use modforge_core::error::Error;
 use modforge_core::language::Language;
 use modforge_core::model::{enum_values, AttrValue, Attribute, BuffParam, ModItem};
 use modforge_core::storm::{Storm, StormRule};
@@ -378,15 +379,15 @@ impl App {
         });
     }
 
-    fn validate_editor_item(&self, item: &ModItem) -> Result<(), String> {
+    fn validate_editor_item(&self, item: &ModItem) -> Result<(), Error> {
         if item.id.trim().is_empty() {
-            return Err(self.t("ui_no_item"));
+            return Err(Error::msg(self.t("ui_no_item")));
         }
         if let Some((name, v)) = item.attributes().iter().find_map(|attr| match &attr.value {
             AttrValue::Uuid(v) if !v.is_empty() && !is_uuid(v) => Some((attr.name, v)),
             _ => None,
         }) {
-            return Err(format!("{name}: '{v}' is not a valid UUID"));
+            return Err(Error::msg(format!("{name}: '{v}' is not a valid UUID")));
         }
         Ok(())
     }
@@ -397,7 +398,7 @@ impl App {
         };
         let source = editor.source;
         if let Err(msg) = self.validate_editor_item(&editor.item) {
-            self.error(msg);
+            self.error(msg.to_string());
             return;
         }
         match source {
@@ -435,7 +436,7 @@ impl App {
         };
         if let Err(msg) = self.validate_editor_item(&editor.item) {
             self.item_editor = Some(editor);
-            self.error(msg);
+            self.error(msg.to_string());
             return;
         }
         self.add_item_to_mod(&editor.item, target);

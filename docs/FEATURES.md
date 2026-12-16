@@ -8,7 +8,7 @@
 |---|---|
 | Create / edit / import / delete mods, `mod.manifest`, export `.pak` | Tested (services), Manual (pages) |
 | Install from `.zip .tar .tar.gz .tgz .gz` | Tested (incl. real GNU tar output, path traversal, truncated files) |
-| Install from `.7z` / `.rar` | Manual |
+| Install from `.7z` / `.rar` | Tested (7z archives, RAR caps/symlink rules; extraction caps, collisions, symlink skips) |
 | Drag & drop archives onto the mod list | Manual |
 | Delete → Trash, restore from Trash | Tested (logic), Manual (pages) |
 | Rollback copy of `.pak` files before every export (newest 5) | Tested |
@@ -46,7 +46,7 @@
 | Normal-map Z reconstruction, float TIFF | Tested – verify against a real normal map |
 | ID maps stay bit-exact, raw DDS output, delete sources | Tested |
 | Batch / recursive conversion with per-file error reporting | Tested |
-| Icon PNG ⇄ DDS, import with automatic format profile (sRGB-tagged diffuse/emissive) | Tested |
+| Icon PNG ⇄ DDS, import PNG/JPEG/TGA/BMP/WebP with automatic format profile (sRGB-tagged diffuse/emissive) | Tested |
 | Item icons in the item list, replace icon from the item detail | Manual |
 | Command-line tool `ModForge tex` (built into the app binary) | Tested |
 | Drag & drop, remembered paths, taskbar flash | Manual |
@@ -57,7 +57,7 @@
 | Game-folder validation, author-name rules, downloads folder | Tested (logic), Manual (page) |
 | Steam auto-detection of the game folder, launch game via Steam | Tested (parsing), Manual (page) |
 | Automatic mod version bump when an export changes the paks | Tested (logic), Manual (page) |
-| Update notification once per version, opt-out | Tested |
+| Update notification once per version, opt-out (Settings toggle, env, properties; `--no-default-features` removes it) | Tested |
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
 | Audio | Browse/play .ogg/.wav/.mp3 (rodio) |

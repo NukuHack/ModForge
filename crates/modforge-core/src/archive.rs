@@ -1,4 +1,4 @@
-//! Installing mods from archives (`ArchiveInstaller.java`): format sniffed
+//! Installing mods from archives: format sniffed
 //! by magic bytes — zip, tar, tar.gz/gz, 7z, rar — extracted to a staging
 //! folder inside Mods/, guarded against zip-slip and zip bombs, then every
 //! folder containing `mod.manifest` (depth ≤ 3) is placed into Mods/.
@@ -29,6 +29,13 @@ struct Guard {
     /// Case-folded ancestor directories of claimed files, so a
     /// file/dir name collision (`a` file + `A/b` file) is caught too.
     seen_dirs: std::collections::HashSet<String>,
+    /// Staging dir, for the free-space precheck. Empty in unit
+    /// tests that exercise only the caps (query fails -> proceed).
+    staging: PathBuf,
+    /// Remaining free bytes from the last free-space query, minus
+    /// declared sizes since. Lets `check_declared` skip a statvfs
+    /// per entry; re-queried when the budget runs out.
+    space_budget: Option<u64>,
 }
 
 /// Unix mode type bits say symlink (zip unix_mode, 7z mode in the
@@ -54,20 +61,26 @@ const fn rar_is_symlink(file_attr: u32) -> bool {
     mode_is_symlink(file_attr) || ((file_attr & 0o170_000 == 0) && (file_attr & REPARSE_POINT != 0))
 }
 
-/// Collision key for an entry path: case-folded, with trailing
-/// dots/spaces trimmed per component (`a.`/`a ` alias `a` on
-/// Windows; `safe_join` rejects those names outright, this is
-/// defense in depth so the guard stays correct on its own).
-/// Unicode NFC normalization is *not* applied — that needs a
-/// normalization table (no such dependency, deliberately), so
-/// canonically-equivalent names (precomposed vs combining) are
-/// not detected as colliding on normalization-insensitive
-/// filesystems (APFS). Case folding uses full Unicode lowercase.
+/// Collision key for an entry path: NFC-normalized, case-folded,
+/// with trailing dots/spaces trimmed per component (`a.`/`a `
+/// alias `a` on Windows; `safe_join` rejects those names
+/// outright, this is defense in depth so the guard stays correct
+/// on its own). NFC matters on normalization-insensitive
+/// filesystems (APFS): precomposed `é` and `e` + combining acute
+/// are the same file there. Case folding uses full Unicode
+/// lowercase; trim before and after folding (folding can produce
+/// a trailing space/dot only from characters that already were).
 fn collision_key(normalized_path: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
     normalized_path
         .trim_end_matches('/')
         .split('/')
-        .map(|part| part.trim_end_matches(['.', ' ']).to_lowercase())
+        .map(|part| {
+            part.trim_end_matches(['.', ' '])
+                .nfc()
+                .collect::<String>()
+                .to_lowercase()
+        })
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -118,13 +131,37 @@ impl Guard {
     /// total budget (RAR used to read the whole entry into RAM
     /// before any check). Actual bytes are still counted while
     /// writing, so a lying header gains nothing.
-    fn check_declared(&self, declared: u64) -> Result<()> {
+    fn check_declared(&mut self, declared: u64) -> Result<()> {
         if declared > MAX_ENTRY_EXPANDED {
             return Err(Error::msg("Archive entry expands beyond the allowed size"));
         }
         if self.bytes.saturating_add(declared) > MAX_EXPANDED {
             return Err(Error::msg("Archive expands beyond the allowed size"));
         }
+        self.check_space(declared)
+    }
+    /// Free-space precheck for the next `needed` declared bytes:
+    /// error before writing when they plainly do not fit, rather
+    /// than filling the disk mid-extraction. Cached budget (see
+    /// `space_budget`); an unanswerable query proceeds.
+    fn check_space(&mut self, needed: u64) -> Result<()> {
+        if let Some(budget) = self.space_budget {
+            if needed <= budget {
+                self.space_budget = Some(budget - needed);
+                return Ok(());
+            }
+        }
+        let Some(free) = crate::util::available_space(&self.staging) else {
+            return Ok(());
+        };
+        if free < needed {
+            return Err(Error::msg(format!(
+                "Not enough disk space to extract this archive:                  next entry needs {}, only {} free",
+                crate::util::human_bytes(needed),
+                crate::util::human_bytes(free)
+            )));
+        }
+        self.space_budget = Some(free - needed);
         Ok(())
     }
     /// Account for an entry extracted by an external decoder
@@ -392,7 +429,10 @@ impl ArchiveFormat {
 
 fn extract(archive: &Path, staging: &Path) -> Result<()> {
     let (head, head_len) = read_head(&mut std::fs::File::open(archive)?)?;
-    let mut guard = Guard::default();
+    let mut guard = Guard {
+        staging: staging.to_path_buf(),
+        ..Guard::default()
+    };
     match ArchiveFormat::sniff(&head[..head_len]) {
         Some(ArchiveFormat::Zip) => extract_zip(archive, staging, &mut guard),
         Some(ArchiveFormat::Gzip) => extract_gzip(archive, staging, &mut guard),
@@ -465,7 +505,10 @@ fn extract_gzip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()>
     if is_tar {
         extract_tar(chained, staging, guard)
     } else {
-        // single file named like the archive minus .gz
+        // Single file named like the archive minus .gz. Expanded
+        // size is unknown up front; the compressed size is a floor
+        // for the free-space precheck (caps still bound the write).
+        guard.check_space(std::fs::metadata(archive).map_or(0, |m| m.len()))?;
         let name = archive_stem(archive);
         if let Some(target) = guard.entry(&name, staging)? {
             let mut reader = chained;
@@ -544,9 +587,8 @@ fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         }
         // extract_to streams to disk (no whole-entry Vec) but
         // cannot be bounded mid-stream — unrar exposes no chunk
-        // callback, std has no free-space query, and unsafe FFI
-        // is forbidden workspace-wide, so a header understating
-        // its size can write past the caps before we see it.
+        // callback, so a header understating its size can write
+        // past the caps before we see it.
         // Mitigation: declared size pre-checked above, actual
         // size verified (and the file deleted) right after, and
         // the whole staging dir is deleted on error. The residual
@@ -872,6 +914,47 @@ mod tests {
         assert_eq!(collision_key("a /b "), collision_key("A/B"));
         assert_eq!(collision_key("x.../y.."), "x/y");
         assert_ne!(collision_key("a/b"), collision_key("a/c"));
+    }
+
+    #[test]
+    fn collision_key_nfc_nfd() {
+        // Precomposed é (NFC) vs e + combining acute (NFD): same
+        // file on APFS, must collide. Same for Å and a Hangul
+        // syllable vs its jamo decomposition.
+        assert_eq!(
+            collision_key("Data/caf\u{e9}.txt"),
+            collision_key("Data/cafe\u{301}.txt")
+        );
+        assert_eq!(collision_key("\u{c5}.txt"), collision_key("A\u{30a}.txt"));
+        assert_eq!(
+            collision_key("\u{ac00}.txt"),
+            collision_key("\u{1100}\u{1161}.txt")
+        );
+        // Case folding still applies after normalization.
+        assert_eq!(
+            collision_key("CAF\u{c9}.TXT"),
+            collision_key("cafe\u{301}.txt")
+        );
+        assert_ne!(collision_key("caf\u{e9}.txt"), collision_key("cafe.txt"));
+    }
+
+    #[test]
+    fn install_zip_nfc_collision_rejected() {
+        let dir = temp("archive-nfc-collision");
+        let mods = dir.join("Mods");
+        let zip = dir.join("nfc.zip");
+        make_zip(
+            &zip,
+            &[
+                ("cool_mod/mod.manifest", MANIFEST),
+                ("cool_mod/Data/caf\u{e9}.txt", "nfc"),
+                ("cool_mod/Data/cafe\u{301}.txt", "nfd"),
+            ],
+        );
+        let err = install_archive(&zip, &mods).unwrap_err().to_string();
+        assert!(err.contains("colliding"), "{err}");
+        assert!(!mods.join("cool_mod").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

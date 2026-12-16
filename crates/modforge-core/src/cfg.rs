@@ -1,4 +1,4 @@
-//! `CryEngine` `key = value ; comment` config files (`ConfigService.java`).
+//! `CryEngine` `key = value ; comment` config files.
 
 use crate::error::{Error, Result};
 use indexmap::IndexMap;

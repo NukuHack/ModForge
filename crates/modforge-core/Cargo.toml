@@ -7,6 +7,13 @@ license.workspace = true
 repository.workspace = true
 description = "ModForge core: KCD2 mod data, PAK/XML handling, archive install, conflicts, loadouts"
 
+[features]
+default = ["update-check"]
+# Optional GitHub update check. Building without it drops the whole
+# ureq/rustls/webpki-roots TLS stack; the check (and Steam Workshop
+# title fetching, the only other network call) becomes a no-op stub.
+update-check = ["dep:ureq", "dep:rustls"]
+
 [dependencies]
 rusty_dds = { version = "0.11.6", default-features = false, features = ["decode", "encode"] }
 tiff = { version = "0.9", default-features = false }
@@ -19,10 +26,16 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 sevenz-rust2 = "0.28"
 unrar = "0.5"
 # ring provider instead of aws-lc: builds on all six CI platforms without cmake/nasm
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "tiff", "bmp", "gif", "webp"] }
+ureq = { version = "3", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+# png/jpeg/tga/bmp/webp: icon import; tiff: texture importer input.
+# (gif deliberately off: nothing in the UI accepts GIF.)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "tiff", "bmp", "webp"] }
 uuid = { version = "1", features = ["v4"] }
+# NFC for archive collision keys (APFS is normalization-insensitive).
+unicode-normalization = "0.1"
+# Free-space precheck before extraction/export (std has no query).
+fs2 = "0.4"
 
 [lints]
 workspace = true

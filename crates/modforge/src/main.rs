@@ -18,6 +18,7 @@
 
 mod app;
 mod editors;
+mod jobs;
 mod pages;
 mod tex_cli;
 
