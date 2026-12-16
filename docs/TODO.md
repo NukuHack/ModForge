@@ -110,7 +110,8 @@ small, but verify each:
 - [x] Undo/redo: script editor per-file egui undo (cross-file contamination
   fixed) + snapshot History with buttons/Ctrl+Z for item, lang, STORM and
   config editors.
-- [ ] README screenshots are still missing.
+- [ ] README screenshots are still missing — needs a real desktop session
+  to capture honestly (sandbox GUI cannot be screenshot-verified).
 - [x] "How to add a page" section in `ARCHITECTURE.md`.
 - [x] Check the new localization keys (`ui_game_running_*`). The diff only
   shows `English.xml` changing, so confirm that the other languages fall back

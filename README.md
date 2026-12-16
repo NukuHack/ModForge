@@ -22,11 +22,14 @@ On first start open **Settings** and select your Kingdom Come: Deliverance II fo
 ## What it does
 
 - **Mods** – create, edit, import, delete (recoverable Trash), export as `.pak`;
-  install from `.zip`/`.7z`/`.rar`/`.tar`/`.tar.gz` by button or drag & drop.
+  install from `.zip`/`.7z`/`.rar`/`.tar`/`.tar.gz` by button or drag & drop
+  (RAR extraction runs in an isolated child process). Export shows a
+  "files that will change" preview first.
   Related rows (e.g. Perk + PerkBuff + Buff) copy together as a bundle, with fresh
   non-colliding ids if you want.
 - **Items, perks, buffs, localisation (16 languages), STORM rules, Lua scripts** –
-  editors with validation against the game's own `item.xsd` and vanilla value ranges.
+  editors with validation against the game's own `item.xsd` and vanilla value ranges,
+  undo/redo (buttons + Ctrl+Z) and Ctrl+S save.
   Base-game rows load in parallel and stay searchable/filterable at full size.
 - **Loadouts** – mod list per save file (`Mods/mod_order.txt`), summed buff preview,
   conflict warning.
@@ -36,7 +39,7 @@ On first start open **Settings** and select your Kingdom Come: Deliverance II fo
   complete DDS, and back (Texture Importer), normal Z reconstruction/packing,
   gloss merge/separate, icon import, and a Skin / Hiding Groups editor.
   Batch, recursive, drag & drop.
-- **Audio & config** – play `.ogg`/`.wav`/`.mp3`; edit `user.cfg`/`autoexec.cfg`/`mod.cfg`
+- **Audio & config** – play `.ogg`/`.wav`; edit `user.cfg`/`autoexec.cfg`/`mod.cfg`
   preserving comments and binds, with English cvar details, red duplicate/already-present
   highlighting, clear-duplicates, and DumpCommandsVars import. Voiceover `.ogg` files pack
   into the right localisation paks.
@@ -58,6 +61,10 @@ ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursiv
                                          # filters: --summary --failed-only
                                          # --hide-skipped --grep TEXT --ext EXT
                                          # --limit N (see --scan-paks --help)
+ModForge --export-plan <mod-id>          # dry-run: what exporting would write/prune
+ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
+                                         # later: --diff snap.json (exit 1 on
+                                         # new parse failures)
 ModForge tex import path/to/Edited -r -o out/
 ModForge tex info rock_dif.dds
 ```
