@@ -23,6 +23,7 @@ pub enum ScanKind {
     Adb,
     Mtl,
     BlendSpace,
+    CharacterDefinition,
     Prefab,
     Commands,
     Xml,
@@ -40,6 +41,7 @@ impl ScanKind {
             ScanKind::Adb => "adb",
             ScanKind::Mtl => "mtl",
             ScanKind::BlendSpace => "bspace",
+            ScanKind::CharacterDefinition => "cdf",
             ScanKind::Prefab => "prefab",
             ScanKind::Commands => "commands",
             ScanKind::Xml => "xml",
@@ -738,6 +740,9 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     if let Some(blend) = crate::formats::BlendSpace::from_root(&root, true) {
         return novel_outcome(blend.novel_shapes());
     }
+    if let Some(cdf) = crate::formats::CharacterDefinition::from_root(&root, true) {
+        return novel_outcome(cdf.novel_shapes());
+    }
     if root.tag == "StatsConfig" {
         // Network stats config; its <stat> rows only
         // coincidentally match the game stat registry, so report
@@ -926,6 +931,13 @@ fn audit_entry(name: &str, data: &[u8]) -> AuditOutcome {
             None => AuditOutcome::Findings(vec![(
                 AuditCategory::ParseFailed,
                 ".mtl MTL parse failed".to_owned(),
+            )]),
+        },
+        "cdf" => match crate::formats::CharacterDefinition::parse(data) {
+            Some(cdf) => novel_outcome(cdf.novel_shapes()),
+            None => AuditOutcome::Findings(vec![(
+                AuditCategory::ParseFailed,
+                ".cdf character definition parse failed".to_owned(),
             )]),
         },
         "bspace" | "comb" => match crate::formats::BlendSpace::parse(data) {

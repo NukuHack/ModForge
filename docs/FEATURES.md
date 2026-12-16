@@ -30,7 +30,7 @@
 | Copy console command (`wh_cheat_addItem`, `AddPerk`, `AddBuff`) from item detail/editor | Tested (command generation), Manual (button) |
 | Animation database (`.adb`) typed parser: fragment groups/variants, anim/proc layers, procedurals (61 kinds), blend lists, SubADBs; lossless round-trip, novel-shape detection | Tested |
 | `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb`/`.mtl`/format shapes grouped by signature with `Data/<pak>:<inner>` examples (`--json` too) | Tested |
-| Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`) | Tested |
+| Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions; `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed | Tested |
 
 ## Load order and conflicts
 | Feature | Status |

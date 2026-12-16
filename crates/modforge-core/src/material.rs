@@ -49,11 +49,17 @@ pub enum MaterialChild {
     SubMaterials(SubMaterials),
     /// `<PublicParams … />`: shader parameters as attributes.
     PublicParams(Vec<(String, String)>),
-    /// `<VertexDeform …>` (may carry `<WaveX>` children).
+    /// `<VertexDeform …>` (may carry `<WaveX>`/`<WaveY>` children).
     VertexDeform {
         attrs: Vec<(String, String)>,
         children: Vec<XmlNode>,
     },
+    /// `<FeatureSlots Slot00="…" … />`: named feature slots.
+    FeatureSlots(Vec<(String, String)>),
+    /// `<Decals><Decal Offset Rotation Scale TextureId /></Decals>`.
+    Decals(Decals),
+    /// `<MaterialPropagationFlags flags="…" />`.
+    MaterialPropagationFlags(Vec<(String, String)>),
     Unknown(XmlNode),
 }
 
@@ -80,12 +86,57 @@ pub struct TexMod {
     pub children: Vec<XmlNode>,
 }
 
-/// `<SubMaterials>` wrapper of a multi-material.
+/// `<Decals>` wrapper.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Decals {
+    pub extra_attrs: Vec<(String, String)>,
+    /// `<Decal>` attribute sets, verbatim.
+    pub decals: Vec<Vec<(String, String)>>,
+    pub extra_children: Vec<XmlNode>,
+}
+
+/// `<SubMaterials>` wrapper of a multi-material. Entries keep
+/// file order: `<MaterialRef>` slots delegate to another `.mtl`
+/// and interleave with inline `<Material>` entries.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SubMaterials {
     pub extra_attrs: Vec<(String, String)>,
-    pub materials: Vec<Material>,
-    pub extra_children: Vec<XmlNode>,
+    pub entries: Vec<SubEntry>,
+}
+
+/// One `<SubMaterials>` entry.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubEntry {
+    Material(Material),
+    /// `<MaterialRef Name="objects/…/overlay" />`.
+    Ref(Vec<(String, String)>),
+    Unknown(XmlNode),
+}
+
+impl SubMaterials {
+    pub fn materials(&self) -> impl Iterator<Item = &Material> {
+        self.entries.iter().filter_map(|entry| match entry {
+            SubEntry::Material(material) => Some(material),
+            _ => None,
+        })
+    }
+    pub fn materials_mut(&mut self) -> impl Iterator<Item = &mut Material> {
+        self.entries.iter_mut().filter_map(|entry| match entry {
+            SubEntry::Material(material) => Some(material),
+            _ => None,
+        })
+    }
+    /// Referenced material paths from `<MaterialRef>` slots.
+    #[must_use]
+    pub fn refs(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match entry {
+                SubEntry::Ref(attrs) => attr_in(attrs, "Name"),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 fn attr_in<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -147,7 +198,7 @@ impl MaterialFile {
         let mut out = vec![&self.root];
         for child in &self.root.children {
             if let MaterialChild::SubMaterials(sub) = child {
-                out.extend(sub.materials.iter());
+                out.extend(sub.materials());
             }
         }
         out
@@ -284,19 +335,39 @@ fn child_from_node(node: &XmlNode) -> MaterialChild {
                 extra_children,
             })
         }
-        "SubMaterials" => {
-            let mut materials = Vec::new();
+        "SubMaterials" => MaterialChild::SubMaterials(SubMaterials {
+            extra_attrs: node.attrs.clone(),
+            entries: node
+                .children
+                .iter()
+                .map(|child| match child.tag.as_str() {
+                    "Material" => SubEntry::Material(material_from_node(child)),
+                    "MaterialRef" if child.children.is_empty() => {
+                        SubEntry::Ref(child.attrs.clone())
+                    }
+                    _ => SubEntry::Unknown(clean_node(child)),
+                })
+                .collect(),
+        }),
+        "FeatureSlots" if node.children.is_empty() => {
+            MaterialChild::FeatureSlots(node.attrs.clone())
+        }
+        "MaterialPropagationFlags" if node.children.is_empty() => {
+            MaterialChild::MaterialPropagationFlags(node.attrs.clone())
+        }
+        "Decals" => {
+            let mut decals = Vec::new();
             let mut extra_children = Vec::new();
             for child in &node.children {
-                if child.tag == "Material" {
-                    materials.push(material_from_node(child));
+                if child.tag == "Decal" && child.children.is_empty() {
+                    decals.push(child.attrs.clone());
                 } else {
                     extra_children.push(clean_node(child));
                 }
             }
-            MaterialChild::SubMaterials(SubMaterials {
+            MaterialChild::Decals(Decals {
                 extra_attrs: node.attrs.clone(),
-                materials,
+                decals,
                 extra_children,
             })
         }
@@ -354,10 +425,30 @@ fn child_to_node(child: &MaterialChild) -> XmlNode {
             children.extend(textures.extra_children.iter().cloned());
             node_with("Textures", &textures.extra_attrs, children)
         }
-        MaterialChild::SubMaterials(sub) => {
-            let mut children: Vec<XmlNode> = sub.materials.iter().map(material_to_node).collect();
-            children.extend(sub.extra_children.iter().cloned());
-            node_with("SubMaterials", &sub.extra_attrs, children)
+        MaterialChild::SubMaterials(sub) => node_with(
+            "SubMaterials",
+            &sub.extra_attrs,
+            sub.entries
+                .iter()
+                .map(|entry| match entry {
+                    SubEntry::Material(material) => material_to_node(material),
+                    SubEntry::Ref(attrs) => node_with("MaterialRef", attrs, Vec::new()),
+                    SubEntry::Unknown(node) => node.clone(),
+                })
+                .collect(),
+        ),
+        MaterialChild::FeatureSlots(attrs) => node_with("FeatureSlots", attrs, Vec::new()),
+        MaterialChild::MaterialPropagationFlags(attrs) => {
+            node_with("MaterialPropagationFlags", attrs, Vec::new())
+        }
+        MaterialChild::Decals(decals) => {
+            let mut children: Vec<XmlNode> = decals
+                .decals
+                .iter()
+                .map(|attrs| node_with("Decal", attrs, Vec::new()))
+                .collect();
+            children.extend(decals.extra_children.iter().cloned());
+            node_with("Decals", &decals.extra_attrs, children)
         }
         MaterialChild::PublicParams(attrs) => node_with("PublicParams", attrs, Vec::new()),
         MaterialChild::VertexDeform { attrs, children } => {
@@ -896,15 +987,18 @@ fn novel_material(
                     out.insert("nested SubMaterials".to_owned());
                 }
                 novel_attrs(&sub.extra_attrs, &[], "SubMaterials", out);
-                for node in &sub.extra_children {
-                    // <MaterialRef> delegates a sub-material slot
-                    // to another .mtl; preserved verbatim.
-                    if node.tag != "MaterialRef" {
-                        out.insert(format!("unknown element <{}> in SubMaterials", node.tag));
+                for entry in &sub.entries {
+                    match entry {
+                        SubEntry::Material(sub_material) => {
+                            novel_material(sub_material, false, out);
+                        }
+                        SubEntry::Ref(attrs) => {
+                            novel_attrs(attrs, &["Name"], "MaterialRef", out);
+                        }
+                        SubEntry::Unknown(node) => {
+                            out.insert(format!("unknown element <{}> in SubMaterials", node.tag));
+                        }
                     }
-                }
-                for sub_material in &sub.materials {
-                    novel_material(sub_material, false, out);
                 }
             }
             MaterialChild::PublicParams(attrs) => {
@@ -918,13 +1012,32 @@ fn novel_material(
                     }
                 }
             }
-            MaterialChild::Unknown(node) => {
-                // Vanilla feature blocks preserved verbatim.
-                if !["Decals", "FeatureSlots", "MaterialPropagationFlags"]
-                    .contains(&node.tag.as_str())
-                {
-                    out.insert(format!("unknown element <{}> in Material", node.tag));
+            MaterialChild::FeatureSlots(attrs) => {
+                for (name, _) in attrs {
+                    if !name.starts_with("Slot") {
+                        out.insert(format!("FeatureSlots attribute @{name}"));
+                    }
                 }
+            }
+            MaterialChild::MaterialPropagationFlags(attrs) => {
+                novel_attrs(attrs, &["flags"], "MaterialPropagationFlags", out);
+            }
+            MaterialChild::Decals(decals) => {
+                novel_attrs(&decals.extra_attrs, &[], "Decals", out);
+                for attrs in &decals.decals {
+                    novel_attrs(
+                        attrs,
+                        &["Offset", "Rotation", "Scale", "TextureId"],
+                        "Decal",
+                        out,
+                    );
+                }
+                for node in &decals.extra_children {
+                    out.insert(format!("unknown element <{}> in Decals", node.tag));
+                }
+            }
+            MaterialChild::Unknown(node) => {
+                out.insert(format!("unknown element <{}> in Material", node.tag));
             }
         }
     }

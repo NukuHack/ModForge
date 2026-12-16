@@ -14,7 +14,7 @@ fn material_mut(file: &mut MaterialFile, index: usize) -> Option<&mut Material> 
         return Some(&mut file.root);
     }
     file.root.children.iter_mut().find_map(|child| match child {
-        MaterialChild::SubMaterials(sub) => sub.materials.get_mut(index - 1),
+        MaterialChild::SubMaterials(sub) => sub.materials_mut().nth(index - 1),
         _ => None,
     })
 }
@@ -403,6 +403,31 @@ impl App {
                             }
                         }
                         MaterialChild::SubMaterials(_) => {}
+                        MaterialChild::FeatureSlots(attrs)
+                        | MaterialChild::MaterialPropagationFlags(attrs) => {
+                            ui.add_space(8.0);
+                            let mut remove = None;
+                            changed |= attr_rows(ui, "feature_block", attrs, &mut remove);
+                            if let Some(i) = remove {
+                                attrs.remove(i);
+                                changed = true;
+                            }
+                        }
+                        MaterialChild::Decals(decals) => {
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new(format!("Decals ({})", decals.decals.len()))
+                                    .strong(),
+                            );
+                            for attrs in &mut decals.decals {
+                                let mut remove = None;
+                                changed |= attr_rows(ui, "decal", attrs, &mut remove);
+                                if let Some(i) = remove {
+                                    attrs.remove(i);
+                                    changed = true;
+                                }
+                            }
+                        }
                         MaterialChild::Unknown(node) => {
                             ui.add_space(8.0);
                             muted_small(ui, format!("Preserved as-is: {}", node.summary()));

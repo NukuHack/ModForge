@@ -611,3 +611,80 @@ mod tests {
         assert!(AnimJson::parse(br#"{"nope": []}"#).is_none());
     }
 }
+
+// ── Character definitions ─────────────────────────────────────────────────
+
+/// `.cdf`: `<CharacterDefinition>` with `<Model>` and
+/// `<AttachmentList><Attachment Type AName Binding Material …>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CharacterDefinition {
+    pub has_declaration: bool,
+    pub extra_attrs: Vec<(String, String)>,
+    pub sections: Vec<Element>,
+}
+
+impl CharacterDefinition {
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        Self::parse_str(&crate::xml::decode_bytes(bytes)?)
+    }
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
+    }
+    #[must_use]
+    pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
+        if root.tag != "CharacterDefinition" {
+            return None;
+        }
+        Some(CharacterDefinition {
+            has_declaration,
+            extra_attrs: root.attrs.clone(),
+            sections: root.children.iter().map(Element::from_node).collect(),
+        })
+    }
+    /// `<Attachment>` entries across `<AttachmentList>` sections.
+    #[must_use]
+    pub fn attachments(&self) -> Vec<&XmlNode> {
+        self.sections
+            .iter()
+            .filter(|s| s.tag == "AttachmentList")
+            .flat_map(|s| s.children.iter())
+            .collect()
+    }
+    #[must_use]
+    pub fn to_xml_node(&self) -> XmlNode {
+        XmlNode {
+            tag: "CharacterDefinition".to_owned(),
+            attrs: self.extra_attrs.clone(),
+            children: self.sections.iter().map(Element::to_node).collect(),
+            text: String::new(),
+        }
+    }
+    #[must_use]
+    pub fn serialize(&self) -> String {
+        serialize_root(&self.to_xml_node(), self.has_declaration)
+    }
+    #[must_use]
+    pub fn novel_shapes(&self) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for section in &self.sections {
+            match section.tag.as_str() {
+                "Model" | "AttachmentList" => {
+                    for child in &section.children {
+                        if section.tag == "AttachmentList" && child.tag != "Attachment" {
+                            out.insert(format!(
+                                "unknown element <{}> in AttachmentList",
+                                child.tag
+                            ));
+                        }
+                    }
+                }
+                other => {
+                    out.insert(format!("unknown CharacterDefinition section <{other}>"));
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+}
