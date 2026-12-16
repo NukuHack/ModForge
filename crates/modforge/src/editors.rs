@@ -125,16 +125,11 @@ impl App {
     /// Mod maps first (any loaded mod), then base game.
     fn lookup_local(&self, lang: Language, key: &str) -> Option<String> {
         let forge = self.forge.as_ref()?;
-        for m in &forge.mods {
-            if let Some(v) = m.localizations.get(&lang).and_then(|map| map.get(key)) {
-                return Some(v.clone());
-            }
-        }
         forge
-            .game
-            .localizations
-            .get(&lang)
-            .and_then(|map| map.get(key))
+            .mods
+            .iter()
+            .chain([&forge.game])
+            .find_map(|m| m.localizations.get(&lang).and_then(|map| map.get(key)))
             .cloned()
     }
 
@@ -185,16 +180,17 @@ impl App {
         ui.add_space(8.0);
 
         let labels = [
-            self.t("ui_path_prefix"),
-            self.t("ui_clear_prefix"),
-            self.t("ui_copy_prefix"),
-            self.t("ui_id"),
-            self.t("ui_generate_id"),
-            self.t("ui_copy_id"),
-            self.t("ui_attributes"),
-            self.t("ui_attribute"),
-            self.t("ui_live_preview"),
-        ];
+            "ui_path_prefix",
+            "ui_clear_prefix",
+            "ui_copy_prefix",
+            "ui_id",
+            "ui_generate_id",
+            "ui_copy_id",
+            "ui_attributes",
+            "ui_attribute",
+            "ui_live_preview",
+        ]
+        .map(|k| self.t(k));
         let editor = self.item_editor.as_mut().unwrap();
         let mut changed = false;
         card(ui, "", |ui| {
@@ -307,10 +303,11 @@ impl App {
 
     fn edit_status_and_buttons(&mut self, ui: &mut egui::Ui, item: bool) {
         let dirty = if item {
-            self.item_editor.as_ref().is_some_and(|e| e.dirty)
+            self.item_editor.as_ref().map(|e| e.dirty)
         } else {
-            self.lang_editor.as_ref().is_some_and(|e| e.dirty)
-        };
+            self.lang_editor.as_ref().map(|e| e.dirty)
+        }
+        .unwrap_or_default();
         ui.horizontal(|ui| {
             let (text, color) = if dirty {
                 (self.t("ui_unsaved_changes"), WARNING)
@@ -338,13 +335,12 @@ impl App {
             self.error_key("ui_no_item", &[]);
             return false;
         }
-        for attr in item.attributes() {
-            if let AttrValue::Uuid(v) = &attr.value {
-                if !v.is_empty() && !is_uuid(v) {
-                    self.error(format!("{}: '{v}' is not a valid UUID", attr.name));
-                    return false;
-                }
-            }
+        if let Some((name, v)) = item.attributes().iter().find_map(|attr| match &attr.value {
+            AttrValue::Uuid(v) if !v.is_empty() && !is_uuid(v) => Some((attr.name, v)),
+            _ => None,
+        }) {
+            self.error(format!("{name}: '{v}' is not a valid UUID"));
+            return false;
         }
         true
     }
@@ -463,16 +459,13 @@ impl App {
                         ui.ctx().copy_text(entry.key.clone());
                     }
                 });
-                if ui
+                changed |= ui
                     .add(
                         egui::TextEdit::multiline(&mut entry.value)
                             .desired_rows(3)
                             .desired_width(f32::INFINITY),
                     )
-                    .changed()
-                {
-                    changed = true;
-                }
+                    .changed();
             });
         }
         if changed {
@@ -500,16 +493,11 @@ impl App {
             .map(|e| (e.key.clone(), e.value.clone()))
             .collect();
         let count = entries.len();
-        let saved = if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(target)) {
-            m.add_local(language, entries);
-            true
-        } else {
-            false
-        };
-        if !saved {
+        let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(target)) else {
             self.warn_key("ui_select_mod_first", &[]);
             return;
-        }
+        };
+        m.add_local(language, entries);
         if let Some(e) = &mut self.lang_editor {
             e.dirty = false;
         }
@@ -669,7 +657,6 @@ impl App {
         if selected >= self.storm_editor.as_ref().unwrap().storm().rules.len() {
             return false;
         }
-        let mut delete = false;
         {
             let editor = self.storm_editor.as_mut().unwrap();
             let rule = &mut editor.storm_mut().rules[selected];
@@ -728,9 +715,6 @@ impl App {
         }
         ui.add_space(8.0);
         if danger_button(ui, &self.t("ui_delete_rule")).clicked() {
-            delete = true;
-        }
-        if delete {
             let name = self.storm_editor.as_ref().unwrap().storm().rules[selected]
                 .name()
                 .to_owned();
@@ -784,12 +768,10 @@ fn remove_button(ui: &mut egui::Ui) -> bool {
 }
 
 fn apply_removal<T>(items: &mut Vec<T>, remove: Option<usize>) -> bool {
-    if let Some(i) = remove {
+    remove.is_some_and(|i| {
         items.remove(i);
         true
-    } else {
-        false
-    }
+    })
 }
 
 /// Replace the item equal to `key` in `items`, or push `item`.
@@ -802,19 +784,17 @@ fn upsert_item(items: &mut Vec<ModItem>, key: &ModItem, item: ModItem) {
 }
 
 fn valid_rule_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
+    name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && name[1..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
 }
 
 fn is_uuid(v: &str) -> bool {
     v.len() == 36
-        && v.chars().enumerate().all(|(i, c)| {
+        && v.bytes().enumerate().all(|(i, c)| {
             if [8, 13, 18, 23].contains(&i) {
-                c == '-'
+                c == b'-'
             } else {
                 c.is_ascii_hexdigit()
             }
@@ -858,16 +838,12 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                 changed |= ui.checkbox(b, "").changed();
             }
             AttrValue::Double(d) => {
-                if info.scale != 1.0 {
-                    let mut shown = *d / info.scale;
-                    if ui
-                        .add(egui::DragValue::new(&mut shown).speed(0.5))
-                        .changed()
-                    {
-                        *d = shown * info.scale;
-                        changed = true;
-                    }
-                } else if ui.add(egui::DragValue::new(d).speed(0.5)).changed() {
+                let mut shown = *d / info.scale;
+                if ui
+                    .add(egui::DragValue::new(&mut shown).speed(0.5))
+                    .changed()
+                {
+                    *d = shown * info.scale;
                     changed = true;
                 }
                 if !info.unit.is_empty() {
@@ -935,23 +911,16 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                 // As wide as the editor allows: values range from
                 // one word to full name lists / paths / sentences.
                 let width = ui.available_width().max(120.0);
-                if s.chars().count() > 90 {
-                    if ui
-                        .add(
-                            egui::TextEdit::multiline(s)
-                                .desired_rows(3)
-                                .desired_width(width),
-                        )
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                } else if ui
-                    .add(egui::TextEdit::singleline(s).desired_width(width))
-                    .changed()
-                {
-                    changed = true;
+                changed |= if s.chars().count() > 90 {
+                    ui.add(
+                        egui::TextEdit::multiline(s)
+                            .desired_rows(3)
+                            .desired_width(width),
+                    )
+                } else {
+                    ui.add(egui::TextEdit::singleline(s).desired_width(width))
                 }
+                .changed();
             }
             AttrValue::XmlNode(node) => {
                 ui.vertical(|ui| {
@@ -966,19 +935,16 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                                         .color(MUTED)
                                         .size(12.0),
                                 );
-                                if ui
+                                changed |= ui
                                     .add(
                                         egui::TextEdit::singleline(value)
                                             .desired_width(ui.available_width().max(120.0)),
                                     )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
+                                    .changed();
                             });
                         }
-                    } else if xml_node_editor(ui, node) {
-                        changed = true;
+                    } else {
+                        changed |= xml_node_editor(ui, node);
                     }
                 });
             }
@@ -990,12 +956,9 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
 fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        if ui
+        changed |= ui
             .add(egui::TextEdit::singleline(param.key_mut()).desired_width(150.0))
-            .changed()
-        {
-            changed = true;
-        }
+            .changed();
         // searchable stat picker: filter by the typed key text
         egui::ComboBox::from_id_salt(("buffstat", param.key()))
             .selected_text("▾")
@@ -1027,9 +990,10 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
         if let Some(name) = param.display_name() {
             ui.label(egui::RichText::new(name).color(MUTED).size(12.0));
         }
-        let current_op = match param {
-            BuffParam::Op { op, .. } => Some(*op),
-            BuffParam::Flag(_) => None,
+        let current_op = if let BuffParam::Op { op, .. } = param {
+            Some(*op)
+        } else {
+            None
         };
         egui::ComboBox::from_id_salt(("buffop", param.key()))
             .selected_text(match current_op {
@@ -1110,12 +1074,9 @@ fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> b
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new("<").color(MUTED));
-        if ui
+        changed |= ui
             .add(egui::TextEdit::singleline(&mut node.tag).desired_width(150.0))
-            .changed()
-        {
-            changed = true;
-        }
+            .changed();
         changed |= removable_list(
             ui,
             &mut node.attrs,
@@ -1138,12 +1099,9 @@ fn xml_node_editor_inner(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> b
     if node.children.is_empty() {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("text:").color(MUTED).size(12.0));
-            if ui
+            changed |= ui
                 .add(egui::TextEdit::singleline(&mut node.text).desired_width(300.0))
-                .changed()
-            {
-                changed = true;
-            }
+                .changed();
         });
     }
     ui.indent(("xmlnode-children", path), |ui| {
@@ -1168,11 +1126,8 @@ fn node_list_editor(ui: &mut egui::Ui, nodes: &mut Vec<XmlNode>, default_tag: &s
         true,
         Some((&add_label, false, || XmlNode::new(default_tag))),
         |ui, i, node| {
-            let mut row_changed = false;
-            ui.vertical(|ui| {
-                row_changed = xml_node_editor_at(ui, node, &format!("{default_tag}/{i}"));
-            });
-            row_changed
+            ui.vertical(|ui| xml_node_editor_at(ui, node, &format!("{default_tag}/{i}")))
+                .inner
         },
     )
 }

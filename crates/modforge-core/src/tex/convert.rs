@@ -50,6 +50,10 @@ pub struct Options {
     pub format: ImageFormat,
 }
 
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    crate::util::write_atomic(path, bytes).map_err(|e| TexError::msg(e.to_string()))
+}
+
 fn stem(p: &Path) -> String {
     p.file_stem()
         .map_or_else(|| "texture".into(), |s| s.to_string_lossy().into_owned())
@@ -85,7 +89,7 @@ fn write_all<F: FnOnce(&mut TiffEncoder<SharedBuf>) -> Result<()>>(
         |rc| rc.borrow().get_ref().clone(),
         |cell| cell.into_inner().into_inner(),
     );
-    crate::util::write_atomic(path, &bytes).map_err(|e| TexError::msg(e.to_string()))
+    write_atomic(path, &bytes)
 }
 
 fn write_png<P>(path: &Path, w: u32, h: u32, pixels: &[P::Subpixel]) -> Result<()>
@@ -99,7 +103,7 @@ where
     let mut buf = Cursor::new(Vec::new());
     img.write_to(&mut buf, image::ImageFormat::Png)
         .map_err(|e| TexError::msg(e.to_string()))?;
-    crate::util::write_atomic(path, buf.get_ref()).map_err(|e| TexError::msg(e.to_string()))
+    write_atomic(path, buf.get_ref())
 }
 
 /// Float normal data as 16-bit PNG (PNG has no float; 16-bit keeps the
@@ -115,15 +119,14 @@ fn write_png_rgba_f32(path: &Path, w: u32, h: u32, pixels: &[f32]) -> Result<()>
 /// Folder outputs land in: the explicit dir, a single file's parent,
 /// or beside the input.
 fn output_dir(opts: &Options, input: &Path) -> PathBuf {
-    match &opts.output {
-        Output::Dir(d) => d.clone(),
-        Output::File(f) => f
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
-        Output::BesideInput => input
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
-    }
+    let anchor = match &opts.output {
+        Output::Dir(d) => return d.clone(),
+        Output::File(f) => f,
+        Output::BesideInput => input,
+    };
+    anchor
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -189,17 +192,10 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             // same single output file
             target = target.with_extension("dds");
         }
-        if let Some(p) = target.parent() {
-            if !p.as_os_str().is_empty() {
-                std::fs::create_dir_all(p)?;
-            }
-        }
         let mut bytes = Vec::new();
         tex.color.write(&mut bytes)?;
-        // write via temp file so a crash can never leave a half-written base texture
-        let tmp = target.with_extension("dds.tmp");
-        std::fs::write(&tmp, &bytes)?;
-        std::fs::rename(&tmp, &target)?;
+        // atomic: a crash can never leave a half-written base texture
+        write_atomic(&target, &bytes)?;
         raw_overwrote_base = same_path(&target, input);
         written.push(target);
     }
@@ -253,8 +249,8 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         let f = tex.color.decode_rgba_f32(id0)?;
         let mut px = normal_to_float_rgba(&f.pixels);
         if let Some(a) = merge_alpha {
-            for (i, v) in a.iter().enumerate() {
-                px[i * 4 + 3] = *v as f32 / 255.0;
+            for (px, v) in px.chunks_exact_mut(4).zip(a) {
+                px[3] = *v as f32 / 255.0;
             }
         }
         match opts.format {
@@ -266,8 +262,8 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     } else {
         let mut img = crate::tex::codec::decode_dds_obj(&tex.color)?;
         if let Some(a) = merge_alpha {
-            for (i, v) in a.iter().enumerate() {
-                img.pixels[i * 4 + 3] = *v;
+            for (px, v) in img.pixels.chunks_exact_mut(4).zip(a) {
+                px[3] = *v;
             }
         }
         match opts.format {
@@ -281,22 +277,26 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
 
     // cleanup only after everything succeeded
     if opts.delete_sources {
-        let keep = |p: &Path| written.iter().any(|w| same_path(w, p));
-        for p in tex.color_mips.iter().chain(tex.alpha_mips.iter()) {
-            if !keep(p) {
-                let _ = std::fs::remove_file(p);
-            }
-        }
-        if let Some(a) = &tex.alpha_base {
-            if !keep(a) {
-                let _ = std::fs::remove_file(a);
-            }
-        }
-        if !raw_overwrote_base && !keep(input) {
-            let _ = std::fs::remove_file(input);
-        }
+        delete_unkept(
+            &written,
+            tex.color_mips
+                .iter()
+                .chain(tex.alpha_mips.iter())
+                .map(PathBuf::as_path)
+                .chain(tex.alpha_base.as_deref())
+                .chain((!raw_overwrote_base).then_some(input)),
+        );
     }
     Ok(written)
+}
+
+/// Delete `paths` unless they are among the written outputs.
+fn delete_unkept<'a>(written: &[PathBuf], paths: impl Iterator<Item = &'a Path>) {
+    for p in paths {
+        if !written.iter().any(|w| same_path(w, p)) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 fn has_ext(path: &Path, exts: &[&str]) -> bool {
@@ -476,14 +476,13 @@ fn write_split_dds(bytes: &[u8], base: &Path, alpha: bool) -> Result<Vec<PathBuf
     // companion header has no DDS magic
     main.extend_from_slice(&bytes[if alpha { 4 } else { 0 }..hl]);
     main.extend_from_slice(tail);
-    crate::util::write_atomic(&main_path, &main).map_err(|e| TexError::msg(e.to_string()))?;
+    write_atomic(&main_path, &main)?;
     written.push(main_path);
     let mut part = 0usize;
     for m in (0..first_small).rev() {
         part += 1;
         let p = suffixed(base, &format!(".{part}{suffix}"));
-        crate::util::write_atomic(&p, &data[offset_of(m)..offset_of(m + 1)])
-            .map_err(|e| TexError::msg(e.to_string()))?;
+        write_atomic(&p, &data[offset_of(m)..offset_of(m + 1)])?;
         written.push(p);
     }
     remove_stale_parts(base, part + 1, suffix);
@@ -681,7 +680,7 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     let mut written = Vec::new();
     if opts.save_raw_dds {
         // one combined, unsplit .dds
-        crate::util::write_atomic(&base, &encoded).map_err(|e| TexError::msg(e.to_string()))?;
+        write_atomic(&base, &encoded)?;
         written.push(base.clone());
         // stale split parts would shadow the combined file in the game
         remove_stale_parts(&base, 1, "");
@@ -690,10 +689,7 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     }
 
     if let Some(plane) = alpha_plane {
-        let mut rgba = Vec::with_capacity(plane.len() * 4);
-        for v in &plane {
-            rgba.extend_from_slice(&[*v, *v, *v, 255]);
-        }
+        let rgba: Vec<u8> = plane.iter().flat_map(|v| [*v, *v, *v, 255]).collect();
         let alpha_target = if w < 4 || h < 4 {
             Target::Rgba8
         } else {
@@ -702,8 +698,7 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         let alpha_dds = encode_dds(&rgba, w, h, alpha_target, true)?;
         if opts.save_raw_dds {
             let p = suffixed(&base, ".a");
-            crate::util::write_atomic(&p, &alpha_dds[4.min(alpha_dds.len())..])
-                .map_err(|e| TexError::msg(e.to_string()))?;
+            write_atomic(&p, &alpha_dds[4.min(alpha_dds.len())..])?;
             written.push(p);
         } else {
             written.extend(write_split_dds(&alpha_dds, &base, true)?);
@@ -718,15 +713,10 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     }
 
     if opts.delete_sources {
-        let keep = |p: &Path| written.iter().any(|w| same_path(w, p));
-        if !keep(input) {
-            let _ = std::fs::remove_file(input);
-        }
-        if let Some(a) = &alpha_source {
-            if !keep(a) {
-                let _ = std::fs::remove_file(a);
-            }
-        }
+        delete_unkept(
+            &written,
+            std::iter::once(input).chain(alpha_source.as_deref()),
+        );
     }
     Ok(written)
 }

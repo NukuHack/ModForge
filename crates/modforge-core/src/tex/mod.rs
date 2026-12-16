@@ -39,18 +39,13 @@ impl fmt::Display for TexError {
     }
 }
 impl std::error::Error for TexError {}
-impl From<std::io::Error> for TexError {
-    fn from(e: std::io::Error) -> Self {
-        TexError::Io(e)
-    }
+macro_rules! from_error {
+    ($($ty:ty => $variant:ident),+ $(,)?) => {$(
+        impl From<$ty> for TexError {
+            fn from(e: $ty) -> Self {
+                TexError::$variant(e)
+            }
+        }
+    )+};
 }
-impl From<rusty_dds::Error> for TexError {
-    fn from(e: rusty_dds::Error) -> Self {
-        TexError::Dds(e)
-    }
-}
-impl From<tiff::TiffError> for TexError {
-    fn from(e: tiff::TiffError) -> Self {
-        TexError::Tiff(e)
-    }
-}
+from_error!(std::io::Error => Io, rusty_dds::Error => Dds, tiff::TiffError => Tiff);

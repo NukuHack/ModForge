@@ -48,26 +48,27 @@ pub enum Page {
 
 impl Page {
     pub const fn title_key(self) -> &'static str {
-        match self {
-            Page::Home => "ui_home",
-            Page::Mods => "ui_mods",
-            Page::ModEdit => "ui_mod_edit",
-            Page::Items => "ui_items",
-            Page::ItemEdit => "ui_item_edit",
-            Page::Storm => "ui_storm",
-            Page::Lang => "ui_localization",
-            Page::LangEdit => "ui_localization_edit",
-            Page::Archive => "ui_archive_title",
-            Page::KcdConverter => "ui_kcd_title",
-            Page::Loadouts => "ui_loadouts",
-            Page::Conflicts => "ui_conflicts",
-            Page::Audio => "ui_audio",
-            Page::Skin => "ui_skin",
-            Page::Merge => "ui_merge",
-            Page::Scripts => "ui_scripts",
-            Page::Config => "ui_config",
-            Page::Settings => "ui_settings",
-        }
+        // in enum declaration order
+        [
+            "ui_home",
+            "ui_mods",
+            "ui_mod_edit",
+            "ui_items",
+            "ui_item_edit",
+            "ui_storm",
+            "ui_localization",
+            "ui_localization_edit",
+            "ui_archive_title",
+            "ui_kcd_title",
+            "ui_loadouts",
+            "ui_conflicts",
+            "ui_audio",
+            "ui_skin",
+            "ui_merge",
+            "ui_scripts",
+            "ui_config",
+            "ui_settings",
+        ][self as usize]
     }
 }
 
@@ -163,11 +164,7 @@ impl PartialEq for FilterKey {
         self.generation == other.generation
             && self.source == other.source
             && self.search == other.search
-            && match (self.entry, other.entry) {
-                (Some(a), Some(b)) => std::ptr::eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
+            && self.entry.map(std::ptr::from_ref) == other.entry.map(std::ptr::from_ref)
     }
 }
 impl Eq for FilterKey {}
@@ -306,6 +303,25 @@ pub struct App {
     pub conflict_text: String,
 }
 
+macro_rules! toast_methods {
+    () => {
+        toast_methods!(@one info, info_key, Info);
+        toast_methods!(@one success, success_key, Success);
+        toast_methods!(@one warn, warn_key, Warning);
+        toast_methods!(@one error, error_key, Error);
+    };
+    (@one $name:ident, $keyed:ident, $kind:ident) => {
+        pub fn $name(&mut self, text: String) {
+            self.toast(ToastKind::$kind, text);
+        }
+        /// Keyed variant: translate then toast in one call.
+        pub fn $keyed(&mut self, key: &str, args: &[&str]) {
+            let msg = self.tf(key, args);
+            self.$name(msg);
+        }
+    };
+}
+
 impl App {
     pub fn new(ctx: &egui::Context) -> App {
         apply_theme(ctx);
@@ -405,10 +421,7 @@ impl App {
     }
 
     pub fn t(&self, key: &str) -> String {
-        match &self.forge {
-            Some(f) => f.text(key, &[]),
-            None => key.to_owned(),
-        }
+        self.tf(key, &[])
     }
     pub fn tf(&self, key: &str, args: &[&str]) -> String {
         match &self.forge {
@@ -424,36 +437,7 @@ impl App {
             born: Instant::now(),
         });
     }
-    pub fn info(&mut self, text: String) {
-        self.toast(ToastKind::Info, text);
-    }
-    pub fn success(&mut self, text: String) {
-        self.toast(ToastKind::Success, text);
-    }
-    pub fn warn(&mut self, text: String) {
-        self.toast(ToastKind::Warning, text);
-    }
-    pub fn error(&mut self, text: String) {
-        self.toast(ToastKind::Error, text);
-    }
-    /// Keyed toasts: translate then toast in one call (the two-step
-    /// form exists only where arguments borrow `self`).
-    pub fn info_key(&mut self, key: &str, args: &[&str]) {
-        let msg = self.tf(key, args);
-        self.info(msg);
-    }
-    pub fn success_key(&mut self, key: &str, args: &[&str]) {
-        let msg = self.tf(key, args);
-        self.success(msg);
-    }
-    pub fn warn_key(&mut self, key: &str, args: &[&str]) {
-        let msg = self.tf(key, args);
-        self.warn(msg);
-    }
-    pub fn error_key(&mut self, key: &str, args: &[&str]) {
-        let msg = self.tf(key, args);
-        self.error(msg);
-    }
+    toast_methods!();
 
     /// Set the busy label and run `job` on a thread with a sender
     /// for its result message.
@@ -578,16 +562,17 @@ impl App {
             e.target_mod = remap(e.target_mod);
         }
         if let Some(Modal::Confirm { action, .. }) = &mut self.modal {
-            match action {
-                ConfirmAction::DeleteMod(i) => match remap(Some(*i)) {
+            let index = match action {
+                ConfirmAction::DeleteMod(i) | ConfirmAction::DeleteItem { mod_index: i, .. } => {
+                    Some(i)
+                }
+                _ => None,
+            };
+            if let Some(i) = index {
+                match remap(Some(*i)) {
                     Some(n) => *i = n,
                     None => self.modal = None,
-                },
-                ConfirmAction::DeleteItem { mod_index, .. } => match remap(Some(*mod_index)) {
-                    Some(n) => *mod_index = n,
-                    None => self.modal = None,
-                },
-                _ => {}
+                }
             }
         }
         if self.item_source.is_none() {
@@ -764,24 +749,18 @@ impl App {
         self.icon_cache.clear();
         self.lang_choice = forge.user_config.language;
         self.settings = crate::pages::SettingsForm::from_config(&forge.user_config);
-        self.kcd = KcdPrefs::load(&forge.config_dir.join("kcd-converter.properties"));
-        self.loadouts = Loadouts::load(&forge.config_dir.join("loadouts.properties"));
-        self.conflict_prefs =
-            ConflictPrefs::load(&forge.config_dir.join("conflict-checker.properties"));
+        let dir = &forge.config_dir;
+        self.kcd = KcdPrefs::load(&dir.join("kcd-converter.properties"));
+        self.loadouts = Loadouts::load(&dir.join("loadouts.properties"));
+        self.conflict_prefs = ConflictPrefs::load(&dir.join("conflict-checker.properties"));
         self.conflict_text = forge.text("ui_conflicts_hint", &[]);
-        self.recent =
-            modforge_core::mods::RecentMods::load(&forge.config_dir.join("recent-mods.properties"));
+        self.recent = modforge_core::mods::RecentMods::load(&dir.join("recent-mods.properties"));
+        let state = dir.join("update-check.properties");
         self.forge = Some(forge);
         self.load_item_history();
         // update check in background
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let state = self
-            .forge
-            .as_ref()
-            .unwrap()
-            .config_dir
-            .join("update-check.properties");
         std::thread::spawn(move || {
             if let Some(release) = modforge_core::update::check(
                 &state,
@@ -794,8 +773,17 @@ impl App {
         });
     }
 
+    fn refresh_conflict_report(&mut self, scan: &ScanResult) {
+        let report = ConflictReport::from_scan(scan, &self.conflict_prefs.whitelist);
+        self.conflict_text = modforge_core::conflicts::report_now(&report);
+        self.conflict_report = Some(report);
+    }
+
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
+            if !matches!(msg, JobMsg::ForgeReady(_) | JobMsg::UpdateAvailable(_)) {
+                self.busy = None;
+            }
             match msg {
                 JobMsg::ForgeReady(forge) => self.on_forge_ready(*forge, ctx),
                 JobMsg::Reloaded(forge) => {
@@ -804,7 +792,6 @@ impl App {
                     self.on_forge_ready(*forge, ctx);
                     self.remap_after_rescan(&old);
                     self.success(msg);
-                    self.busy = None;
                 }
                 JobMsg::UpdateAvailable(release) => {
                     // don't clobber a pending confirmation
@@ -813,7 +800,6 @@ impl App {
                     }
                 }
                 JobMsg::Installed(placed, errors) => {
-                    self.busy = None;
                     for name in &placed {
                         self.success_key("ui_mod_installed", &[name]);
                     }
@@ -825,7 +811,6 @@ impl App {
                     }
                 }
                 JobMsg::Exported(name, bumped, error) => {
-                    self.busy = None;
                     if let Some(error) = error {
                         self.error(error);
                     } else {
@@ -833,10 +818,12 @@ impl App {
                         self.success_key("ui_mod_exported", &[&name]);
                     }
                     if let Some(version) = bumped {
-                        if let Some(forge) = &mut self.forge {
-                            if let Some(m) = forge.mods.iter_mut().find(|m| m.id == name) {
-                                m.mod_version = version.clone();
-                            }
+                        if let Some(m) = self
+                            .forge
+                            .as_mut()
+                            .and_then(|f| f.mods.iter_mut().find(|m| m.id == name))
+                        {
+                            m.mod_version = version.clone();
                         }
                         if self.edit_mod.is_some() {
                             self.mod_form.version = version.clone();
@@ -845,9 +832,7 @@ impl App {
                     }
                 }
                 JobMsg::ConflictScan(scan) => {
-                    self.busy = None;
-                    let report = ConflictReport::from_scan(&scan, &self.conflict_prefs.whitelist);
-                    self.conflict_text = modforge_core::conflicts::report_now(&report);
+                    self.refresh_conflict_report(&scan);
                     if !scan.warnings.is_empty() {
                         let _ = write!(
                             self.conflict_text,
@@ -856,11 +841,9 @@ impl App {
                             scan.warnings.join("\n")
                         );
                     }
-                    self.conflict_report = Some(report);
                     self.conflict_scan = Some(*scan);
                 }
                 JobMsg::ArchiveDone(text, ok) => {
-                    self.busy = None;
                     let title = if ok {
                         self.t("ui_archive_done_title")
                     } else {
@@ -869,7 +852,6 @@ impl App {
                     self.modal = Some(Modal::Message { title, body: text });
                 }
                 JobMsg::KcdDone(lines, ok) => {
-                    self.busy = None;
                     self.kcd_log = lines;
                     if ok {
                         self.success_key("ui_kcd_success_message", &[]);
@@ -932,13 +914,13 @@ impl eframe::App for App {
         });
         if find {
             let id = match self.page {
-                Page::Mods => Some("mod_search"),
-                Page::Items => Some("item_search"),
-                Page::Lang => Some("lang_search"),
-                Page::Config => Some("config_search"),
-                _ => None,
+                Page::Mods => "mod_search",
+                Page::Items => "item_search",
+                Page::Lang => "lang_search",
+                Page::Config => "config_search",
+                _ => "",
             };
-            if let Some(id) = id {
+            if !id.is_empty() {
                 #[allow(deprecated, reason = "must match TextEdit::id_source")]
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new(id)));
             }
@@ -1043,22 +1025,22 @@ impl App {
                 .color(ACCENT),
         );
         ui.add_space(12.0);
-        let entries = [
-            Page::Home,
-            Page::Mods,
-            Page::Loadouts,
-            Page::Conflicts,
-            Page::Items,
-            Page::Lang,
-            Page::Archive,
-            Page::KcdConverter,
-            Page::Audio,
-            Page::Skin,
-            Page::Merge,
-            Page::Scripts,
-            Page::Config,
-        ];
-        for page in entries {
+        use Page::*;
+        for page in [
+            Home,
+            Mods,
+            Loadouts,
+            Conflicts,
+            Items,
+            Lang,
+            Archive,
+            KcdConverter,
+            Audio,
+            Skin,
+            Merge,
+            Scripts,
+            Config,
+        ] {
             if self.nav_button(ui, page) {
                 self.navigate(page);
             }
@@ -1071,9 +1053,9 @@ impl App {
             });
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            if self.nav_button(ui, Page::Settings) {
+            if self.nav_button(ui, Settings) {
                 self.settings = crate::pages::SettingsForm::from_config(&self.forge().user_config);
-                self.navigate(Page::Settings);
+                self.navigate(Settings);
             }
             ui.label(
                 egui::RichText::new(format!("v{}", modforge_core::update::app_version()))
@@ -1091,12 +1073,7 @@ impl App {
         let screen = ctx.content_rect();
         let mut y = screen.bottom() - 12.0;
         for (i, toast) in self.toasts.iter().enumerate().rev() {
-            let color = match toast.kind {
-                ToastKind::Info => TEXT,
-                ToastKind::Success => SUCCESS,
-                ToastKind::Warning => WARNING,
-                ToastKind::Error => DANGER,
-            };
+            let color = [TEXT, SUCCESS, WARNING, DANGER][toast.kind as usize];
             y -= 50.0;
             egui::Area::new(egui::Id::unique(("toast", i)))
                 .fixed_pos(egui::pos2(screen.right() - 332.0, y))
@@ -1117,14 +1094,12 @@ impl App {
     /// OK/Cancel (or Add/Cancel) row shared by every modal:
     /// Some(true) = confirm clicked, Some(false) = cancel.
     fn modal_buttons(&self, ui: &mut egui::Ui, ok_label: &str) -> Option<bool> {
+        ui.add_space(14.0);
         let mut clicked = None;
         ui.horizontal(|ui| {
-            if ui.button(ok_label).clicked() {
-                clicked = Some(true);
-            }
-            if ui.button(self.t("ui_cancel")).clicked() {
-                clicked = Some(false);
-            }
+            let ok = ui.button(ok_label).clicked();
+            let cancel = ui.button(self.t("ui_cancel")).clicked();
+            clicked = ok.then_some(true).or_else(|| cancel.then_some(false));
         });
         clicked
     }
@@ -1132,14 +1107,11 @@ impl App {
     /// OK/Cancel row that runs `on_ok` and reports whether the
     /// modal should close (either button).
     fn modal_action(&self, ui: &mut egui::Ui, ok_label: &str, on_ok: impl FnOnce()) -> bool {
-        match self.modal_buttons(ui, ok_label) {
-            Some(true) => {
-                on_ok();
-                true
-            }
-            Some(false) => true,
-            None => false,
+        let clicked = self.modal_buttons(ui, ok_label);
+        if clicked == Some(true) {
+            on_ok();
         }
+        clicked.is_some()
     }
 
     fn modal_scroll(
@@ -1159,15 +1131,13 @@ impl App {
     fn modal_mod_combo(&self, ui: &mut egui::Ui, id_salt: &'static str, selected: &mut usize) {
         let mods: &[modforge_core::model::ModData] =
             self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-        let mut sel = *selected;
         egui::ComboBox::from_id_salt(id_salt)
-            .selected_text(mods.get(sel).map_or("", |m| m.name.as_str()))
+            .selected_text(mods.get(*selected).map_or("", |m| m.name.as_str()))
             .show_ui(ui, |ui| {
                 for (i, m) in mods.iter().enumerate() {
-                    ui.selectable_value(&mut sel, i, &m.name);
+                    ui.selectable_value(selected, i, &m.name);
                 }
             });
-        *selected = sel;
     }
 
     fn modal_ui(&mut self, ctx: &egui::Context) {
@@ -1206,7 +1176,6 @@ impl App {
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
                         ui.label(body.as_str());
-                        ui.add_space(14.0);
                         close = self.modal_action(ui, "OK", || action = Some(a.clone()));
                     }
                     Modal::Message { title, body } => {
@@ -1226,7 +1195,6 @@ impl App {
                         ui.add_space(8.0);
                         self.modal_mod_combo(ui, "add_to_mod", selected);
                         let sel = *selected;
-                        ui.add_space(14.0);
                         let add_label = self.t("ui_add");
                         close = self.modal_action(ui, &add_label, || {
                             add_to_mod = Some(((**item).clone(), sel));
@@ -1245,7 +1213,6 @@ impl App {
                         self.modal_mod_combo(ui, "add_bundle_to_mod", selected);
                         let sel = *selected;
                         ui.checkbox(new_ids, "Assign new random ids (recommended)");
-                        ui.add_space(14.0);
                         let add_label = self.t("ui_add");
                         close = self.modal_action(ui, &add_label, || {
                             add_bundle = Some((items.clone(), sel, *new_ids));
@@ -1266,7 +1233,6 @@ impl App {
                             }
                         });
                         *selected = sel;
-                        ui.add_space(14.0);
                         close = self.modal_action(ui, "OK", || restore = entries.get(sel).cloned());
                     }
                     Modal::Whitelist { entries } => {
@@ -1278,7 +1244,6 @@ impl App {
                                 ui.checkbox(selected, label.as_str());
                             }
                         });
-                        ui.add_space(14.0);
                         close = self.modal_action(ui, "OK", || {
                             whitelist = Some(
                                 entries
@@ -1296,7 +1261,6 @@ impl App {
                             "ui_update_available",
                             &[&release.tag, modforge_core::update::app_version()],
                         ));
-                        ui.add_space(14.0);
                         close =
                             self.modal_action(ui, "OK", || open_url = Some(release.url.clone()));
                     }
@@ -1306,23 +1270,17 @@ impl App {
                         errors,
                         warnings,
                     } => {
-                        let title = if *errors > 0 {
-                            self.tf(
-                                "ui_export_check_errors",
-                                &[&errors.to_string(), &warnings.to_string()],
-                            )
+                        let key = if *errors > 0 {
+                            "ui_export_check_errors"
                         } else {
-                            self.tf(
-                                "ui_export_check_warnings",
-                                &[&errors.to_string(), &warnings.to_string()],
-                            )
+                            "ui_export_check_warnings"
                         };
+                        let title = self.tf(key, &[&errors.to_string(), &warnings.to_string()]);
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
                         Self::modal_scroll(ui, "modal_about", 300.0, |ui| {
                             ui.label(body.as_str());
                         });
-                        ui.add_space(14.0);
                         close = self.modal_action(ui, "OK", || export_anyway = Some(*mod_index));
                     }
                 }
@@ -1350,10 +1308,9 @@ impl App {
                     .conflict_prefs
                     .save(&forge.config_dir.join("conflict-checker.properties"));
             }
-            if let Some(scan) = &self.conflict_scan {
-                let report = ConflictReport::from_scan(scan, &self.conflict_prefs.whitelist);
-                self.conflict_text = modforge_core::conflicts::report_now(&report);
-                self.conflict_report = Some(report);
+            if let Some(scan) = self.conflict_scan.take() {
+                self.refresh_conflict_report(&scan);
+                self.conflict_scan = Some(scan);
             }
         }
         if let Some(url) = open_url {
@@ -1368,10 +1325,8 @@ impl App {
         match action {
             ConfirmAction::DeleteMod(index) => self.delete_mod(index),
             ConfirmAction::DeleteItem { mod_index, item } => {
-                if let Some(forge) = &mut self.forge {
-                    if let Some(m) = forge.mods.get_mut(mod_index) {
-                        m.items.retain(|i| i != &*item);
-                    }
+                if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
+                    m.items.retain(|i| i != &*item);
                 }
                 self.selected_item = None;
                 self.success_key("ui_item_deleted", &[&item.id]);
@@ -1529,14 +1484,18 @@ fn system_cjk_fonts() -> Vec<Vec<u8>> {
                 scan(&path, depth - 1, out);
             } else {
                 let name = entry.file_name().to_string_lossy().to_lowercase();
-                if (name.contains("cjk")
-                    || name.contains("notosanssc")
-                    || name.contains("notosanstc")
-                    || name.contains("notosansjp")
-                    || name.contains("notosanskr")
-                    || name.contains("wqy")
-                    || name.contains("nanum")
-                    || name.contains("droidsansfallback"))
+                if [
+                    "cjk",
+                    "notosanssc",
+                    "notosanstc",
+                    "notosansjp",
+                    "notosanskr",
+                    "wqy",
+                    "nanum",
+                    "droidsansfallback",
+                ]
+                .iter()
+                .any(|k| name.contains(k))
                     && !name.contains("bold")
                     && !name.contains("serif")
                 {
@@ -1546,32 +1505,29 @@ fn system_cjk_fonts() -> Vec<Vec<u8>> {
         }
     }
     let mut scanned = Vec::new();
-    scan(Path::new("/usr/share/fonts"), 3, &mut scanned);
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        scan(&home.join(".local/share/fonts"), 3, &mut scanned);
-        scan(&home.join(".fonts"), 3, &mut scanned);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    for dir in [
+        Some(PathBuf::from("/usr/share/fonts")),
+        home.as_ref().map(|h| h.join(".local/share/fonts")),
+        home.as_ref().map(|h| h.join(".fonts")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        scan(&dir, 3, &mut scanned);
     }
     scanned.sort();
     paths.extend(scanned);
 
     let mut seen = std::collections::HashSet::new();
-    let mut fonts = Vec::new();
-    for path in paths {
-        if fonts.len() >= 4 {
-            break;
-        }
-        if !seen.insert(path.clone()) {
-            continue;
-        }
-        if let Ok(bytes) = std::fs::read(&path) {
-            // sanity: a real font file, not an error page or empty stub
-            if bytes.len() > 100_000 {
-                fonts.push(bytes);
-            }
-        }
-    }
-    fonts
+    paths
+        .into_iter()
+        .filter(|path| seen.insert(path.clone()))
+        .filter_map(|path| std::fs::read(path).ok())
+        // sanity: a real font file, not an error page or empty stub
+        .filter(|bytes| bytes.len() > 100_000)
+        .take(4)
+        .collect()
 }
 
 pub fn install_fonts(ctx: &egui::Context) {
@@ -1579,21 +1535,25 @@ pub fn install_fonts(ctx: &egui::Context) {
     // egui's bundled font has no CJK/Cyrillic-ext/arrows, which rendered
     // as boxes on systems without a CJK font installed.
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "symbols".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../../../assets/fonts/ModForgeSymbols.ttf"
-        ))),
-    );
-    fonts.font_data.insert(
-        "cjk-subset".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../../../assets/fonts/ModForgeCJK.otf"
-        ))),
-    );
+    for (name, bytes) in [
+        (
+            "symbols",
+            &include_bytes!("../../../assets/fonts/ModForgeSymbols.ttf")[..],
+        ),
+        (
+            "cjk-subset",
+            &include_bytes!("../../../assets/fonts/ModForgeCJK.otf")[..],
+        ),
+    ] {
+        fonts.font_data.insert(
+            name.to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(bytes)),
+        );
+    }
     // System CJK fonts cover game/user text beyond the subset; they go
     // before the subset in the fallback list so full coverage wins.
     let system = system_cjk_fonts();
+    let system_count = system.len();
     for (i, bytes) in system.into_iter().enumerate() {
         fonts.font_data.insert(
             format!("cjk-system-{i}"),
@@ -1603,33 +1563,31 @@ pub fn install_fonts(ctx: &egui::Context) {
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         let list = fonts.families.entry(family).or_default();
         list.push("symbols".to_owned());
-        let mut i = 0;
-        while fonts.font_data.contains_key(&format!("cjk-system-{i}")) {
-            list.push(format!("cjk-system-{i}"));
-            i += 1;
-        }
+        list.extend((0..system_count).map(|i| format!("cjk-system-{i}")));
         list.push("cjk-subset".to_owned());
     }
     ctx.set_fonts(fonts);
 }
 
+fn spawn(program: &str, args: &[&str]) {
+    let _ = std::process::Command::new(program).args(args).spawn();
+}
+
 pub fn open_in_file_manager(path: &Path) {
     #[cfg(target_os = "windows")]
-    let cmd = ("explorer", vec![path.to_string_lossy().into_owned()]);
+    let program = "explorer";
     #[cfg(target_os = "macos")]
-    let cmd = ("open", vec![path.to_string_lossy().into_owned()]);
+    let program = "open";
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let cmd = ("xdg-open", vec![path.to_string_lossy().into_owned()]);
-    let _ = std::process::Command::new(cmd.0).args(&cmd.1).spawn();
+    let program = "xdg-open";
+    spawn(program, &[&path.to_string_lossy()]);
 }
 
 pub fn open_in_browser(url: &str) {
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
-        .spawn();
+    spawn("rundll32", &["url.dll,FileProtocolHandler", url]);
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    spawn("open", &[url]);
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    spawn("xdg-open", &[url]);
 }

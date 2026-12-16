@@ -61,18 +61,12 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
 fn info(path: &str) -> Result<ExitCode, String> {
     let tex = kcd::load(&PathBuf::from(path)).map_err(|e| e.to_string())?;
     let (w, h, _) = tex.color.mip_dimensions(0).map_err(|e| e.to_string())?;
-    println!("file:     {path}");
-    println!("size:     {w}x{h}");
-    println!("mips:     {}", tex.color.header.mip_map_count.unwrap_or(1));
-    println!("format:   {:?}", tex.color.get_dxgi_format());
-    println!("parts:    {} extra mip file(s)", tex.color_mips.len());
     println!(
-        "alpha:    {}",
-        if tex.alpha.is_some() {
-            "yes (.a companion)"
-        } else {
-            "no"
-        }
+        "file:     {path}\nsize:     {w}x{h}\nmips:     {}\nformat:   {:?}\nparts:    {} extra mip file(s)\nalpha:    {}",
+        tex.color.header.mip_map_count.unwrap_or(1),
+        tex.color.get_dxgi_format(),
+        tex.color_mips.len(),
+        if tex.alpha.is_some() { "yes (.a companion)" } else { "no" }
     );
     Ok(ExitCode::SUCCESS)
 }
@@ -104,12 +98,13 @@ fn convert_cmd(args: &[String], importer: bool) -> Result<ExitCode, String> {
         return Err(format!("{} does not exist", input.display()));
     }
     if input.is_dir() {
-        let results = if importer {
-            convert::import_batch(&input, output.as_deref(), &opts, recursive)
+        let run_batch = if importer {
+            convert::import_batch
         } else {
-            convert::batch(&input, output.as_deref(), &opts, recursive)
-        }
-        .map_err(|e| e.to_string())?;
+            convert::batch
+        };
+        let results =
+            run_batch(&input, output.as_deref(), &opts, recursive).map_err(|e| e.to_string())?;
         let mut failed = 0;
         for (file, r) in &results {
             match r {
@@ -149,11 +144,12 @@ fn convert_cmd(args: &[String], importer: bool) -> Result<ExitCode, String> {
         Some(o) => opts.output = convert::Output::Dir(o),
         None => {}
     }
-    let result = if importer {
-        convert::import(&input, &opts)
+    let run_one = if importer {
+        convert::import
     } else {
-        convert::convert(&input, &opts)
+        convert::convert
     };
+    let result = run_one(&input, &opts);
     match result {
         Ok(out) => {
             for f in out {

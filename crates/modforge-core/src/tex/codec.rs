@@ -62,14 +62,6 @@ pub fn decode_dds_obj(dds: &Dds) -> Result<Rgba> {
     })
 }
 
-/// Decode a DDS file, assembling KCD split parts (`.dds.1..N`) when present.
-pub fn decode_dds_file(path: &std::path::Path) -> Result<Rgba> {
-    match crate::tex::kcd::load(path) {
-        Ok(tex) => decode_dds_obj(&tex.color),
-        Err(_) => decode_dds(&std::fs::read(path)?),
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Bc1,
@@ -131,20 +123,39 @@ pub fn encode_dds_srgb(
     target: Target,
     mips: bool,
 ) -> Result<Vec<u8>> {
-    let bytes = encode_dds(rgba, width, height, target, mips)?;
-    let mut dds = Dds::read_limited(bytes.as_slice(), MAX_DDS_BYTES)?;
-    if let Some(h10) = &mut dds.header10 {
-        use rusty_dds::DxgiFormat::*;
-        h10.dxgi_format = match h10.dxgi_format {
-            BC1_UNorm => BC1_UNorm_sRGB,
-            BC2_UNorm => BC2_UNorm_sRGB,
-            BC3_UNorm => BC3_UNorm_sRGB,
-            BC7_UNorm => BC7_UNorm_sRGB,
-            R8G8B8A8_UNorm => R8G8B8A8_UNorm_sRGB,
-            other => other,
-        };
+    let mut bytes = encode_dds(rgba, width, height, target, mips)?;
+    // DX10 header: fourCC at 84, dxgiFormat (u32 LE) at 128. The sRGB
+    // twin of each colour format below is exactly UNorm + 1
+    // (R8G8B8A8 28->29, BC1 71->72, BC2 74->75, BC3 77->78, BC7 98->99),
+    // so patch in place instead of re-parsing and re-writing the payload.
+    if bytes.len() >= 148 && &bytes[84..88] == b"DX10" {
+        let fmt = u32::from_le_bytes(bytes[128..132].try_into().unwrap_or_default());
+        if matches!(fmt, 28 | 71 | 74 | 77 | 98) {
+            bytes[128..132].copy_from_slice(&(fmt + 1).to_le_bytes());
+        }
     }
-    let mut out = Vec::new();
-    dds.write(&mut out)?;
-    Ok(out)
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_dds::DxgiFormat::*;
+
+    #[test]
+    fn srgb_patch_tags_colour_formats_only() {
+        let px = [255u8; 4 * 4 * 4];
+        for (target, want) in [
+            (Target::Bc1, BC1_UNorm_sRGB),
+            (Target::Bc3, BC3_UNorm_sRGB),
+            (Target::Bc7, BC7_UNorm_sRGB),
+            (Target::Rgba8, R8G8B8A8_UNorm_sRGB),
+            (Target::Bc5, BC5_UNorm),
+            (Target::Bc4, BC4_UNorm),
+        ] {
+            let bytes = encode_dds_srgb(&px, 4, 4, target, false).unwrap();
+            let dds = Dds::read_limited(bytes.as_slice(), MAX_DDS_BYTES).unwrap();
+            assert_eq!(dds.get_dxgi_format(), Some(want), "{target:?}");
+        }
+    }
 }

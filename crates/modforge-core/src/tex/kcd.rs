@@ -89,19 +89,16 @@ fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: &[Vec<u8>], what: &str) 
         main.extend_from_slice(c);
     }
     main.extend_from_slice(&tail);
-    let dds = Dds::read_limited(main.as_slice(), MAX_DDS_BYTES).map_err(|e| {
+    let fail = |e: rusty_dds::Error| {
         TexError::msg(format!(
             "{what}: failed to load all necessary MIP levels ({e})"
         ))
-    })?;
+    };
+    let dds = Dds::read_limited(main.as_slice(), MAX_DDS_BYTES).map_err(fail)?;
     // The reader tolerates short payloads; verify the *last* mip is fully present.
     let mips = dds.header.mip_map_count.unwrap_or(1).max(1);
     dds.surface(SubresourceId::new(mips - 1, 0, 0))
-        .map_err(|e| {
-            TexError::msg(format!(
-                "{what}: failed to load all necessary MIP levels ({e})"
-            ))
-        })?;
+        .map_err(fail)?;
     Ok(dds)
 }
 

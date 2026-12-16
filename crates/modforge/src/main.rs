@@ -32,24 +32,16 @@ fn main() -> std::process::ExitCode {
     if argv0.contains("modforge-tex") {
         return tex_cli::main_entry(&args[1..]);
     }
-    if let Some(arg) = args.get(1) {
-        if arg == "--version" || arg == "-V" {
+    match args.get(1).map(String::as_str) {
+        Some("--version" | "-V") => {
             println!("ModForge {}", modforge_core::update::app_version());
             return std::process::ExitCode::SUCCESS;
         }
-        if arg == "tex" {
-            return tex_cli::main_entry(&args[2..]);
-        }
-        if arg == "--scan-paks" {
-            return scan_paks(&args[2..]);
-        }
-        if arg == "--set" {
-            return set_setting(&args[2..]);
-        }
-        if arg == "--settings" {
-            return show_settings();
-        }
-        if arg == "--help" || arg == "-h" {
+        Some("tex") => return tex_cli::main_entry(&args[2..]),
+        Some("--scan-paks") => return scan_paks(&args[2..]),
+        Some("--set") => return set_setting(&args[2..]),
+        Some("--settings") => return show_settings(),
+        Some("--help" | "-h") => {
             println!(
                 "ModForge {}\n\nUSAGE:\n  ModForge                     start the GUI\n  \
                  ModForge tex …               texture converter CLI (see: ModForge tex --help)\n  \
@@ -63,6 +55,7 @@ fn main() -> std::process::ExitCode {
             );
             return std::process::ExitCode::SUCCESS;
         }
+        _ => {}
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ModForge")
@@ -75,17 +68,18 @@ fn main() -> std::process::ExitCode {
         viewport,
         ..Default::default()
     };
-    match eframe::run_native(
+    eframe::run_native(
         "ModForge",
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx)))),
-    ) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(e) => {
+    )
+    .map_or_else(
+        |e| {
             eprintln!("error: {e}");
             std::process::ExitCode::FAILURE
-        }
-    }
+        },
+        |()| std::process::ExitCode::SUCCESS,
+    )
 }
 
 fn load_icon() -> Option<egui::IconData> {
@@ -164,29 +158,27 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
             "--summary" => filter.summary = true,
             "--failed-only" => filter.failed_only = true,
             "--hide-skipped" | "--no-skipped" => filter.hide_skipped = true,
-            "--grep" => {
-                if let Some(text) = iter.next() {
-                    filter.grep = Some(text.to_lowercase());
-                } else {
-                    return usage_error("--grep needs a text argument");
-                }
-            }
-            "--ext" => {
-                if let Some(ext) = iter.next() {
-                    filter.exts.extend(
-                        ext.split(',')
+            "--grep" | "--ext" | "--limit" => {
+                let Some(value) = iter.next() else {
+                    let what = match arg.as_str() {
+                        "--grep" => "a text",
+                        "--ext" => "an extension",
+                        _ => "a number",
+                    };
+                    return usage_error(&format!("{arg} needs {what} argument"));
+                };
+                match arg.as_str() {
+                    "--grep" => filter.grep = Some(value.to_lowercase()),
+                    "--ext" => filter.exts.extend(
+                        value
+                            .split(',')
                             .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
                             .filter(|e| !e.is_empty()),
-                    );
-                } else {
-                    return usage_error("--ext needs an extension argument");
-                }
-            }
-            "--limit" => {
-                if let Some(n) = iter.next().and_then(|n| n.parse::<usize>().ok()) {
-                    filter.limit = Some(n);
-                } else {
-                    return usage_error("--limit needs a number argument");
+                    ),
+                    _ => match value.parse::<usize>() {
+                        Ok(n) => filter.limit = Some(n),
+                        Err(_) => return usage_error("--limit needs a number argument"),
+                    },
                 }
             }
             "--help" | "-h" => {
@@ -256,11 +248,12 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         if filter.failed_only && shown.is_empty() {
             return;
         }
-        let kinds: Vec<String> = report
+        let kinds = report
             .by_kind
             .iter()
             .map(|(kind, count)| format!("{kind} {count}"))
-            .collect();
+            .collect::<Vec<_>>()
+            .join(", ");
         println!(
             "\n{}: parsed {} of {} file(s){}{}, could not parse {}",
             report.source,
@@ -269,7 +262,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
             if kinds.is_empty() {
                 String::new()
             } else {
-                format!(" ({})", kinds.join(", "))
+                format!(" ({kinds})")
             },
             if report.items > 0 {
                 format!(", {} item(s) extracted", report.items)

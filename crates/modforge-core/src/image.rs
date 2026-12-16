@@ -24,63 +24,22 @@ pub enum FormatProfile {
 impl FormatProfile {
     /// (profile, display name, target, sRGB, filename suffixes) in
     /// suffix-detection order (the Java order).
+    #[rustfmt::skip]
     const TABLE: &[(Self, &str, Target, bool, &[&str])] = &[
-        (
-            Self::Diffuse,
-            "Diffuse",
-            Target::Bc7,
-            true,
-            &["_dif", "_d", "_diffuse", "_albedo", "_color", "_colour"],
-        ),
-        (
-            Self::Normal,
-            "Normal",
-            Target::Bc5,
-            false,
-            &["_ddna", "_ddn", "_nrm", "_n", "_normal", "_nor"],
-        ),
-        (
-            Self::Specular,
-            "Specular",
-            Target::Bc5,
-            false,
-            &["_spec", "_s", "_specular", "_rough", "_roughness"],
-        ),
+        (Self::Diffuse, "Diffuse", Target::Bc7, true, &["_dif", "_d", "_diffuse", "_albedo", "_color", "_colour"]),
+        (Self::Normal, "Normal", Target::Bc5, false, &["_ddna", "_ddn", "_nrm", "_n", "_normal", "_nor"]),
+        (Self::Specular, "Specular", Target::Bc5, false, &["_spec", "_s", "_specular", "_rough", "_roughness"]),
         (Self::Gloss, "Gloss", Target::Bc3, false, &["_gloss", "_g"]),
-        (
-            Self::AmbientOcclusion,
-            "Ambient Occlusion",
-            Target::Bc1,
-            false,
-            &["_ao", "_ambientocclusion", "_occlusion"],
-        ),
-        (
-            Self::Emissive,
-            "Emissive",
-            Target::Bc1,
-            true,
-            &["_emissive", "_e", "_emit"],
-        ),
-        (
-            Self::Mask,
-            "Mask",
-            Target::Bc3,
-            false,
-            &["_mask", "_msk", "_m"],
-        ),
+        (Self::AmbientOcclusion, "Ambient Occlusion", Target::Bc1, false, &["_ao", "_ambientocclusion", "_occlusion"]),
+        (Self::Emissive, "Emissive", Target::Bc1, true, &["_emissive", "_e", "_emit"]),
+        (Self::Mask, "Mask", Target::Bc3, false, &["_mask", "_msk", "_m"]),
         (Self::Id, "ID", Target::Rgba8, false, &["_id"]),
         (Self::Unknown, "Unknown", Target::Bc7, true, &[]),
     ];
 
+    /// TABLE rows are in enum order.
     const fn row(self) -> &'static (Self, &'static str, Target, bool, &'static [&'static str]) {
-        let mut i = 0;
-        while i < Self::TABLE.len() {
-            if Self::TABLE[i].0 as u8 == self as u8 {
-                return &Self::TABLE[i];
-            }
-            i += 1;
-        }
-        &Self::TABLE[Self::TABLE.len() - 1]
+        &Self::TABLE[self as usize]
     }
     #[must_use]
     pub const fn display_name(&self) -> &'static str {
@@ -181,29 +140,27 @@ pub fn import_texture(
         detected_source_format: "Unknown".to_owned(),
         ..Default::default()
     };
-    let (width, height, pixels, format) = if bytes.starts_with(b"DDS ") {
-        match decode_dds(bytes) {
-            Ok(rgba) => (rgba.width, rgba.height, rgba.pixels, "DDS".to_owned()),
-            Err(e) => {
-                result.warnings.push(format!("Cannot read DDS: {e}"));
-                result.action_required = Some("select a readable texture file".into());
-                return result;
-            }
-        }
+    let decoded = if bytes.starts_with(b"DDS ") {
+        decode_dds(bytes)
+            .map(|r| (r.width, r.height, r.pixels, "DDS".to_owned()))
+            .map_err(|e| format!("Cannot read DDS: {e}"))
     } else {
-        match image::load_from_memory(bytes) {
-            Ok(img) => {
+        image::load_from_memory(bytes)
+            .map(|img| {
                 let rgba = img.to_rgba8();
                 let (w, h) = rgba.dimensions();
                 let format = image::guess_format(bytes)
                     .map_or_else(|_| "Raster".into(), |f| format!("{f:?}"));
                 (w, h, rgba.into_raw(), format)
-            }
-            Err(e) => {
-                result.warnings.push(format!("Cannot read image: {e}"));
-                result.action_required = Some("select a readable texture file".into());
-                return result;
-            }
+            })
+            .map_err(|e| format!("Cannot read image: {e}"))
+    };
+    let (width, height, pixels, format) = match decoded {
+        Ok(d) => d,
+        Err(e) => {
+            result.warnings.push(e);
+            result.action_required = Some("select a readable texture file".into());
+            return result;
         }
     };
     result.detected_source_format = format;
@@ -285,22 +242,31 @@ impl Default for KcdPrefs {
 }
 
 impl KcdPrefs {
-    const fn bool_fields(&mut self) -> [(&'static str, &mut bool); 7] {
+    const BOOL_KEYS: [&'static str; 7] = [
+        "saveRaw",
+        "separateGloss",
+        "deleteSource",
+        "recursive",
+        "rememberPaths",
+        "importer",
+        "png",
+    ];
+    const fn bool_fields(&mut self) -> [&mut bool; 7] {
         [
-            ("saveRaw", &mut self.save_raw),
-            ("separateGloss", &mut self.separate_gloss),
-            ("deleteSource", &mut self.delete_source),
-            ("recursive", &mut self.recursive),
-            ("rememberPaths", &mut self.remember_paths),
-            ("importer", &mut self.importer),
-            ("png", &mut self.png),
+            &mut self.save_raw,
+            &mut self.separate_gloss,
+            &mut self.delete_source,
+            &mut self.recursive,
+            &mut self.remember_paths,
+            &mut self.importer,
+            &mut self.png,
         ]
     }
     #[must_use]
     pub fn load(path: &Path) -> KcdPrefs {
         let props = Properties::load(path);
         let mut prefs = KcdPrefs::default();
-        for (key, slot) in prefs.bool_fields() {
+        for (key, slot) in KcdPrefs::BOOL_KEYS.into_iter().zip(prefs.bool_fields()) {
             if let Some(v) = props.get(key) {
                 *slot = v.eq_ignore_ascii_case("true");
             }
@@ -317,15 +283,8 @@ impl KcdPrefs {
             props.set("input", self.input.clone());
             props.set("output", self.output.clone());
         }
-        for (key, value) in [
-            ("saveRaw", self.save_raw),
-            ("separateGloss", self.separate_gloss),
-            ("deleteSource", self.delete_source),
-            ("recursive", self.recursive),
-            ("rememberPaths", self.remember_paths),
-            ("importer", self.importer),
-            ("png", self.png),
-        ] {
+        let mut copy = self.clone();
+        for (key, value) in Self::BOOL_KEYS.into_iter().zip(copy.bool_fields()) {
             props.set(key, value.to_string());
         }
         props.save_atomic(path, "ModForge KCD converter")
