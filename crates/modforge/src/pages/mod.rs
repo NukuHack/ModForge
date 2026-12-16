@@ -26,6 +26,7 @@ mod conflicts;
 mod items;
 mod lang;
 mod loadouts;
+mod materials;
 mod merge;
 mod mods;
 mod scripts;
@@ -100,6 +101,54 @@ pub struct AudioState {
     pub playing: Option<PathBuf>,
     pub stream: Option<rodio::OutputStream>,
     pub sink: Option<rodio::Sink>,
+}
+
+/// One loaded material plus its editor bookkeeping.
+pub struct MaterialEntryState {
+    pub collected: modforge_core::material::CollectedMaterial,
+    /// Lowercased search haystack, computed at load.
+    pub search_text: String,
+    /// Serialized form as loaded/last saved; dirty is derived.
+    pub saved_text: String,
+}
+
+impl MaterialEntryState {
+    pub fn new(collected: modforge_core::material::CollectedMaterial) -> Self {
+        let search_text = collected.search_text();
+        let saved_text = collected.file.serialize();
+        MaterialEntryState {
+            collected,
+            search_text,
+            saved_text,
+        }
+    }
+    pub fn dirty(&self) -> bool {
+        self.collected.file.serialize() != self.saved_text
+    }
+}
+
+#[derive(Default)]
+pub struct MaterialsState {
+    pub entries: Vec<MaterialEntryState>,
+    pub selected: Option<usize>,
+    /// 0 = root material, 1.. = sub-materials.
+    pub material_index: usize,
+    pub search: String,
+    pub filter_cache: Option<(String, Vec<usize>)>,
+    pub source_label: String,
+    pub new_attr_name: String,
+    pub new_attr_value: String,
+    pub new_param_name: String,
+    pub new_param_value: String,
+    /// Cached dirty flag (serializing every entry per frame to
+    /// derive it would tax the frame at base-game scale).
+    pub dirty: bool,
+}
+
+impl MaterialsState {
+    pub fn refresh_dirty(&mut self) {
+        self.dirty = self.entries.iter().any(|e| e.dirty());
+    }
 }
 
 #[derive(Default)]
@@ -382,6 +431,7 @@ impl App {
             Page::Loadouts => self.loadouts_page(ui),
             Page::Conflicts => self.conflicts_page(ui),
             Page::Audio => self.audio_page(ui),
+            Page::Materials => self.materials_page(ui),
             Page::Skin => self.skin_page(ui),
             Page::Merge => self.merge_page(ui),
             Page::Scripts => self.scripts_page(ui),

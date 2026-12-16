@@ -1174,6 +1174,11 @@
 		<Cell>Config (.cfg)</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_materials</Cell>
+		<Cell/>
+		<Cell>Materials</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_skin</Cell>
 		<Cell/>
 		<Cell>Skin / Hiding Groups</Cell>

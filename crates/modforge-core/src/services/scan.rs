@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScanKind {
     Adb,
+    Mtl,
     Xml,
     Ent,
     Json,
@@ -34,6 +35,7 @@ impl ScanKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             ScanKind::Adb => "adb",
+            ScanKind::Mtl => "mtl",
             ScanKind::Xml => "xml",
             ScanKind::Ent => "ent",
             ScanKind::Json => "json",
@@ -59,6 +61,7 @@ pub enum ScanFailureReason {
     SkippedBinary,
     XmlParseFailed,
     AdbParseFailed,
+    MtlParseFailed,
     NotValidText,
     BinaryContent,
     /// Detail-carrying failures (JSON error, unreadable entry/pak).
@@ -78,6 +81,7 @@ impl std::fmt::Display for ScanFailureReason {
             ScanFailureReason::SkippedBinary => f.write_str("skipped (binary/image/table)"),
             ScanFailureReason::XmlParseFailed => f.write_str("XML parse failed"),
             ScanFailureReason::AdbParseFailed => f.write_str("ADB parse failed"),
+            ScanFailureReason::MtlParseFailed => f.write_str("MTL parse failed"),
             ScanFailureReason::NotValidText => f.write_str("not valid text"),
             ScanFailureReason::BinaryContent => f.write_str("binary content"),
             ScanFailureReason::Message(message) => f.write_str(message),
@@ -244,8 +248,15 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
             let db = crate::adb::AnimDb::parse(data).ok_or(ScanFailureReason::AdbParseFailed)?;
             Ok((ScanKind::Adb, db.fragment_count()))
         }
-        // .mtl material files are XML too (5k+ of them in the game)
-        "xml" | "ent" | "manifest" | "ui" | "mtl" => {
+        // .mtl material files (5k+ of them in the game) parse
+        // through the typed material parser, counting materials
+        // including sub-materials.
+        "mtl" => {
+            let file = crate::material::MaterialFile::parse(data)
+                .ok_or(ScanFailureReason::MtlParseFailed)?;
+            Ok((ScanKind::Mtl, file.material_count()))
+        }
+        "xml" | "ent" | "manifest" | "ui" => {
             let root = parse(data).ok_or(ScanFailureReason::XmlParseFailed)?;
             let mut items = Vec::new();
             let mut seen = SeenItems::new();
@@ -552,8 +563,8 @@ pub fn scan_snapshot_new_failures(snapshot_json: &str, reports: &[PakScanReport]
 // XML that yields no typed items (and is not a known-used shape like
 // a localization table, entity or manifest), JSON (no game JSON is
 // consumed yet), unknown table rows inside otherwise-used XML, and
-// .adb shapes that differ from the examples the parser was built
-// from. Findings are grouped by shape signature with a few example
+// .adb/.mtl shapes that differ from the examples the parsers
+// were built from. Findings are grouped by shape signature with a few example
 // paths each, so a full-game run stays readable and shareable.
 
 /// What kind of accepted-but-unused (or novel) data a finding is.
@@ -563,6 +574,7 @@ pub enum AuditCategory {
     XmlUnknownRows,
     JsonUnused,
     AdbNovel,
+    MtlNovel,
     ParseFailed,
 }
 
@@ -574,6 +586,7 @@ impl AuditCategory {
             AuditCategory::XmlUnknownRows => "xml-unknown-rows",
             AuditCategory::JsonUnused => "json-unused",
             AuditCategory::AdbNovel => "adb-novel",
+            AuditCategory::MtlNovel => "mtl-novel",
             AuditCategory::ParseFailed => "parse-failed",
         }
     }
@@ -626,6 +639,17 @@ fn distinct_tags<'a>(nodes: impl Iterator<Item = &'a crate::xml::XmlNode>, cap: 
 
 /// Unknown table rows in a document: `parent/row` pairs whose row
 /// tag has no registered typed entry.
+/// Cap a shape list for signatures: ControllerDef files have
+/// thousands of distinct fragment rows, which would otherwise
+/// make one signature per file, megabytes long.
+fn capped_shapes(shapes: &[String]) -> String {
+    if shapes.len() > 8 {
+        format!("{}, … +{} more", shapes[..8].join(", "), shapes.len() - 8)
+    } else {
+        shapes.join(", ")
+    }
+}
+
 fn unknown_row_shapes(root: &crate::xml::XmlNode) -> Vec<String> {
     let mut shapes: Vec<String> = Vec::new();
     if crate::model::ItemEntry::by_xml_obj_name(&root.tag).is_some() {
@@ -654,6 +678,9 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     if root.tag == "AnimDB" {
         return audit_adb_root(&root);
     }
+    if root.tag == "Material" {
+        return audit_material_root(&root);
+    }
     // Known-used shapes that yield no table items.
     if root.tag == "kcd_mod"
         || (root.tag == "Entity" && root.attr("Name").is_some())
@@ -680,7 +707,7 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
             format!(
                 ".{ext} <{}> unknown rows [{}]",
                 root.tag,
-                unknown_rows.join(", ")
+                capped_shapes(&unknown_rows)
             ),
         )]);
     }
@@ -693,7 +720,7 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     );
     if !unknown_rows.is_empty() {
         use std::fmt::Write as _;
-        let _ = write!(signature, " rows=[{}]", unknown_rows.join(", "));
+        let _ = write!(signature, " rows=[{}]", capped_shapes(&unknown_rows));
     }
     AuditOutcome::Findings(vec![(AuditCategory::XmlUnused, signature)])
 }
@@ -713,6 +740,26 @@ fn audit_adb_root(root: &crate::xml::XmlNode) -> AuditOutcome {
             shapes
                 .into_iter()
                 .map(|shape| (AuditCategory::AdbNovel, shape))
+                .collect(),
+        )
+    }
+}
+
+fn audit_material_root(root: &crate::xml::XmlNode) -> AuditOutcome {
+    let Some(file) = crate::material::MaterialFile::from_root(root, true) else {
+        return AuditOutcome::Findings(vec![(
+            AuditCategory::ParseFailed,
+            ".mtl MTL parse failed".to_owned(),
+        )]);
+    };
+    let shapes = file.novel_shapes();
+    if shapes.is_empty() {
+        AuditOutcome::Used
+    } else {
+        AuditOutcome::Findings(
+            shapes
+                .into_iter()
+                .map(|shape| (AuditCategory::MtlNovel, shape))
                 .collect(),
         )
     }
@@ -780,7 +827,26 @@ fn audit_entry(name: &str, data: &[u8]) -> AuditOutcome {
                 ".adb ADB parse failed".to_owned(),
             )]),
         },
-        "xml" | "ent" | "manifest" | "ui" | "mtl" => audit_xml(name, &ext, data),
+        "mtl" => match crate::material::MaterialFile::parse(data) {
+            Some(file) => {
+                let shapes = file.novel_shapes();
+                if shapes.is_empty() {
+                    AuditOutcome::Used
+                } else {
+                    AuditOutcome::Findings(
+                        shapes
+                            .into_iter()
+                            .map(|shape| (AuditCategory::MtlNovel, shape))
+                            .collect(),
+                    )
+                }
+            }
+            None => AuditOutcome::Findings(vec![(
+                AuditCategory::ParseFailed,
+                ".mtl MTL parse failed".to_owned(),
+            )]),
+        },
+        "xml" | "ent" | "manifest" | "ui" => audit_xml(name, &ext, data),
         "json" => audit_json(data),
         _ => {
             // Unknown/no extension: audit only what sniffs as
@@ -938,7 +1004,7 @@ pub fn audit_report_text(report: &AuditReport) -> String {
         report.sources, report.checked, report.used, report.flagged_files
     );
     if report.findings.is_empty() {
-        out.push_str("Nothing accepted-but-unused and no novel .adb shapes. \n");
+        out.push_str("Nothing accepted-but-unused and no novel .adb/.mtl shapes.\n");
         return out;
     }
     let mut current: Option<AuditCategory> = None;

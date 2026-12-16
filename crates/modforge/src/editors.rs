@@ -191,6 +191,7 @@ impl App {
                 }
             }
             Page::Config => self.save_config(),
+            Page::Materials => self.save_material(),
             _ => {}
         }
     }

@@ -186,6 +186,19 @@ Browse a folder, filter, play/stop `.ogg`/`.wav`. For checking voiceover
 and sound files before packing them (export packs `Localization/Dialog/**.ogg`
 into the right language pak automatically).
 
+### Materials
+**Load game Data** collects every `.mtl` in the game paks (or open a folder /
+single pak / file). Search matches path, shader, surface type, sub-material
+names and texture files. The detail pane edits material attributes, texture
+`Map`/`File` and `TexMod` rows, and `PublicParams` — including sub-materials
+of multi-materials. Pak entries are read-only in place: **Save as…** writes a
+loose `.mtl` copy for your mod; loose files save in place (Ctrl+S). Shapes
+outside the known vanilla set are flagged on the selected material.
+
+*Technical:* typed, lossless `.mtl` parser in core (attributes verbatim and
+in file order, unknown elements preserved); `--scan-paks` counts materials
+including sub-materials, and `--audit-unused` reports novel `.mtl` shapes.
+
 ### Skin / Hiding Groups
 Pick a `.skin` file (or folder), tick which of the 8 body hiding groups clothing
 should hide, write the patched file(s). Shows the file's current setting on load.

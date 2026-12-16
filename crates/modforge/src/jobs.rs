@@ -44,6 +44,8 @@ pub enum JobMsg {
     MergeSourcesFound(Vec<PathBuf>),
     /// Audio page: recursive folder scan done.
     AudioScanDone(PathBuf, Vec<PathBuf>),
+    /// Materials page: collect .mtl from a folder/pak/game Data.
+    MaterialsLoaded(String, Vec<modforge_core::material::CollectedMaterial>),
     /// Skin page: batch patch done (Ok = summary, Err = failures).
     SkinPatchDone(Result<String, Error>),
     /// Items page: icon image read + BC7 conversion done;

@@ -32,6 +32,7 @@ pub mod localization;
 pub mod log;
 pub mod lua;
 pub mod lua_api;
+pub mod material;
 pub mod model;
 pub mod mods;
 pub mod pak;

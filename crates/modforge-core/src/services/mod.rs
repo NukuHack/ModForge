@@ -129,7 +129,7 @@ mod tests {
         let pak = &reports[0];
         assert_eq!(pak.source, "sub/mixed.pak");
         assert_eq!(pak.parsed, 6, "{pak:?}"); // xml + lua + mtl + json + node + extensionless
-        assert_eq!(pak.items, 1);
+        assert_eq!(pak.items, 2); // perk row + material
         assert_eq!(pak.failed.len(), 7, "{pak:?}");
         let failed_names: Vec<&str> = pak.failed.iter().map(|f| f.name.as_str()).collect();
         assert!(failed_names.contains(&"broken.xml"));

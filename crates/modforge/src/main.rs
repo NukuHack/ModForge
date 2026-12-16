@@ -288,7 +288,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                      --audit-unused   instead of the parse report: list accepted-but-\n                               \
                      unused data, grouped by shape with examples — XML with\n                               \
                      no typed items, unknown table rows, all JSON, and .adb\n                               \
-                     shapes differing from the known examples. --limit N\n                               \
+                     shapes differing from the known examples (.adb/.mtl). --limit N\n                               \
                      caps examples per shape (default 3)\n  \
                      --json           with --audit-unused: print the audit as JSON"
                 );

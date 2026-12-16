@@ -28,8 +28,8 @@
 | Related items bundle (Perk ↔ PerkBuff ↔ Buff): copy/duplicate together with fresh random ids, references rewritten | Tested (logic), Manual (page) |
 | Item list shows class + human name (`perk_name`/`buff_name`), search matches name | Manual |
 | Copy console command (`wh_cheat_addItem`, `AddPerk`, `AddBuff`) from item detail/editor | Tested (command generation), Manual (button) |
-| Animation database (`.adb`) typed parser: fragment groups/variants, anim/proc layers, procedurals, blend lists; lossless round-trip, novel-shape detection | Tested |
-| `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb` shapes grouped by signature with examples (`--json` too) | Tested |
+| Animation database (`.adb`) typed parser: fragment groups/variants, anim/proc layers, procedurals (61 kinds), blend lists, SubADBs; lossless round-trip, novel-shape detection | Tested |
+| `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb`/`.mtl` shapes grouped by signature with examples (`--json` too) | Tested |
 
 ## Load order and conflicts
 | Feature | Status |
@@ -64,6 +64,7 @@
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
 | Audio | Browse/play .ogg/.wav (rodio) |
+| Materials | Browse/edit `.mtl` from game Data paks, folders or single paks: search path/shader/surface/textures, edit attributes, textures/TexMod, PublicParams and sub-materials; loose files save in place, pak entries Save as… a loose copy | Tested (parser), Manual (page) |
 | Config (.cfg) | Comment/bind-preserving editor; English details for 487 bundled cvars, DumpCommandsVars import for the full game list, red duplicate/already-present highlighting, clear-duplicates, documented-vs-suggested value guidance |
 | Skin / Hiding Groups | Patch .skin vertex-color alpha hiding groups, batch folders, generate missing color chunk |
 | Merge Paks | Merge many paks into one; identical duplicates auto-merge, differing entries are conflicts resolved by picking the winning source |

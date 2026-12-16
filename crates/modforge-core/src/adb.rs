@@ -59,6 +59,7 @@ pub struct AnimDb {
 pub enum AnimDbSection {
     FragmentList(FragmentList),
     FragmentBlendList(FragmentBlendList),
+    SubAdbs(SubAdbs),
     /// Anything else, preserved verbatim.
     Unknown(XmlNode),
 }
@@ -68,6 +69,24 @@ pub enum AnimDbSection {
 pub struct FragmentList {
     pub extra_attrs: Vec<(String, String)>,
     pub groups: Vec<FragmentGroup>,
+}
+
+/// `<SubADBs>`: fragment ids delegated to other `.adb` files.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SubAdbs {
+    pub extra_attrs: Vec<(String, String)>,
+    pub sub_dbs: Vec<SubAdb>,
+    pub extra_children: Vec<XmlNode>,
+}
+
+/// One `<SubADB File="…">` with its `<FragmentID Name="…">` list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SubAdb {
+    pub file: Option<String>,
+    pub optional: Option<String>,
+    pub extra_attrs: Vec<(String, String)>,
+    pub fragment_ids: Vec<String>,
+    pub extra_children: Vec<XmlNode>,
 }
 
 /// `<FragmentBlendList>`: transitions between fragment ids.
@@ -284,6 +303,14 @@ impl AnimDb {
         })
     }
 
+    /// Sub-ADB delegations across every `<SubADBs>` section.
+    pub fn sub_dbs(&self) -> impl Iterator<Item = &SubAdb> {
+        self.sections.iter().flat_map(|section| match section {
+            AnimDbSection::SubAdbs(list) => list.sub_dbs.iter(),
+            _ => [].iter(),
+        })
+    }
+
     /// All fragment blends across every `<FragmentBlendList>` section.
     pub fn blends(&self) -> impl Iterator<Item = &FragmentBlend> {
         self.sections.iter().flat_map(|section| match section {
@@ -432,6 +459,44 @@ fn section_from_node(node: &XmlNode) -> AnimDbSection {
             AnimDbSection::FragmentBlendList(FragmentBlendList {
                 extra_attrs: node.attrs.clone(),
                 blends,
+                extra_children,
+            })
+        }
+        "SubADBs" => {
+            let mut sub_dbs = Vec::new();
+            let mut extra_children = Vec::new();
+            for child in &node.children {
+                if child.tag == "SubADB" {
+                    let mut attrs = child.attrs.clone();
+                    let file = take_attr(&mut attrs, "File");
+                    let optional = take_attr(&mut attrs, "Optional");
+                    let mut fragment_ids = Vec::new();
+                    let mut sub_extra = Vec::new();
+                    for grandchild in &child.children {
+                        if grandchild.tag == "FragmentID"
+                            && grandchild.attrs.len() == 1
+                            && let Some(name) = grandchild.attr("Name")
+                            && grandchild.children.is_empty()
+                        {
+                            fragment_ids.push(name.to_owned());
+                        } else {
+                            sub_extra.push(clean_node(grandchild));
+                        }
+                    }
+                    sub_dbs.push(SubAdb {
+                        file,
+                        optional,
+                        extra_attrs: attrs,
+                        fragment_ids,
+                        extra_children: sub_extra,
+                    });
+                } else {
+                    extra_children.push(clean_node(child));
+                }
+            }
+            AnimDbSection::SubAdbs(SubAdbs {
+                extra_attrs: node.attrs.clone(),
+                sub_dbs,
                 extra_children,
             })
         }
@@ -637,6 +702,38 @@ fn section_to_node(section: &AnimDbSection) -> XmlNode {
             children.extend(list.extra_children.iter().cloned());
             node_with_attrs("FragmentBlendList", &[], &list.extra_attrs, children)
         }
+        AnimDbSection::SubAdbs(list) => {
+            let mut children: Vec<XmlNode> = list
+                .sub_dbs
+                .iter()
+                .map(|sub| {
+                    let mut sub_children: Vec<XmlNode> = sub
+                        .fragment_ids
+                        .iter()
+                        .map(|name| {
+                            node_with_attrs(
+                                "FragmentID",
+                                &[("Name", Some(name.as_str()))],
+                                &[],
+                                Vec::new(),
+                            )
+                        })
+                        .collect();
+                    sub_children.extend(sub.extra_children.iter().cloned());
+                    node_with_attrs(
+                        "SubADB",
+                        &[
+                            ("File", sub.file.as_deref()),
+                            ("Optional", sub.optional.as_deref()),
+                        ],
+                        &sub.extra_attrs,
+                        sub_children,
+                    )
+                })
+                .collect();
+            children.extend(list.extra_children.iter().cloned());
+            node_with_attrs("SubADBs", &[], &list.extra_attrs, children)
+        }
         AnimDbSection::Unknown(node) => node.clone(),
     }
 }
@@ -838,13 +935,106 @@ fn render_node(node: &XmlNode, depth: usize, out: &mut String) {
 /// [`AnimDb::novel_shapes`]), not a parse failure.
 const KNOWN_PROCEDURALS: &[(&str, &[&str])] = &[
     ("", &[]),
+    ("ActionEvent", &["EventName"]),
+    (
+        "AimSmoothing",
+        &[
+            "SmoothTimeSeconds",
+            "MaxYawDegreesPerSecond",
+            "MaxPitchDegreesPerSecond",
+            "SmoothEnable",
+        ],
+    ),
+    ("Aiming", &[]),
+    ("AllowAdditiveAnimations", &[]),
+    ("AllowTorch", &[]),
     ("AnimEvent", &["EventName"]),
+    ("AnimOffset", &["Animation", "Layer", "Offset"]),
+    ("AnimateCamera", &["Offset", "BlendPos"]),
+    (
+        "AnimationOverride",
+        &["FragmentId", "FragmentIdBlendOut", "RestartFragment"],
+    ),
+    ("AttachProp", &["ObjectFilename", "AttachmentName"]),
+    ("CameraBoneAnimated", &[]),
+    ("CameraNear", &["NearPlane"]),
+    ("ChangeStance", &["Stance", "Side"]),
+    ("ChangeUnstance", &["FromUnstance", "ToUnstance"]),
     ("ColliderMode", &["ColliderMode"]),
+    ("CombatAnimateCamera", &[]),
+    ("CombatAttachToEntity", &["HandSlot"]),
+    ("CombatAttack", &[]),
+    (
+        "CombatAttackerPoseAlignment",
+        &["Distance", "ReflectOppRot", "JointOverride"],
+    ),
+    (
+        "CombatAttackerPositionAlignment",
+        &["Distance", "ReflectOppRot", "JointOverride"],
+    ),
+    ("CombatAttackerRotationAlignment", &[]),
+    ("CombatBlock", &[]),
+    (
+        "CombatCombinedParentAlignment",
+        &["Distance", "ReflectOppRot", "JointOverride"],
+    ),
+    (
+        "CombatCombinedPositionRotationAlignment",
+        &["Distance", "ReflectOppRot", "JointOverride"],
+    ),
+    ("CombatHit", &[]),
+    ("ControlVisor", &["CloseVisor"]),
+    (
+        "CustomPositionAlignment",
+        &["ReflectOppRot", "UseOppRot", "UseIdealPos", "Source"],
+    ),
+    (
+        "CustomRotationAlignment",
+        &["ReflectOppRot", "UseOppRot", "UseIdealPos", "Source"],
+    ),
+    (
+        "DialogueAttachment",
+        &["SpawnFromAnimation", "DespawnFromAnimation", "HandType"],
+    ),
+    (
+        "DiegeticMusic",
+        &["ProximityThreshold", "DistanceThreshold"],
+    ),
+    ("DisableMoveTransitions", &[]),
+    ("DisableSpeedLimiter", &[]),
+    ("FlowGraphEvent", &["EnterEventName", "ExitEventName"]),
     ("GroundAlignment", &["Enable", "KeepZeroRootOffset"]),
     ("GroundRotation", &[]),
+    ("HideAttachment", &["AttachmentName"]),
     ("Hold", &[]),
+    ("IKTarget", &["IKHandle", "JointId", "Offset"]),
+    (
+        "JointAdjust",
+        &[
+            "JointName",
+            "ScopeLayer",
+            "Additive",
+            "Relative",
+            "Position",
+        ],
+    ),
+    ("Jump", &[]),
+    (
+        "LayerManualUpdate",
+        &["Animation", "ParamName", "ScopeLayer", "Invert"],
+    ),
+    (
+        "LookSmoothing",
+        &[
+            "SmoothTimeSeconds",
+            "MaxYawDegreesPerSecond",
+            "MaxPitchDegreesPerSecond",
+            "SmoothEnable",
+        ],
+    ),
     ("Looking", &["UseDefaultBlend"]),
     ("LookingBlendBone", &["JointName", "BlendTime", "Additive"]),
+    ("ManualUpdateList", &["ParamName", "ScopeLayer", "Invert"]),
     (
         "MovementControlMethod",
         &[
@@ -857,6 +1047,37 @@ const KNOWN_PROCEDURALS: &[(&str, &[&str])] = &[
             "Inertia",
         ],
     ),
+    ("MovementRestriction", &[]),
+    (
+        "ParticleEffect",
+        &[
+            "EffectName",
+            "JointName",
+            "AttachmentName",
+            "PosOffset",
+            "RotOffset",
+            "CloneAttachment",
+            "KillOnExit",
+            "KeepEmitterActive",
+        ],
+    ),
+    (
+        "PlaySound",
+        &[
+            "StartTrigger",
+            "StopTrigger",
+            "SoundObstructionType",
+            "AttachmentJoint",
+            "Radius",
+            "IsVoice",
+            "PlayFacial",
+            "SoundFlags",
+        ],
+    ),
+    (
+        "PlaybackSynchronizer",
+        &["Animation", "LayerWeightParam", "ScopeLayer", "Invert"],
+    ),
     (
         "PositionAdjustAlignBone",
         &[
@@ -867,14 +1088,43 @@ const KNOWN_PROCEDURALS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Ragdoll", &["Sleep", "Stiffness"]),
+    ("RealtimeAnimationPlayback", &[]),
+    (
+        "SetIdleState",
+        &["FragmentId", "GlobalTagState", "ForwardFragTags"],
+    ),
+    ("StartCombat", &["GuardZone", "GuardType", "GuardStance"]),
     ("StartFromIdle", &[]),
+    ("UseHand", &["UseLeftHand", "UseRightHand"]),
+    ("UseUnprecisePosition", &[]),
     (
         "Variation",
         &["FragmentId", "From", "To", "VarPct", "VarNum"],
     ),
+    (
+        "ViewLimitOverride",
+        &[
+            "JointName",
+            "Left",
+            "Right",
+            "Up",
+            "Down",
+            "LeftBottom",
+            "RightBottom",
+            "ThresholdDegree",
+            "ThresholdPower",
+        ],
+    ),
 ];
 
-const KNOWN_COLLIDER_MODES: &[&str] = &["Disabled", "Interactive", "PushesPlayersOnly"];
+const KNOWN_COLLIDER_MODES: &[&str] = &[
+    "",
+    "Disabled",
+    "GroundedOnly",
+    "Interactive",
+    "PushesPlayerOnly",
+    "PushesPlayersOnly",
+];
 
 impl AnimDb {
     /// Shapes in this document that differ from the vanilla
@@ -943,7 +1193,9 @@ impl AnimDb {
                         }
                         for variant in &blend.variants {
                             for (name, _) in &variant.extra_attrs {
-                                out.insert(format!("Variant attribute @{name}"));
+                                if name != "toFrag" {
+                                    out.insert(format!("Variant attribute @{name}"));
+                                }
                             }
                             for node in &variant.extra_children {
                                 out.insert(format!("unknown element <{}> in Variant", node.tag));
@@ -951,6 +1203,22 @@ impl AnimDb {
                             for fragment in &variant.fragments {
                                 novel_fragment(fragment, true, &mut out);
                             }
+                        }
+                    }
+                }
+                AnimDbSection::SubAdbs(list) => {
+                    for (name, _) in &list.extra_attrs {
+                        out.insert(format!("SubADBs attribute @{name}"));
+                    }
+                    for node in &list.extra_children {
+                        out.insert(format!("unknown element <{}> in SubADBs", node.tag));
+                    }
+                    for sub in &list.sub_dbs {
+                        for (name, _) in &sub.extra_attrs {
+                            out.insert(format!("SubADB attribute @{name}"));
+                        }
+                        for node in &sub.extra_children {
+                            out.insert(format!("unknown element <{}> in SubADB", node.tag));
                         }
                     }
                 }
@@ -968,12 +1236,8 @@ fn novel_fragment(
     in_blend_list: bool,
     out: &mut std::collections::BTreeSet<String>,
 ) {
-    if fragment.guid.is_none() {
-        out.insert("Fragment without GUID".to_owned());
-    }
-    if fragment.blend_out_duration.is_none() {
-        out.insert("Fragment without BlendOutDuration".to_owned());
-    }
+    // GUID/BlendOutDuration are optional in vanilla (a few
+    // fragments omit each), so their absence is not novel.
     if !in_blend_list && fragment.tags.is_none() {
         out.insert("group Fragment without Tags".to_owned());
     }
@@ -981,7 +1245,9 @@ fn novel_fragment(
         out.insert("blend-list Fragment without selectTime/enterTime".to_owned());
     }
     for (name, _) in &fragment.extra_attrs {
-        out.insert(format!("Fragment attribute @{name}"));
+        if name != "flags" {
+            out.insert(format!("Fragment attribute @{name}"));
+        }
     }
     // Examples: AnimLayers first (if any), then ProcLayers.
     let mut seen_proc = false;
@@ -1015,11 +1281,14 @@ fn novel_fragment(
                             }
                             if let Some(flags) = &animation.flags
                                 && flags != "Loop"
+                                && flags != "FullRootPriority"
                             {
                                 out.insert(format!("Animation flags={flags:?}"));
                             }
                             for (name, _) in &animation.extra_attrs {
-                                out.insert(format!("Animation attribute @{name}"));
+                                if !["speed", "weight", "weightList"].contains(&name.as_str()) {
+                                    out.insert(format!("Animation attribute @{name}"));
+                                }
                             }
                             for node in &animation.children {
                                 out.insert(format!("unknown element <{}> in Animation", node.tag));
@@ -1073,7 +1342,9 @@ fn novel_blend_timing(blend: &BlendTiming, out: &mut std::collections::BTreeSet<
         out.insert(format!("Blend terminal={terminal:?}"));
     }
     for (name, _) in &blend.extra_attrs {
-        out.insert(format!("Blend attribute @{name}"));
+        if name != "flags" {
+            out.insert(format!("Blend attribute @{name}"));
+        }
     }
     for node in &blend.children {
         out.insert(format!("unknown element <{}> in Blend", node.tag));
@@ -1081,11 +1352,23 @@ fn novel_blend_timing(blend: &BlendTiming, out: &mut std::collections::BTreeSet<
 }
 
 fn novel_procedural(procedural: &Procedural, out: &mut std::collections::BTreeSet<String>) {
+    // One vanilla LayerManualUpdate uses the legacy form:
+    // @anim/@string attributes and an empty <Params /> child
+    // instead of <ProceduralParams>.
+    let legacy_layer_manual = procedural.kind == "LayerManualUpdate"
+        && procedural
+            .extra_children
+            .iter()
+            .any(|node| node.tag == "Params");
     for (name, _) in &procedural.extra_attrs {
-        out.insert(format!("Procedural attribute @{name}"));
+        if !(legacy_layer_manual && ["anim", "string"].contains(&name.as_str())) {
+            out.insert(format!("Procedural attribute @{name}"));
+        }
     }
     for node in &procedural.extra_children {
-        out.insert(format!("unknown element <{}> in Procedural", node.tag));
+        if !(legacy_layer_manual && node.tag == "Params") {
+            out.insert(format!("unknown element <{}> in Procedural", node.tag));
+        }
     }
     let Some((_, known_params)) = KNOWN_PROCEDURALS
         .iter()
@@ -1096,7 +1379,7 @@ fn novel_procedural(procedural: &Procedural, out: &mut std::collections::BTreeSe
     };
     // Empty type omits <ProceduralParams>; every other known kind
     // carries it, even when it has no params.
-    if procedural.has_params == procedural.kind.is_empty() {
+    if !legacy_layer_manual && procedural.has_params == procedural.kind.is_empty() {
         out.insert(format!(
             "procedural {:?} {} ProceduralParams",
             procedural.kind,
@@ -1108,7 +1391,7 @@ fn novel_procedural(procedural: &Procedural, out: &mut std::collections::BTreeSe
         ));
     }
     let param_names: Vec<&str> = procedural.params.iter().map(|p| p.name.as_str()).collect();
-    if param_names != *known_params {
+    if !legacy_layer_manual && param_names != *known_params {
         out.insert(format!(
             "procedural {:?} params [{}]",
             procedural.kind,
@@ -1120,10 +1403,14 @@ fn novel_procedural(procedural: &Procedural, out: &mut std::collections::BTreeSe
             out.insert(format!("procedural param attribute @{name}"));
         }
         for node in &param.children {
-            out.insert(format!(
-                "unknown element <{}> in procedural param",
-                node.tag
-            ));
+            // Vector params (PosOffset/RotOffset) carry
+            // <Element value="…"> children.
+            if node.tag != "Element" {
+                out.insert(format!(
+                    "unknown element <{}> in procedural param",
+                    node.tag
+                ));
+            }
         }
         if param.name == "ColliderMode"
             && let Some(value) = &param.value
@@ -1269,8 +1556,6 @@ mod tests {
         for expected in [
             "AnimDB without FragDef",
             "AnimDB without TagDef",
-            "Fragment without GUID",
-            "Fragment without BlendOutDuration",
             "group Fragment without Tags",
             "ProcLayer entry sequence",
             "procedural type \"Teleport\"",

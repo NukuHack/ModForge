@@ -40,6 +40,8 @@ On first start open **Settings** and select your Kingdom Come: Deliverance II fo
   complete DDS, and back (Texture Importer), normal Z reconstruction/packing,
   gloss merge/separate, icon import, and a Skin / Hiding Groups editor.
   Batch, recursive, drag & drop.
+- **Materials** – browse/edit `.mtl` materials from the game paks (attributes,
+  textures, PublicParams, sub-materials); Save as… a loose copy for your mod.
 - **Audio & config** – play `.ogg`/`.wav`; edit `user.cfg`/`autoexec.cfg`/`mod.cfg`
   preserving comments and binds, with English cvar details, red duplicate/already-present
   highlighting, clear-duplicates, and DumpCommandsVars import. Voiceover `.ogg` files pack
@@ -69,7 +71,7 @@ ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
 ModForge --scan-paks --audit-unused      # accepted-but-unused data, grouped
                                          # by shape: XML with no typed items,
                                          # unknown table rows, all JSON, novel
-                                         # .adb shapes (--json for JSON output)
+                                         # .adb/.mtl shapes (--json for JSON)
 ModForge tex import path/to/Edited -r -o out/
 ModForge tex info rock_dif.dds
 ```

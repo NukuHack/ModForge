@@ -55,12 +55,13 @@ pub enum Page {
     Scripts,
     Config,
     Settings,
+    Materials,
 }
 
 impl Page {
     /// Every page, in declaration order (smoke tests render each).
     #[cfg(test)]
-    pub const ALL: [Page; 18] = [
+    pub const ALL: [Page; 19] = [
         Page::Home,
         Page::Mods,
         Page::ModEdit,
@@ -79,6 +80,7 @@ impl Page {
         Page::Scripts,
         Page::Config,
         Page::Settings,
+        Page::Materials,
     ];
 
     pub const fn title_key(self) -> &'static str {
@@ -102,6 +104,7 @@ impl Page {
             "ui_scripts",
             "ui_config",
             "ui_settings",
+            "ui_materials",
         ][self as usize]
     }
 }
@@ -392,6 +395,7 @@ pub struct App {
     /// empty/clear or via its Refresh button — never walked per frame.
     pub settings_usage: Option<((u64, usize), (u64, usize))>,
     pub audio: crate::pages::AudioState,
+    pub materials: crate::pages::MaterialsState,
     pub skin: crate::pages::SkinState,
     pub merge: crate::pages::MergeState,
     pub scripts: crate::pages::ScriptsState,
@@ -513,6 +517,7 @@ impl App {
             update_check_enabled: None,
             settings_usage: None,
             audio: crate::pages::AudioState::default(),
+            materials: crate::pages::MaterialsState::default(),
             skin: crate::pages::SkinState::default(),
             merge: crate::pages::MergeState::default(),
             scripts: crate::pages::ScriptsState::default(),
@@ -889,6 +894,7 @@ impl App {
         !self.unexported.is_empty()
             || self.editors_dirty()
             || self.scripts.dirty
+            || self.materials.dirty
             || self.config_dirty
             || self.mod_form_dirty()
             || self.settings_dirty()
@@ -1371,6 +1377,17 @@ impl App {
                     self.audio.filter_cache = None;
                     self.audio.dir = Some(dir);
                 }
+                JobMsg::MaterialsLoaded(label, entries) => {
+                    self.materials.entries = entries
+                        .into_iter()
+                        .map(crate::pages::MaterialEntryState::new)
+                        .collect();
+                    self.materials.selected = (!self.materials.entries.is_empty()).then_some(0);
+                    self.materials.material_index = 0;
+                    self.materials.filter_cache = None;
+                    self.materials.source_label = label;
+                    self.materials.dirty = false;
+                }
                 JobMsg::SkinPatchDone(result) => match result {
                     Ok(msg) => self.success(msg),
                     Err(e) => self.error_core(&e),
@@ -1538,6 +1555,7 @@ impl App {
                 Page::Config => "config_search",
                 Page::Scripts => "scripts_search",
                 Page::Audio => "audio_search",
+                Page::Materials => "materials_search",
                 _ => "",
             };
             if !id.is_empty() {

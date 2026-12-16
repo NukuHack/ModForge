@@ -1,0 +1,899 @@
+//! Materials (`.mtl`): CryEngine material definitions.
+//!
+//! ```xml
+//! <Material MtlFlags="524288" Shader="Illum" GenMask="1"
+//!           StringGenMask="%ALLOW_POM" SurfaceType="mat_fabric"
+//!           MatTemplate="" Diffuse="0,0,0" Specular="0,0,0"
+//!           Shininess="10" Opacity="1">
+//!   <Textures>
+//!     <Texture Map="Diffuse" File="textures/defaults/black.dds">
+//!       <TexMod TexMod_TexGenType="0" TileU="1" TileV="1" />
+//!     </Texture>
+//!   </Textures>
+//!   <PublicParams FresnelPower="4" IndirectColor="0.25,0.25,0.25" />
+//! </Material>
+//! ```
+//!
+//! A multi-material instead carries `<SubMaterials>` with nested
+//! `<Material Name="…">` children. The model keeps attribute lists
+//! verbatim and in file order (the editor edits them in place),
+//! preserves unknown elements, and round-trips semantically:
+//! `MaterialFile::parse_str(&file.serialize()) == Some(file)`.
+//! [`MaterialFile::novel_shapes`] reports anything outside the
+//! shapes seen in the vanilla `Materials/` examples this parser
+//! was built from, for the accepted-but-unused audit.
+
+use crate::xml::XmlNode;
+
+/// One parsed `.mtl` document.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialFile {
+    /// Whether the file carried an `<?xml …?>` declaration
+    /// (most vanilla files do, a few do not).
+    pub has_declaration: bool,
+    pub root: Material,
+}
+
+/// One `<Material>` (root or sub-material).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Material {
+    /// Attributes verbatim, in file order.
+    pub attrs: Vec<(String, String)>,
+    pub children: Vec<MaterialChild>,
+}
+
+/// A child element of a [`Material`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum MaterialChild {
+    Textures(Textures),
+    SubMaterials(SubMaterials),
+    /// `<PublicParams … />`: shader parameters as attributes.
+    PublicParams(Vec<(String, String)>),
+    /// `<VertexDeform …>` (may carry `<WaveX>` children).
+    VertexDeform {
+        attrs: Vec<(String, String)>,
+        children: Vec<XmlNode>,
+    },
+    Unknown(XmlNode),
+}
+
+/// `<Textures>` wrapper.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Textures {
+    pub extra_attrs: Vec<(String, String)>,
+    pub textures: Vec<Texture>,
+    pub extra_children: Vec<XmlNode>,
+}
+
+/// One `<Texture Map="…" File="…">`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Texture {
+    pub attrs: Vec<(String, String)>,
+    pub tex_mod: Option<TexMod>,
+    pub extra_children: Vec<XmlNode>,
+}
+
+/// `<TexMod … />` texture-coordinate modifier.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TexMod {
+    pub attrs: Vec<(String, String)>,
+    pub children: Vec<XmlNode>,
+}
+
+/// `<SubMaterials>` wrapper of a multi-material.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SubMaterials {
+    pub extra_attrs: Vec<(String, String)>,
+    pub materials: Vec<Material>,
+    pub extra_children: Vec<XmlNode>,
+}
+
+fn attr_in<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+fn set_attr_in(attrs: &mut Vec<(String, String)>, name: &str, value: String) {
+    crate::xml::set_attr_in(attrs, name, value);
+}
+
+/// Unknown subtrees keep structure/attrs/text; whitespace-only
+/// text is indentation, dropping it makes round-trip an identity.
+fn clean_node(node: &XmlNode) -> XmlNode {
+    XmlNode {
+        tag: node.tag.clone(),
+        attrs: node.attrs.clone(),
+        children: node.children.iter().map(clean_node).collect(),
+        text: node.text.trim().to_owned(),
+    }
+}
+
+impl MaterialFile {
+    /// Parse `.mtl` bytes. `None` when malformed or root is not
+    /// `<Material>`.
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let text = crate::xml::decode_bytes(bytes)?;
+        Self::parse_str(&text)
+    }
+
+    /// Parse `.mtl` text; see [`Self::parse`].
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        let has_declaration = text
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with("<?xml");
+        Self::from_root(&crate::xml::parse_str(text)?, has_declaration)
+    }
+
+    /// Build from an already-parsed XML root.
+    #[must_use]
+    pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
+        if root.tag != "Material" {
+            return None;
+        }
+        Some(MaterialFile {
+            has_declaration,
+            root: material_from_node(root),
+        })
+    }
+
+    /// Root + sub-materials, root first.
+    #[must_use]
+    pub fn materials(&self) -> Vec<&Material> {
+        let mut out = vec![&self.root];
+        for child in &self.root.children {
+            if let MaterialChild::SubMaterials(sub) = child {
+                out.extend(sub.materials.iter());
+            }
+        }
+        out
+    }
+
+    /// Material count including sub-materials.
+    #[must_use]
+    pub fn material_count(&self) -> usize {
+        self.materials().len()
+    }
+
+    /// Every texture file referenced, in file order.
+    #[must_use]
+    pub fn texture_files(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        for material in self.materials() {
+            for texture in material.textures() {
+                if let Some(file) = texture.file()
+                    && !file.is_empty()
+                {
+                    out.push(file);
+                }
+            }
+        }
+        out
+    }
+
+    /// The document as an XML tree.
+    #[must_use]
+    pub fn to_xml_node(&self) -> XmlNode {
+        material_to_node(&self.root)
+    }
+
+    /// Serialize in the vanilla layout (tab indentation,
+    /// self-closing leaves, declaration iff the source had one).
+    #[must_use]
+    pub fn serialize(&self) -> String {
+        let mut out = String::new();
+        if self.has_declaration {
+            out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
+        }
+        render_node(&self.to_xml_node(), 0, &mut out);
+        out.push('\n');
+        out
+    }
+}
+
+impl Material {
+    #[must_use]
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        attr_in(&self.attrs, name)
+    }
+    pub fn set_attr(&mut self, name: &str, value: impl Into<String>) {
+        set_attr_in(&mut self.attrs, name, value.into());
+    }
+    /// `Name` attribute (sub-materials; roots are named by file).
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.attr("Name")
+    }
+    #[must_use]
+    pub fn shader(&self) -> Option<&str> {
+        self.attr("Shader")
+    }
+    #[must_use]
+    pub fn surface_type(&self) -> Option<&str> {
+        self.attr("SurfaceType")
+    }
+    /// Textures across every `<Textures>` child.
+    pub fn textures(&self) -> impl Iterator<Item = &Texture> {
+        self.children.iter().flat_map(|child| match child {
+            MaterialChild::Textures(textures) => textures.textures.iter(),
+            _ => [].iter(),
+        })
+    }
+    /// `<PublicParams>` attributes, if present.
+    #[must_use]
+    pub fn public_params(&self) -> Option<&[(String, String)]> {
+        self.children.iter().find_map(|child| match child {
+            MaterialChild::PublicParams(attrs) => Some(attrs.as_slice()),
+            _ => None,
+        })
+    }
+    pub fn public_params_mut(&mut self) -> Option<&mut Vec<(String, String)>> {
+        self.children.iter_mut().find_map(|child| match child {
+            MaterialChild::PublicParams(attrs) => Some(attrs),
+            _ => None,
+        })
+    }
+}
+
+impl Texture {
+    #[must_use]
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        attr_in(&self.attrs, name)
+    }
+    pub fn set_attr(&mut self, name: &str, value: impl Into<String>) {
+        set_attr_in(&mut self.attrs, name, value.into());
+    }
+    /// `Map` attribute (`Diffuse`, `Bumpmap`, …).
+    #[must_use]
+    pub fn map(&self) -> Option<&str> {
+        self.attr("Map")
+    }
+    /// `File` attribute (texture path, usually `.tif`).
+    #[must_use]
+    pub fn file(&self) -> Option<&str> {
+        self.attr("File")
+    }
+}
+
+fn material_from_node(node: &XmlNode) -> Material {
+    Material {
+        attrs: node.attrs.clone(),
+        children: node.children.iter().map(child_from_node).collect(),
+    }
+}
+
+fn child_from_node(node: &XmlNode) -> MaterialChild {
+    match node.tag.as_str() {
+        "Textures" => {
+            let mut textures = Vec::new();
+            let mut extra_children = Vec::new();
+            for child in &node.children {
+                if child.tag == "Texture" {
+                    textures.push(texture_from_node(child));
+                } else {
+                    extra_children.push(clean_node(child));
+                }
+            }
+            MaterialChild::Textures(Textures {
+                extra_attrs: node.attrs.clone(),
+                textures,
+                extra_children,
+            })
+        }
+        "SubMaterials" => {
+            let mut materials = Vec::new();
+            let mut extra_children = Vec::new();
+            for child in &node.children {
+                if child.tag == "Material" {
+                    materials.push(material_from_node(child));
+                } else {
+                    extra_children.push(clean_node(child));
+                }
+            }
+            MaterialChild::SubMaterials(SubMaterials {
+                extra_attrs: node.attrs.clone(),
+                materials,
+                extra_children,
+            })
+        }
+        "PublicParams" if node.children.is_empty() => {
+            MaterialChild::PublicParams(node.attrs.clone())
+        }
+        "VertexDeform" => MaterialChild::VertexDeform {
+            attrs: node.attrs.clone(),
+            children: node.children.iter().map(clean_node).collect(),
+        },
+        _ => MaterialChild::Unknown(clean_node(node)),
+    }
+}
+
+fn texture_from_node(node: &XmlNode) -> Texture {
+    let mut tex_mod = None;
+    let mut extra_children = Vec::new();
+    for child in &node.children {
+        if child.tag == "TexMod" && tex_mod.is_none() {
+            tex_mod = Some(TexMod {
+                attrs: child.attrs.clone(),
+                children: child.children.iter().map(clean_node).collect(),
+            });
+        } else {
+            extra_children.push(clean_node(child));
+        }
+    }
+    Texture {
+        attrs: node.attrs.clone(),
+        tex_mod,
+        extra_children,
+    }
+}
+
+fn node_with(tag: &str, attrs: &[(String, String)], children: Vec<XmlNode>) -> XmlNode {
+    let mut node = XmlNode::new(tag);
+    node.attrs = attrs.to_vec();
+    node.children = children;
+    node
+}
+
+fn material_to_node(material: &Material) -> XmlNode {
+    node_with(
+        "Material",
+        &material.attrs,
+        material.children.iter().map(child_to_node).collect(),
+    )
+}
+
+fn child_to_node(child: &MaterialChild) -> XmlNode {
+    match child {
+        MaterialChild::Textures(textures) => {
+            let mut children: Vec<XmlNode> =
+                textures.textures.iter().map(texture_to_node).collect();
+            children.extend(textures.extra_children.iter().cloned());
+            node_with("Textures", &textures.extra_attrs, children)
+        }
+        MaterialChild::SubMaterials(sub) => {
+            let mut children: Vec<XmlNode> = sub.materials.iter().map(material_to_node).collect();
+            children.extend(sub.extra_children.iter().cloned());
+            node_with("SubMaterials", &sub.extra_attrs, children)
+        }
+        MaterialChild::PublicParams(attrs) => node_with("PublicParams", attrs, Vec::new()),
+        MaterialChild::VertexDeform { attrs, children } => {
+            node_with("VertexDeform", attrs, children.clone())
+        }
+        MaterialChild::Unknown(node) => node.clone(),
+    }
+}
+
+fn texture_to_node(texture: &Texture) -> XmlNode {
+    let mut children = Vec::new();
+    if let Some(tex_mod) = &texture.tex_mod {
+        children.push(node_with(
+            "TexMod",
+            &tex_mod.attrs,
+            tex_mod.children.clone(),
+        ));
+    }
+    children.extend(texture.extra_children.iter().cloned());
+    node_with("Texture", &texture.attrs, children)
+}
+
+/// Tab-indented rendering matching the vanilla files.
+fn render_node(node: &XmlNode, depth: usize, out: &mut String) {
+    for _ in 0..depth {
+        out.push('\t');
+    }
+    out.push('<');
+    out.push_str(&node.tag);
+    for (name, value) in &node.attrs {
+        out.push(' ');
+        out.push_str(name);
+        out.push_str("=\"");
+        out.push_str(&crate::util::escape_xml(value));
+        out.push('"');
+    }
+    let text = node.text.trim();
+    if node.children.is_empty() && text.is_empty() {
+        out.push_str(" />");
+        return;
+    }
+    out.push('>');
+    if node.children.is_empty() {
+        out.push_str(&crate::util::escape_xml(text));
+    } else {
+        out.push('\n');
+        if !text.is_empty() {
+            for _ in 0..=depth {
+                out.push('\t');
+            }
+            out.push_str(&crate::util::escape_xml(text));
+            out.push('\n');
+        }
+        for child in &node.children {
+            render_node(child, depth + 1, out);
+            out.push('\n');
+        }
+        for _ in 0..depth {
+            out.push('\t');
+        }
+    }
+    out.push_str("</");
+    out.push_str(&node.tag);
+    out.push('>');
+}
+
+// ── Novel shapes vs the vanilla Materials/ examples ───────────────────────
+
+const KNOWN_MATERIAL_ATTRS: &[&str] = &[
+    "AlphaTest",
+    "CloakAmount",
+    "CustomSortPriority",
+    "Diffuse",
+    "Emissive",
+    "Emittance",
+    "FurAmount",
+    "GenMask",
+    "GlowAmount",
+    "LayerAct",
+    "MatTemplate",
+    "MtlFlags",
+    "Name",
+    "Opacity",
+    "RelativeAlphaTestShadows",
+    "Shader",
+    "Shininess",
+    "Specular",
+    "StringGenMask",
+    "SurfaceType",
+    "VoxelCoverage",
+    "vertModifType",
+];
+const KNOWN_SHADERS: &[&str] = &[
+    "BBSimple",
+    "Distanceclouds",
+    "Glass",
+    "Illum",
+    "Nodraw",
+    "Particles",
+    "Terrain.Layer",
+    "Watervolume",
+];
+const KNOWN_TEXTURE_ATTRS: &[&str] = &["File", "IsTileU", "IsTileV", "Map", "TexType"];
+const KNOWN_TEXTURE_MAPS: &[&str] = &[
+    "Bumpmap",
+    "Custom",
+    "Decal",
+    "Detail",
+    "Diffuse",
+    "Emittance",
+    "Heightmap",
+    "Opacity",
+    "Specular",
+    "SubSurface",
+    "[1] Custom",
+];
+const KNOWN_PUBLIC_PARAMS: &[&str] = &[
+    "AmbientColorMultiplier",
+    "AmbientMultiplier",
+    "Attenuation",
+    "BackDiffuseMultiplier",
+    "BackLightScale",
+    "BlendFactor",
+    "BlendFalloff",
+    "BlendLayer2Specular",
+    "BlendLayer2Tiling",
+    "BlendMaskTiling",
+    "BlurAmount",
+    "BumpMapTile",
+    "BumpScale",
+    "ColorizingBrightness",
+    "ColorizingHue",
+    "ColorizingSaturation",
+    "DecalAlphaMult",
+    "DecalAngleBasedFading",
+    "DecalDiffuseOpacity",
+    "DecalFalloff",
+    "DecalNormalOpacity",
+    "DecalSpecularOpacity",
+    "DetailBumpScale",
+    "DetailDiffuseScale",
+    "DetailFadeoutDistance",
+    "DetailGlossScale",
+    "DetailNormalsScale",
+    "DetailTextureStrength",
+    "DetailTextureStrengthFade",
+    "DetailTilling",
+    "EmittanceMapGamma",
+    "EnvCubeScale",
+    "EnvProbeDiffuseMultiplier",
+    "EnvProbeSpecularMultiplier",
+    "Exposure",
+    "FogColor",
+    "FogCutoffEnd",
+    "FogDensity",
+    "FresnelBias",
+    "FresnelPower",
+    "FresnelScale",
+    "GlobalIlluminationAmount",
+    "GlossFromDiffuseAmount",
+    "GlossFromDiffuseBrightness",
+    "GlossFromDiffuseContrast",
+    "GlossFromDiffuseOffset",
+    "GlossMapBias",
+    "GlossMapExponent",
+    "GlossMapScale",
+    "GlossMapTilling",
+    "HeightBias",
+    "HideMask",
+    "IndirectColor",
+    "NormalMapBumpiness",
+    "NormalsFlatten",
+    "NormalsScale",
+    "ObmDisplacement",
+    "Opacity",
+    "Phase",
+    "PomDisplacement",
+    "RainTilling",
+    "RefrBumpScale",
+    "RefractionOffsetScale",
+    "RockDarkeningPrePostDetail",
+    "RockDarkeningSoftEdge",
+    "RockDarkeningStrength",
+    "RockDarkeningThreshold",
+    "SSSIndex",
+    "SecondPassDistance",
+    "SecondPassUVScale",
+    "SelfShadowStrength",
+    "SoftDepthTestDistRatio",
+    "SoftDepthTestRange",
+    "SoftIntersectionFactor",
+    "SoftParticlesScale",
+    "SoftParticlesVolumeScale",
+    "StepSize",
+    "SunColorMultiplier",
+    "Thickness",
+    "ThicknessAbsorption",
+    "ThicknessScale",
+    "Tilling",
+    "TintCloudiness",
+    "TintColor",
+    "TransmittanceColor",
+    "VertexWaveScale",
+    "WaterFlowSpeed",
+    "ssrBorderSizeY",
+];
+const KNOWN_TEXMOD_ATTRS: &[&str] = &[
+    "OffsetU",
+    "OffsetV",
+    "RotateU",
+    "RotateV",
+    "RotateW",
+    "TexMod_RotateType",
+    "TexMod_TexGenType",
+    "TexMod_UOscillatorAmplitude",
+    "TexMod_UOscillatorPhase",
+    "TexMod_UOscillatorRate",
+    "TexMod_UOscillatorType",
+    "TexMod_URotateAmplitude",
+    "TexMod_URotateCenter",
+    "TexMod_URotatePhase",
+    "TexMod_URotateRate",
+    "TexMod_VOscillatorAmplitude",
+    "TexMod_VOscillatorPhase",
+    "TexMod_VOscillatorRate",
+    "TexMod_VOscillatorType",
+    "TexMod_VRotateAmplitude",
+    "TexMod_VRotateCenter",
+    "TexMod_VRotatePhase",
+    "TexMod_VRotateRate",
+    "TexMod_WRotateAmplitude",
+    "TexMod_WRotateCenter",
+    "TexMod_WRotatePhase",
+    "TexMod_WRotateRate",
+    "TexMod_bTexGenProjected",
+    "TileU",
+    "TileV",
+];
+const KNOWN_VERTEX_DEFORM_ATTRS: &[&str] = &["DividerX", "DividerY", "NoiseScale", "Type"];
+
+impl MaterialFile {
+    /// Shapes differing from the vanilla `Materials/` examples:
+    /// unknown elements/attributes, new shaders/texture maps/
+    /// public params. Deduplicated, sorted; empty = nothing new.
+    /// Values (colors, paths, numbers) are data, never reported.
+    #[must_use]
+    pub fn novel_shapes(&self) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        novel_material(&self.root, true, &mut out);
+        out.into_iter().collect()
+    }
+}
+
+fn novel_attrs(
+    attrs: &[(String, String)],
+    known: &[&str],
+    what: &str,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    for (name, _) in attrs {
+        if !known.contains(&name.as_str()) {
+            out.insert(format!("{what} attribute @{name}"));
+        }
+    }
+}
+
+fn novel_material(
+    material: &Material,
+    is_root: bool,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    novel_attrs(&material.attrs, KNOWN_MATERIAL_ATTRS, "Material", out);
+    if let Some(shader) = material.shader()
+        && !KNOWN_SHADERS.contains(&shader)
+    {
+        out.insert(format!("Shader {shader:?}"));
+    }
+    for child in &material.children {
+        match child {
+            MaterialChild::Textures(textures) => {
+                novel_attrs(&textures.extra_attrs, &[], "Textures", out);
+                for node in &textures.extra_children {
+                    out.insert(format!("unknown element <{}> in Textures", node.tag));
+                }
+                for texture in &textures.textures {
+                    novel_attrs(&texture.attrs, KNOWN_TEXTURE_ATTRS, "Texture", out);
+                    if let Some(map) = texture.map()
+                        && !KNOWN_TEXTURE_MAPS.contains(&map)
+                    {
+                        out.insert(format!("Texture Map {map:?}"));
+                    }
+                    if let Some(tex_mod) = &texture.tex_mod {
+                        novel_attrs(&tex_mod.attrs, KNOWN_TEXMOD_ATTRS, "TexMod", out);
+                        for node in &tex_mod.children {
+                            out.insert(format!("unknown element <{}> in TexMod", node.tag));
+                        }
+                    }
+                    for node in &texture.extra_children {
+                        out.insert(format!("unknown element <{}> in Texture", node.tag));
+                    }
+                }
+            }
+            MaterialChild::SubMaterials(sub) => {
+                if !is_root {
+                    out.insert("nested SubMaterials".to_owned());
+                }
+                novel_attrs(&sub.extra_attrs, &[], "SubMaterials", out);
+                for node in &sub.extra_children {
+                    out.insert(format!("unknown element <{}> in SubMaterials", node.tag));
+                }
+                for sub_material in &sub.materials {
+                    novel_material(sub_material, false, out);
+                }
+            }
+            MaterialChild::PublicParams(attrs) => {
+                novel_attrs(attrs, KNOWN_PUBLIC_PARAMS, "PublicParams", out);
+            }
+            MaterialChild::VertexDeform { attrs, children } => {
+                novel_attrs(attrs, KNOWN_VERTEX_DEFORM_ATTRS, "VertexDeform", out);
+                for node in children {
+                    if node.tag != "WaveX" {
+                        out.insert(format!("unknown element <{}> in VertexDeform", node.tag));
+                    }
+                }
+            }
+            MaterialChild::Unknown(node) => {
+                out.insert(format!("unknown element <{}> in Material", node.tag));
+            }
+        }
+    }
+}
+
+/// A material found on disk or in a pak, for browsing/editing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollectedMaterial {
+    /// Path inside its source (`Materials/decals/arrow.mtl`).
+    pub inner: String,
+    /// Display source: pak file name, or empty for loose files.
+    pub source: String,
+    /// Loose file on disk when editable in place.
+    pub loose: Option<std::path::PathBuf>,
+    pub file: MaterialFile,
+}
+
+impl CollectedMaterial {
+    /// `source:inner`, or just `inner` for loose files.
+    #[must_use]
+    pub fn location(&self) -> String {
+        if self.source.is_empty() {
+            self.inner.clone()
+        } else {
+            format!("{}:{}", self.source, self.inner)
+        }
+    }
+    /// Search haystack: path, shader, surface type, sub-material
+    /// names and texture files, lowercased once at load.
+    #[must_use]
+    pub fn search_text(&self) -> String {
+        let mut out = self.location().to_lowercase();
+        for material in self.file.materials() {
+            for value in [material.name(), material.shader(), material.surface_type()]
+                .into_iter()
+                .flatten()
+            {
+                out.push(' ');
+                out.push_str(&value.to_lowercase());
+            }
+        }
+        for texture in self.file.texture_files() {
+            out.push(' ');
+            out.push_str(&texture.to_lowercase());
+        }
+        out
+    }
+}
+
+fn is_mtl(name: &str) -> bool {
+    crate::util::ends_with_ignore_case(name, ".mtl")
+}
+
+/// Collect every parseable `.mtl` under `root`: a single `.mtl`
+/// file, a single `.pak`, or a directory tree (loose files plus
+/// `.mtl` entries inside every `.pak`, recursively — a game
+/// `Data/` folder works). Sorted by location; unparseable files
+/// are skipped, not fatal.
+#[must_use]
+pub fn collect_materials(root: &std::path::Path) -> Vec<CollectedMaterial> {
+    let mut out = Vec::new();
+    if root.is_file() {
+        if is_mtl(&root.to_string_lossy()) {
+            if let Ok(bytes) = std::fs::read(root)
+                && let Some(file) = MaterialFile::parse(&bytes)
+            {
+                out.push(CollectedMaterial {
+                    inner: root
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                    source: String::new(),
+                    loose: Some(root.to_path_buf()),
+                    file,
+                });
+            }
+        } else {
+            collect_from_pak(root, &mut out);
+        }
+        return out;
+    }
+    let mut files = Vec::new();
+    crate::pak::collect_files(root, &mut files);
+    files.sort();
+    for path in files {
+        let name = path.to_string_lossy();
+        if is_mtl(&name) {
+            if let Ok(bytes) = std::fs::read(&path)
+                && let Some(file) = MaterialFile::parse(&bytes)
+            {
+                out.push(CollectedMaterial {
+                    inner: path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    source: String::new(),
+                    loose: Some(path.clone()),
+                    file,
+                });
+            }
+        } else if crate::util::ends_with_ignore_case(&name, ".pak") {
+            collect_from_pak(&path, &mut out);
+        }
+    }
+    out.sort_by_cached_key(|m| m.location().to_lowercase());
+    out
+}
+
+fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) {
+    let source = pak
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let Ok(entries) = crate::pak::read_entries_filtered(pak, is_mtl) else {
+        return;
+    };
+    for entry in entries {
+        if let Some(file) = MaterialFile::parse(&entry.data) {
+            out.push(CollectedMaterial {
+                inner: entry.name,
+                source: source.clone(),
+                loose: None,
+                file,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"<?xml version="1.0" encoding="us-ascii"?>
+<Material MtlFlags="524288" Shader="Illum" GenMask="1" StringGenMask="%ALLOW_POM" SurfaceType="mat_fabric" MatTemplate="" Diffuse="0,0,0" Specular="0,0,0" Shininess="10" Opacity="1">
+	<Textures>
+		<Texture Map="Diffuse" File="textures/defaults/black.dds">
+			<TexMod TexMod_TexGenType="0" TileU="2" TileV="2" />
+		</Texture>
+		<Texture Map="Bumpmap" File="textures/defaults/black_ddna.tif" />
+	</Textures>
+	<PublicParams FresnelPower="4" IndirectColor="0.25,0.25,0.25" />
+</Material>
+"#;
+
+    const MULTI: &str = r#"<Material MtlFlags="524544" vertModifType="0">
+  <SubMaterials>
+    <Material Name="id_01" Shader="Illum" Diffuse="1,1,1">
+      <Textures><Texture Map="Diffuse" File="textures/defaults/white_diff.tif" /></Textures>
+      <PublicParams SSSIndex="0" />
+    </Material>
+  </SubMaterials>
+  <PublicParams EmittanceMapGamma="1" />
+</Material>
+"#;
+
+    #[test]
+    fn parses_and_round_trips() {
+        let file = MaterialFile::parse_str(SAMPLE).unwrap();
+        assert!(file.has_declaration);
+        assert_eq!(file.root.shader(), Some("Illum"));
+        assert_eq!(file.root.surface_type(), Some("mat_fabric"));
+        assert_eq!(file.material_count(), 1);
+        assert_eq!(
+            file.texture_files(),
+            [
+                "textures/defaults/black.dds",
+                "textures/defaults/black_ddna.tif"
+            ]
+        );
+        assert_eq!(file.root.public_params().map(|p| p.len()), Some(2));
+        assert!(file.novel_shapes().is_empty(), "{:?}", file.novel_shapes());
+        assert_eq!(MaterialFile::parse_str(&file.serialize()), Some(file));
+
+        let multi = MaterialFile::parse_str(MULTI).unwrap();
+        assert!(!multi.has_declaration);
+        assert_eq!(multi.material_count(), 2);
+        assert_eq!(multi.materials()[1].name(), Some("id_01"));
+        assert_eq!(MaterialFile::parse_str(&multi.serialize()), Some(multi));
+    }
+
+    #[test]
+    fn editing_attrs_in_place() {
+        let mut file = MaterialFile::parse_str(SAMPLE).unwrap();
+        file.root.set_attr("Diffuse", "1,0,0");
+        file.root.set_attr("AlphaTest", "0.5");
+        let texture = file.root.textures().next().unwrap().clone();
+        assert_eq!(texture.map(), Some("Diffuse"));
+        let text = file.serialize();
+        assert!(text.contains("Diffuse=\"1,0,0\""), "{text}");
+        assert!(text.contains("AlphaTest=\"0.5\""), "{text}");
+    }
+
+    #[test]
+    fn novel_shapes_and_rejection() {
+        let novel = MaterialFile::parse_str(
+            r#"<Material Shader="FutureShader" FutureAttr="1"><Textures><Texture Map="FutureMap" File="x.tif" /></Textures><PublicParams FutureParam="1" /><FutureChild /></Material>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            novel.novel_shapes(),
+            [
+                "Material attribute @FutureAttr",
+                "PublicParams attribute @FutureParam",
+                "Shader \"FutureShader\"",
+                "Texture Map \"FutureMap\"",
+                "unknown element <FutureChild> in Material",
+            ]
+        );
+        assert!(MaterialFile::parse_str("<NotMaterial />").is_none());
+        assert!(MaterialFile::parse_str("<Material>").is_none());
+        assert!(MaterialFile::parse(b"not xml").is_none());
+    }
+}
