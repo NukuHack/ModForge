@@ -97,6 +97,15 @@ pub fn unescape_xml(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// Valid XML name (attribute/element): letter or `_` first,
+/// then letters/digits/`-`/`_`/`.`/`:`.
+#[must_use]
+pub fn is_xml_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
 /// Filename stem: strips directory (only `/`) and last extension
 /// (a leading dot is not an extension).
 #[must_use]

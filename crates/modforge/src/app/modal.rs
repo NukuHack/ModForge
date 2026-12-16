@@ -350,6 +350,10 @@ impl App {
                     Some(PendingDiscard::OpenModEdit(index)) => self.open_mod_edit(index),
                     Some(PendingDiscard::OpenSettings) => self.open_settings(),
                     Some(PendingDiscard::NewMod) => self.new_mod(),
+                    Some(PendingDiscard::LoadMaterials(path, label)) => {
+                        self.materials.dirty = false;
+                        self.load_materials_from(path, label);
+                    }
                     None => {}
                 }
             }

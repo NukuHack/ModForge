@@ -10,13 +10,7 @@ use super::{
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
 fn material_mut(file: &mut MaterialFile, index: usize) -> Option<&mut Material> {
-    if index == 0 {
-        return Some(&mut file.root);
-    }
-    file.root.children.iter_mut().find_map(|child| match child {
-        MaterialChild::SubMaterials(sub) => sub.materials_mut().nth(index - 1),
-        _ => None,
-    })
+    file.material_mut(index)
 }
 
 /// Editable attribute rows; returns true when anything changed.
@@ -306,7 +300,9 @@ impl App {
                             .hint_text("value")
                             .desired_width(160.0),
                     );
-                    if ui.button("Add attribute").clicked() && !new_attr_name.trim().is_empty() {
+                    if ui.button("Add attribute").clicked()
+                        && modforge_core::util::is_xml_name(new_attr_name.trim())
+                    {
                         material
                             .set_attr(new_attr_name.trim(), std::mem::take(&mut new_attr_value));
                         new_attr_name.clear();
@@ -376,7 +372,7 @@ impl App {
                                         .desired_width(160.0),
                                 );
                                 if ui.button("Add param").clicked()
-                                    && !new_param_name.trim().is_empty()
+                                    && modforge_core::util::is_xml_name(new_param_name.trim())
                                 {
                                     let name = new_param_name.trim().to_owned();
                                     let value = std::mem::take(&mut new_param_value);
@@ -442,18 +438,23 @@ impl App {
         self.materials.new_param_name = new_param_name;
         self.materials.new_param_value = new_param_value;
         if changed {
-            self.materials.dirty = true;
             if let Some(entry) = self.materials.entries.get_mut(selected) {
                 entry.search_text = entry.collected.search_text();
+                entry.recompute_dirty();
             }
+            self.materials.refresh_dirty();
             self.materials.filter_cache = None;
         }
     }
 
-    pub(super) fn load_materials_from(&mut self, path: PathBuf, label: String) {
+    pub fn load_materials_from(&mut self, path: PathBuf, label: String) {
+        if self.materials.dirty {
+            self.confirm_discard(crate::app::PendingDiscard::LoadMaterials(path, label));
+            return;
+        }
         self.spawn_job("ui_loading", move |tx| {
-            let entries = modforge_core::material::collect_materials(&path);
-            let _ = tx.send(JobMsg::MaterialsLoaded(label, entries));
+            let (entries, skipped) = modforge_core::material::collect_materials(&path);
+            let _ = tx.send(JobMsg::MaterialsLoaded(label, entries, skipped));
         });
     }
 
@@ -469,10 +470,14 @@ impl App {
             self.warn("This material is inside a pak — use Save as… for a loose copy.".to_owned());
             return;
         };
+        if !entry.cached_dirty {
+            return;
+        }
         let text = entry.collected.file.serialize();
         match modforge_core::util::write_xml(&text, &path) {
             Ok(()) => {
                 entry.saved_text = text;
+                entry.cached_dirty = false;
                 self.materials.refresh_dirty();
                 self.success(format!("Saved {}", path.display()));
             }
@@ -484,7 +489,7 @@ impl App {
         let Some(selected) = self.materials.selected else {
             return;
         };
-        let Some(entry) = self.materials.entries.get(selected) else {
+        let Some(entry) = self.materials.entries.get_mut(selected) else {
             return;
         };
         let file_name = entry
@@ -503,7 +508,15 @@ impl App {
         };
         let text = entry.collected.file.serialize();
         match modforge_core::util::write_xml(&text, &path) {
-            Ok(()) => self.success(format!("Saved {}", path.display())),
+            Ok(()) => {
+                // Adopt the destination: further saves go there
+                // and the entry is clean.
+                entry.collected.loose = Some(path.clone());
+                entry.saved_text = text;
+                entry.cached_dirty = false;
+                self.materials.refresh_dirty();
+                self.success(format!("Saved {}", path.display()));
+            }
             Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
         }
     }

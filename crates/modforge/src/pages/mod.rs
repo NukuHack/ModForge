@@ -108,8 +108,11 @@ pub struct MaterialEntryState {
     pub collected: modforge_core::material::CollectedMaterial,
     /// Lowercased search haystack, computed at load.
     pub search_text: String,
-    /// Serialized form as loaded/last saved; dirty is derived.
+    /// Serialized form as loaded/last saved.
     pub saved_text: String,
+    /// Cached dirty flag, recomputed only on edit/save (not
+    /// per repaint: serializing per row taxed the frame).
+    pub cached_dirty: bool,
 }
 
 impl MaterialEntryState {
@@ -120,10 +123,14 @@ impl MaterialEntryState {
             collected,
             search_text,
             saved_text,
+            cached_dirty: false,
         }
     }
-    pub fn dirty(&self) -> bool {
-        self.collected.file.serialize() != self.saved_text
+    pub const fn dirty(&self) -> bool {
+        self.cached_dirty
+    }
+    pub fn recompute_dirty(&mut self) {
+        self.cached_dirty = self.collected.file.serialize() != self.saved_text;
     }
 }
 
@@ -147,7 +154,7 @@ pub struct MaterialsState {
 
 impl MaterialsState {
     pub fn refresh_dirty(&mut self) {
-        self.dirty = self.entries.iter().any(|e| e.dirty());
+        self.dirty = self.entries.iter().any(|e| e.cached_dirty);
     }
 }
 

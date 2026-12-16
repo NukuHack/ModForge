@@ -204,6 +204,25 @@ impl MaterialFile {
         out
     }
 
+    /// The `index`-th material (0 = root) across every
+    /// `<SubMaterials>` block, matching [`Self::materials`].
+    pub fn material_mut(&mut self, index: usize) -> Option<&mut Material> {
+        if index == 0 {
+            return Some(&mut self.root);
+        }
+        let mut remaining = index;
+        for child in &mut self.root.children {
+            if let MaterialChild::SubMaterials(sub) = child {
+                let count = sub.materials().count();
+                if remaining <= count {
+                    return sub.materials_mut().nth(remaining - 1);
+                }
+                remaining -= count;
+            }
+        }
+        None
+    }
+
     /// Material count including sub-materials.
     #[must_use]
     pub fn material_count(&self) -> usize {
@@ -1094,11 +1113,13 @@ fn is_mtl(name: &str) -> bool {
 /// Collect every parseable `.mtl` under `root`: a single `.mtl`
 /// file, a single `.pak`, or a directory tree (loose files plus
 /// `.mtl` entries inside every `.pak`, recursively — a game
-/// `Data/` folder works). Sorted by location; unparseable files
-/// are skipped, not fatal.
+/// `Data/` folder works). Sorted by location. Returns the
+/// materials plus how many `.mtl`/pak sources were skipped as
+/// unreadable/unparseable, so callers can surface the loss.
 #[must_use]
-pub fn collect_materials(root: &std::path::Path) -> Vec<CollectedMaterial> {
+pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usize) {
     let mut out = Vec::new();
+    let mut skipped = 0usize;
     if root.is_file() {
         if is_mtl(&root.to_string_lossy()) {
             if let Ok(bytes) = std::fs::read(root)
@@ -1114,9 +1135,13 @@ pub fn collect_materials(root: &std::path::Path) -> Vec<CollectedMaterial> {
                 });
             }
         } else {
-            collect_from_pak(root, &mut out);
+            skipped += collect_from_pak(root, &mut out);
         }
-        return out;
+        if out.is_empty() && skipped == 0 {
+            skipped = 1;
+        }
+        out.sort_by_cached_key(|m| m.location().to_lowercase());
+        return (out, skipped);
     }
     let mut files = Vec::new();
     crate::pak::collect_files(root, &mut files);
@@ -1124,9 +1149,13 @@ pub fn collect_materials(root: &std::path::Path) -> Vec<CollectedMaterial> {
     for path in files {
         let name = path.to_string_lossy();
         if is_mtl(&name) {
-            if let Ok(bytes) = std::fs::read(&path)
-                && let Some(file) = MaterialFile::parse(&bytes)
-            {
+            let parsed = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| MaterialFile::parse(&bytes));
+            if parsed.is_none() {
+                skipped += 1;
+            }
+            if let Some(file) = parsed {
                 out.push(CollectedMaterial {
                     inner: path
                         .strip_prefix(root)
@@ -1139,20 +1168,21 @@ pub fn collect_materials(root: &std::path::Path) -> Vec<CollectedMaterial> {
                 });
             }
         } else if crate::util::ends_with_ignore_case(&name, ".pak") {
-            collect_from_pak(&path, &mut out);
+            skipped += collect_from_pak(&path, &mut out);
         }
     }
     out.sort_by_cached_key(|m| m.location().to_lowercase());
-    out
+    (out, skipped)
 }
 
-fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) {
+fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> usize {
     let source = pak
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let Ok(entries) = crate::pak::read_entries_filtered(pak, is_mtl) else {
-        return;
+        return 1;
     };
+    let mut skipped = 0;
     for entry in entries {
         if let Some(file) = MaterialFile::parse(&entry.data) {
             out.push(CollectedMaterial {
@@ -1161,8 +1191,11 @@ fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) {
                 loose: None,
                 file,
             });
+        } else {
+            skipped += 1;
         }
     }
+    skipped
 }
 
 #[cfg(test)]

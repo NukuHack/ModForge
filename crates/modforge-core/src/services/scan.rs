@@ -273,6 +273,11 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                 crate::formats::BlendSpace::parse(data).ok_or(ScanFailureReason::XmlParseFailed)?;
             Ok((ScanKind::BlendSpace, file.animation_names().len()))
         }
+        "cdf" => {
+            let file = crate::formats::CharacterDefinition::parse(data)
+                .ok_or(ScanFailureReason::XmlParseFailed)?;
+            Ok((ScanKind::CharacterDefinition, file.attachments().len()))
+        }
         "xml" | "ent" | "manifest" | "ui" => {
             let root = parse(data).ok_or(ScanFailureReason::XmlParseFailed)?;
             if let Some(prefab) = crate::formats::Prefab::from_root(&root, true) {
@@ -289,7 +294,9 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
             if let Some(skald) = crate::formats::SkaldDatabase::from_root(&root, true) {
                 return Ok((ScanKind::Skald, skald.entries.len()));
             }
-            if let Some(doc) = crate::formats::GameXml::from_root(&root, true) {
+            if root.tag != "database"
+                && let Some(doc) = crate::formats::GameXml::from_root(&root, true)
+            {
                 return Ok((ScanKind::GameXml, doc.entry_count()));
             }
             let mut items = Vec::new();
@@ -301,6 +308,11 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                 &mut seen,
                 GenericItems::Include,
             );
+            if items.is_empty()
+                && let Some(doc) = crate::formats::GameXml::from_root(&root, true)
+            {
+                return Ok((ScanKind::GameXml, doc.entry_count()));
+            }
             Ok((
                 if ext == "ent" {
                     ScanKind::Ent
@@ -1080,12 +1092,32 @@ pub fn audit_all_paks(root: &Path, example_limit: usize) -> AuditReport {
                 format!("{base}/{rel}")
             };
             report.sources += 1;
-            let _ = crate::pak::read_entries_each(pak, audit_candidate, |name, data| {
-                if let Some(Ok(data)) = data {
-                    let outcome = audit_entry(name, &data);
-                    record(format!("{source}:{name}"), outcome, report);
-                }
-            });
+            let result =
+                crate::pak::read_entries_each(pak, audit_candidate, |name, data| match data {
+                    Some(Ok(data)) => {
+                        let outcome = audit_entry(name, &data);
+                        record(format!("{source}:{name}"), outcome, report);
+                    }
+                    Some(Err(_)) => record(
+                        format!("{source}:{name}"),
+                        AuditOutcome::Findings(vec![(
+                            AuditCategory::ParseFailed,
+                            "entry unreadable".to_owned(),
+                        )]),
+                        report,
+                    ),
+                    None => {}
+                });
+            if result.is_err() {
+                record(
+                    source,
+                    AuditOutcome::Findings(vec![(
+                        AuditCategory::ParseFailed,
+                        "pak unreadable".to_owned(),
+                    )]),
+                    report,
+                );
+            }
         };
     if root.is_file() {
         let parent = root.parent().unwrap_or(root);
@@ -1108,16 +1140,26 @@ pub fn audit_all_paks(root: &Path, example_limit: usize) -> AuditReport {
                     .unwrap_or(path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                if audit_candidate(&rel)
-                    && let Ok(data) = std::fs::read(path)
-                {
-                    let outcome = audit_entry(&rel, &data);
+                if audit_candidate(&rel) {
                     let location = if base.is_empty() {
-                        rel
+                        rel.clone()
                     } else {
                         format!("{base}/{rel}")
                     };
-                    record(location, outcome, &mut report);
+                    match std::fs::read(path) {
+                        Ok(data) => {
+                            let outcome = audit_entry(&rel, &data);
+                            record(location, outcome, &mut report);
+                        }
+                        Err(_) => record(
+                            location,
+                            AuditOutcome::Findings(vec![(
+                                AuditCategory::ParseFailed,
+                                "file unreadable".to_owned(),
+                            )]),
+                            &mut report,
+                        ),
+                    }
                 }
             }
         }

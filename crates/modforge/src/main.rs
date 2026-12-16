@@ -331,6 +331,14 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
     if audit_json && !audit_unused {
         return usage_error("--json only applies with --audit-unused");
     }
+    if audit_unused && (snapshot_arg.is_some() || diff_arg.is_some()) {
+        return usage_error("--audit-unused cannot combine with --snapshot/--diff");
+    }
+    if let (Some(snapshot), Some(diff)) = (&snapshot_arg, &diff_arg)
+        && snapshot == diff
+    {
+        return usage_error("--snapshot and --diff must be different files");
+    }
     if audit_unused {
         if !audit_json {
             println!(
@@ -415,13 +423,6 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         "\nTotal: {} source(s), parsed {} file(s), {} item(s) extracted, could not parse {} file(s).",
         totals.sources, totals.parsed, totals.items, totals.failed
     );
-    if let Some(file) = &snapshot_arg {
-        let json = modforge_core::services::scan_snapshot_json(&reports, &totals);
-        match std::fs::write(file, json) {
-            Ok(()) => println!("Snapshot written to {file}"),
-            Err(e) => return usage_error(&format!("cannot write snapshot {file}: {e}")),
-        }
-    }
     if let Some(file) = &diff_arg {
         let old = match std::fs::read_to_string(file) {
             Ok(text) => text,
@@ -436,6 +437,13 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                 println!("  {line}");
             }
             return std::process::ExitCode::FAILURE;
+        }
+    }
+    if let Some(file) = &snapshot_arg {
+        let json = modforge_core::services::scan_snapshot_json(&reports, &totals);
+        match std::fs::write(file, json) {
+            Ok(()) => println!("Snapshot written to {file}"),
+            Err(e) => return usage_error(&format!("cannot write snapshot {file}: {e}")),
         }
     }
     std::process::ExitCode::SUCCESS

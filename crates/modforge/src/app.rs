@@ -228,6 +228,7 @@ pub enum PendingDiscard {
     OpenModEdit(usize),
     OpenSettings,
     NewMod,
+    LoadMaterials(PathBuf, String),
 }
 
 /// Window-close lifecycle: unsaved-changes guard, then confirmed close.
@@ -1377,7 +1378,12 @@ impl App {
                     self.audio.filter_cache = None;
                     self.audio.dir = Some(dir);
                 }
-                JobMsg::MaterialsLoaded(label, entries) => {
+                JobMsg::MaterialsLoaded(label, entries, skipped) => {
+                    if skipped > 0 {
+                        self.warn(format!(
+                            "{skipped} material source(s) unreadable/unparseable and skipped."
+                        ));
+                    }
                     self.materials.entries = entries
                         .into_iter()
                         .map(crate::pages::MaterialEntryState::new)

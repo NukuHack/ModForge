@@ -395,7 +395,19 @@ impl CommandList {
         {
             return Some(list);
         }
-        // Rootless fragment: wrap and retry.
+        // Rootless fragment: only when the first element is a
+        // known command, otherwise this is not a command list.
+        let first_tag = text
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .strip_prefix('<')
+            .and_then(|rest| {
+                rest.split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                    .next()
+            });
+        if !first_tag.is_some_and(|tag| KNOWN_COMMANDS.contains(&tag)) {
+            return None;
+        }
         let wrapped = format!("<Commands>{text}</Commands>");
         let root = crate::xml::parse_str(&wrapped)?;
         let mut list = Self::from_root(&root, false)?;
@@ -677,25 +689,13 @@ impl CharacterDefinition {
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
-        let mut out = std::collections::BTreeSet::new();
-        for section in &self.sections {
-            match section.tag.as_str() {
-                "Model" | "AttachmentList" => {
-                    for child in &section.children {
-                        if section.tag == "AttachmentList" && child.tag != "Attachment" {
-                            out.insert(format!(
-                                "unknown element <{}> in AttachmentList",
-                                child.tag
-                            ));
-                        }
-                    }
-                }
-                other => {
-                    out.insert(format!("unknown CharacterDefinition section <{other}>"));
-                }
-            }
-        }
-        out.into_iter().collect()
+        // Same registry row the generic GameXml check uses, so
+        // both paths agree (Modifiers/ShapeDeformation included).
+        let doc = GameXml {
+            has_declaration: self.has_declaration,
+            root: self.to_xml_node(),
+        };
+        doc.novel_shapes()
     }
 }
 // ── Generic game XML ──────────────────────────────────────────────────────
