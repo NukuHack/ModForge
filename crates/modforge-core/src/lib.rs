@@ -27,6 +27,7 @@ pub mod error;
 pub mod image;
 pub mod language;
 pub mod localization;
+pub mod log;
 pub mod lua;
 pub mod lua_api;
 pub mod model;

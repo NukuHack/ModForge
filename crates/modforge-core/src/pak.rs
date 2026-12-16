@@ -302,8 +302,12 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
         }
     }
     ensure_parent(dest)?;
-    // atomic: a failed pack must not destroy the previous pak
-    let tmp = dest.with_extension("pak.tmp");
+    // Atomic: a failed pack must not destroy the previous pak.
+    // Unique temp name, never a fixed path a planted symlink
+    // could redirect into another file.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dest.with_extension(format!("pak.tmp-{}-{n}", std::process::id()));
     let result = (|| -> Result<()> {
         let file = std::fs::File::create(&tmp)?;
         let mut zip = zip::ZipWriter::new(file);
@@ -318,9 +322,10 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     })();
     result
         .inspect_err(|_| {
+            // Cleanup only; the pack error is already propagating.
             let _ = std::fs::remove_file(&tmp);
         })
-        .and_then(|()| Ok(std::fs::rename(&tmp, dest)?))
+        .and_then(|()| crate::props::replace_file(&tmp, dest))
 }
 
 /// Pack a folder into a pak. `filter` receives the path relative to `src`
@@ -372,8 +377,10 @@ pub fn unpack_archive(
             continue;
         }
         if overwrite || !target.exists() {
-            ensure_parent(&target)?;
-            std::fs::write(&target, &entry.data)?;
+            // Atomic per file (tmp+rename, creates parents): a
+            // crash mid-unpack never leaves a truncated file
+            // where a complete one was.
+            crate::util::write_atomic(&target, &entry.data)?;
         }
     }
     Ok(true)
@@ -507,6 +514,9 @@ pub fn delete_tree_quiet(path: &Path) {
     let _ = delete_recursively(path);
 }
 
+/// Plain per-file copy: callers copy into a fresh staging/trash
+/// tree and only swap/delete the source after this succeeds, so a
+/// partial copy never replaces good data.
 pub fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
     let mut files = Vec::new();
     collect_files(src, &mut files);

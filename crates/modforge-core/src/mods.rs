@@ -312,6 +312,8 @@ pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<PathBuf> {
     std::fs::create_dir_all(mods_dir)?;
     let target = mods_dir.join("mod_order.txt");
     if target.exists() {
+        // Best-effort backup; the atomic write below is the
+        // operation that must succeed.
         let _ = std::fs::copy(&target, mods_dir.join("mod_order.txt.bak"));
     }
     if ids.is_empty() {
@@ -469,7 +471,10 @@ pub fn trash_original_name(entry: &Path) -> String {
         }
     }
     if let Some(dash) = name.rfind('-') {
-        if name[dash + 1..].chars().all(|c| c.is_ascii_digit()) && dash > 16 {
+        if name[dash + 1..].chars().all(|c| c.is_ascii_digit())
+            && dash > 16
+            && name.is_char_boundary(dash - 16)
+        {
             let stem = &name[..dash];
             let tail = &stem[stem.len() - 16..];
             if tail.starts_with('_') && tail[1..9].chars().all(|c| c.is_ascii_digit()) {
@@ -619,8 +624,12 @@ pub fn starting_inventory_write(mod_dir: &Path, names: &[String]) -> Result<()> 
     let path = starting_inventory_sidecar(mod_dir);
     let names = trimmed_names(names);
     if names.is_empty() {
-        let _ = std::fs::remove_file(&path);
-        return Ok(());
+        // Empty list = no sidecar; already-missing is fine, other
+        // errors surface instead of leaving a stale sidecar.
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
     }
     crate::util::write_atomic(&path, (names.join("\n") + "\n").as_bytes())
 }

@@ -16,6 +16,19 @@ const MAX_EXPANDED: u64 = 8 * 1024 * 1024 * 1024;
 struct Guard {
     entries: usize,
     bytes: u64,
+    /// Case-folded file paths already claimed: `A.txt` + `a.txt`
+    /// (or an exact duplicate) would silently overwrite each other
+    /// on Windows/macOS, so the second one is rejected.
+    seen_files: std::collections::HashSet<String>,
+    /// Case-folded ancestor directories of claimed files, so a
+    /// file/dir name collision (`a` file + `A/b` file) is caught too.
+    seen_dirs: std::collections::HashSet<String>,
+}
+
+/// Unix mode type bits say symlink (zip unix_mode, 7z mode in the
+/// high half of windows_attributes, RAR file_attr on Unix hosts).
+const fn mode_is_symlink(mode: u32) -> bool {
+    mode & 0o170_000 == 0o120_000
 }
 
 impl Guard {
@@ -25,23 +38,50 @@ impl Guard {
             return Err(Error::msg("Archive has too many entries"));
         }
         let normalized = name.replace('\\', "/");
-        let trimmed = normalized.trim_start_matches('/');
+        // Absolute (incl. UNC after normalization) entries are
+        // rejected outright instead of silently re-rooted.
+        if normalized.starts_with('/') {
+            return Err(Error::msg(format!("Blocked unsafe archive entry: {name}")));
+        }
+        let trimmed = normalized.as_str();
         if trimmed.is_empty() || trimmed == "." {
             return Ok(None);
         }
         // `..` anywhere that escapes is blocked, aborting the whole install.
-        match safe_join(staging, trimmed) {
-            Some(p) if p != staging => Ok(Some(p)),
-            _ => Err(Error::msg(format!("Blocked unsafe archive entry: {name}"))),
+        let Some(path) = safe_join(staging, trimmed).filter(|p| p != staging) else {
+            return Err(Error::msg(format!("Blocked unsafe archive entry: {name}")));
+        };
+        // Case-insensitive collision check on the normalized path.
+        let folded = trimmed.trim_end_matches('/').to_lowercase();
+        let mut ancestors: Vec<&str> = Vec::new();
+        let mut rest = folded.as_str();
+        while let Some((parent, _)) = rest.rsplit_once('/') {
+            ancestors.push(parent);
+            rest = parent;
         }
+        if self.seen_files.contains(&folded)
+            || self.seen_dirs.contains(&folded)
+            || ancestors.iter().any(|a| self.seen_files.contains(*a))
+        {
+            return Err(Error::msg(format!(
+                "Archive has duplicate or case-colliding entry: {name}"
+            )));
+        }
+        self.seen_dirs
+            .extend(ancestors.into_iter().map(str::to_owned));
+        self.seen_files.insert(folded);
+        Ok(Some(path))
     }
-    fn write(&mut self, target: &Path, data: &[u8]) -> Result<()> {
-        // pre-check keeps the error before any file is created;
-        // write_reader does the counting
-        if self.bytes + data.len() as u64 > MAX_EXPANDED {
+    /// Reject before reading when the header's declared unpacked
+    /// size already busts the remaining budget (RAR used to read
+    /// the whole entry into RAM before any check). Actual bytes
+    /// are still counted while writing, so a lying header gains
+    /// nothing.
+    fn check_declared(&self, declared: u64) -> Result<()> {
+        if self.bytes.saturating_add(declared) > MAX_EXPANDED {
             return Err(Error::msg("Archive expands beyond the allowed size"));
         }
-        self.write_reader(target, &mut &data[..])
+        Ok(())
     }
     fn write_reader(&mut self, target: &Path, reader: &mut dyn Read) -> Result<()> {
         if let Some(parent) = target.parent() {
@@ -306,6 +346,13 @@ fn extract_zip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         if entry.is_dir() {
             continue;
         }
+        // Symlink entries are skipped, never materialized as links
+        // (write_reader would have made a regular file of the
+        // target path text; skipping is the honest behavior).
+        if entry.is_symlink() {
+            continue;
+        }
+        guard.check_declared(entry.size())?;
         let name = entry.name()?.to_string();
         if let Some(target) = guard.entry(&name, staging)? {
             guard.write_reader(&target, &mut entry)?;
@@ -325,6 +372,7 @@ fn extract_tar<R: Read>(reader: R, staging: &Path, guard: &mut Guard) -> Result<
         if kind != tar::EntryType::Regular && kind != tar::EntryType::Continuous {
             continue; // dirs, links, devices skipped like Java
         }
+        guard.check_declared(entry.header().size().unwrap_or(0))?;
         let name = entry
             .path()
             .map(|p| p.to_string_lossy().into_owned())
@@ -363,6 +411,16 @@ fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
         if entry.is_directory {
             return Ok(true);
         }
+        // Symlink: unix mode in the high half of the attributes,
+        // or the Windows reparse-point bit. Skip, never link.
+        let attrs = entry.windows_attributes;
+        if mode_is_symlink(attrs >> 16) || attrs & 0x400 != 0 {
+            return Ok(true);
+        }
+        if let Err(e) = guard.check_declared(entry.size) {
+            failure = Some(e);
+            return Ok(false);
+        }
         let written = guard
             .entry(&entry.name, staging)
             .and_then(|target| match target {
@@ -397,16 +455,34 @@ fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         };
         let entry = header.entry();
         let name = entry.filename.to_string_lossy().into_owned();
-        let is_dir = entry.is_directory();
-        if is_dir {
+        // Symlink (unix mode type bits, or Windows reparse point):
+        // skip, never materialize as a link.
+        if entry.is_directory()
+            || mode_is_symlink(entry.file_attr)
+            || entry.file_attr & 0x400 != 0 && entry.file_attr < 0x1_0000
+        {
             open = header.skip().map_err(rar_err)?;
             continue;
         }
-        let target = guard.entry(&name, staging)?;
-        let (data, rest) = header.read().map_err(rar_err)?;
-        open = rest;
-        if let Some(target) = target {
-            guard.write(&target, &data)?;
+        // Pre-check the header's unpacked size BEFORE extracting:
+        // the old header.read() decompressed the whole entry into
+        // a Vec first, so one huge entry could OOM the app before
+        // the expanded-size cap ever fired.
+        guard.check_declared(entry.unpacked_size)?;
+        let Some(target) = guard.entry(&name, staging)? else {
+            open = header.skip().map_err(rar_err)?;
+            continue;
+        };
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // extract_to streams to disk (no whole-entry Vec); verify
+        // the actual size afterwards in case the header lied.
+        open = header.extract_to(&target).map_err(rar_err)?;
+        let actual = std::fs::metadata(&target).map_or(0, |m| m.len());
+        guard.bytes = guard.bytes.saturating_add(actual);
+        if guard.bytes > MAX_EXPANDED {
+            return Err(Error::msg("Archive expands beyond the allowed size"));
         }
     }
     Ok(())
@@ -504,5 +580,147 @@ mod tests {
         assert_eq!(archive_stem(Path::new("a.tar.gz")), "a");
         assert_eq!(archive_stem(Path::new("a.TGZ")), "a");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adversarial_zip_entries_rejected() {
+        let dir = temp("archive-adv");
+        let mods = dir.join("Mods");
+        for (label, entries) in [
+            ("backslash slip", vec![("..\\evil/mod.manifest", MANIFEST)]),
+            ("absolute", vec![("/abs/mod.manifest", MANIFEST)]),
+            ("drive", vec![("C:\\evil/mod.manifest", MANIFEST)]),
+            ("drive relative", vec![("C:evil/mod.manifest", MANIFEST)]),
+            (
+                "case collision",
+                vec![
+                    ("cool_mod/mod.manifest", MANIFEST),
+                    ("cool_mod/Data/A.txt", "a"),
+                    ("cool_mod/Data/a.txt", "b"),
+                ],
+            ),
+            (
+                "file dir collision",
+                vec![
+                    ("cool_mod/mod.manifest", MANIFEST),
+                    ("cool_mod/Data", "file"),
+                    ("cool_mod/data/x.txt", "x"),
+                ],
+            ),
+        ] {
+            let zip = dir.join(format!("{label}.zip"));
+            make_zip(&zip, &entries);
+            let err = install_archive(&zip, &mods).expect_err(label).to_string();
+            assert!(
+                err.contains("unsafe") || err.contains("colliding") || err.contains("mod.manifest"),
+                "{label}: {err}"
+            );
+            assert!(!dir.join("evil").exists(), "{label} escaped");
+            assert!(!mods.join("cool_mod").exists(), "{label} installed");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zip_symlink_entry_skipped_not_linked() {
+        let dir = temp("archive-symlink");
+        let mods = dir.join("Mods");
+        let zip_path = dir.join("link.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("cool_mod/mod.manifest", opts).unwrap();
+            zip.write_all(MANIFEST.as_bytes()).unwrap();
+            zip.add_symlink("cool_mod/Data/evil", "/etc/passwd", opts)
+                .unwrap();
+            zip.finish().unwrap()
+        };
+        assert_eq!(install_archive(&zip_path, &mods).unwrap(), ["cool_mod"]);
+        let link = mods.join("cool_mod/Data/evil");
+        assert!(
+            link.symlink_metadata().is_err(),
+            "symlink entry must not be materialized at all"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tar_link_entries_skipped_and_slip_rejected() {
+        let dir = temp("archive-tar-adv");
+        let mods = dir.join("Mods");
+        let make_tar = |path: &Path, entries: &[(&str, tar::EntryType, &str)]| {
+            let file = std::fs::File::create(path).unwrap();
+            let mut tar = tar::Builder::new(file);
+            for (name, kind, data) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(*kind);
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                if *kind == tar::EntryType::Symlink || *kind == tar::EntryType::Link {
+                    header.set_link_name("/etc/passwd").unwrap();
+                    header.set_size(0);
+                    tar.append_data(&mut header, name, std::io::empty())
+                        .unwrap();
+                } else if name.contains("..") {
+                    // Builder::append_data refuses `..` paths; write
+                    // the raw header name like a hostile archive would.
+                    header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+                    header.set_cksum();
+                    tar.append(&header, data.as_bytes()).unwrap();
+                } else {
+                    tar.append_data(&mut header, name, data.as_bytes()).unwrap();
+                }
+            }
+            tar.finish().unwrap();
+        };
+        let links = dir.join("links.tar");
+        make_tar(
+            &links,
+            &[
+                ("cool_mod/mod.manifest", tar::EntryType::Regular, MANIFEST),
+                ("cool_mod/Data/sym", tar::EntryType::Symlink, ""),
+                ("cool_mod/Data/hard", tar::EntryType::Link, ""),
+            ],
+        );
+        assert_eq!(install_archive(&links, &mods).unwrap(), ["cool_mod"]);
+        mods.join("cool_mod/Data/sym")
+            .symlink_metadata()
+            .unwrap_err();
+        mods.join("cool_mod/Data/hard")
+            .symlink_metadata()
+            .unwrap_err();
+        // Exact duplicate entries (zip reader dedupes names, tar
+        // does not): second claim must be rejected, not overwrite.
+        let dup = dir.join("dup.tar");
+        make_tar(
+            &dup,
+            &[
+                ("cool_mod/mod.manifest", tar::EntryType::Regular, MANIFEST),
+                ("cool_mod/Data/A.txt", tar::EntryType::Regular, "a"),
+                ("cool_mod/Data/a.txt", tar::EntryType::Regular, "b"),
+            ],
+        );
+        let err = install_archive(&dup, &mods).unwrap_err().to_string();
+        assert!(err.contains("colliding"), "{err}");
+        let slip = dir.join("slip.tar");
+        make_tar(
+            &slip,
+            &[("../evil/mod.manifest", tar::EntryType::Regular, MANIFEST)],
+        );
+        install_archive(&slip, &mods).unwrap_err();
+        assert!(!dir.join("evil").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_declared_size_precheck() {
+        let mut guard = Guard::default();
+        guard.check_declared(MAX_EXPANDED).unwrap();
+        assert!(guard.check_declared(MAX_EXPANDED + 1).is_err());
+        guard.bytes = MAX_EXPANDED - 10;
+        guard.check_declared(10).unwrap();
+        assert!(guard.check_declared(11).is_err());
+        assert!(guard.check_declared(u64::MAX).is_err());
     }
 }

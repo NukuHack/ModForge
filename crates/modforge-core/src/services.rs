@@ -377,7 +377,7 @@ fn merge_item_parts(parts: Vec<Vec<ModItem>>) -> Vec<ModItem> {
 /// materials, dialogue, AI) and discarding the generic rows was most
 /// of the minute-long startup. Mods keep the unfiltered load.
 fn base_game_table_entry(name: &str) -> bool {
-    if name.len() < 4 || !name[name.len() - 4..].eq_ignore_ascii_case(".xml") {
+    if !crate::util::ends_with_ignore_case(name, ".xml") {
         return false;
     }
     if crate::util::contains_ignore_case(name, "libs/tables/")
@@ -406,7 +406,7 @@ fn load_pak_items(pak: &Path, generic: GenericItems) -> Vec<ModItem> {
         pak,
         |n| {
             if generic == GenericItems::Include {
-                n.len() >= 4 && n[n.len() - 4..].eq_ignore_ascii_case(".xml")
+                crate::util::ends_with_ignore_case(n, ".xml")
             } else {
                 base_game_table_entry(n)
             }
@@ -646,14 +646,14 @@ fn new_database(entry: &ItemEntry) -> XmlNode {
     root
 }
 
-pub fn write_mod_items(mod_data: &ModData, game_dir: &str) {
+pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
     let mut items: Vec<&ModItem> = mod_data.items.iter().collect();
     items.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
     // group table rows by staging file (IndexMap: deterministic order)
     let mut by_file: IndexMap<PathBuf, Vec<&ModItem>> = IndexMap::new();
     for item in items {
         if item.entry.is_file_handler() {
-            let _ = write_file_handler_item(game_dir, mod_data, item);
+            write_file_handler_item(game_dir, mod_data, item)?;
         } else {
             by_file
                 .entry(table_output_file(game_dir, mod_data, item))
@@ -662,8 +662,9 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) {
         }
     }
     for (out, rows) in &by_file {
-        let _ = write_table_file(out, rows);
+        write_table_file(out, rows)?;
     }
+    Ok(())
 }
 
 // ── Full pak scan (`--scan-paks`) ─────────────────────────────────────────
@@ -1188,12 +1189,14 @@ pub fn icon_rgba_by_id(
     crate::tex::codec::decode_dds(&icon.data).ok()
 }
 
-fn write_mod_icons(mod_data: &ModData, game_dir: &str) {
+fn write_mod_icons(mod_data: &ModData, game_dir: &str) -> Result<()> {
     for icon in &mod_data.icons {
         let out = output_file(game_dir, &icon.path, &mod_data.id);
-        let _ = crate::pak::ensure_parent(&out);
-        let _ = std::fs::write(&out, &icon.data);
+        // Atomic (tmp+rename): a crash must not leave a truncated
+        // icon staged for packing. Creates the parent itself.
+        crate::util::write_atomic(&out, &icon.data)?;
     }
+    Ok(())
 }
 
 // ── Manifest ──────────────────────────────────────────────────────────────
@@ -1359,23 +1362,25 @@ pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Resu
     let folder = mod_folder(game_dir, &mod_data.id);
     // fresh staging: leftovers from a crashed/older export must not be
     // re-packed (deleted items would resurrect)
+    // Staging cleanup is best-effort: leftovers are re-staged over
+    // below and the stage dir is deleted again after packing.
     let _ = delete_recursively(&mod_staging(game_dir, &mod_data.id));
+    // A failed rollback backup must not block the export itself.
     let _ = export_backup(&folder, &config_dir.join("Backups"), &mod_data.id, 5);
-    write_mod_items(mod_data, game_dir);
+    write_mod_items(mod_data, game_dir)?;
     let flagged = starting_inventory_read(&folder);
-    let _ = starting_inventory_write_table(
+    starting_inventory_write_table(
         &mod_staging(game_dir, &mod_data.id).join(&mod_data.id),
         &mod_data.id,
         &flagged,
-    );
-    write_mod_icons(mod_data, game_dir);
-    write_mod_localization(mod_data, game_dir);
+    )?;
+    write_mod_icons(mod_data, game_dir)?;
+    write_mod_localization(mod_data, game_dir)?;
     let mut exported = create_mod_paks(mod_data, game_dir)?;
     exported.extend(pack_localization(mod_data, game_dir)?);
     exported.extend(pack_voiceovers(mod_data, game_dir)?);
     exported.extend(pack_loose_data(mod_data, game_dir)?);
-    prune_stale_exported_paks(mod_data, game_dir, config_dir, &exported);
-    Ok(())
+    prune_stale_exported_paks(mod_data, game_dir, config_dir, &exported)
 }
 
 /// Paks `ModForge` itself exported last time but not this time are stale
@@ -1386,7 +1391,7 @@ fn prune_stale_exported_paks(
     game_dir: &str,
     config_dir: &Path,
     exported: &[PathBuf],
-) {
+) -> Result<()> {
     let record = config_dir
         .join("exported-paks")
         .join(format!("{}.txt", mod_data.id));
@@ -1403,18 +1408,62 @@ fn prune_stale_exported_paks(
         })
         .collect();
     for rel in &previous {
-        if !current.contains(rel) {
-            let _ = std::fs::remove_file(folder.join(rel));
+        if current.contains(rel) {
+            continue;
+        }
+        // The record is just a text file: a crafted one (shared or
+        // restored config, hand edit) must not turn pruning into
+        // arbitrary file deletion. Only a validated .pak inside
+        // this mod's folder is ever removed; anything else in the
+        // record is ignored, not acted on.
+        let Some(target) = stale_export_target(&folder, rel) else {
+            continue;
+        };
+        match std::fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
     }
-    let _ = crate::pak::ensure_parent(&record);
-    let _ = std::fs::write(&record, current.join("\n"));
+    // Atomic + surfaced: a silently lost record means stale paks
+    // are never pruned again, so the user must hear about it.
+    crate::util::write_atomic(&record, current.join("\n").as_bytes())
 }
 
-fn write_mod_localization(mod_data: &ModData, game_dir: &str) {
+/// Resolve one previous-export record line to a deletable path, or
+/// `None` when it is not exactly what export itself records: a
+/// relative `.pak` path inside `folder`. Absolute paths, drive
+/// letters, `..`, non-pak files, directories, and paths escaping
+/// through a symlinked directory are all rejected.
+fn stale_export_target(folder: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = rel.trim();
+    if rel.is_empty()
+        || rel.starts_with(['/', '\\'])
+        || rel.as_bytes().get(1) == Some(&b':')
+        || !crate::util::ends_with_ignore_case(rel, ".pak")
+    {
+        return None;
+    }
+    let target = safe_join(folder, rel)?;
+    if let Ok(meta) = target.symlink_metadata() {
+        if meta.is_dir() {
+            return None;
+        }
+        // Lexical containment is not enough if a directory inside
+        // the mod folder is a symlink pointing out of it.
+        let folder_real = folder.canonicalize().ok()?;
+        let parent_real = target.parent()?.canonicalize().ok()?;
+        if !parent_real.starts_with(&folder_real) {
+            return None;
+        }
+    }
+    Some(target)
+}
+
+fn write_mod_localization(mod_data: &ModData, game_dir: &str) -> Result<()> {
     for (lang, entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
         let path = loc_export(game_dir, *lang, &mod_data.id);
-        let _ = write_table(entries, &path);
+        write_table(entries, &path)?;
         // game >= 1.3 inner name: <language>_xml__<modid>.xml
         // (legacy text__<modid>.xml kept for older versions)
         if let Some(dir) = path.parent() {
@@ -1423,9 +1472,10 @@ fn write_mod_localization(mod_data: &ModData, game_dir: &str) {
                 lang.pak_stem().to_lowercase(),
                 mod_data.id
             ));
-            let _ = write_table(entries, &current);
+            write_table(entries, &current)?;
         }
     }
+    Ok(())
 }
 
 fn create_mod_paks(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
@@ -1446,6 +1496,8 @@ fn create_mod_paks(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
         pack_folder(&stage_dir, &dest, |_| true)?;
         exported.push(dest);
     }
+    // Best-effort staging cleanup; a leftover stage dir is cleared
+    // at the start of the next export.
     let _ = delete_recursively(&stage_root);
     Ok(exported)
 }
@@ -1486,6 +1538,8 @@ fn pack_localization(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>>
         if folder.is_dir() {
             let dest = PathBuf::from(format!("{}.pak", folder.display()));
             pack_recorded(&folder, dest, |_| true, &mut exported)?;
+            // Best-effort: the loose source folder is re-staged on
+            // the next export either way.
             let _ = delete_recursively(&folder);
         }
     }
@@ -1716,6 +1770,8 @@ pub struct Forge {
 impl Forge {
     #[must_use]
     pub fn new(config_dir: PathBuf) -> Forge {
+        // Best-effort: config load falls back to defaults and the
+        // first save surfaces any real error.
         let _ = std::fs::create_dir_all(&config_dir);
         let user_config = UserConfig::load(&UserConfig::path_in(&config_dir));
         Forge {
@@ -1736,6 +1792,8 @@ impl Forge {
     }
 
     pub fn reload(&mut self) {
+        // Best-effort flush before reload; Settings save is the
+        // user-visible path and reports its own errors.
         let _ = self.save_user_config();
         self.load_game_data();
         self.scan_mods();
@@ -1778,6 +1836,7 @@ impl Forge {
             return;
         }
         let mods_folder = mods_dir(&game_dir);
+        // Best-effort: a missing Mods folder just scans as empty.
         let _ = std::fs::create_dir_all(&mods_folder);
         let dirs: Vec<PathBuf> = sorted_dir_entries(&mods_folder)
             .into_iter()
@@ -1925,7 +1984,7 @@ mod tests {
         let mut item = ModItem::new(entry, "s1", "x.pak:Libs/Storm/my__custom_storm.xml");
         item.body = crate::model::ItemBody::Storm(Storm::default());
         m.items.push(item);
-        write_mod_items(&m, &game.to_string_lossy());
+        write_mod_items(&m, &game.to_string_lossy()).unwrap();
         let staged = game.join("Mods/my_mod/Data/_stage/x/Libs/Storm/my__custom_storm.xml");
         assert!(staged.exists(), "{}", staged.display());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1953,7 +2012,7 @@ mod tests {
         let (dir, game) = game_fixture("generic");
         let mut m = my_mod();
         m.items = items;
-        write_mod_items(&m, &game.to_string_lossy());
+        write_mod_items(&m, &game.to_string_lossy()).unwrap();
         let staged = game.join("Mods/my_mod/Data/_stage/Tables/Libs/Tables/rpg/skill__my_mod.xml");
         let text = std::fs::read_to_string(&staged).unwrap();
         assert!(text.contains("skill_id=\"alchemy\""), "{text}");
@@ -1982,9 +2041,9 @@ mod tests {
         let (dir, game) = game_fixture("composite");
         let mut m = my_mod();
         m.items = items;
-        write_mod_items(&m, &game.to_string_lossy());
+        write_mod_items(&m, &game.to_string_lossy()).unwrap();
         // writing again replaces by composite key, not appends
-        write_mod_items(&m, &game.to_string_lossy());
+        write_mod_items(&m, &game.to_string_lossy()).unwrap();
         let staged =
             game.join("Mods/my_mod/Data/_stage/Tables/Libs/Tables/rpg/location2perk__my_mod.xml");
         let text = std::fs::read_to_string(&staged).unwrap();
@@ -2077,6 +2136,53 @@ mod tests {
             loaded.localizations[&Language::ENGLISH]["xx_my_apple"],
             "My Apple"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crafted_export_record_cannot_delete_outside_mod() {
+        let (dir, game) = game_fixture("prune");
+        let config = dir.join("config");
+        let folder = game.join("Mods/my_mod");
+        std::fs::create_dir_all(folder.join("Data")).unwrap();
+        std::fs::create_dir_all(config.join("exported-paks")).unwrap();
+        // Legit stale pak (must be pruned) + current pak (kept).
+        std::fs::write(folder.join("Data/stale.pak"), "stale").unwrap();
+        std::fs::write(folder.join("Data/keep.pak"), "keep").unwrap();
+        std::fs::write(folder.join("Data/notes.txt"), "notes").unwrap();
+        // Victims outside the mod folder.
+        let victim = game.join("Mods/victim.pak");
+        std::fs::write(&victim, "victim").unwrap();
+        let victim2 = dir.join("victim2.pak");
+        std::fs::write(&victim2, "victim2").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, folder.join("Data/link")).unwrap();
+        let record = [
+            "Data/stale.pak".to_owned(),
+            "Data/keep.pak".to_owned(),
+            "Data/notes.txt".to_owned(),
+            "../victim.pak".to_owned(),
+            "..\\victim.pak".to_owned(),
+            "../../victim2.pak".to_owned(),
+            victim.to_string_lossy().into_owned(),
+            "C:\\victim.pak".to_owned(),
+            "/etc/passwd.pak".to_owned(),
+            "Data/link/victim2.pak".to_owned(),
+            "".to_owned(),
+        ]
+        .join("\n");
+        std::fs::write(config.join("exported-paks/my_mod.txt"), record).unwrap();
+        let m = my_mod();
+        let exported = vec![folder.join("Data/keep.pak")];
+        prune_stale_exported_paks(&m, game.to_str().unwrap(), &config, &exported).unwrap();
+        assert!(!folder.join("Data/stale.pak").exists(), "stale pak pruned");
+        assert!(folder.join("Data/keep.pak").exists(), "current pak kept");
+        assert!(folder.join("Data/notes.txt").exists(), "non-pak kept");
+        assert!(victim.exists(), ".. escape must not delete");
+        assert!(victim2.exists(), "absolute/symlink escape must not delete");
+        // Record rewritten atomically to exactly the current set.
+        let written = std::fs::read_to_string(config.join("exported-paks/my_mod.txt")).unwrap();
+        assert_eq!(written, "Data/keep.pak");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -93,7 +93,7 @@ fn legacy_userconfig_ignored_keys() {
     // (Java and Rust) does not read
     let cfg = UserConfig::load(&fixture("json/userconfig.json"));
     assert_eq!(cfg.game_dir, "");
-    assert_eq!(cfg.user_name, "nukuhack");
+    assert_eq!(cfg.user_name, "tester");
 }
 
 #[test]

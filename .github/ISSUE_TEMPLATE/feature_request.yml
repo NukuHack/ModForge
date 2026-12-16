@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest a new capability or an improvement to an existing one
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [docs/ROADMAP.md](https://github.com/NukuHack/ModForge/blob/master/docs/ROADMAP.md)
+        first — it may already be planned (or deliberately out of scope).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that ModForge makes hard, slow, or impossible today? A concrete modding scenario helps more than an abstract wish.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should ModForge do instead? UI sketch, CLI flag, file format details — whatever you have.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / workarounds
+      description: How do you solve this today (other tools, manual XML editing, scripts)? What do they get right or wrong?
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Items / data tables
+        - Localization
+        - Lua / entities
+        - Textures
+        - Config (cfg) editor
+        - Mod management / conflicts / loadouts
+        - Archive install / export
+        - CLI
+        - Other / not sure

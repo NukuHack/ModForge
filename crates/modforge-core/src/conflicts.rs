@@ -504,6 +504,8 @@ impl WorkshopTitles {
     }
     pub fn flush(&mut self) {
         if self.dirty {
+            // Cache only: a failed save just re-fetches titles
+            // next time, never worth failing the scan over.
             let _ = self.cache.save(&self.path, "ModForge workshop titles");
             self.dirty = false;
         }

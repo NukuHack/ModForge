@@ -1,0 +1,84 @@
+name: Bug report
+description: Something in ModForge misbehaves, crashes, or produces wrong output
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The version numbers and steps below are what
+        make a bug reproducible. Please don't attach game files you don't
+        have the rights to share — a small reproducing mod or the relevant
+        excerpt is enough.
+  - type: input
+    id: modforge-version
+    attributes:
+      label: ModForge version
+      description: Shown in the app / release name, e.g. v0.6.7. Say "built from source" plus the commit if you built it yourself.
+      placeholder: "v0.6.7"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows x64
+        - Windows ARM64
+        - Linux x64
+        - Linux ARM64
+        - macOS Apple Silicon (ARM64)
+        - macOS Intel (x64)
+        - Other (say which below)
+    validations:
+      required: true
+  - type: input
+    id: kcd2-version
+    attributes:
+      label: KCD2 version
+      description: Game version and DLCs installed, if relevant.
+      placeholder: "1.5.6, all DLC"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you saw vs. what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence that triggers it, starting from opening ModForge.
+      placeholder: |
+        1. Open ModForge with game data loaded
+        2. Go to Items, select …
+        3. Click …
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Mods involved
+      description: Which mod(s) were loaded/edited, and where they came from (own mod, Nexus, Workshop…), if relevant.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log / scan output
+      description: |
+        Paste any error message, terminal output, or relevant excerpt.
+        For pak parsing problems, `ModForge --scan-paks <path> --failed-only`
+        output for the affected pak is gold. Wrap long output in a
+        collapsed block if you can.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I checked this still happens on the latest release (or latest master if I build from source).
+          required: true
+        - label: I searched existing issues and didn't find this already reported.
+          required: true

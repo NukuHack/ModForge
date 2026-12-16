@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: User guide
+    url: https://github.com/NukuHack/ModForge/blob/master/docs/GUIDE.md
+    about: How ModForge's pages and workflows work — check here before filing a "how do I…" issue.
+  - name: Roadmap and known limitations
+    url: https://github.com/NukuHack/ModForge/blob/master/docs/ROADMAP.md
+    about: Planned work and deliberate non-goals.

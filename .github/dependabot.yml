@@ -3,6 +3,17 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: monthly }
+    groups:
+      # egui/eframe bumps are usually breaking and need GUI re-testing,
+      # so they get their own PR instead of riding along with the rest.
+      egui:
+        patterns: ["egui", "eframe", "epaint", "emath", "ecolor"]
+      minor-patch:
+        update-types: ["minor", "patch"]
+        exclude-patterns: ["egui", "eframe", "epaint", "emath", "ecolor"]

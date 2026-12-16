@@ -489,6 +489,10 @@ impl CfgDocument {
         let mut lines = Vec::new();
         let mut in_block = false;
         for line in text.lines() {
+            // lines() strips \r\n but keeps a lone trailing \r
+            // (EOF or \r\r\n); keeping it would make render ->
+            // parse -> render lose it on the second pass.
+            let line = line.trim_end_matches('\r');
             if block_comment_step(line, &mut in_block) {
                 lines.push(CfgLine::Raw(line.to_owned()));
                 continue;

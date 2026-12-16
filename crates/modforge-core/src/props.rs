@@ -93,22 +93,48 @@ impl Properties {
 }
 
 pub fn replace_file(tmp: &Path, target: &Path) -> Result<()> {
+    let aside = target.with_extension("bak.tmp");
+    recover_stale_aside(&aside, target);
     if std::fs::rename(tmp, target).is_err() {
         // Windows rename cannot overwrite in some cases; move the old
         // file aside first so a failed retry does not lose it.
-        let aside = target.with_extension("bak.tmp");
         let _ = std::fs::rename(target, &aside);
         match std::fs::rename(tmp, target) {
             Ok(()) => {
+                // Cleanup only: the new target is already in place,
+                // a leftover aside is recovered/removed next time.
                 let _ = std::fs::remove_file(&aside);
             }
             Err(e) => {
+                // Best-effort restore of the previous file; the
+                // original error is the one the user needs.
                 let _ = std::fs::rename(&aside, target);
                 return Err(e.into());
             }
         }
     }
     Ok(())
+}
+
+/// A crash between "move old aside" and "move new in" leaves a
+/// `*.bak.tmp` behind. On the next replace: if the target is
+/// missing, the aside *is* the last good file — put it back; if
+/// the target exists, the aside is stale — remove it. A planted
+/// symlink/dir at the aside path is never followed or restored.
+fn recover_stale_aside(aside: &Path, target: &Path) {
+    let Ok(meta) = aside.symlink_metadata() else {
+        return;
+    };
+    if !meta.is_file() {
+        // Symlink or directory: not something replace_file left.
+        let _ = std::fs::remove_file(aside);
+        return;
+    }
+    if target.symlink_metadata().is_err() {
+        let _ = std::fs::rename(aside, target);
+    } else {
+        let _ = std::fs::remove_file(aside);
+    }
 }
 
 fn parse_line(line: &str, map: &mut IndexMap<String, String>) -> Option<()> {
@@ -234,5 +260,29 @@ mod tests {
         assert_eq!(p.get("d e"), Some("xAy"));
         assert_eq!(p.get("bad"), Some(""));
         assert!(Properties::parse("a=\\u12zz").is_none());
+    }
+
+    #[test]
+    fn replace_file_recovers_stale_aside() {
+        let dir = crate::util::temp_dir("replace");
+        let target = dir.join("config.properties");
+        let aside = dir.join("config.bak.tmp");
+        let tmp = dir.join("new.tmp");
+        // Crash window: old file moved aside, new never landed,
+        // target missing. Next replace restores the aside first,
+        // then overwrites it with the new content.
+        std::fs::write(&aside, "old").unwrap();
+        std::fs::write(&tmp, "new").unwrap();
+        replace_file(&tmp, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert!(!aside.exists());
+        // Stale aside next to a live target is removed, target kept
+        // until the new file replaces it.
+        std::fs::write(&aside, "stale").unwrap();
+        std::fs::write(&tmp, "newer").unwrap();
+        replace_file(&tmp, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "newer");
+        assert!(!aside.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

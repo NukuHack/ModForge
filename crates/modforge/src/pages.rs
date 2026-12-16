@@ -1029,9 +1029,7 @@ impl App {
         let q = self.mod_search.trim();
         let user = &self.forge().user_config.user_name;
         let mods: Vec<(usize, bool)> = self
-            .forge
-            .as_ref()
-            .unwrap()
+            .forge()
             .mods
             .iter()
             .enumerate()
@@ -1144,13 +1142,7 @@ impl App {
     }
 
     fn pick_and_install(&mut self) {
-        let start = self
-            .forge
-            .as_ref()
-            .unwrap()
-            .user_config
-            .nexus_mods_dir
-            .clone();
+        let start = self.forge().user_config.nexus_mods_dir.clone();
         let mut dialog = rfd::FileDialog::new()
             .set_title(self.t("ui_mod_install"))
             .add_filter("Mod archives", &["zip", "7z", "rar", "tar", "gz", "tgz"]);
@@ -1387,7 +1379,9 @@ impl App {
             return false;
         }
         {
-            let forge = self.forge.as_mut().unwrap();
+            let Some(forge) = self.forge.as_mut() else {
+                return false;
+            };
             let Some(slot) = forge.mods.get_mut(index) else {
                 return false;
             };
@@ -1399,7 +1393,9 @@ impl App {
         }
         let (ok, msg) = {
             let forge = self.forge();
-            let m = &forge.mods[index];
+            let Some(m) = forge.mods.get(index) else {
+                return false;
+            };
             let ok = write_manifest(&forge.user_config.game_dir, m).is_ok();
             let folder = mod_folder(&forge.user_config.game_dir, &m.id);
             let _ = cfg::save_mod_config(&folder, &m.id, &m.config);
@@ -1422,12 +1418,17 @@ impl App {
         // apply form first so checks run on what will be exported
         // (Java checked the pre-edit state)
         let findings = {
-            let forge = self.forge.as_mut().unwrap();
+            let Some(forge) = self.forge.as_mut() else {
+                return;
+            };
             let Some(slot) = forge.mods.get_mut(index) else {
                 return;
             };
             self.mod_form.apply(slot);
-            check_mod_items(&forge.mods[index], &forge.user_config.game_dir)
+            let Some(m) = forge.mods.get(index) else {
+                return;
+            };
+            check_mod_items(m, &forge.user_config.game_dir)
         };
         if findings.is_empty() {
             self.start_export(index);
@@ -1659,7 +1660,9 @@ impl App {
         // of the cache cannot span them. Restored below if the key
         // still matches (detail actions may bump the generation).
         self.ensure_filtered_item_indices();
-        let (filter_key, items) = self.filter_cache.take().unwrap();
+        let Some((filter_key, items)) = self.filter_cache.take() else {
+            return;
+        };
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.42).max(280.0);
             ui.vertical(|ui| {
@@ -1870,7 +1873,9 @@ impl App {
                 && key.class == item.entry.class
                 && key.id == item.id
         }) {
-            return cache_slot.take().unwrap();
+            if let Some(hit) = cache_slot.take() {
+                return hit;
+            }
         }
         let key = crate::app::BundleKey {
             generation: self.items_generation,
@@ -1998,7 +2003,12 @@ impl App {
                 storm_xml: item.storm().map(|storm| storm.serialize()),
             });
         }
-        let detail = self.detail_cache.take().unwrap();
+        let Some(detail) = self.detail_cache.take() else {
+            // Cache was just built above; if it vanished anyway,
+            // restore the selection and render nothing this frame.
+            self.selected_item = Some(item);
+            return;
+        };
         let related = &detail.related;
         let mut jump: Option<ModItem> = None;
         let mut jump_pos: Option<usize> = None;
@@ -2403,7 +2413,9 @@ impl App {
         });
         ui.add_space(8.0);
         self.ensure_lang_entries();
-        let (lang_key, entries) = self.lang_cache.take().unwrap();
+        let Some((lang_key, entries)) = self.lang_cache.take() else {
+            return;
+        };
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.55).max(320.0);
             ui.vertical(|ui| {
@@ -2858,12 +2870,7 @@ impl App {
     }
 
     fn run_kcd_convert(&mut self) {
-        let prefs_path = self
-            .forge
-            .as_ref()
-            .unwrap()
-            .config_dir
-            .join("kcd-converter.properties");
+        let prefs_path = self.forge().config_dir.join("kcd-converter.properties");
         let _ = self.kcd.save(&prefs_path);
         if self.kcd.input.trim().is_empty() || self.kcd.output.trim().is_empty() {
             self.warn_key("ui_kcd_missing_paths", &[]);
@@ -3022,12 +3029,7 @@ impl App {
                 LoadoutSlot::ALL.map(|slot| (slot, slot.label())),
             );
             if ui.button(self.t("ui_loadout_save")).clicked() {
-                let path = self
-                    .forge
-                    .as_ref()
-                    .unwrap()
-                    .config_dir
-                    .join("loadouts.properties");
+                let path = self.forge().config_dir.join("loadouts.properties");
                 match self.loadouts.save(&path) {
                     Ok(()) => {
                         self.success_key("ui_loadout_saved", &[]);
@@ -3048,7 +3050,12 @@ impl App {
         ui.add_space(10.0);
         let slot = self.loadout_slot;
         let active: Vec<String> = self.loadouts.get(slot).to_vec();
-        let forge_mods = &self.forge.as_ref().unwrap().mods;
+        // Field borrow (not forge()) so the closure below can still
+        // mutably borrow the loadout selection fields.
+        let forge_mods: &[ModData] = match &self.forge {
+            Some(forge) => &forge.mods,
+            None => &[],
+        };
         let available: Vec<(&str, &str)> = forge_mods
             .iter()
             .filter(|m| !active.contains(&m.id))
@@ -3485,6 +3492,21 @@ impl App {
                 self.reload_all();
             }
         });
+        ui.add_space(12.0);
+        // Bug reports: point at the log file and make its path
+        // copyable in one click.
+        ui.horizontal(|ui| {
+            ui.label("Log file (attach to bug reports):");
+            ui.label(
+                egui::RichText::new(self.log.path().display().to_string())
+                    .monospace()
+                    .color(MUTED),
+            );
+            if ui.button("Copy path").clicked() {
+                ui.ctx().copy_text(self.log.path().display().to_string());
+                self.success("Log path copied".to_owned());
+            }
+        });
     }
 
     fn save_settings(&mut self) {
@@ -3510,7 +3532,9 @@ impl App {
             .forge
             .as_ref()
             .is_some_and(|f| f.user_config.load_all_icons != self.settings.load_all_icons);
-        let forge = self.forge.as_mut().unwrap();
+        let Some(forge) = self.forge.as_mut() else {
+            return;
+        };
         forge.user_config.game_dir = self.settings.game_dir.trim().to_owned();
         forge.user_config.user_name = self.settings.user_name.trim().to_owned();
         forge.user_config.nexus_mods_dir = self.settings.nexus_dir.trim().to_owned();
@@ -4027,7 +4051,9 @@ impl App {
         ui.label(
             egui::RichText::new(format!(
                 "{}{}",
-                self.config_path.as_ref().unwrap().display(),
+                self.config_path
+                    .as_ref()
+                    .map_or_else(|| "<no file>".to_owned(), |p| p.display().to_string()),
                 if self.config_dirty { "  (unsaved)" } else { "" }
             ))
             .color(if self.config_dirty { WARNING } else { MUTED })
@@ -4352,7 +4378,9 @@ impl App {
         // count as resolved, differing groups need an explicit pick.
         for group in groups {
             let lower = group.key.to_ascii_lowercase();
-            let effective = group.occurrences.last().unwrap();
+            let Some(effective) = group.occurrences.last() else {
+                continue;
+            };
             let decision = self.config_merge_decisions.entry(lower).or_insert_with(|| {
                 ConfigDuplicateDecision {
                     keep_index: effective.index,
@@ -4805,8 +4833,18 @@ impl App {
         // of the cache cannot span it; restored below unless a doc
         // edit refreshed the cache in the meantime.
         let analysis = std::mem::take(&mut self.config_cache.analysis);
-        let a = &analysis[index];
-        let line = self.config_doc.as_ref().unwrap().lines[index].clone();
+        let (Some(a), Some(line)) = (
+            analysis.get(index),
+            self.config_doc
+                .as_ref()
+                .and_then(|doc| doc.lines.get(index))
+                .cloned(),
+        ) else {
+            if self.config_cache.analysis.is_empty() {
+                self.config_cache.analysis = analysis;
+            }
+            return;
+        };
         card(ui, "Details", |ui| match &line {
             cfg::CfgLine::Setting { key, value, .. } => {
                 self.config_cvar_details(ui, key, Some((index, value, a)), None);
@@ -5690,7 +5728,9 @@ impl App {
         }
         let is_base = self.scripts.source == ScriptsSource::BaseGame;
         {
-            let forge = self.forge.as_ref().unwrap();
+            let Some(forge) = self.forge.as_ref() else {
+                return;
+            };
             match self
                 .scripts
                 .source
@@ -6335,14 +6375,14 @@ impl App {
         );
         let ent = EntityDef {
             inner: format!("Entities/{name}.ent"),
-            loose: Some(dest),
+            loose: Some(dest.clone()),
             pak: None,
             name,
             script: Some(script),
             invisible: false,
             extra_attrs: Vec::new(),
         };
-        if self.write_file_toast(ent.loose.as_deref().unwrap(), ent.render(), msg) {
+        if self.write_file_toast(&dest, ent.render(), msg) {
             self.scripts.new_entity_name.clear();
             self.scripts.new_entity_script.clear();
             let inner = ent.inner;

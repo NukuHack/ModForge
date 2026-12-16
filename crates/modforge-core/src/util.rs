@@ -30,7 +30,10 @@ pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
 /// path just to check the end allocates.
 #[must_use]
 pub fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
-    text.len() >= suffix.len() && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    // Byte-wise: slicing &text[len-suffix..] panics when a
+    // multi-byte char straddles that boundary (fuzz-found).
+    text.len() >= suffix.len()
+        && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
 /// `file_name()`/`file_stem()` as a lossy String, empty when absent.
@@ -200,6 +203,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         crate::props::replace_file(&tmp, path)
     })();
     if result.is_err() {
+        // Cleanup only; the write error is already propagating.
         let _ = std::fs::remove_file(&tmp);
     }
     result

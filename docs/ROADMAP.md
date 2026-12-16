@@ -9,6 +9,8 @@ Ideas that are not implemented yet (pull requests welcome).
 - Files page: for files inside paks, allow overriding base-game data with a 0-byte `.tbl`.
 
 **Mods**
+- Write binary `.tbl` tables (currently read/parsed, not written).
+- Integrate with the official KCD2 modding tools/editor where they expose something ModForge can't do itself.
 
 **Distribution**
 - Code signing / notarisation of the Windows and macOS packages.

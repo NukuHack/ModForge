@@ -42,6 +42,8 @@ pub fn main_entry(args: &[String]) -> ExitCode {
     match run(args) {
         Ok(code) => code,
         Err(msg) => {
+            modforge_core::log::LogFile::in_config_dir(&modforge_core::paths::config_dir())
+                .error(&msg);
             eprintln!("error: {msg}");
             ExitCode::from(2)
         }

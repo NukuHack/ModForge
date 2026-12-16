@@ -276,6 +276,9 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
 fn delete_unkept<'a>(written: &[PathBuf], paths: impl Iterator<Item = &'a Path>) {
     for p in paths {
         if !written.iter().any(|w| same_path(w, p)) {
+            // Cleanup of split parts after a successful merge;
+            // a leftover part is overwritten on next export.
+            // Cleanup only (see above).
             let _ = std::fs::remove_file(p);
         }
     }
@@ -425,6 +428,7 @@ fn remove_stale_parts(base: &Path, start: usize, suffix: &str) {
         if !p.exists() {
             break;
         }
+        // Cleanup only (see above).
         let _ = std::fs::remove_file(p);
     }
 }
@@ -699,6 +703,8 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         // no companion anymore: remove a stale one
         let stale = suffixed(&base, ".a");
         if stale.exists() {
+            // Stale split part cleanup; failure only leaves a
+            // file the next import overwrites/removes again.
             let _ = std::fs::remove_file(&stale);
             remove_stale_parts(&base, 1, "a");
         }

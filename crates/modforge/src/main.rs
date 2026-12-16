@@ -1,10 +1,7 @@
-#![allow(
-    clippy::unwrap_used,
-    reason = "GUI pages only render with forge/editor state present"
-)]
 #![cfg_attr(
     test,
     allow(
+        clippy::unwrap_used,
         clippy::expect_used,
         clippy::panic,
         clippy::indexing_slicing,
@@ -24,7 +21,45 @@ mod editors;
 mod pages;
 mod tex_cli;
 
+/// Panic hook: mirror the crash into the bug-report log (config
+/// dir) before the default hook prints it, so a GUI crash that
+/// loses the terminal still leaves message + location + version
+/// behind for a bug report. Best effort only — the hook itself
+/// must never panic (it runs while already unwinding), so every
+/// step is fallible-and-swallowed and formatting avoids indexing.
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic payload".to_owned()
+        };
+        let location = info.location().map_or_else(
+            || "unknown location".to_owned(),
+            |l| format!("{}:{}:{}", l.file(), l.line(), l.column()),
+        );
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("<unnamed>");
+        // LogFile::append swallows all I/O errors by design.
+        modforge_core::log::LogFile::in_config_dir(&modforge_core::paths::config_dir()).error(
+            &format!(
+                "PANIC in thread '{thread_name}': {message}\n\
+                 at {location}\n\
+                 ModForge {} ({}/{})",
+                modforge_core::update::app_version(),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            ),
+        );
+        default_hook(info);
+    }));
+}
+
 fn main() -> std::process::ExitCode {
+    install_panic_hook();
     let args: Vec<String> = std::env::args_os()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
@@ -75,6 +110,7 @@ fn main() -> std::process::ExitCode {
     )
     .map_or_else(
         |e| {
+            log_cli_error(&e.to_string());
             eprintln!("error: {e}");
             std::process::ExitCode::FAILURE
         },
@@ -93,7 +129,13 @@ fn load_icon() -> Option<egui::IconData> {
     })
 }
 
+/// Mirror a CLI error into the bug-report log (config dir).
+fn log_cli_error(msg: &str) {
+    modforge_core::log::LogFile::in_config_dir(&modforge_core::paths::config_dir()).error(msg);
+}
+
 fn usage_error(msg: &str) -> std::process::ExitCode {
+    log_cli_error(msg);
     eprintln!("error: {msg}");
     std::process::ExitCode::from(2)
 }
@@ -323,6 +365,7 @@ fn set_setting(args: &[String]) -> std::process::ExitCode {
         },
         [key, value] => (key.as_str(), value.as_str()),
         _ => {
+            log_cli_error("usage: ModForge --set KEY=VALUE");
             eprintln!("usage: ModForge --set KEY=VALUE  (one setting at a time; see --settings)");
             return std::process::ExitCode::from(2);
         }
@@ -334,6 +377,7 @@ fn set_setting(args: &[String]) -> std::process::ExitCode {
                 println!("{canonical}");
                 std::process::ExitCode::SUCCESS
             } else {
+                log_cli_error(&format!("could not write {}", path.display()));
                 eprintln!("error: could not write {}", path.display());
                 std::process::ExitCode::FAILURE
             }

@@ -62,9 +62,20 @@ pub struct StormEditor {
 }
 
 impl StormEditor {
+    /// Invariant: only constructed in `open_item_editor` for items
+    /// where `item.is_storm()`, and the body is never swapped for a
+    /// non-storm one, so the storm body is always present.
+    #[allow(
+        clippy::unwrap_used,
+        reason = "StormEditor is only built from a storm item"
+    )]
     pub const fn storm(&self) -> &Storm {
         self.item.storm().unwrap()
     }
+    #[allow(
+        clippy::unwrap_used,
+        reason = "StormEditor is only built from a storm item"
+    )]
     pub const fn storm_mut(&mut self) -> &mut Storm {
         self.item.storm_mut().unwrap()
     }
@@ -168,20 +179,21 @@ impl App {
 
     pub fn item_edit_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_item_edit"));
-        if self.item_editor.is_none() {
+        let Some(target) = self.item_editor.as_ref().map(|e| e.target_mod) else {
             self.empty_editor(ui, "ui_no_item");
             return;
-        }
+        };
         // toolbar
         let label = self.t("ui_add_to_mod");
-        let target = self.item_editor.as_ref().unwrap().target_mod;
         let mut add_to_mod = false;
         let mut new_target = target;
         ui.horizontal(|ui| {
             (new_target, add_to_mod) =
                 self.target_mod_toolbar(ui, "item_target_mod", target, &label);
         });
-        self.item_editor.as_mut().unwrap().target_mod = new_target;
+        if let Some(editor) = &mut self.item_editor {
+            editor.target_mod = new_target;
+        }
         if add_to_mod {
             self.item_editor_add_to_mod();
         }
@@ -199,7 +211,11 @@ impl App {
             "ui_live_preview",
         ]
         .map(|k| self.t(k));
-        let editor = self.item_editor.as_mut().unwrap();
+        // add_to_mod above may have closed/replaced the editor;
+        // render nothing rather than panic if it is gone.
+        let Some(editor) = self.item_editor.as_mut() else {
+            return;
+        };
         let mut changed = false;
         card(ui, "", |ui| {
             ui.horizontal(|ui| {
@@ -369,12 +385,13 @@ impl App {
                 let Self {
                     forge, item_editor, ..
                 } = self;
-                let editor = item_editor.as_mut().unwrap();
-                if let Some(m) = forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
-                    upsert_item(&mut m.items, &editor.original, editor.item.clone());
+                if let Some(editor) = item_editor.as_mut() {
+                    if let Some(m) = forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
+                        upsert_item(&mut m.items, &editor.original, editor.item.clone());
+                    }
+                    editor.original.clone_from(&editor.item);
+                    editor.dirty = false;
                 }
-                editor.original.clone_from(&editor.item);
-                editor.dirty = false;
                 self.mark_unexported(mod_index);
                 self.success_key("ui_item_changes_saved", &[]);
             }
@@ -410,52 +427,63 @@ impl App {
 
     pub fn lang_edit_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_localization_edit"));
-        if self.lang_editor.is_none() {
+        let Some(current) = self.lang_editor.as_ref().map(|e| e.language) else {
             self.empty_editor(ui, "ui_local_not_found");
             return;
-        }
+        };
         let mut add_to_mod = false;
         ui.horizontal(|ui| {
             ui.label(self.t("ui_lang"));
-            let current = self.lang_editor.as_ref().unwrap().language;
             let mut chosen = current;
             language_selector(ui, "lang_edit_lang", &mut chosen);
             if chosen != current {
-                if self.lang_editor.as_ref().unwrap().dirty {
+                if self.lang_editor.as_ref().is_some_and(|e| e.dirty) {
                     // Java silently discarded edits here; refuse instead.
                     self.warn_key("ui_unsaved_changes", &[]);
                 } else {
                     let values: Vec<String> = self
                         .lang_editor
                         .as_ref()
-                        .unwrap()
-                        .entries
-                        .iter()
-                        .map(|e| self.lookup_local(chosen, &e.key).unwrap_or_default())
-                        .collect();
-                    let editor = self.lang_editor.as_mut().unwrap();
-                    editor.language = chosen;
-                    for (entry, value) in editor.entries.iter_mut().zip(values) {
-                        entry.value = value;
+                        .map(|editor| {
+                            editor
+                                .entries
+                                .iter()
+                                .map(|e| self.lookup_local(chosen, &e.key).unwrap_or_default())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(editor) = &mut self.lang_editor {
+                        editor.language = chosen;
+                        for (entry, value) in editor.entries.iter_mut().zip(values) {
+                            entry.value = value;
+                        }
                     }
                     self.lang_choice = chosen;
                 }
             }
             let label = self.t("ui_add_to_mod");
-            let target = self.lang_editor.as_ref().unwrap().target_mod;
+            let target = self.lang_editor.as_ref().and_then(|e| e.target_mod);
             let (target, clicked) = self.target_mod_toolbar(ui, "lang_target_mod", target, &label);
-            self.lang_editor.as_mut().unwrap().target_mod = target;
+            if let Some(editor) = &mut self.lang_editor {
+                editor.target_mod = target;
+            }
             add_to_mod = clicked;
         });
         if add_to_mod {
             self.save_lang_editor();
         }
         ui.add_space(8.0);
-        if self.lang_editor.as_ref().unwrap().entries.is_empty() {
+        if self
+            .lang_editor
+            .as_ref()
+            .is_some_and(|e| e.entries.is_empty())
+        {
             ui.label(self.t("ui_local_not_found"));
         }
         let mut changed = false;
-        let editor = self.lang_editor.as_mut().unwrap();
+        let Some(editor) = self.lang_editor.as_mut() else {
+            return;
+        };
         for entry in &mut editor.entries {
             card(ui, "", |ui| {
                 if let Some(attr) = &entry.attr {
@@ -477,7 +505,9 @@ impl App {
             });
         }
         if changed {
-            self.lang_editor.as_mut().unwrap().dirty = true;
+            if let Some(editor) = &mut self.lang_editor {
+                editor.dirty = true;
+            }
         }
         self.edit_status_and_buttons(ui, EditorKind::Lang);
     }
@@ -523,7 +553,9 @@ impl App {
         }
         let mut save = false;
         ui.horizontal(|ui| {
-            let editor = self.storm_editor.as_ref().unwrap();
+            let Some(editor) = self.storm_editor.as_ref() else {
+                return;
+            };
             ui.label(
                 egui::RichText::new(format!("Storm › {}", editor.item.id))
                     .strong()
@@ -540,19 +572,22 @@ impl App {
                 .color(MUTED),
             );
             if ui.button(format!("＋ {}", self.t("ui_rule_new"))).clicked() {
-                let editor = self.storm_editor.as_mut().unwrap();
-                let mut rule = StormRule::default();
-                rule.set_attr("name", "new_rule");
-                rule.selectors.push(XmlNode::new("selector"));
-                rule.operations.push(XmlNode::new("operation"));
-                editor.storm_mut().rules.push(rule);
-                editor.selected = Some(editor.storm().rules.len() - 1);
-                editor.dirty = true;
+                if let Some(editor) = &mut self.storm_editor {
+                    let mut rule = StormRule::default();
+                    rule.set_attr("name", "new_rule");
+                    rule.selectors.push(XmlNode::new("selector"));
+                    rule.operations.push(XmlNode::new("operation"));
+                    editor.storm_mut().rules.push(rule);
+                    editor.selected = Some(editor.storm().rules.len() - 1);
+                    editor.dirty = true;
+                }
             }
             let label = format!("✎ {}", self.t("ui_save_to_mod"));
-            let target = self.storm_editor.as_ref().unwrap().target_mod;
+            let target = self.storm_editor.as_ref().and_then(|e| e.target_mod);
             let (target, clicked) = self.target_mod_toolbar(ui, "storm_target_mod", target, &label);
-            self.storm_editor.as_mut().unwrap().target_mod = target;
+            if let Some(editor) = &mut self.storm_editor {
+                editor.target_mod = target;
+            }
             save = clicked;
             if danger_button(ui, &self.t("ui_back")).clicked() {
                 self.navigate_back();
@@ -567,8 +602,7 @@ impl App {
         let mut changed = false;
         let category_label = self.t("ui_category");
         let delete_label = self.t("ui_delete_rule");
-        {
-            let editor = self.storm_editor.as_mut().unwrap();
+        if let Some(editor) = self.storm_editor.as_mut() {
             ui.horizontal(|ui| {
                 ui.label(format!("{category_label}:"));
                 let was_none = editor.storm().category.is_none();
@@ -607,7 +641,9 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width((self.page_width * 0.26).clamp(300.0, 480.0));
                 vscroll_min("storm_rules", 320.0, self.page_list_height(210.0)).show(ui, |ui| {
-                    let editor = self.storm_editor.as_mut().unwrap();
+                    let Some(editor) = self.storm_editor.as_mut() else {
+                        return;
+                    };
                     for i in 0..editor.storm().rules.len() {
                         let rule = &editor.storm().rules[i];
                         let name = rule.name().unwrap_or("(unnamed)");
@@ -640,11 +676,15 @@ impl App {
             });
         });
         if changed {
-            self.storm_editor.as_mut().unwrap().dirty = true;
+            if let Some(editor) = &mut self.storm_editor {
+                editor.dirty = true;
+            }
         }
         // XML preview
         card(ui, "XML", |ui| {
-            let editor = self.storm_editor.as_ref().unwrap();
+            let Some(editor) = self.storm_editor.as_ref() else {
+                return;
+            };
             // min height is the floor when the page layout squeezes
             // the area (default 64 = 4-5 lines); reserving ~12 is fine
             vscroll_min("storm_xml", 180.0, self.page_list_height(430.0)).show(ui, |ui| {
@@ -663,11 +703,14 @@ impl App {
             ui.colored_label(MUTED, self.t("ui_select_item"));
             return false;
         };
-        if selected >= self.storm_editor.as_ref().unwrap().storm().rules.len() {
+        if self
+            .storm_editor
+            .as_ref()
+            .is_none_or(|e| selected >= e.storm().rules.len())
+        {
             return false;
         }
-        {
-            let editor = self.storm_editor.as_mut().unwrap();
+        if let Some(editor) = self.storm_editor.as_mut() {
             let rule = &mut editor.storm_mut().rules[selected];
             for key in ["name", "comment", "mode"] {
                 ui.horizontal(|ui| {
@@ -728,8 +771,11 @@ impl App {
         }
         ui.add_space(8.0);
         if danger_button(ui, &self.t("ui_delete_rule")).clicked() {
-            let name = self.storm_editor.as_ref().unwrap().storm().rules[selected]
-                .name()
+            let name = self
+                .storm_editor
+                .as_ref()
+                .and_then(|e| e.storm().rules.get(selected))
+                .and_then(|rule| rule.name())
                 .unwrap_or_default()
                 .to_owned();
             let title = self.t("ui_confirm_delete");
@@ -767,7 +813,9 @@ impl App {
             *e.storm_mut() = storm;
             e.dirty = false;
         }
-        let item = self.storm_editor.as_ref().unwrap().item.clone();
+        let Some(item) = self.storm_editor.as_ref().map(|e| e.item.clone()) else {
+            return;
+        };
         if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(target)) {
             match m.items.iter_mut().find(|i| *i == &item) {
                 Some(slot) => *slot = item,

@@ -480,7 +480,9 @@ impl Attribute {
             // Non-integer enum value: keep verbatim rather than rewriting.
             return Self::string(name, value);
         }
-        if name.len() >= 5 && name[name.len() - 5..].eq_ignore_ascii_case("class") {
+        // Byte-wise suffix check: slicing &name[len-5..] panics when a
+        // multi-byte char straddles that boundary (fuzz-found).
+        if name.len() >= 5 && name.as_bytes()[name.len() - 5..].eq_ignore_ascii_case(b"class") {
             return Self::string(name, value);
         }
         if value == "true" || value == "false" {

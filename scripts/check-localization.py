@@ -4,8 +4,14 @@
   * every file is well-formed UTF-8 XML in the Table/Row/Cell layout
   * no key appears twice in a file
   * every "ui_..." key used in the Rust code exists in English.xml (other languages fall back to English)
+  * {0}/{1} placeholders in a translation match the English string for
+    that key (a mismatch would show raw "{0}" or drop an argument)
 
-Exit code 1 on any problem, so CI fails. Run locally:  python3 scripts/check-localization.py
+Per-language coverage (share of English keys present) is printed for
+information only: missing keys fall back to English, so low coverage
+warns but never fails. Placeholder mismatches are errors.
+
+Exit code 1 on any error, so CI fails. Run locally:  python3 scripts/check-localization.py
 """
 import collections
 import glob
@@ -15,7 +21,15 @@ import xml.dom.minidom as minidom
 
 ROOT = __file__.rsplit("scripts", 1)[0] or "./"
 errors = []
-english_keys = set()
+# name -> {key: value}
+languages = {}
+
+
+def cell_text(cell):
+    return "".join(
+        node.data for node in cell.childNodes if node.nodeType == node.TEXT_NODE
+    )
+
 
 for path in sorted(glob.glob(ROOT + "assets/localization/*.xml")):
     name = path.rsplit("/", 1)[-1]
@@ -24,6 +38,7 @@ for path in sorted(glob.glob(ROOT + "assets/localization/*.xml")):
     except Exception as e:  # noqa: BLE001 - any parse problem is reported
         errors.append(f"{name}: not well-formed: {e}")
         continue
+    entries = {}
     keys = []
     for row in doc.getElementsByTagName("Row"):
         cells = row.getElementsByTagName("Cell")
@@ -31,15 +46,38 @@ for path in sorted(glob.glob(ROOT + "assets/localization/*.xml")):
             errors.append(f"{name}: row with fewer than 3 cells near {cells[0].firstChild.data if cells and cells[0].firstChild else '?'}")
             continue
         if cells[0].firstChild:
-            keys.append(cells[0].firstChild.data)
+            key = cells[0].firstChild.data
+            keys.append(key)
+            entries[key] = cell_text(cells[2])
     for key, count in collections.Counter(keys).items():
         if count > 1:
             errors.append(f"{name}: key '{key}' appears {count} times")
-    if name == "English.xml":
-        english_keys = set(keys)
+    languages[name] = entries
 
+english = languages.get("English.xml", {})
+english_keys = set(english)
 if not english_keys:
     errors.append("English.xml is missing or empty")
+
+placeholder_re = re.compile(r"\{\d+\}")
+english_placeholders = {
+    key: set(placeholder_re.findall(value)) for key, value in english.items()
+}
+coverage = []
+for name, entries in sorted(languages.items()):
+    if name == "English.xml":
+        continue
+    present = english_keys & set(entries)
+    pct = 100.0 * len(present) / len(english_keys) if english_keys else 0.0
+    coverage.append((name, len(present), pct))
+    for key in sorted(present):
+        want = english_placeholders[key]
+        got = set(placeholder_re.findall(entries[key]))
+        if got != want:
+            errors.append(
+                f"{name}: key '{key}' placeholders {sorted(got) or 'none'} "
+                f"do not match English {sorted(want) or 'none'}"
+            )
 
 used = collections.defaultdict(set)
 key_re = re.compile(r'"(ui_[a-z0-9_]+)"')
@@ -54,6 +92,9 @@ for rs in glob.glob(ROOT + "crates/**/*.rs", recursive=True):
 for key, files in sorted(used.items()):
     if key not in english_keys:
         errors.append(f"key '{key}' is used in {', '.join(sorted(files))} but missing from English.xml")
+
+for name, count, pct in coverage:
+    print(f"coverage: {name}: {count}/{len(english_keys)} keys ({pct:.1f}%)")
 
 if errors:
     print("\n".join("ERROR: " + e for e in errors))

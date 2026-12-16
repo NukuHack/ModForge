@@ -236,6 +236,9 @@ pub struct ItemHistoryEntry {
 
 pub struct App {
     pub forge: Option<Forge>,
+    /// Append-only log in the config dir, for bug reports. Every
+    /// toast is mirrored here; write failures are swallowed.
+    pub log: modforge_core::log::LogFile,
     pub page: Page,
     pub source_page: Page,
     pub toasts: Vec<Toast>,
@@ -380,8 +383,11 @@ impl App {
             let _ = tx2.send(JobMsg::ForgeReady(Box::new(forge)));
             ctx2.request_repaint();
         });
+        let log = modforge_core::log::LogFile::in_config_dir(&modforge_core::paths::config_dir());
+        log.session_header(modforge_core::update::app_version());
         App {
             forge: None,
+            log,
             page: Page::Home,
             source_page: Page::Home,
             toasts: Vec::new(),
@@ -457,10 +463,24 @@ impl App {
         }
     }
 
+    /// The loaded game/mod data. Invariant: `App::ui` renders only
+    /// the splash screen while `forge` is `None` (loading) and
+    /// returns before any page/action runs, so every caller here
+    /// already has data. This accessor is the single place that
+    /// relies on it; code reachable during loading uses
+    /// `self.forge.as_ref()` / `let Some(..) else` instead.
+    #[allow(
+        clippy::unwrap_used,
+        reason = "ui() gates on forge presence before pages render"
+    )]
     pub const fn forge(&self) -> &Forge {
         self.forge.as_ref().unwrap()
     }
 
+    #[allow(
+        clippy::unwrap_used,
+        reason = "ui() gates on forge presence before pages render"
+    )]
     pub const fn forge_mut(&mut self) -> &mut Forge {
         self.forge.as_mut().unwrap()
     }
@@ -476,6 +496,15 @@ impl App {
     }
 
     pub fn toast(&mut self, kind: ToastKind, text: String) {
+        // Mirror every toast into the bug-report log.
+        self.log.append(
+            match kind {
+                ToastKind::Info | ToastKind::Success => modforge_core::log::LogLevel::Info,
+                ToastKind::Warning => modforge_core::log::LogLevel::Warn,
+                ToastKind::Error => modforge_core::log::LogLevel::Error,
+            },
+            &text,
+        );
         self.toasts.push(Toast {
             text,
             kind,

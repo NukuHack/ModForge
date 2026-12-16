@@ -6,9 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Default: lint + tests only. Put [Testing] in the commit message to also
+# Default: lint + tests only. Start the commit message with [Testing] to also
 # package/test on all 6 platforms, [Release] to package + publish a release
-# (master only). Manual workflow_dispatch counts as [Testing].
+# (master only). Tags only match at the very start of the message, so
+# mentioning them mid-message is safe. Manual workflow_dispatch counts
+# as [Testing].
 # The lint job has two flavours: plain commits get lint + tests, while
 # packaging runs get basic lint only (fmt/clippy/translations) because the
 # package jobs already run the test suite on all 6 platforms.
@@ -44,17 +46,29 @@ jobs:
       - name: rustfmt
         run: cargo fmt --all -- --check
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: translations
         run: python3 scripts/check-localization.py
       # Plain commits: lint + tests. Packaging runs skip this — the
-      # package jobs run `cargo test --workspace --release` per platform.
+      # package jobs run `cargo test --locked --workspace --release` per platform.
       - name: tests
-        if: github.event_name != 'workflow_dispatch' && !contains(github.event.head_commit.message, '[Testing]') && !contains(github.event.head_commit.message, '[Release]')
-        run: cargo test --workspace
+        if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+        run: cargo test --locked --workspace
+
+  # Dependency advisories, plain pushes only and non-blocking: an
+  # unrelated upstream advisory must not fail a release, but it should
+  # be visible in CI instead of only in Dependabot alerts.
+  audit:
+    if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit
 
   version:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[Testing]') || contains(github.event.head_commit.message, '[Release]')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[Testing]') || startsWith(github.event.head_commit.message, '[Release]')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -84,7 +98,7 @@ jobs:
   # Pure Rust: the same workspace builds natively on all six runners
   # (Linux/Windows/macOS x x64/ARM64). No Java, no webview.
   package:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[Testing]') || contains(github.event.head_commit.message, '[Release]')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[Testing]') || startsWith(github.event.head_commit.message, '[Release]')
     needs: [lint, version]
     name: package (${{ matrix.plat }})
     runs-on: ${{ matrix.os }}
@@ -117,9 +131,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev
       - name: tests
-        run: cargo test --workspace --release
+        run: cargo test --locked --workspace --release
       - name: build
-        run: cargo build --workspace --release
+        run: cargo build --locked --workspace --release
       - name: check glibc floor (linux)
         if: runner.os == 'Linux'
         run: |
@@ -186,7 +200,7 @@ jobs:
 
   release:
     needs: [version, package]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && contains(github.event.head_commit.message, '[Release]')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && startsWith(github.event.head_commit.message, '[Release]')
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -122,6 +122,8 @@ pub fn check(
     if state.get("enabled").is_none() {
         state.set("enabled", "true");
     }
+    // Best-effort "already notified" marker; failing to save it
+    // only means the update notice may repeat next start.
     let _ = state.save(
         state_file,
         "ModForge update check (set enabled=false to turn it off)",

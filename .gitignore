@@ -6,3 +6,28 @@ out/
 .DS_Store
 .idea/
 .vscode/
+
+# Local user/game files, in case ModForge (or a game folder copy) is
+# ever run from the repo root. Root-anchored on purpose: the test
+# fixtures under crates/modforge-core/tests/fixtures/ (userconfig.json,
+# *.cfg, *.pak) are tracked and must stay that way.
+/userconfig.json
+/mod_order.txt
+/mod_order.txt.bak
+/item-history.txt
+/conflict-checker.properties
+/kcd-converter.properties
+/loadouts.properties
+/recent-mods.properties
+/update-check.properties
+/workshop-titles.properties
+/user.cfg
+/autoexec.cfg
+/mod.cfg
+/Mods/
+
+# Editor/backup leftovers anywhere
+*.bak
+*.orig
+*.tmp-*
+*~
