@@ -27,8 +27,8 @@ impl App {
                         &mut self.settings.game_dir,
                         "e.g. C:/SteamLibrary/…/KingdomComeDeliverance2",
                     );
-                    if ui.button(self.t("ui_browse")).clicked() {
-                        if let Some(p) = pick_folder() {
+                    if ui.button(self.t("ui_browse")).clicked()
+                        && let Some(p) = pick_folder() {
                             self.settings.game_dir = p.display().to_string();
                             let problems = game_dir_problems(&self.settings.game_dir);
                             if modforge_core::paths::is_mods_only_workspace(
@@ -45,7 +45,6 @@ impl App {
                                 self.success_key("ui_gamedir_set", &[]);
                             }
                         }
-                    }
                     ui.end_row();
                     ui.label("");
                     if ui.button("Detect via Steam").clicked() {
@@ -214,12 +213,11 @@ impl App {
         let problems = game_dir_problems(&self.settings.game_dir);
         if !self.settings.game_dir.trim().is_empty()
             && !modforge_core::paths::is_mods_only_workspace(&self.settings.game_dir)
+            && let Some(first) = problems.first()
         {
-            if let Some(first) = problems.first() {
-                let problem = self.t(first);
-                self.error_key("ui_gamedir_invalid", &[&problem]);
-                return;
-            }
+            let problem = self.t(first);
+            self.error_key("ui_gamedir_invalid", &[&problem]);
+            return;
         }
         let game_dir_changed = self
             .forge

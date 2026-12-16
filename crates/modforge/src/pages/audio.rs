@@ -10,17 +10,17 @@ impl App {
         header(ui, &self.t("ui_audio"));
         muted_label(ui, "Browse and play .ogg voiceover/audio files. Export packs Localization/Dialog into <Language>.pak.");
         ui.horizontal(|ui| {
-            if ui.button("Open folder…").clicked() {
-                if let Some(dir) = pick_folder() {
-                    self.scan_audio_dir(dir);
-                }
+            if ui.button("Open folder…").clicked()
+                && let Some(dir) = pick_folder()
+            {
+                self.scan_audio_dir(dir);
             }
-            if ui.button("Open file…").clicked() {
-                if let Some(file) = pick_file("Audio", &["ogg", "wav"]) {
-                    self.play_audio(&file);
-                    self.audio.files = vec![file];
-                    self.audio.filter_cache = None;
-                }
+            if ui.button("Open file…").clicked()
+                && let Some(file) = pick_file("Audio", &["ogg", "wav"])
+            {
+                self.play_audio(&file);
+                self.audio.files = vec![file];
+                self.audio.filter_cache = None;
             }
             if self.audio.sink.as_ref().is_some_and(|s| !s.empty()) && ui.button("⏹ Stop").clicked()
             {

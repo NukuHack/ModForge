@@ -145,11 +145,11 @@ impl Guard {
     /// than filling the disk mid-extraction. Cached budget (see
     /// `space_budget`); an unanswerable query proceeds.
     fn check_space(&mut self, needed: u64) -> Result<()> {
-        if let Some(budget) = self.space_budget {
-            if needed <= budget {
-                self.space_budget = Some(budget - needed);
-                return Ok(());
-            }
+        if let Some(budget) = self.space_budget
+            && needed <= budget
+        {
+            self.space_budget = Some(budget - needed);
+            return Ok(());
         }
         let Some(free) = crate::util::available_space(&self.staging) else {
             return Ok(());

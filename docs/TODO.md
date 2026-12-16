@@ -92,7 +92,7 @@ small, but verify each:
 
 ## Build, CI and supply chain
 
-- [ ] Edition 2024 is still not done (`edition = "2021"`). It's still on the
+- [x] Edition 2024 is still not done (`edition = "2021"`). It's still on the
   roadmap.
 - [x] Release provenance (`attest-build-provenance`) and the SBOM are still
   open.

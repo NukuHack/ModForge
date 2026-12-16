@@ -152,10 +152,10 @@ impl App {
         if let Some(id) = remove_id {
             self.loadouts.remove(slot, &id);
         }
-        if move_delta != 0 {
-            if let Some(id) = &self.loadout_active_sel {
-                self.loadouts.move_by(slot, id, move_delta);
-            }
+        if move_delta != 0
+            && let Some(id) = &self.loadout_active_sel
+        {
+            self.loadouts.move_by(slot, id, move_delta);
         }
         ui.add_space(10.0);
         self.ensure_loadout_buff_sums(&active);
@@ -184,10 +184,11 @@ impl App {
     }
 
     pub(super) fn ensure_loadout_buff_sums(&mut self, active: &[String]) {
-        if let Some((generation, ids, _)) = &self.loadout_sums_cache {
-            if *generation == self.items_generation && ids.as_slice() == active {
-                return;
-            }
+        if let Some((generation, ids, _)) = &self.loadout_sums_cache
+            && *generation == self.items_generation
+            && ids.as_slice() == active
+        {
+            return;
         }
         let sums = self.compute_loadout_buff_sums(active);
         self.loadout_sums_cache = Some((self.items_generation, active.to_vec(), sums));

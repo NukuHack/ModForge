@@ -252,26 +252,25 @@ impl App {
                     .and_then(|f| f.mods.get(index))
                     .map(|m| format!("Current mod mod.cfg ({})", m.id))
             });
-            if let Some(label) = current_mod_label {
-                if ui.button(label).clicked() {
-                    let path = self.edit_mod.and_then(|index| {
-                        self.forge.as_ref().and_then(|f| {
-                            (!f.user_config.game_dir.trim().is_empty()).then(|| {
-                                mod_folder(&f.user_config.game_dir, &f.mods[index].id)
-                                    .join("mod.cfg")
-                            })
+            if let Some(label) = current_mod_label
+                && ui.button(label).clicked()
+            {
+                let path = self.edit_mod.and_then(|index| {
+                    self.forge.as_ref().and_then(|f| {
+                        (!f.user_config.game_dir.trim().is_empty()).then(|| {
+                            mod_folder(&f.user_config.game_dir, &f.mods[index].id).join("mod.cfg")
                         })
-                    });
-                    match path {
-                        Some(path) => self.open_config(path),
-                        None => self.warn_key("ui_loadout_no_gamedir", &[]),
-                    }
+                    })
+                });
+                match path {
+                    Some(path) => self.open_config(path),
+                    None => self.warn_key("ui_loadout_no_gamedir", &[]),
                 }
             }
-            if ui.button("Open .cfg file…").clicked() {
-                if let Some(file) = pick_file("Config", &["cfg"]) {
-                    self.open_config(file);
-                }
+            if ui.button("Open .cfg file…").clicked()
+                && let Some(file) = pick_file("Config", &["cfg"])
+            {
+                self.open_config(file);
             }
             if ui
                 .button("Load cvar dump…")
@@ -280,28 +279,26 @@ impl App {
                      This adds every cvar/command from your exact game build, with flags.",
                 )
                 .clicked()
+                && let Some(file) = pick_file("Cvar dump", &["txt", "cfg"])
             {
-                if let Some(file) = pick_file("Cvar dump", &["txt", "cfg"]) {
-                    // A real dump is ~1 MB; refuse a wrong-file pick
-                    // (a pak, a log) instead of stalling the frame
-                    // reading and parsing it whole.
-                    let too_big =
-                        std::fs::metadata(&file).is_ok_and(|m| m.len() > 16 * 1024 * 1024);
-                    if too_big {
-                        self.error(
-                            "Cvar dump is larger than 16 MiB; that is not a DumpCommandsVars file"
-                                .to_owned(),
-                        );
-                    } else {
-                        match std::fs::read_to_string(&file) {
-                            Ok(text) => {
-                                self.config_dump = cfg::parse_cvar_dump(&text);
-                                let count = self.config_dump.len();
-                                self.config_dump_path = Some(file);
-                                self.success(format!("Loaded {count} cvars/commands from dump"));
-                            }
-                            Err(e) => self.error(format!("Cannot read dump: {e}")),
+                // A real dump is ~1 MB; refuse a wrong-file pick
+                // (a pak, a log) instead of stalling the frame
+                // reading and parsing it whole.
+                let too_big = std::fs::metadata(&file).is_ok_and(|m| m.len() > 16 * 1024 * 1024);
+                if too_big {
+                    self.error(
+                        "Cvar dump is larger than 16 MiB; that is not a DumpCommandsVars file"
+                            .to_owned(),
+                    );
+                } else {
+                    match std::fs::read_to_string(&file) {
+                        Ok(text) => {
+                            self.config_dump = cfg::parse_cvar_dump(&text);
+                            let count = self.config_dump.len();
+                            self.config_dump_path = Some(file);
+                            self.success(format!("Loaded {count} cvars/commands from dump"));
                         }
+                        Err(e) => self.error(format!("Cannot read dump: {e}")),
                     }
                 }
             }
@@ -314,13 +311,13 @@ impl App {
                 } else {
                     "Reload"
                 };
-                if ui.button(reload_label).clicked() {
-                    if let Some(path) = self.config_path.take() {
-                        self.config_doc = Some(cfg::CfgDocument::load(&path));
-                        self.config_path = Some(path);
-                        self.config_dirty = false;
-                        self.config_reset_selection();
-                    }
+                if ui.button(reload_label).clicked()
+                    && let Some(path) = self.config_path.take()
+                {
+                    self.config_doc = Some(cfg::CfgDocument::load(&path));
+                    self.config_path = Some(path);
+                    self.config_dirty = false;
+                    self.config_reset_selection();
                 }
             }
         });
@@ -1145,12 +1142,12 @@ impl App {
                 ui.label(
                     "Binds a key to a console command/cvar assignment. The command runs when the key is pressed.",
                 );
-                if let Some(command_key) = command.split_whitespace().next() {
-                    if cfg::cvar_info(command_key).is_some() {
-                        ui.separator();
-                        let presence = self.config_presence(command_key);
-                        self.config_cvar_details(ui, command_key, None, presence);
-                    }
+                if let Some(command_key) = command.split_whitespace().next()
+                    && cfg::cvar_info(command_key).is_some()
+                {
+                    ui.separator();
+                    let presence = self.config_presence(command_key);
+                    self.config_cvar_details(ui, command_key, None, presence);
                 }
                 ui.horizontal(|ui| {
                     copy_button(ui, "Copy bind", &format!("bind {key} {command}"));
@@ -1302,10 +1299,10 @@ impl App {
                                 self.config_set_line_value(index, &choice.value);
                             }
                         }
-                        if let Some(default) = &info.default_value {
-                            if ui.button(format!("Default ({default})")).clicked() {
-                                self.config_set_line_value(index, default);
-                            }
+                        if let Some(default) = &info.default_value
+                            && ui.button(format!("Default ({default})")).clicked()
+                        {
+                            self.config_set_line_value(index, default);
                         }
                         if let Some(example) = &info.example {
                             let first = example.split(" / ").next().unwrap_or(example);
@@ -1359,12 +1356,12 @@ impl App {
     }
 
     pub(super) fn config_set_line_value(&mut self, index: usize, value: &str) {
-        if let Some(doc) = &mut self.config_doc {
-            if let Some(cfg::CfgLine::Setting { value: v, .. }) = doc.lines.get_mut(index) {
-                v.clear();
-                v.push_str(value);
-                self.config_dirty = true;
-            }
+        if let Some(doc) = &mut self.config_doc
+            && let Some(cfg::CfgLine::Setting { value: v, .. }) = doc.lines.get_mut(index)
+        {
+            v.clear();
+            v.push_str(value);
+            self.config_dirty = true;
         }
     }
 

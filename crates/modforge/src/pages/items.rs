@@ -300,10 +300,9 @@ impl App {
                 && key.source == self.item_source
                 && key.class == item.entry.class
                 && key.id == item.id
-        }) {
-            if let Some(hit) = cache_slot.take() {
-                return hit;
-            }
+        }) && let Some(hit) = cache_slot.take()
+        {
+            return hit;
         }
         let key = crate::app::BundleKey {
             generation: self.items_generation,
@@ -478,19 +477,19 @@ impl App {
                     {
                         self.replace_icon(&item);
                     }
-                    if let Some(mod_index) = self.item_source {
-                        if danger_button(ui, "✕").clicked() {
-                            let title = self.t("ui_delete_item_title");
-                            let body = self.tf("ui_delete_item_confirm", &[&item.id]);
-                            self.confirm(
-                                title,
-                                body,
-                                ConfirmAction::DeleteItem {
-                                    mod_index,
-                                    item: Box::new(item.clone()),
-                                },
-                            );
-                        }
+                    if let Some(mod_index) = self.item_source
+                        && danger_button(ui, "✕").clicked()
+                    {
+                        let title = self.t("ui_delete_item_title");
+                        let body = self.tf("ui_delete_item_confirm", &[&item.id]);
+                        self.confirm(
+                            title,
+                            body,
+                            ConfirmAction::DeleteItem {
+                                mod_index,
+                                item: Box::new(item.clone()),
+                            },
+                        );
                     }
                 });
             });
@@ -619,12 +618,10 @@ impl App {
                             "Copy XML",
                             "Copy the full nested XML tree (the preview is bounded)",
                         )
-                    {
-                        if let Some(modforge_core::model::AttrValue::XmlNode(node)) =
+                        && let Some(modforge_core::model::AttrValue::XmlNode(node)) =
                             item.attributes().get(*index).map(|attr| &attr.value)
-                        {
-                            ui.ctx().copy_text(node.render(0));
-                        }
+                    {
+                        ui.ctx().copy_text(node.render(0));
                     }
                 });
             }

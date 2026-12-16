@@ -758,39 +758,39 @@ impl App {
     fn recovery_snapshot_text(&self) -> String {
         use std::fmt::Write as _;
         let mut out = String::new();
-        if let Some(editor) = &self.item_editor {
-            if editor.dirty {
-                let _ = writeln!(
-                    out,
-                    "== item editor (target mod index: {:?}) ==\n{}\npath prefix draft: {}\n",
-                    editor.target_mod,
-                    editor.item.details(),
-                    editor.prefix_draft
-                );
-            }
+        if let Some(editor) = &self.item_editor
+            && editor.dirty
+        {
+            let _ = writeln!(
+                out,
+                "== item editor (target mod index: {:?}) ==\n{}\npath prefix draft: {}\n",
+                editor.target_mod,
+                editor.item.details(),
+                editor.prefix_draft
+            );
         }
-        if let Some(editor) = &self.lang_editor {
-            if editor.dirty {
-                let _ = writeln!(
-                    out,
-                    "== localization editor ({}) ==",
-                    editor.language.name()
-                );
-                for entry in &editor.entries {
-                    let _ = writeln!(out, "{} = {}", entry.key, entry.value);
-                }
-                out.push('\n');
+        if let Some(editor) = &self.lang_editor
+            && editor.dirty
+        {
+            let _ = writeln!(
+                out,
+                "== localization editor ({}) ==",
+                editor.language.name()
+            );
+            for entry in &editor.entries {
+                let _ = writeln!(out, "{} = {}", entry.key, entry.value);
             }
+            out.push('\n');
         }
-        if let Some(editor) = &self.storm_editor {
-            if editor.dirty {
-                let _ = writeln!(
-                    out,
-                    "== STORM editor ({}) ==\n{}\n",
-                    editor.item.id,
-                    editor.storm().serialize()
-                );
-            }
+        if let Some(editor) = &self.storm_editor
+            && editor.dirty
+        {
+            let _ = writeln!(
+                out,
+                "== STORM editor ({}) ==\n{}\n",
+                editor.item.id,
+                editor.storm().serialize()
+            );
         }
         if self.scripts.dirty {
             let inner = self
@@ -804,14 +804,14 @@ impl App {
                 self.scripts.mod_id, self.scripts.text
             );
         }
-        if self.config_dirty {
-            if let Some(doc) = &self.config_doc {
-                let path = self
-                    .config_path
-                    .as_ref()
-                    .map_or_else(|| "<unknown cfg>".to_owned(), |p| p.display().to_string());
-                let _ = writeln!(out, "== config ({path}) ==\n{}\n", doc);
-            }
+        if self.config_dirty
+            && let Some(doc) = &self.config_doc
+        {
+            let path = self
+                .config_path
+                .as_ref()
+                .map_or_else(|| "<unknown cfg>".to_owned(), |p| p.display().to_string());
+            let _ = writeln!(out, "== config ({path}) ==\n{}\n", doc);
         }
         out
     }
@@ -1910,12 +1910,12 @@ impl App {
                 self.success_key("ui_item_deleted", &[&item.id]);
             }
             ConfirmAction::DeleteStormRule(index) => {
-                if let Some(editor) = &mut self.storm_editor {
-                    if index < editor.storm().rules.len() {
-                        editor.storm_mut().rules.remove(index);
-                        editor.dirty = true;
-                        editor.selected = None;
-                    }
+                if let Some(editor) = &mut self.storm_editor
+                    && index < editor.storm().rules.len()
+                {
+                    editor.storm_mut().rules.remove(index);
+                    editor.dirty = true;
+                    editor.selected = None;
                 }
             }
             ConfirmAction::DiscardAndGo(page) => {

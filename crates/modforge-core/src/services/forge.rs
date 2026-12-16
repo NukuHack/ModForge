@@ -101,10 +101,9 @@ impl Forge {
             if let Some(mod_data) = load_mod_with_icon_loading(
                 &dir,
                 IconLoading::from_bool(self.user_config.load_all_icons),
-            ) {
-                if !self.mods.iter().any(|m| m.id == mod_data.id) {
-                    self.mods.push(mod_data);
-                }
+            ) && !self.mods.iter().any(|m| m.id == mod_data.id)
+            {
+                self.mods.push(mod_data);
             }
         }
     }

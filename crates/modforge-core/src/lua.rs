@@ -485,15 +485,12 @@ fn defined_identifiers(source: &str) -> (Vec<String>, Vec<(String, String)>) {
                 {
                     push_bare(name);
                 }
-                if prev_byte(start) == Some(b'.') {
-                    if let Some(&(_, _, receiver)) = idx.checked_sub(1).and_then(|p| tokens.get(p))
-                    {
-                        if next_byte(end) == Some(b'=')
-                            && !members.iter().any(|(r, m)| r == receiver && m == name)
-                        {
-                            members.push((receiver.to_owned(), name.to_owned()));
-                        }
-                    }
+                if prev_byte(start) == Some(b'.')
+                    && let Some(&(_, _, receiver)) = idx.checked_sub(1).and_then(|p| tokens.get(p))
+                    && next_byte(end) == Some(b'=')
+                    && !members.iter().any(|(r, m)| r == receiver && m == name)
+                {
+                    members.push((receiver.to_owned(), name.to_owned()));
                 }
             }
         }

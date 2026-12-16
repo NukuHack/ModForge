@@ -460,10 +460,10 @@ fn write_split_dds(bytes: &[u8], base: &Path, alpha: bool) -> Result<Vec<PathBuf
     }
     let suffix = if alpha { "a" } else { "" };
     let main_path = suffixed(base, if alpha { ".a" } else { "" });
-    if let Some(parent) = main_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = main_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     let mut written = Vec::new();
     let offset_of = |m: usize| sizes[..m].iter().sum::<usize>();
@@ -626,22 +626,20 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     let is_id = profile == FormatProfile::Id;
     if alpha_plane.is_none() && !is_id {
         // merged gloss in the alpha channel splits back out
-        if profile == FormatProfile::Normal {
-            if let Some(f) = &floats {
-                if f.as_chunks::<4>()
+        if profile == FormatProfile::Normal
+            && let Some(f) = &floats
+            && f.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| float_to_u8(p[3]) != 255)
+        {
+            alpha_plane = Some(
+                f.as_chunks::<4>()
                     .0
                     .iter()
-                    .any(|p| float_to_u8(p[3]) != 255)
-                {
-                    alpha_plane = Some(
-                        f.as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|p| float_to_u8(p[3]))
-                            .collect(),
-                    );
-                }
-            }
+                    .map(|p| float_to_u8(p[3]))
+                    .collect(),
+            );
         }
         if alpha_plane.is_none() && floats.is_none() || profile != FormatProfile::Normal {
             let px = pixels.get_or_insert_with(|| decoded.materialize(floats.as_deref()));

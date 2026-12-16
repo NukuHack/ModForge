@@ -54,15 +54,15 @@ impl Properties {
             |_| Properties::default(),
             |text| Properties::parse(&text).unwrap_or_default(),
         );
-        if props.version > PROPERTIES_VERSION {
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                crate::log::LogFile::in_config_dir(parent).warn(&format!(
+        if props.version > PROPERTIES_VERSION
+            && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        {
+            crate::log::LogFile::in_config_dir(parent).warn(&format!(
                     "{} has properties version {} (this ModForge understands {}); reading it best-effort",
                     path.display(),
                     props.version,
                     PROPERTIES_VERSION
                 ));
-            }
         }
         props
     }

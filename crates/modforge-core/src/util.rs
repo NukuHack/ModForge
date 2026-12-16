@@ -187,10 +187,10 @@ pub fn write_xml(inp: &str, out_file: &Path) -> Result<()> {
 /// process/call and never follows a pre-planted symlink at a fixed path.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write as _;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -419,15 +419,15 @@ pub fn available_space(path: &Path) -> Option<u64> {
 /// / mid-export with a half-written tree. A failed free-space
 /// query does not block the operation.
 pub fn ensure_disk_space(path: &Path, needed: u64, what: &str) -> Result<()> {
-    if let Some(free) = available_space(path) {
-        if free < needed {
-            return Err(crate::error::Error::msg(format!(
-                "Not enough disk space for {what}: needs {}, only {} free on {}",
-                human_bytes(needed),
-                human_bytes(free),
-                path.display()
-            )));
-        }
+    if let Some(free) = available_space(path)
+        && free < needed
+    {
+        return Err(crate::error::Error::msg(format!(
+            "Not enough disk space for {what}: needs {}, only {} free on {}",
+            human_bytes(needed),
+            human_bytes(free),
+            path.display()
+        )));
     }
     Ok(())
 }

@@ -555,13 +555,13 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
     let mut index = RowIndex::new();
     for (gi, group) in root.children.iter().enumerate() {
         for (ci, child) in group.children.iter().enumerate() {
-            if let Some(entry) = ItemEntry::by_xml_obj_name(&child.tag) {
-                if group.tag == entry.parent_name {
-                    index
-                        .entry((entry.parent_name, entry.xml_obj_name))
-                        .or_default()
-                        .insert(entry.id_of(child), (gi, ci));
-                }
+            if let Some(entry) = ItemEntry::by_xml_obj_name(&child.tag)
+                && group.tag == entry.parent_name
+            {
+                index
+                    .entry((entry.parent_name, entry.xml_obj_name))
+                    .or_default()
+                    .insert(entry.id_of(child), (gi, ci));
             }
         }
     }

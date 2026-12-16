@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 /// Lazily built static lookup map; the static lives at the call site,
 /// so each map is distinct even for equal value types.
 macro_rules! lazy_map {
-    ($value:ty, $build:expr) => {{
+    ($value:ty, $build:expr_2021) => {{
         use std::collections::HashMap;
         use std::sync::OnceLock;
         static MAP: OnceLock<HashMap<&'static str, $value>> = OnceLock::new();
@@ -60,7 +60,7 @@ impl ItemEntry {
     }
     /// Id attribute names: one, or several for composite-key join
     /// tables (`id_key` is `"a+b"` there).
-    pub fn id_keys(&self) -> impl Iterator<Item = &'static str> {
+    pub fn id_keys(&self) -> impl Iterator<Item = &'static str> + use<> {
         self.id_key.split('+')
     }
     /// This row's identity: the id attribute value, or composite
@@ -566,14 +566,13 @@ impl Attribute {
                 // ShopItemFilter (filter=…)" — the attribute name
                 // already says the tag, don't repeat it.
                 let base = self.name.split('[').next().unwrap_or(self.name);
-                if base == node.tag {
-                    if let Some(rest) = summary
+                if base == node.tag
+                    && let Some(rest) = summary
                         .strip_prefix(&node.tag)
                         .map(str::trim_start)
                         .filter(|r| !r.is_empty())
-                    {
-                        return rest.to_owned();
-                    }
+                {
+                    return rest.to_owned();
                 }
                 summary
             }
@@ -804,15 +803,15 @@ impl ModItem {
         }
         let mut found = [Slot::Unseen; 5];
         for attr in self.attributes() {
-            if let Some(slot) = NAMES.iter().position(|n| *n == attr.name) {
-                if matches!(found[slot], Slot::Unseen) {
-                    found[slot] = match &attr.value {
-                        AttrValue::Str(v) | AttrValue::Uuid(v) if !v.trim().is_empty() => {
-                            Slot::Label(v.as_str())
-                        }
-                        _ => Slot::Unusable,
-                    };
-                }
+            if let Some(slot) = NAMES.iter().position(|n| *n == attr.name)
+                && matches!(found[slot], Slot::Unseen)
+            {
+                found[slot] = match &attr.value {
+                    AttrValue::Str(v) | AttrValue::Uuid(v) if !v.trim().is_empty() => {
+                        Slot::Label(v.as_str())
+                    }
+                    _ => Slot::Unusable,
+                };
             }
         }
         found
@@ -828,12 +827,12 @@ impl ModItem {
     pub fn display_label(&self) -> String {
         // non-string name attributes (rare) still serialize as before
         for name in ["perk_name", "buff_name", "Name", "name", "item_name"] {
-            if let Some(attr) = self.find_attr_exact(name) {
-                if !matches!(attr.value, AttrValue::Str(_) | AttrValue::Uuid(_)) {
-                    let v = attr.serialize();
-                    if !v.trim().is_empty() {
-                        return v;
-                    }
+            if let Some(attr) = self.find_attr_exact(name)
+                && !matches!(attr.value, AttrValue::Str(_) | AttrValue::Uuid(_))
+            {
+                let v = attr.serialize();
+                if !v.trim().is_empty() {
+                    return v;
                 }
             }
         }
@@ -868,10 +867,10 @@ impl ModItem {
     #[must_use]
     pub fn lang_keys(&self) -> Vec<(&'static str, String)> {
         fn collect(node: &XmlNode, attr_name: &'static str, out: &mut Vec<(&'static str, String)>) {
-            if let Some(key) = node.attr("StringName") {
-                if !key.trim().is_empty() {
-                    out.push((attr_name, key.trim().to_owned()));
-                }
+            if let Some(key) = node.attr("StringName")
+                && !key.trim().is_empty()
+            {
+                out.push((attr_name, key.trim().to_owned()));
             }
             for child in &node.children {
                 collect(child, attr_name, out);

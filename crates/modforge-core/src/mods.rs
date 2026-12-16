@@ -478,16 +478,15 @@ pub fn trash_original_name(entry: &Path) -> String {
             return name[..name.len() - 16].to_string();
         }
     }
-    if let Some(dash) = name.rfind('-') {
-        if name[dash + 1..].chars().all(|c| c.is_ascii_digit())
-            && dash > 16
-            && name.is_char_boundary(dash - 16)
-        {
-            let stem = &name[..dash];
-            let tail = &stem[stem.len() - 16..];
-            if tail.starts_with('_') && tail[1..9].chars().all(|c| c.is_ascii_digit()) {
-                return stem[..stem.len() - 16].to_string();
-            }
+    if let Some(dash) = name.rfind('-')
+        && name[dash + 1..].chars().all(|c| c.is_ascii_digit())
+        && dash > 16
+        && name.is_char_boundary(dash - 16)
+    {
+        let stem = &name[..dash];
+        let tail = &stem[stem.len() - 16..];
+        if tail.starts_with('_') && tail[1..9].chars().all(|c| c.is_ascii_digit()) {
+            return stem[..stem.len() - 16].to_string();
         }
     }
     name
@@ -511,16 +510,15 @@ pub fn trash_restore(entry: &Path, mods_root: &Path) -> Result<PathBuf> {
             entry.display()
         )));
     }
-    if let (Ok(real_entry), Some(parent)) = (entry.canonicalize(), entry.parent()) {
-        if let Ok(real_parent) = parent.canonicalize() {
-            if real_entry.parent() != Some(real_parent.as_path()) {
-                return Err(Error::msg(format!(
-                    "Refusing to restore: {} is not directly inside {}",
-                    entry.display(),
-                    parent.display()
-                )));
-            }
-        }
+    if let (Ok(real_entry), Some(parent)) = (entry.canonicalize(), entry.parent())
+        && let Ok(real_parent) = parent.canonicalize()
+        && real_entry.parent() != Some(real_parent.as_path())
+    {
+        return Err(Error::msg(format!(
+            "Refusing to restore: {} is not directly inside {}",
+            entry.display(),
+            parent.display()
+        )));
     }
     let name = trash_original_name(entry);
     let target = mods_root.join(&name);

@@ -93,18 +93,18 @@ impl App {
             {
                 self.run_archive();
             }
-            if let Some(out) = &self.archive.done_output {
-                if ui.button(self.t("ui_open_folder")).clicked() {
-                    let dir: std::borrow::Cow<'_, std::path::Path> = if out.is_dir() {
-                        out.as_path().into()
-                    } else {
-                        out.parent()
-                            .map(|p| p.to_path_buf())
-                            .unwrap_or_default()
-                            .into()
-                    };
-                    open_in_file_manager(&dir);
-                }
+            if let Some(out) = &self.archive.done_output
+                && ui.button(self.t("ui_open_folder")).clicked()
+            {
+                let dir: std::borrow::Cow<'_, std::path::Path> = if out.is_dir() {
+                    out.as_path().into()
+                } else {
+                    out.parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_default()
+                        .into()
+                };
+                open_in_file_manager(&dir);
             }
             if ui.button(self.t("ui_back")).clicked() {
                 self.navigate_back();

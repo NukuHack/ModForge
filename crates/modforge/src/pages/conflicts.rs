@@ -114,10 +114,10 @@ impl App {
                         return name;
                     }
                     if source == modforge_core::conflicts::Source::Workshop {
-                        if let Ok(mut t) = titles.lock() {
-                            if let Some(title) = t.title(folder) {
-                                return title;
-                            }
+                        if let Ok(mut t) = titles.lock()
+                            && let Some(title) = t.title(folder)
+                        {
+                            return title;
                         }
                         return format!("Workshop {folder}");
                     }

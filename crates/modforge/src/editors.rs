@@ -527,10 +527,8 @@ impl App {
                     .changed();
             });
         }
-        if changed {
-            if let Some(editor) = &mut self.lang_editor {
-                editor.dirty = true;
-            }
+        if changed && let Some(editor) = &mut self.lang_editor {
+            editor.dirty = true;
         }
         self.edit_status_and_buttons(ui, EditorKind::Lang);
     }
@@ -594,16 +592,16 @@ impl App {
                 ))
                 .color(MUTED),
             );
-            if ui.button(format!("＋ {}", self.t("ui_rule_new"))).clicked() {
-                if let Some(editor) = &mut self.storm_editor {
-                    let mut rule = StormRule::default();
-                    rule.set_attr("name", "new_rule");
-                    rule.selectors.push(XmlNode::new("selector"));
-                    rule.operations.push(XmlNode::new("operation"));
-                    editor.storm_mut().rules.push(rule);
-                    editor.selected = Some(editor.storm().rules.len() - 1);
-                    editor.dirty = true;
-                }
+            if ui.button(format!("＋ {}", self.t("ui_rule_new"))).clicked()
+                && let Some(editor) = &mut self.storm_editor
+            {
+                let mut rule = StormRule::default();
+                rule.set_attr("name", "new_rule");
+                rule.selectors.push(XmlNode::new("selector"));
+                rule.operations.push(XmlNode::new("operation"));
+                editor.storm_mut().rules.push(rule);
+                editor.selected = Some(editor.storm().rules.len() - 1);
+                editor.dirty = true;
             }
             let label = format!("✎ {}", self.t("ui_save_to_mod"));
             let target = self.storm_editor.as_ref().and_then(|e| e.target_mod);
@@ -698,10 +696,8 @@ impl App {
                 changed |= self.storm_rule_detail(ui);
             });
         });
-        if changed {
-            if let Some(editor) = &mut self.storm_editor {
-                editor.dirty = true;
-            }
+        if changed && let Some(editor) = &mut self.storm_editor {
+            editor.dirty = true;
         }
         // XML preview
         card(ui, "XML", |ui| {
@@ -1112,12 +1108,12 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
                         changed = true;
                     }
                 }
-                if ui.selectable_label(current_op.is_none(), "flag").clicked() {
-                    if let BuffParam::Op { key, .. } = param {
-                        let key = std::mem::take(key);
-                        *param = BuffParam::Flag(key);
-                        changed = true;
-                    }
+                if ui.selectable_label(current_op.is_none(), "flag").clicked()
+                    && let BuffParam::Op { key, .. } = param
+                {
+                    let key = std::mem::take(key);
+                    *param = BuffParam::Flag(key);
+                    changed = true;
                 }
             });
         if let BuffParam::Op { value, .. } = param {

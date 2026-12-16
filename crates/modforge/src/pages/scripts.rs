@@ -168,27 +168,27 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if let Some(selected) = self.scripts.selected {
-                    if let Some(script) = self.scripts.scripts.get(selected) {
-                        let full = format!(
-                            "{}{}",
-                            script.inner,
-                            if self.scripts.dirty {
-                                "  (unsaved)"
-                            } else {
-                                ""
-                            }
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(truncate_ellipsis(full.clone(), 110, 109))
-                                    .monospace()
-                                    .color(MUTED),
-                            )
-                            .truncate(),
+                if let Some(selected) = self.scripts.selected
+                    && let Some(script) = self.scripts.scripts.get(selected)
+                {
+                    let full = format!(
+                        "{}{}",
+                        script.inner,
+                        if self.scripts.dirty {
+                            "  (unsaved)"
+                        } else {
+                            ""
+                        }
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(truncate_ellipsis(full.clone(), 110, 109))
+                                .monospace()
+                                .color(MUTED),
                         )
-                        .on_hover_text(full);
-                    }
+                        .truncate(),
+                    )
+                    .on_hover_text(full);
                 }
                 self.scripts_editor(ui);
                 for problem in self.scripts_syntax_problems() {
@@ -248,34 +248,31 @@ impl App {
     /// the sandbox; this needs nukuhack's eyes on a real machine.
     pub(super) fn scripts_editor(&mut self, ui: &mut egui::Ui) {
         let mut accept: Option<usize> = None;
-        if self.scripts.editor_focused {
-            if let Some(comp) = self.scripts_completions() {
-                let count = comp.items.len();
-                let (down, up, esc, tab, enter) = ui.input_mut(|i| {
-                    (
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                    )
-                });
-                if down {
-                    self.scripts.completion_selected =
-                        (self.scripts.completion_selected + 1) % count;
-                }
-                if up {
-                    self.scripts.completion_selected =
-                        (self.scripts.completion_selected + count - 1) % count;
-                }
-                if esc {
-                    if let Some(cursor) = self.scripts.editor_cursor {
-                        self.scripts.completion_dismissed = Some((cursor, comp.prefix));
-                    }
-                }
-                if tab || enter {
-                    accept = Some(self.scripts.completion_selected);
-                }
+        if self.scripts.editor_focused
+            && let Some(comp) = self.scripts_completions()
+        {
+            let count = comp.items.len();
+            let (down, up, esc, tab, enter) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                )
+            });
+            if down {
+                self.scripts.completion_selected = (self.scripts.completion_selected + 1) % count;
+            }
+            if up {
+                self.scripts.completion_selected =
+                    (self.scripts.completion_selected + count - 1) % count;
+            }
+            if esc && let Some(cursor) = self.scripts.editor_cursor {
+                self.scripts.completion_dismissed = Some((cursor, comp.prefix));
+            }
+            if tab || enter {
+                accept = Some(self.scripts.completion_selected);
             }
         }
 
@@ -297,33 +294,28 @@ impl App {
         let cursor_char = output.cursor_range.map(|r| r.primary.index.0);
         self.scripts.editor_cursor = cursor_char.map(|c| char_to_byte(&self.scripts.text, c));
 
-        if accept.is_none() && self.scripts.editor_focused {
-            if let (Some(comp), Some(cursor_char)) = (self.scripts_completions(), cursor_char) {
-                accept = self.scripts_completion_popup(ui, &output, &comp, cursor_char);
-            }
+        if accept.is_none()
+            && self.scripts.editor_focused
+            && let (Some(comp), Some(cursor_char)) = (self.scripts_completions(), cursor_char)
+        {
+            accept = self.scripts_completion_popup(ui, &output, &comp, cursor_char);
         }
 
-        if let Some(index) = accept {
-            if let (Some(cursor), Some(comp)) =
+        if let Some(index) = accept
+            && let (Some(cursor), Some(comp)) =
                 (self.scripts.editor_cursor, self.scripts_completions())
-            {
-                if let Some(item) = comp.items.get(index) {
-                    let new_cursor = modforge_core::lua::apply_completion(
-                        &mut self.scripts.text,
-                        cursor,
-                        &comp,
-                        item,
-                    );
-                    self.scripts.dirty = true;
-                    self.scripts.editor_cursor = Some(new_cursor);
-                    self.scripts.completion_dismissed = None;
-                    let char_index = byte_to_char(&self.scripts.text, new_cursor);
-                    let range = egui::text::CCursorRange::one(egui::text::CCursor::new(char_index));
-                    output.state.cursor.set_char_range(Some(range));
-                    output.state.store(ui.ctx(), output.response.id);
-                    ui.ctx().request_repaint();
-                }
-            }
+            && let Some(item) = comp.items.get(index)
+        {
+            let new_cursor =
+                modforge_core::lua::apply_completion(&mut self.scripts.text, cursor, &comp, item);
+            self.scripts.dirty = true;
+            self.scripts.editor_cursor = Some(new_cursor);
+            self.scripts.completion_dismissed = None;
+            let char_index = byte_to_char(&self.scripts.text, new_cursor);
+            let range = egui::text::CCursorRange::one(egui::text::CCursor::new(char_index));
+            output.state.cursor.set_char_range(Some(range));
+            output.state.store(ui.ctx(), output.response.id);
+            ui.ctx().request_repaint();
         }
         ui.label(
             egui::RichText::new(
@@ -378,11 +370,11 @@ impl App {
                             clicked = Some(i);
                         }
                     }
-                    if let Some(item) = comp.items.get(selected) {
-                        if !item.summary.is_empty() {
-                            ui.separator();
-                            muted_small(ui, &item.summary);
-                        }
+                    if let Some(item) = comp.items.get(selected)
+                        && !item.summary.is_empty()
+                    {
+                        ui.separator();
+                        muted_small(ui, &item.summary);
                     }
                 });
             });
@@ -586,15 +578,11 @@ impl App {
                 self.scripts.entity_invisible = ent.invisible;
             }
         }
-        if pick_for_edit {
-            if let Some(path) = self.pick_lua_script(mod_id) {
-                self.scripts.entity_script = path;
-            }
+        if pick_for_edit && let Some(path) = self.pick_lua_script(mod_id) {
+            self.scripts.entity_script = path;
         }
-        if pick_for_new {
-            if let Some(path) = self.pick_lua_script(mod_id) {
-                self.scripts.new_entity_script = path;
-            }
+        if pick_for_new && let Some(path) = self.pick_lua_script(mod_id) {
+            self.scripts.new_entity_script = path;
         }
         if save {
             self.entity_save(mod_id);
@@ -602,12 +590,11 @@ impl App {
         if create {
             self.entity_create(mod_id);
         }
-        if open_script {
-            if let Some(script) = normalize_script_path(&self.scripts.entity_script) {
-                if !self.scripts_open_inner(&script) {
-                    self.warn(format!("{script} is not in this mod"));
-                }
-            }
+        if open_script
+            && let Some(script) = normalize_script_path(&self.scripts.entity_script)
+            && !self.scripts_open_inner(&script)
+        {
+            self.warn(format!("{script} is not in this mod"));
         }
         if create_script {
             self.entity_create_script(mod_id);
@@ -910,10 +897,10 @@ impl App {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.scripts.text.hash(&mut hasher);
         let key = (hasher.finish(), self.scripts.text.len());
-        if let Some((hash, len, problems)) = &self.scripts.syntax_cache {
-            if (*hash, *len) == key {
-                return problems.clone();
-            }
+        if let Some((hash, len, problems)) = &self.scripts.syntax_cache
+            && (*hash, *len) == key
+        {
+            return problems.clone();
         }
         let problems = modforge_core::lua::syntax_problems(&self.scripts.text);
         self.scripts.syntax_cache = Some((key.0, key.1, problems.clone()));

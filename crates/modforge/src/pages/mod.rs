@@ -431,11 +431,9 @@ impl App {
                     open = Some(i);
                 }
             }
-            if shown_recent {
-                if let Some(i) = open {
-                    self.open_mod_edit(i);
-                    return;
-                }
+            if shown_recent && let Some(i) = open {
+                self.open_mod_edit(i);
+                return;
             }
             ui.add_space(12.0);
             if sized_button(ui, btn, "▶ Launch game (Steam)") {

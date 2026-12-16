@@ -108,10 +108,10 @@ fn linux_proc_scan() -> bool {
         // comm is truncated to 15 chars ("KingdomCome.exe" just
         // fits); cmdline carries the full Proton/Wine path. Check
         // both, token by token for cmdline.
-        if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
-            if is_kcd2_process_name(comm.trim()) {
-                return true;
-            }
+        if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm"))
+            && is_kcd2_process_name(comm.trim())
+        {
+            return true;
         }
         std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| cmdline_has_game(&cmdline))
     })

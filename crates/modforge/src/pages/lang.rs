@@ -10,10 +10,10 @@ impl App {
 
     pub(super) fn lang_page(&mut self, ui: &mut egui::Ui) {
         // Languages other than configured+English load on demand.
-        if self.lang_source.is_none() {
-            if let Some(forge) = &mut self.forge {
-                forge.ensure_game_language(self.lang_choice);
-            }
+        if self.lang_source.is_none()
+            && let Some(forge) = &mut self.forge
+        {
+            forge.ensure_game_language(self.lang_choice);
         }
         header(ui, &self.t("ui_local_loaded"));
         ui.horizontal(|ui| {
@@ -121,12 +121,12 @@ impl App {
                         // default, opens to every referencing row.
                         related_section(ui, related.len(), ("lang_related", key.as_str()), |ui| {
                             for (attr, class, label, id) in related {
-                                if related_row(ui, class, label, &format!("{attr} · {id}")) {
-                                    if let Some(item) = self.find_item(class, id) {
-                                        self.item_source = self.lang_source;
-                                        self.page = Page::Items;
-                                        self.select_item(item);
-                                    }
+                                if related_row(ui, class, label, &format!("{attr} · {id}"))
+                                    && let Some(item) = self.find_item(class, id)
+                                {
+                                    self.item_source = self.lang_source;
+                                    self.page = Page::Items;
+                                    self.select_item(item);
                                 }
                             }
                         });

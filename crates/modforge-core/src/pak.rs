@@ -620,16 +620,17 @@ pub(crate) fn collect_mod_files<T>(
     }
     let dotted = format!(".{ext}");
     for file in &files {
-        if has_ext(file, "pak") && file.parent() == Some(data.as_path()) {
-            if let Ok(names) = entry_names(file) {
-                let wanted: Vec<String> = names
-                    .into_iter()
-                    .filter(|name| crate::util::ends_with_ignore_case(name, &dotted))
-                    .filter(|name| seen.insert(name.to_lowercase()))
-                    .collect();
-                if !wanted.is_empty() {
-                    out.extend(pak(file, wanted));
-                }
+        if has_ext(file, "pak")
+            && file.parent() == Some(data.as_path())
+            && let Ok(names) = entry_names(file)
+        {
+            let wanted: Vec<String> = names
+                .into_iter()
+                .filter(|name| crate::util::ends_with_ignore_case(name, &dotted))
+                .filter(|name| seen.insert(name.to_lowercase()))
+                .collect();
+            if !wanted.is_empty() {
+                out.extend(pak(file, wanted));
             }
         }
     }

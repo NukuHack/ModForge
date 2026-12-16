@@ -88,15 +88,14 @@ impl UserConfig {
             .get("version")
             .and_then(serde_json::Value::as_u64)
             .is_some_and(|v| v > 1)
+            && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         {
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                crate::log::LogFile::in_config_dir(parent).warn(&format!(
-                    "{} has config version {} (this ModForge understands 1); \
+            crate::log::LogFile::in_config_dir(parent).warn(&format!(
+                "{} has config version {} (this ModForge understands 1); \
                      reading it best-effort",
-                    path.display(),
-                    obj["version"]
-                ));
-            }
+                path.display(),
+                obj["version"]
+            ));
         }
         let get_str = |key: &str| match obj.get(key) {
             Some(serde_json::Value::String(s)) => Some(s.clone()),
@@ -230,10 +229,10 @@ impl UserConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         crate::util::write_atomic(path, self.to_json().as_bytes())
     }

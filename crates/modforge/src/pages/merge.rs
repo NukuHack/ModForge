@@ -17,28 +17,25 @@ impl App {
         header(ui, &self.t("ui_merge"));
         muted_label(ui, "Merge several .pak files into one. Identical duplicates merge automatically; entries with different content are conflicts you resolve by picking the winning source.");
         ui.horizontal(|ui| {
-            if ui.button("Add paks…").clicked() {
-                if let Some(files) = rfd::FileDialog::new()
+            if ui.button("Add paks…").clicked()
+                && let Some(files) = rfd::FileDialog::new()
                     .add_filter("Pak", &["pak", "zip"])
                     .pick_files()
-                {
-                    self.merge_add_sources(files);
-                }
+            {
+                self.merge_add_sources(files);
             }
-            if ui.button("Add folder…").clicked() {
-                if let Some(dir) = pick_folder() {
-                    // Recursive walk can be slow on big/network
-                    // folders: scan on a worker, not in the frame.
-                    self.spawn_job("ui_loading", move |tx| {
-                        let mut files = Vec::new();
-                        modforge_core::pak::collect_files(&dir, &mut files);
-                        files.retain(|f| {
-                            f.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak"))
-                        });
-                        files.sort();
-                        let _ = tx.send(JobMsg::MergeSourcesFound(files));
-                    });
-                }
+            if ui.button("Add folder…").clicked()
+                && let Some(dir) = pick_folder()
+            {
+                // Recursive walk can be slow on big/network
+                // folders: scan on a worker, not in the frame.
+                self.spawn_job("ui_loading", move |tx| {
+                    let mut files = Vec::new();
+                    modforge_core::pak::collect_files(&dir, &mut files);
+                    files.retain(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")));
+                    files.sort();
+                    let _ = tx.send(JobMsg::MergeSourcesFound(files));
+                });
             }
             if ui.button("Clear").clicked() {
                 self.merge = MergeState::default();
@@ -134,14 +131,13 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Output:");
             ui.add(egui::TextEdit::singleline(&mut self.merge.output).desired_width(380.0));
-            if ui.button("Save as…").clicked() {
-                if let Some(f) = rfd::FileDialog::new()
+            if ui.button("Save as…").clicked()
+                && let Some(f) = rfd::FileDialog::new()
                     .add_filter("Pak", &["pak"])
                     .set_file_name("merged.pak")
                     .save_file()
-                {
-                    self.merge.output = f.display().to_string();
-                }
+            {
+                self.merge.output = f.display().to_string();
             }
         });
         let can_merge =

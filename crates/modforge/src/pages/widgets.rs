@@ -410,11 +410,11 @@ pub fn path_pick_button(
     target: &mut String,
     pick: PathPick,
 ) -> bool {
-    if ui.button(label).clicked() {
-        if let Some(path) = pick.run() {
-            *target = path.display().to_string();
-            return true;
-        }
+    if ui.button(label).clicked()
+        && let Some(path) = pick.run()
+    {
+        *target = path.display().to_string();
+        return true;
     }
     false
 }
@@ -559,14 +559,14 @@ pub(in crate::pages) fn cfg_line_matches(
         .into(),
         cfg::CfgLine::Raw(text) => text.as_str().into(),
     };
-    if let Some(key) = line.setting_key().or(analysis.commented_key.as_deref()) {
-        if let Some(info) = cfg::cvar_info(key) {
-            let haystack = haystack.to_mut();
-            haystack.push(' ');
-            haystack.push_str(&info.category);
-            haystack.push(' ');
-            haystack.push_str(&info.description);
-        }
+    if let Some(key) = line.setting_key().or(analysis.commented_key.as_deref())
+        && let Some(info) = cfg::cvar_info(key)
+    {
+        let haystack = haystack.to_mut();
+        haystack.push(' ');
+        haystack.push_str(&info.category);
+        haystack.push(' ');
+        haystack.push_str(&info.description);
     }
     modforge_core::util::contains_ignore_case(&haystack, search_lower)
 }

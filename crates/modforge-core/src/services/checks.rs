@@ -64,10 +64,10 @@ pub fn load_modified_tables(folder: &Path) -> Vec<ModItem> {
                 }
             }
             "pak" => {
-                if let Some(parent) = file.parent() {
-                    if pak_dirs.insert(parent.to_path_buf()) {
-                        items.extend(load_items(parent));
-                    }
+                if let Some(parent) = file.parent()
+                    && pak_dirs.insert(parent.to_path_buf())
+                {
+                    items.extend(load_items(parent));
                 }
             }
             _ => {}

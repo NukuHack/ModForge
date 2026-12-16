@@ -637,11 +637,10 @@ impl CfgDocument {
             if let CfgLine::Setting {
                 key: k, value: v, ..
             } = line
+                && k.eq_ignore_ascii_case(key)
             {
-                if k.eq_ignore_ascii_case(key) {
-                    *v = value.to_owned();
-                    return;
-                }
+                *v = value.to_owned();
+                return;
             }
         }
         if let Some(comment) = comment {
@@ -760,10 +759,10 @@ impl CfgDocument {
         // A hand-typed key may carry stray spaces; they are not part
         // of the name (the parser trims them too).
         let key_override = resolution.key_override.map(str::trim);
-        if let Some(key_override) = key_override {
-            if !valid_key(key_override) || !key_override.eq_ignore_ascii_case(key) {
-                return None;
-            }
+        if let Some(key_override) = key_override
+            && (!valid_key(key_override) || !key_override.eq_ignore_ascii_case(key))
+        {
+            return None;
         }
         let value = resolution
             .value_override
@@ -1265,10 +1264,10 @@ pub fn parse_cvar_dump(text: &str) -> Vec<DumpedCvar> {
                 flags,
             })
         };
-        if let Some(entry) = parsed {
-            if seen.insert(entry.name.to_ascii_lowercase()) {
-                out.push(entry);
-            }
+        if let Some(entry) = parsed
+            && seen.insert(entry.name.to_ascii_lowercase())
+        {
+            out.push(entry);
         }
     }
     out.sort_by_key(|entry| entry.name.to_ascii_lowercase());

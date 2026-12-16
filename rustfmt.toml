@@ -1,0 +1,5 @@
+# Language edition is 2024, but keep the 2021 formatting style:
+# the 2024 style re-sorts every import list and expands the
+# generated lua_api.rs table by ~3000 lines for no readability
+# gain. Revisit if the codebase ever reformats wholesale.
+style_edition = "2021"
