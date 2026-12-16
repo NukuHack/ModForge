@@ -4,6 +4,7 @@ Ideas that are not implemented yet (pull requests welcome).
 
 **Editors**
 - Animation database (`.adb`) browser/editor on top of the typed parser (fragments, layers, procedurals, blend lists, SubADBs already parse and round-trip against the full Mannequin set; `--scan-paks --audit-unused` flags shapes beyond the known examples). Mannequin companion XML (TagDefinition, ControllerDef, MannequinPreview) still only parses generically. Parse more file types: BehaviorTrees, `.gfx`, `.bk2`. (`.mtl` materials have a typed parser + Materials page; `SurfaceTypes` already parses; a full `--scan-paks` of the game data shows no text/XML/JSON format left unparsed, only binary payload.)
+- Typed parsers/editors for the accepted-but-unused families from the 2026-12-16 full-game `--audit-unused` (44,184 candidates, 6,235 used): Skald quest/dialog `Database` XML (24,401 files — the quest/dialog editor gap), level `Objects` layers (4,313), `Prefab` (1,623), BehaviorTrees (1,457), `database` tables beyond the registry (817 files, 216 shapes), `.bspace` blend spaces (780), `.cdf` character definitions (252), `Head` poses (171), Mannequin companion XML (171), `.chrparams` (118), `.comb` (65), plus a long tail. Needs sample files per family before modelling; `.adb` had zero novel shapes in the full game and `.mtl` known shapes now cover the full game too.
 - Derive more editors from the game's `.xsd` schemas.
 - Checker: schema validation for more `.xsd` files beyond item.xsd.
 - Files page: browse files inside paks.

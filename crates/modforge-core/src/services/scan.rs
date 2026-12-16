@@ -570,12 +570,14 @@ pub fn scan_snapshot_new_failures(snapshot_json: &str, reports: &[PakScanReport]
 /// What kind of accepted-but-unused (or novel) data a finding is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AuditCategory {
-    XmlUnused,
+    // Declaration order is report order: actionable first,
+    // the xml-unused bulk last.
+    ParseFailed,
     XmlUnknownRows,
-    JsonUnused,
     AdbNovel,
     MtlNovel,
-    ParseFailed,
+    JsonUnused,
+    XmlUnused,
 }
 
 impl AuditCategory {
@@ -983,9 +985,9 @@ pub fn audit_all_paks(root: &Path, example_limit: usize) -> AuditReport {
     }
     let mut findings: Vec<AuditFinding> = grouped.into_values().collect();
     findings.sort_by(|a, b| {
-        b.count
-            .cmp(&a.count)
-            .then_with(|| a.category.cmp(&b.category))
+        a.category
+            .cmp(&b.category)
+            .then_with(|| b.count.cmp(&a.count))
             .then_with(|| a.signature.cmp(&b.signature))
     });
     report.findings = findings;
@@ -1006,6 +1008,40 @@ pub fn audit_report_text(report: &AuditReport) -> String {
     if report.findings.is_empty() {
         out.push_str("Nothing accepted-but-unused and no novel .adb/.mtl shapes.\n");
         return out;
+    }
+    // Family summary for the xml-unused bulk: files per root
+    // element, so a full-game report triages at a glance.
+    let mut families: Vec<(String, usize, usize)> = Vec::new();
+    for finding in &report.findings {
+        if finding.category != AuditCategory::XmlUnused {
+            continue;
+        }
+        let family = finding
+            .signature
+            .split(" root=<")
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            .map_or_else(
+                || finding.signature.clone(),
+                |root| {
+                    let ext = finding.signature.split(' ').next().unwrap_or("");
+                    format!("{ext} <{root}>")
+                },
+            );
+        match families.iter_mut().find(|(name, _, _)| *name == family) {
+            Some((_, files, shapes)) => {
+                *files += finding.count;
+                *shapes += 1;
+            }
+            None => families.push((family, finding.count, 1)),
+        }
+    }
+    if !families.is_empty() {
+        families.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out.push_str("\nxml-unused families (files, shapes):\n");
+        for (family, files, shapes) in &families {
+            let _ = writeln!(out, "  {files} file(s), {shapes} shape(s): {family}");
+        }
     }
     let mut current: Option<AuditCategory> = None;
     for finding in &report.findings {
