@@ -82,9 +82,9 @@ for name, entries in sorted(languages.items()):
 used = collections.defaultdict(set)
 key_re = re.compile(r'"(ui_[a-z0-9_]+)"')
 for rs in glob.glob(ROOT + "crates/**/*.rs", recursive=True):
-    if "/tests/" in rs or rs.endswith("data_tables.rs"):
-        # data_tables.rs holds game table/attribute names (ui_local_maps
-        # is a game table, not a UI string key)
+    if "/tests/" in rs or rs.endswith(("data_tables.rs", "formats.rs")):
+        # data_tables.rs/formats.rs hold game table/element names
+        # (ui_local_maps, ui_group are game data, not UI keys)
         continue
     with open(rs, encoding="utf-8") as f:
         for key in key_re.findall(f.read()):
