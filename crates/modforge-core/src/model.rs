@@ -840,8 +840,25 @@ impl ModItem {
     /// Icon reference: perks/buffs use `icon_id`, items use `IconId`.
     #[must_use]
     pub fn icon_id(&self) -> Option<String> {
-        self.attr_string("icon_id")
-            .or_else(|| self.attr_string("IconId"))
+        self.icon_id_ref().map(str::to_owned).or_else(|| {
+            self.attr_string("icon_id")
+                .or_else(|| self.attr_string("IconId"))
+                .filter(|v| !v.trim().is_empty())
+        })
+    }
+
+    /// Borrowed [`Self::icon_id`]: list rows check this per frame,
+    /// so it must not allocate. Only plain-string values borrow;
+    /// a non-string icon attribute (never seen in game data)
+    /// reports None here where `attr_string` would serialize it.
+    #[must_use]
+    pub fn icon_id_ref(&self) -> Option<&str> {
+        ["icon_id", "IconId"]
+            .iter()
+            .find_map(|name| match self.find_attr_exact(name).map(|a| &a.value) {
+                Some(AttrValue::Str(v) | AttrValue::Uuid(v)) => Some(v.as_str()),
+                _ => None,
+            })
             .filter(|v| !v.trim().is_empty())
     }
     /// (attribute name, localization key) pairs this row references,

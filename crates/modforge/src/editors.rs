@@ -1080,7 +1080,7 @@ fn xml_node_editor_at(ui: &mut egui::Ui, node: &mut XmlNode, path: &str) -> bool
         if node.children.is_empty() {
             changed |= xml_node_editor_inner(ui, node, path);
         } else {
-            let default_open = node.descendant_count() <= 8;
+            let default_open = node.descendant_count_capped(8) <= 8;
             egui::CollapsingHeader::new(node.summary())
                 .id_salt(("xmlnode", path))
                 .default_open(default_open)

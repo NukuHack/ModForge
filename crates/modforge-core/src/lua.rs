@@ -90,6 +90,75 @@ pub fn load_script_refs(source: &str) -> Vec<String> {
     refs
 }
 
+/// `LoadScript` targets referenced by `scripts` but absent from
+/// `known` (lowercased inner paths), in script order, deduplicated.
+///
+/// Pak scripts are bulk-read: grouped by pak and decompressed in
+/// parallel with one central-directory scan per pak. Reading each
+/// script through [`LuaScript::read`] instead reopened the pak and
+/// rescanned its directory per script — 26k pak opens for the base
+/// game's Scripts.pak, which made opening the Lua tab crawl.
+#[must_use]
+pub fn missing_load_script_refs(
+    scripts: &[LuaScript],
+    known: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    use std::collections::{HashMap, HashSet};
+    // Refs per script, keyed by lowercased inner path so the result
+    // can be assembled in script order regardless of read order.
+    let mut refs_by_inner: HashMap<String, Vec<String>> = HashMap::new();
+    let mut pak_wanted: Vec<(PathBuf, HashSet<String>)> = Vec::new();
+    for script in scripts {
+        if let Some(path) = &script.loose {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                refs_by_inner.insert(script.inner.to_lowercase(), load_script_refs(&text));
+            }
+        } else if let Some(pak) = &script.pak {
+            match pak_wanted.iter_mut().find(|(p, _)| p == pak) {
+                Some((_, wanted)) => {
+                    wanted.insert(script.inner.to_lowercase());
+                }
+                None => {
+                    pak_wanted.push((pak.clone(), HashSet::from([script.inner.to_lowercase()])));
+                }
+            }
+        }
+    }
+    for (pak, wanted) in &pak_wanted {
+        let found = crate::pak::map_entries_parallel(
+            pak,
+            |name| wanted.contains(&name.to_lowercase()),
+            |name, data| {
+                // Most scripts never call LoadScript: skip the
+                // lossy UTF-8 conversion for those entirely.
+                let refs = if data
+                    .windows(b"LoadScript".len())
+                    .any(|w| w == b"LoadScript")
+                {
+                    load_script_refs(&String::from_utf8_lossy(data))
+                } else {
+                    Vec::new()
+                };
+                (name.to_lowercase(), refs)
+            },
+        );
+        refs_by_inner.extend(found);
+    }
+    let mut missing: Vec<String> = Vec::new();
+    let mut seen_missing: HashSet<String> = HashSet::new();
+    for script in scripts {
+        let Some(refs) = refs_by_inner.get(&script.inner.to_lowercase()) else {
+            continue;
+        };
+        for r in refs {
+            if !known.contains(&r.to_lowercase()) && seen_missing.insert(r.clone()) {
+                missing.push(r.clone());
+            }
+        }
+    }
+    missing
+}
+
 /// Cheap syntax sanity: unterminated strings/comments and unbalanced
 /// block keywords. Not a full parser — catches the common breakage.
 #[must_use]
@@ -867,6 +936,43 @@ mod tests {
             .find(|s| !s.is_entry_point("my_mod"))
             .unwrap();
         assert_eq!(extra.read().unwrap(), "-- extra");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn missing_refs_bulk_reads_pak_and_loose() {
+        let dir = crate::util::temp_dir("lua-missing");
+        let scripts_dir = dir.join("Data/Scripts/Mods");
+        std::fs::create_dir_all(&scripts_dir).unwrap();
+        // Loose entry shadows the pak copy: only the loose refs count.
+        std::fs::write(
+            scripts_dir.join("my_mod.lua"),
+            "Script.LoadScript(\"Scripts/Mods/my_mod_extra.lua\")\
+             Script.LoadScript(\"Scripts/Mods/gone.lua\")",
+        )
+        .unwrap();
+        crate::pak::write_pak(
+            &dir.join("Data/my_mod.pak"),
+            &[
+                (
+                    "Scripts/Mods/my_mod.lua".into(),
+                    b"Script.LoadScript(\"Scripts/Mods/pak_only_gone.lua\")".to_vec(),
+                ),
+                (
+                    "Scripts/Mods/my_mod_extra.lua".into(),
+                    b"Script.LoadScript('Scripts\\Mods\\also_gone.lua')\
+                      Script.LoadScript(\"Scripts/Mods/gone.lua\")"
+                        .to_vec(),
+                ),
+            ],
+        )
+        .unwrap();
+        let scripts = collect_scripts(&dir);
+        let known: std::collections::HashSet<String> =
+            scripts.iter().map(|s| s.inner.to_lowercase()).collect();
+        assert_eq!(
+            missing_load_script_refs(&scripts, &known),
+            ["Scripts/Mods/gone.lua", "Scripts/Mods/also_gone.lua"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

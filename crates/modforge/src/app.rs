@@ -268,6 +268,11 @@ pub struct App {
     pub selected_item: Option<ModItem>,
     pub item_history: Vec<ItemHistoryEntry>,
     pub item_history_pos: Option<usize>,
+    /// Lines currently in the history file (entries + pos markers).
+    /// Clicks append instead of rewriting; when appended pos
+    /// markers bloat the file past ~2x the entries, the next save
+    /// compacts it with a full rewrite.
+    pub item_history_file_lines: usize,
     /// Icon textures by (source, icon id); `None` is a cached miss, so
     /// items without art do not rescan every icon on every frame.
     pub icon_cache: std::collections::HashMap<
@@ -278,8 +283,8 @@ pub struct App {
     /// so stale filter/bundle results are unrepresentable.
     pub items_generation: u64,
     pub filter_cache: Option<(FilterKey, Vec<usize>)>,
-    pub bundle_cache: Option<(BundleKey, Vec<ModItem>)>,
-    pub direct_bundle_cache: Option<(BundleKey, Vec<ModItem>)>,
+    pub bundle_cache: Option<(BundleKey, Vec<usize>)>,
+    pub direct_bundle_cache: Option<(BundleKey, Vec<usize>)>,
     /// Relation index over the current pool, built once per data
     /// generation (rebuilding per selection was the item-open hitch).
     pub relation_cache: Option<crate::pages::RelationCache>,
@@ -398,6 +403,7 @@ impl App {
             selected_item: None,
             item_history: Vec::new(),
             item_history_pos: None,
+            item_history_file_lines: 0,
             icon_cache: Default::default(),
             items_generation: 0,
             filter_cache: None,
@@ -647,46 +653,98 @@ impl App {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return;
         };
-        let mut lines = text.lines();
-        let pos = lines
-            .next()
-            .and_then(|l| l.strip_prefix("pos\t"))
-            .and_then(|n| n.parse::<usize>().ok());
-        self.item_history = lines
-            .filter_map(|line| {
-                let mut parts = line.splitn(3, '\t');
-                let mod_id = parts.next()?;
-                let class = parts.next()?;
-                let id = parts.next()?;
-                if class.is_empty() || id.is_empty() {
-                    return None;
+        // Format: entry lines `mod\tclass\tid`, with `pos\tN`
+        // markers wherever the position last changed (first line in
+        // files written by full rewrites, appended after entries by
+        // click saves). The last pos marker wins.
+        let mut pos = None;
+        let mut entries = Vec::new();
+        let mut lines = 0usize;
+        for line in text.lines() {
+            lines += 1;
+            if let Some(n) = line.strip_prefix("pos\t") {
+                if let Ok(n) = n.parse::<usize>() {
+                    pos = Some(n);
                 }
-                Some(ItemHistoryEntry {
-                    mod_id: (!mod_id.is_empty()).then(|| mod_id.to_owned()),
-                    class: class.to_owned(),
-                    id: id.to_owned(),
-                })
-            })
-            .collect();
+                continue;
+            }
+            let mut parts = line.splitn(3, '\t');
+            let (Some(mod_id), Some(class), Some(id)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if class.is_empty() || id.is_empty() {
+                continue;
+            }
+            entries.push(ItemHistoryEntry {
+                mod_id: (!mod_id.is_empty()).then(|| mod_id.to_owned()),
+                class: class.to_owned(),
+                id: id.to_owned(),
+            });
+        }
+        self.item_history = entries;
         self.item_history_pos = pos.filter(|&p| p < self.item_history.len());
+        self.item_history_file_lines = lines;
     }
 
-    fn save_item_history(&self) {
+    fn history_entry_line(entry: &ItemHistoryEntry) -> String {
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+        format!(
+            "{}\t{}\t{}\n",
+            clean(entry.mod_id.as_deref().unwrap_or("")),
+            clean(&entry.class),
+            clean(&entry.id)
+        )
+    }
+
+    /// Full rewrite (atomic, fsynced): compaction when appended pos
+    /// markers bloat the file, and the only correct save when
+    /// entries were trimmed/dropped.
+    fn save_item_history(&mut self) {
         let Some(path) = self.item_history_path() else {
             return;
         };
-        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
         let mut out = format!("pos\t{}\n", self.item_history_pos.unwrap_or(0));
         for e in &self.item_history {
-            let _ = writeln!(
-                out,
-                "{}\t{}\t{}",
-                clean(e.mod_id.as_deref().unwrap_or("")),
-                clean(&e.class),
-                clean(&e.id)
-            );
+            out.push_str(&Self::history_entry_line(e));
         }
-        let _ = modforge_core::util::write_atomic(&path, out.as_bytes());
+        if modforge_core::util::write_atomic(&path, out.as_bytes()).is_ok() {
+            self.item_history_file_lines = self.item_history.len() + 1;
+        }
+    }
+
+    /// Click save: append the new entry (if any) plus a pos marker.
+    /// Rewriting + fsyncing the whole file (up to 10k entries) on
+    /// every item click was a visible hitch; an append is one small
+    /// write. Falls back to a full rewrite when the file is missing
+    /// or pos markers have bloated it.
+    fn append_item_history(&mut self, entry: Option<&ItemHistoryEntry>) {
+        use std::io::Write as _;
+        let Some(path) = self.item_history_path() else {
+            return;
+        };
+        if self.item_history_file_lines == 0
+            || self.item_history_file_lines > self.item_history.len() * 2 + 1024
+            || !path.exists()
+        {
+            self.save_item_history();
+            return;
+        }
+        let mut out = String::new();
+        if let Some(entry) = entry {
+            out.push_str(&Self::history_entry_line(entry));
+        }
+        let _ = writeln!(out, "pos\t{}", self.item_history_pos.unwrap_or(0));
+        let appended = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(out.as_bytes()));
+        match appended {
+            Ok(()) => {
+                self.item_history_file_lines += usize::from(entry.is_some()) + 1;
+            }
+            Err(_) => self.save_item_history(),
+        }
     }
 
     /// Select an item and record it in the history log (consecutive
@@ -704,17 +762,29 @@ impl App {
             id: item.id.clone(),
         };
         self.selected_item = Some(item);
+        let mut appended = false;
+        let mut trimmed = false;
         if self.item_history.last() != Some(&entry) {
             self.item_history.push(entry);
+            appended = true;
             // "never clear" — but bound the file at a generous 10k
             // entries so it cannot grow without limit over years.
             if self.item_history.len() > 10_000 {
                 let excess = self.item_history.len() - 10_000;
                 self.item_history.drain(..excess);
+                trimmed = true;
             }
         }
         self.item_history_pos = Some(self.item_history.len() - 1);
-        self.save_item_history();
+        if trimmed {
+            self.save_item_history();
+        } else {
+            // Clone the one entry: append needs &mut self.
+            let appended = appended
+                .then(|| self.item_history.last().cloned())
+                .flatten();
+            self.append_item_history(appended.as_ref());
+        }
     }
 
     /// Walk the history log by `delta` (-1 back, +1 forward), skipping
@@ -728,6 +798,7 @@ impl App {
             None if delta < 0 => self.item_history.len() as isize - 1,
             None => return,
         };
+        let mut dropped = false;
         while pos >= 0 && (pos as usize) < self.item_history.len() {
             let entry = self.item_history[pos as usize].clone();
             match self.resolve_history_entry(&entry) {
@@ -735,7 +806,11 @@ impl App {
                     self.item_source = source;
                     self.selected_item = Some(item);
                     self.item_history_pos = Some(pos as usize);
-                    self.save_item_history();
+                    if dropped {
+                        self.save_item_history();
+                    } else {
+                        self.append_item_history(None);
+                    }
                     return;
                 }
                 Err(()) => return, // data not loaded yet; keep everything
@@ -743,6 +818,7 @@ impl App {
                     // mod deleted or item gone: the only way an entry
                     // ever leaves the log
                     self.item_history.remove(pos as usize);
+                    dropped = true;
                     if delta > 0 {
                         // next entry shifted into this slot
                         continue;
@@ -756,7 +832,11 @@ impl App {
         } else {
             Some(pos.clamp(0, self.item_history.len() as isize - 1) as usize)
         };
-        self.save_item_history();
+        if dropped {
+            self.save_item_history();
+        } else {
+            self.append_item_history(None);
+        }
     }
 
     /// `Ok(Some)` = resolved, `Ok(None)` = mod/item gone (drop the

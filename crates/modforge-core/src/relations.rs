@@ -101,6 +101,9 @@ pub struct RelationIndex {
     referrers: IndexMap<u32, Vec<usize>>,
     refs: Vec<Vec<u32>>,
     classes: Vec<&'static str>,
+    /// Each row's own id index, so the bundle walk can find
+    /// referrers without cloning id strings per candidate.
+    own_ids: Vec<u32>,
 }
 
 impl RelationIndex {
@@ -111,6 +114,7 @@ impl RelationIndex {
             referrers: IndexMap::new(),
             refs: Vec::with_capacity(rows),
             classes: Vec::with_capacity(rows),
+            own_ids: Vec::with_capacity(rows),
         }
     }
 
@@ -124,6 +128,7 @@ impl RelationIndex {
 
     fn index_one(&mut self, pos: usize, item: &ModItem) {
         let own = self.intern_id(&item.id);
+        self.own_ids.push(own);
         self.by_id.entry(own).or_default().push(pos);
         self.classes.push(item.entry.class);
         // A row's own single id attribute is not a reference to
@@ -202,6 +207,8 @@ impl RelationIndex {
                     .map(|refs| refs.into_iter().map(|id| remap[id as usize]).collect()),
             );
             out.classes.extend(part.classes);
+            out.own_ids
+                .extend(part.own_ids.iter().map(|id| remap[*id as usize]));
         }
         out
     }
@@ -230,7 +237,7 @@ impl RelationIndex {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn neighbours(&self, pos: usize, id: &str) -> impl Iterator<Item = usize> + '_ {
+    fn neighbours(&self, pos: usize) -> impl Iterator<Item = usize> + '_ {
         let forward = self
             .refs
             .get(pos)
@@ -238,9 +245,9 @@ impl RelationIndex {
             .flatten()
             .flat_map(|target| self.by_id.get(target).into_iter().flatten().copied());
         let backward = self
-            .ids
-            .get_index_of(id)
-            .and_then(|id| self.referrers.get(&(id as u32)))
+            .own_ids
+            .get(pos)
+            .and_then(|id| self.referrers.get(id))
             .into_iter()
             .flatten()
             .copied();
@@ -250,30 +257,25 @@ impl RelationIndex {
     /// One layer around `start`: itself plus rows it directly
     /// references and rows directly referencing it.
     #[must_use]
-    pub fn direct_positions(&self, start: usize, start_id: &str) -> Vec<usize> {
+    pub fn direct_positions(&self, start: usize) -> Vec<usize> {
         let mut seen = IndexSet::from([start]);
-        seen.extend(self.neighbours(start, start_id));
+        seen.extend(self.neighbours(start));
         seen.into_iter().collect()
     }
 
     /// Whole connected bundle around `start` (BFS both directions,
     /// capped to avoid pathological graphs).
     #[must_use]
-    pub fn bundle_positions(
-        &self,
-        start: usize,
-        start_id: &str,
-        id_of: impl Fn(usize) -> String,
-    ) -> Vec<usize> {
+    pub fn bundle_positions(&self, start: usize) -> Vec<usize> {
         let mut seen = IndexSet::from([start]);
-        let mut frontier = vec![(start, start_id.to_owned())];
-        while let Some((pos, id)) = frontier.pop() {
+        let mut frontier = vec![start];
+        while let Some(pos) = frontier.pop() {
             if seen.len() >= 50 {
                 break;
             }
-            for cand in self.neighbours(pos, &id) {
+            for cand in self.neighbours(pos) {
                 if seen.insert(cand) {
-                    frontier.push((cand, id_of(cand)));
+                    frontier.push(cand);
                     if seen.len() >= 50 {
                         break;
                     }
@@ -293,7 +295,7 @@ pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModI
         return vec![start];
     };
     index
-        .bundle_positions(start_pos, &start.id, |pos| pool[pos].id.clone())
+        .bundle_positions(start_pos)
         .into_iter()
         .map(|pos| pool[pos])
         .collect()

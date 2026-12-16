@@ -59,6 +59,23 @@ impl XmlNode {
             .sum()
     }
 
+    /// Descendant count, stopping once it exceeds `cap` (the
+    /// result is then `cap + 1`): "is this tree big?" checks on
+    /// huge ClothingMaterial nodes must not walk the whole tree.
+    #[must_use]
+    pub fn descendant_count_capped(&self, cap: usize) -> usize {
+        let mut count = 0usize;
+        let mut stack: Vec<&XmlNode> = self.children.iter().collect();
+        while let Some(node) = stack.pop() {
+            count += 1;
+            if count > cap {
+                return count;
+            }
+            stack.extend(node.children.iter());
+        }
+        count
+    }
+
     fn lead_name(&self) -> &str {
         self.attrs
             .iter()

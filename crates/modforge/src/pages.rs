@@ -138,6 +138,19 @@ pub struct ScriptsState {
     /// on reload (reading every script per frame is not an option
     /// at base-game scale).
     pub missing_refs: Vec<String>,
+    /// `missing_refs` pre-joined for the warning label (joining
+    /// per frame allocated a fresh string every frame).
+    pub missing_refs_joined: String,
+    /// Index of the entry-point script, computed on reload
+    /// (scanning 26k scripts per frame for the warning + star
+    /// tag was pure waste).
+    pub entry_index: Option<usize>,
+    /// Filtered script indices for the virtualized list, keyed by
+    /// search text; cleared on reload.
+    pub filtered_cache: Option<(String, Vec<usize>)>,
+    /// Syntax problems cached by (text hash, text len): the check
+    /// ran over the whole editor buffer every frame.
+    pub syntax_cache: Option<(u64, usize, Vec<String>)>,
     /// Lowercased script paths, computed on reload for the
     /// entities tab's known-script checks.
     pub known_scripts: std::collections::HashSet<String>,
@@ -158,6 +171,10 @@ pub struct ScriptsState {
     /// Entities (.ent) tab of the Scripts page.
     pub tab: ScriptsTab,
     pub entities: Vec<modforge_core::entities::EntityDef>,
+    /// Entities load lazily on first Entities-tab show (collecting
+    /// them on every reload taxed the Scripts tab too); reload
+    /// clears this.
+    pub entities_loaded: bool,
     pub entity_selected: Option<usize>,
     pub entity_name: String,
     pub entity_script: String,
@@ -1665,15 +1682,21 @@ impl App {
                                 // was the scroll lag.
                                 let (selected, label, icon_id) = {
                                     let item = &self.source_items(self.item_source)[idx];
-                                    let selected =
-                                        self.selected_item.as_ref().is_some_and(|s| s == item);
+                                    // Identity compare, not deep
+                                    // ModItem equality over every
+                                    // attribute of every visible row.
+                                    let selected = self.selected_item.as_ref().is_some_and(|s| {
+                                        s.entry.class == item.entry.class
+                                            && s.id == item.id
+                                            && s.path == item.path
+                                    });
                                     let text = format!(
                                         "{} · {}",
                                         item.entry.class,
                                         item.display_label_ref()
                                     );
                                     let label = truncate_ellipsis(text, 52, 52);
-                                    (selected, label, item.icon_id())
+                                    (selected, label, item.icon_id_ref().map(str::to_owned))
                                 };
                                 ui.horizontal(|ui| {
                                     let tex = icon_id
@@ -1789,10 +1812,29 @@ impl App {
     }
 
     fn pool_item(&self, pos: usize) -> Option<ModItem> {
+        self.pool_item_ref(pos).cloned()
+    }
+
+    fn pool_item_ref(&self, pos: usize) -> Option<&ModItem> {
         let cache = self.relation_cache.as_ref()?;
         let (source, idx) = cache.pool.get(pos)?;
         self.forge.as_ref()?;
-        self.source_items(*source).get(*idx).cloned()
+        self.source_items(*source).get(*idx)
+    }
+
+    /// Clone bundle rows out of the pool — only when a copy /
+    /// duplicate action actually fires, never per selection.
+    /// Empty positions (item not in the pool) mean just itself.
+    fn materialize_bundle(&self, positions: &[usize], fallback: &ModItem) -> Vec<ModItem> {
+        let items: Vec<ModItem> = positions
+            .iter()
+            .filter_map(|&pos| self.pool_item(pos))
+            .collect();
+        if items.is_empty() {
+            vec![fallback.clone()]
+        } else {
+            items
+        }
     }
 
     /// Item whose id is exactly `id`, for clickable attribute values.
@@ -1807,14 +1849,16 @@ impl App {
         self.pool_item(pos)
     }
 
-    /// Take the (direct or whole) bundle out of its cache for the
-    /// frame; the caller puts it back unless it moved into a modal.
-    /// Plain owned Vec + take/restore instead of Rc sharing.
+    /// Take the (direct or whole) bundle's pool positions out of
+    /// its cache for the frame; the caller puts them back. Rows are
+    /// cloned only when a copy/duplicate/jump action fires —
+    /// deep-cloning up to 50 items on every selection, while
+    /// Related sits collapsed, was pure click latency.
     fn take_related_bundle(
         &mut self,
         item: &ModItem,
         scope: BundleScope,
-    ) -> (crate::app::BundleKey, Vec<ModItem>) {
+    ) -> (crate::app::BundleKey, Vec<usize>) {
         let cache_slot = if scope == BundleScope::Direct {
             &mut self.direct_bundle_cache
         } else {
@@ -1837,36 +1881,13 @@ impl App {
         self.ensure_relation_cache();
         let positions: Vec<usize> = match self.relation_cache.as_ref() {
             Some(cache) => match cache.index.position_of(item.entry.class, &item.id) {
-                Some(start) if scope == BundleScope::Direct => {
-                    cache.index.direct_positions(start, &item.id)
-                }
-                Some(start) => {
-                    let pool = &cache.pool;
-                    let forge = self.forge.as_ref();
-                    cache.index.bundle_positions(start, &item.id, |pos| {
-                        let Some(forge) = forge else {
-                            return String::new();
-                        };
-                        let (source, idx) = pool[pos];
-                        let items = match source {
-                            Some(i) => &forge.mods.get(i).unwrap_or(&forge.game).items,
-                            None => &forge.game.items,
-                        };
-                        items.get(idx).map_or_else(String::new, |it| it.id.clone())
-                    })
-                }
+                Some(start) if scope == BundleScope::Direct => cache.index.direct_positions(start),
+                Some(start) => cache.index.bundle_positions(start),
                 None => Vec::new(),
             },
             None => Vec::new(),
         };
-        let mut bundle: Vec<ModItem> = positions
-            .into_iter()
-            .filter_map(|pos| self.pool_item(pos))
-            .collect();
-        if bundle.is_empty() {
-            bundle.push(item.clone());
-        }
-        (key, bundle)
+        (key, positions)
     }
 
     fn item_detail(&mut self, ui: &mut egui::Ui) {
@@ -1898,9 +1919,15 @@ impl App {
         // item itself — it is already on screen, listing it again under
         // Related was a duplicate. The full bundle (with self) is still
         // what the copy-bundle actions operate on.
+        // Pool positions only; rows clone on copy/duplicate/jump.
+        // Empty positions = item not in pool = bundle of just itself.
         let (bundle_key, bundle) = self.take_related_bundle(&item, BundleScope::Whole);
         let (direct_key, direct_bundle) = self.take_related_bundle(&item, BundleScope::Direct);
+        let bundle_len = bundle.len().max(1);
+        let direct_len = direct_bundle.len().max(1);
+        // (scope, copy-to-mod target) or (scope, duplicate-here mod)
         let mut pending_bundle_modal: Option<(BundleScope, usize)> = None;
+        let mut pending_duplicate: Option<(BundleScope, usize)> = None;
         // Pre-rendered detail rows, rebuilt only when the selection
         // or item data changes — not on every frame while scrolling.
         let detail_fresh = self.detail_cache.as_ref().is_some_and(|cache| {
@@ -1920,11 +1947,9 @@ impl App {
                 key: detail_key,
                 related: bundle
                     .iter()
-                    .enumerate()
+                    .filter_map(|&pos| self.pool_item_ref(pos).map(|rel| (pos, rel)))
                     .filter(|(_, rel)| !(rel.entry.class == item.entry.class && rel.id == item.id))
-                    .map(|(index, rel)| {
-                        (index, rel.entry.class, rel.display_label(), rel.id.clone())
-                    })
+                    .map(|(pos, rel)| (pos, rel.entry.class, rel.display_label(), rel.id.clone()))
                     .collect(),
                 attrs: {
                     let link_ids: std::collections::HashSet<&str> = item
@@ -1955,7 +1980,7 @@ impl App {
                             let copy_xml = matches!(
                                 &attr.value,
                                 modforge_core::model::AttrValue::XmlNode(node)
-                                    if node.descendant_count() > 3
+                                    if node.descendant_count_capped(3) > 3
                             );
                             let link = match &attr.value {
                                 modforge_core::model::AttrValue::Str(v)
@@ -1976,6 +2001,7 @@ impl App {
         let detail = self.detail_cache.take().unwrap();
         let related = &detail.related;
         let mut jump: Option<ModItem> = None;
+        let mut jump_pos: Option<usize> = None;
         let mut jump_id: Option<&str> = None;
         // One scroll area for actions + related + attributes, with its
         // own id so it never shares scroll state with the items list,
@@ -2009,7 +2035,7 @@ impl App {
                         self.toggle_starting_inventory(&item);
                     }
                     if self.item_source.is_some()
-                        && item.icon_id().is_some()
+                        && item.icon_id_ref().is_some()
                         && ui.button(self.t("ui_replace_icon")).clicked()
                     {
                         self.replace_icon(&item);
@@ -2041,20 +2067,20 @@ impl App {
                     related.len(),
                     ("related", item.entry.class, &item.id),
                     |ui| {
-                        for (index, class, label, id) in related {
+                        for (pos, class, label, id) in related {
                             if related_row(ui, class, label, id) {
-                                jump = Some(bundle[*index].clone());
+                                jump_pos = Some(*pos);
                             }
                         }
                         // Direct is a subset of the whole bundle, so
                         // equal lengths mean identical sets: one
                         // button instead of two doing the same thing.
-                        let same = direct_bundle.len() == bundle.len();
+                        let same = direct_len == bundle_len;
                         ui.horizontal_wrapped(|ui| {
                             let copies: [(String, &str, BundleScope); 2] = if same {
                                 [
                                     (
-                                        format!("Copy bundle ({}) to mod…", bundle.len()),
+                                        format!("Copy bundle ({}) to mod…", bundle_len),
                                         "",
                                         BundleScope::Whole,
                                     ),
@@ -2063,12 +2089,12 @@ impl App {
                             } else {
                                 [
                                     (
-                                        format!("Copy direct ({}) to mod…", direct_bundle.len()),
+                                        format!("Copy direct ({}) to mod…", direct_len),
                                         "This item plus rows directly connected to it (one layer)",
                                         BundleScope::Direct,
                                     ),
                                     (
-                                        format!("Copy whole bundle ({}) to mod…", bundle.len()),
+                                        format!("Copy whole bundle ({}) to mod…", bundle_len),
                                         "Everything connected, transitively",
                                         BundleScope::Whole,
                                     ),
@@ -2082,31 +2108,33 @@ impl App {
                                     button = button.on_hover_text(*hover);
                                 }
                                 if button.clicked() {
-                                    // Deferred: the bundle Vec moves
+                                    // Deferred: rows materialize
                                     // into the modal after the scroll
-                                    // closure, no clone.
+                                    // closure, only on this click.
                                     pending_bundle_modal =
                                         Some((*scope, self.item_source.unwrap_or(0)));
                                 }
                             }
                             if let Some(mod_index) = self.item_source {
-                                let duplicates: [(&str, &Vec<ModItem>); 2] = if same {
-                                    [("Duplicate bundle here (new ids)", &bundle), ("", &bundle)]
+                                let duplicates: [(&str, BundleScope); 2] = if same {
+                                    [
+                                        ("Duplicate bundle here (new ids)", BundleScope::Whole),
+                                        ("", BundleScope::Whole),
+                                    ]
                                 } else {
                                     [
-                                        ("Duplicate direct here (new ids)", &direct_bundle),
-                                        ("Duplicate whole bundle here (new ids)", &bundle),
+                                        ("Duplicate direct here (new ids)", BundleScope::Direct),
+                                        (
+                                            "Duplicate whole bundle here (new ids)",
+                                            BundleScope::Whole,
+                                        ),
                                     ]
                                 };
-                                for (label, items) in
+                                for (label, scope) in
                                     duplicates.iter().take(if same { 1 } else { 2 })
                                 {
                                     if ui.button(*label).clicked() {
-                                        self.add_bundle_to_mod(
-                                            items,
-                                            mod_index,
-                                            BundleIds::AssignNew,
-                                        );
+                                        pending_duplicate = Some((*scope, mod_index));
                                     }
                                 }
                             }
@@ -2165,31 +2193,37 @@ impl App {
         });
         if let Some(id) = jump_id {
             jump = self.item_by_id(id);
+        } else if let Some(pos) = jump_pos {
+            jump = self.pool_item(pos);
         }
         self.detail_cache = Some(detail);
-        let mut bundle = Some(bundle);
-        let mut direct_bundle = Some(direct_bundle);
         if let Some((scope, selected)) = pending_bundle_modal {
-            let items = if scope == BundleScope::Direct {
-                direct_bundle.take().unwrap()
+            let positions = if scope == BundleScope::Direct {
+                &direct_bundle
             } else {
-                bundle.take().unwrap()
+                &bundle
             };
+            let items = self.materialize_bundle(positions, &item);
             self.modal = Some(Modal::AddBundleToMod {
                 items,
                 selected,
                 ids: BundleIds::AssignNew,
             });
         }
-        if let Some(bundle) = bundle {
-            if self.bundle_cache.is_none() {
-                self.bundle_cache = Some((bundle_key, bundle));
-            }
+        if let Some((scope, mod_index)) = pending_duplicate {
+            let positions = if scope == BundleScope::Direct {
+                &direct_bundle
+            } else {
+                &bundle
+            };
+            let items = self.materialize_bundle(positions, &item);
+            self.add_bundle_to_mod(&items, mod_index, BundleIds::AssignNew);
         }
-        if let Some(direct_bundle) = direct_bundle {
-            if self.direct_bundle_cache.is_none() {
-                self.direct_bundle_cache = Some((direct_key, direct_bundle));
-            }
+        if self.bundle_cache.is_none() {
+            self.bundle_cache = Some((bundle_key, bundle));
+        }
+        if self.direct_bundle_cache.is_none() {
+            self.direct_bundle_cache = Some((direct_key, direct_bundle));
         }
         if let Some(target) = jump {
             self.select_item(target);
@@ -2199,7 +2233,7 @@ impl App {
     }
 
     fn icon_texture(&mut self, ctx: &egui::Context, item: &ModItem) -> Option<egui::TextureHandle> {
-        self.icon_texture_for_id(ctx, &item.icon_id()?)
+        self.icon_texture_for_id(ctx, item.icon_id_ref()?)
     }
 
     fn icon_texture_for_id(
@@ -5661,14 +5695,7 @@ impl App {
             self.scripts.mod_id = mod_id;
             return;
         }
-        // checks (entry path built once, not per script per frame)
-        let entry_path = format!("Scripts/Mods/{mod_id}.lua");
-        let has_entry = self
-            .scripts
-            .scripts
-            .iter()
-            .any(|s| s.inner.eq_ignore_ascii_case(&entry_path));
-        if !is_base && !has_entry {
+        if !is_base && self.scripts.entry_index.is_none() {
             ui.label(
                 egui::RichText::new(format!(
                     "No entry point Scripts/Mods/{mod_id}.lua — Lua code will not run"
@@ -5681,25 +5708,30 @@ impl App {
                 egui::RichText::new(format!(
                     "LoadScript targets not in this {}: {}",
                     if is_base { "game data" } else { "mod" },
-                    self.scripts.missing_refs.join(", ")
+                    self.scripts.missing_refs_joined
                 ))
                 .color(WARNING),
             );
         }
         ui.add_space(6.0);
-        let needle = std::mem::take(&mut self.scripts.search);
+        // Virtualized list over cached filtered indices: base game
+        // is 26k scripts, laying out every row per frame (the old
+        // code) made this tab slower than Localization.
+        self.ensure_scripts_filtered();
+        let filtered = self
+            .scripts
+            .filtered_cache
+            .take()
+            .map(|(_, indices)| indices)
+            .unwrap_or_default();
         let mut open: Option<usize> = None;
         ui.horizontal_top(|ui| {
             vscroll_min("scripts_list", 320.0, self.page_list_height(190.0))
                 .max_width((self.page_width * 0.30).clamp(300.0, 520.0))
-                .show(ui, |ui| {
-                    for (i, script) in self.scripts.scripts.iter().enumerate() {
-                        if !needle.is_empty()
-                            && !modforge_core::util::contains_ignore_case(&script.inner, &needle)
-                        {
-                            continue;
-                        }
-                        let tag = if script.inner.eq_ignore_ascii_case(&entry_path) {
+                .show_rows(ui, 22.0, filtered.len(), |ui, range| {
+                    for &i in &filtered[range] {
+                        let script = &self.scripts.scripts[i];
+                        let tag = if self.scripts.entry_index == Some(i) {
                             " ★"
                         } else if script.loose.is_none() {
                             " (pak)"
@@ -5714,10 +5746,10 @@ impl App {
                             open = Some(i);
                         }
                     }
-                    if self.scripts.scripts.is_empty() {
-                        muted_label(ui, "No .lua scripts in this mod");
-                    }
                 });
+            if self.scripts.scripts.is_empty() {
+                muted_label(ui, "No .lua scripts in this mod");
+            }
             ui.vertical(|ui| {
                 if let Some(selected) = self.scripts.selected {
                     if let Some(script) = self.scripts.scripts.get(selected) {
@@ -5737,7 +5769,7 @@ impl App {
                     }
                 }
                 self.scripts_editor(ui);
-                for problem in modforge_core::lua::syntax_problems(&self.scripts.text) {
+                for problem in self.scripts_syntax_problems() {
                     ui.colored_label(DANGER, problem);
                 }
                 ui.horizontal(|ui| {
@@ -5752,7 +5784,11 @@ impl App {
                 });
             });
         });
-        self.scripts.search = needle;
+        // Restore the filtered cache unless a reload cleared it
+        // (and the search text still matches what it was built for).
+        if self.scripts.filtered_cache.is_none() {
+            self.scripts.filtered_cache = Some((self.scripts.search.clone(), filtered));
+        }
         self.scripts.mod_id = mod_id;
         if let Some(i) = open {
             self.scripts_open(i);
@@ -5940,6 +5976,7 @@ impl App {
     /// made first and the Lua second, with made-up names throughout.
     fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str) {
         use modforge_core::entities::{default_script_path, normalize_script_path};
+        self.ensure_entities_loaded();
         let read_only = mod_id.is_empty();
         muted_label(
             ui,
@@ -5974,8 +6011,9 @@ impl App {
         ui.horizontal_top(|ui| {
             vscroll_min("entities_list", 320.0, list_height)
                 .max_width(list_width)
-                .show(ui, |ui| {
-                    for (i, ent) in entities.iter().enumerate() {
+                .show_rows(ui, 22.0, entities.len(), |ui, range| {
+                    for i in range {
+                        let ent = &entities[i];
                         let tag = match &ent.script {
                             None => " (no script)",
                             Some(script) if !known.contains(&script.to_lowercase()) => {
@@ -5992,10 +6030,10 @@ impl App {
                             select = Some(i);
                         }
                     }
-                    if entities.is_empty() {
-                        muted_label(ui, "No .ent entities in this mod yet");
-                    }
                 });
+            if entities.is_empty() {
+                muted_label(ui, "No .ent entities in this mod yet");
+            }
             ui.vertical(|ui| {
                 if let Some(ent) = entity_selected.and_then(|i| entities.get(i)) {
                     ui.label(egui::RichText::new(&ent.inner).monospace().color(MUTED));
@@ -6270,6 +6308,7 @@ impl App {
     }
 
     fn entity_reselect(&mut self, inner: &str) {
+        self.ensure_entities_loaded();
         self.scripts.entity_selected = self
             .scripts
             .entities
@@ -6289,19 +6328,22 @@ impl App {
         }
     }
 
-    fn scripts_reload(&mut self) {
-        let forge = self.forge();
-        let folder = match self.scripts.source.mod_index() {
+    /// Folder the current scripts source collects from (mod folder,
+    /// or the game dir for base game — same shape, `Data/` inside).
+    fn scripts_folder(&self) -> Option<PathBuf> {
+        let forge = self.forge.as_ref()?;
+        match self.scripts.source.mod_index() {
             Some(index) => {
-                let Some(m) = forge.mods.get(index) else {
-                    return;
-                };
-                mod_folder(&forge.user_config.game_dir, &m.id)
+                let m = forge.mods.get(index)?;
+                Some(mod_folder(&forge.user_config.game_dir, &m.id))
             }
-            // Base game: Data/Scripts.pak (+ loose Data/Scripts),
-            // same collectors — a game dir is shaped like a mod
-            // folder with Data/ inside.
-            None => PathBuf::from(&forge.user_config.game_dir),
+            None => Some(PathBuf::from(&forge.user_config.game_dir)),
+        }
+    }
+
+    fn scripts_reload(&mut self) {
+        let Some(folder) = self.scripts_folder() else {
+            return;
         };
         self.scripts.scripts = modforge_core::lua::collect_scripts(&folder);
         self.scripts.selected = None;
@@ -6309,27 +6351,92 @@ impl App {
         self.scripts.dirty = false;
         self.scripts.editor_cursor = None;
         self.scripts.completion_dismissed = None;
-        self.scripts.entities = modforge_core::entities::collect_entities(&folder);
+        self.scripts.filtered_cache = None;
+        self.scripts.syntax_cache = None;
+        // Entities are lazy: only collected when the Entities tab
+        // is actually shown (or a reselect needs them).
+        self.scripts.entities.clear();
+        self.scripts.entities_loaded = false;
         self.scripts.entity_selected = None;
+        // Entry point index, once (was a 26k scan per frame).
+        self.scripts.entry_index = self
+            .scripts
+            .source
+            .mod_index()
+            .and_then(|i| self.forge.as_ref()?.mods.get(i))
+            .and_then(|m| {
+                self.scripts
+                    .scripts
+                    .iter()
+                    .position(|s| s.is_entry_point(&m.id))
+            });
         let known: std::collections::HashSet<String> = self
             .scripts
             .scripts
             .iter()
             .map(|s| s.inner.to_lowercase())
             .collect();
+        // Bulk parallel pak read in core (was one pak reopen +
+        // central-directory scan per script: 26k opens for base).
+        self.scripts.missing_refs =
+            modforge_core::lua::missing_load_script_refs(&self.scripts.scripts, &known);
+        self.scripts.missing_refs_joined = self.scripts.missing_refs.join(", ");
         self.scripts.known_scripts = known;
-        let known = &self.scripts.known_scripts;
-        let mut missing: Vec<String> = Vec::new();
-        for script in &self.scripts.scripts {
-            if let Ok(text) = script.read() {
-                for r in modforge_core::lua::load_script_refs(&text) {
-                    if !known.contains(&r.to_lowercase()) && !missing.contains(&r) {
-                        missing.push(r);
-                    }
-                }
+    }
+
+    /// Collect entities on first need after a reload.
+    fn ensure_entities_loaded(&mut self) {
+        if self.scripts.entities_loaded {
+            return;
+        }
+        self.scripts.entities_loaded = true;
+        if let Some(folder) = self.scripts_folder() {
+            self.scripts.entities = modforge_core::entities::collect_entities(&folder);
+        }
+    }
+
+    /// Filtered script indices for the current search text, cached
+    /// (filtering 26k paths per frame was the other half of the
+    /// list lag; the rows themselves are virtualized).
+    fn ensure_scripts_filtered(&mut self) {
+        let fresh = self
+            .scripts
+            .filtered_cache
+            .as_ref()
+            .is_some_and(|(search, _)| search == &self.scripts.search);
+        if fresh {
+            return;
+        }
+        let needle = &self.scripts.search;
+        let indices: Vec<usize> = self
+            .scripts
+            .scripts
+            .iter()
+            .enumerate()
+            .filter(|(_, script)| {
+                needle.is_empty()
+                    || modforge_core::util::contains_ignore_case(&script.inner, needle)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        self.scripts.filtered_cache = Some((self.scripts.search.clone(), indices));
+    }
+
+    /// Syntax problems for the editor text, cached by hash+len so
+    /// an unchanged buffer is not rescanned every frame.
+    fn scripts_syntax_problems(&mut self) -> Vec<String> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.scripts.text.hash(&mut hasher);
+        let key = (hasher.finish(), self.scripts.text.len());
+        if let Some((hash, len, problems)) = &self.scripts.syntax_cache {
+            if (*hash, *len) == key {
+                return problems.clone();
             }
         }
-        self.scripts.missing_refs = missing;
+        let problems = modforge_core::lua::syntax_problems(&self.scripts.text);
+        self.scripts.syntax_cache = Some((key.0, key.1, problems.clone()));
+        problems
     }
 
     /// Open a script in the editor by index into `scripts.scripts`.
