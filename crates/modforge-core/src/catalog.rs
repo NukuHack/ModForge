@@ -137,8 +137,10 @@ impl ItemCatalog {
     }
 
     fn parse_xsd(&mut self, data: &[u8]) -> Result<()> {
-        let root =
-            parse(data).ok_or_else(|| Error::msg("item.xsd is not readable: malformed XML"))?;
+        let root = parse(data).ok_or_else(|| Error::Parse {
+            file: "item.xsd".to_owned(),
+            detail: "not readable: malformed XML".to_owned(),
+        })?;
         for element in &root.children {
             if !element.tag.ends_with("element") {
                 continue;

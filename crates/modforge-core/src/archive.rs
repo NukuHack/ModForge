@@ -89,13 +89,17 @@ impl Guard {
     fn entry(&mut self, name: &str, staging: &Path) -> Result<Option<PathBuf>> {
         self.entries += 1;
         if self.entries > MAX_ENTRIES {
-            return Err(Error::msg("Archive has too many entries"));
+            return Err(Error::LimitExceeded {
+                detail: "Archive has too many entries".to_owned(),
+            });
         }
         let normalized = name.replace('\\', "/");
         // Absolute (incl. UNC after normalization) entries are
         // rejected outright instead of silently re-rooted.
         if normalized.starts_with('/') {
-            return Err(Error::msg(format!("Blocked unsafe archive entry: {name}")));
+            return Err(Error::UnsafePath {
+                name: name.to_owned(),
+            });
         }
         let trimmed = normalized.as_str();
         if trimmed.is_empty() || trimmed == "." {
@@ -103,7 +107,9 @@ impl Guard {
         }
         // `..` anywhere that escapes is blocked, aborting the whole install.
         let Some(path) = safe_join(staging, trimmed).filter(|p| p != staging) else {
-            return Err(Error::msg(format!("Blocked unsafe archive entry: {name}")));
+            return Err(Error::UnsafePath {
+                name: name.to_owned(),
+            });
         };
         // Case-insensitive collision check on the normalized path.
         let folded = collision_key(trimmed);
@@ -133,10 +139,14 @@ impl Guard {
     /// writing, so a lying header gains nothing.
     fn check_declared(&mut self, declared: u64) -> Result<()> {
         if declared > MAX_ENTRY_EXPANDED {
-            return Err(Error::msg("Archive entry expands beyond the allowed size"));
+            return Err(Error::LimitExceeded {
+                detail: "Archive entry expands beyond the allowed size".to_owned(),
+            });
         }
         if self.bytes.saturating_add(declared) > MAX_EXPANDED {
-            return Err(Error::msg("Archive expands beyond the allowed size"));
+            return Err(Error::LimitExceeded {
+                detail: "Archive expands beyond the allowed size".to_owned(),
+            });
         }
         self.check_space(declared)
     }
@@ -155,11 +165,12 @@ impl Guard {
             return Ok(());
         };
         if free < needed {
-            return Err(Error::msg(format!(
-                "Not enough disk space to extract this archive: next entry needs {}, only {} free",
-                crate::util::human_bytes(needed),
-                crate::util::human_bytes(free)
-            )));
+            return Err(Error::DiskSpace {
+                what: "extracting this archive".to_owned(),
+                needed,
+                free,
+                path: self.staging.clone(),
+            });
         }
         self.space_budget = Some(free - needed);
         Ok(())
@@ -173,11 +184,15 @@ impl Guard {
         self.bytes = self.bytes.saturating_add(actual);
         if actual > MAX_ENTRY_EXPANDED {
             let _ = std::fs::remove_file(target);
-            return Err(Error::msg("Archive entry expands beyond the allowed size"));
+            return Err(Error::LimitExceeded {
+                detail: "Archive entry expands beyond the allowed size".to_owned(),
+            });
         }
         if self.bytes > MAX_EXPANDED {
             let _ = std::fs::remove_file(target);
-            return Err(Error::msg("Archive expands beyond the allowed size"));
+            return Err(Error::LimitExceeded {
+                detail: "Archive expands beyond the allowed size".to_owned(),
+            });
         }
         Ok(())
     }
@@ -200,12 +215,16 @@ impl Guard {
             if entry_bytes > MAX_ENTRY_EXPANDED {
                 drop(file);
                 let _ = std::fs::remove_file(target);
-                return Err(Error::msg("Archive entry expands beyond the allowed size"));
+                return Err(Error::LimitExceeded {
+                    detail: "Archive entry expands beyond the allowed size".to_owned(),
+                });
             }
             if self.bytes > MAX_EXPANDED {
                 drop(file);
                 let _ = std::fs::remove_file(target);
-                return Err(Error::msg("Archive expands beyond the allowed size"));
+                return Err(Error::LimitExceeded {
+                    detail: "Archive expands beyond the allowed size".to_owned(),
+                });
             }
             std::io::Write::write_all(&mut file, &buf[..n])?;
         }

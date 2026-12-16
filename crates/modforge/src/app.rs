@@ -631,6 +631,35 @@ impl App {
     }
     toast_methods!();
 
+    /// Error toast for a core error: typed kinds get a
+    /// translated message, everything else its English text.
+    pub fn error_core(&mut self, e: &modforge_core::error::Error) {
+        use modforge_core::error::Error;
+        match e {
+            Error::DiskSpace {
+                what,
+                needed,
+                free,
+                path,
+            } => {
+                let needed = modforge_core::util::human_bytes(*needed);
+                let free = modforge_core::util::human_bytes(*free);
+                let path = path.display().to_string();
+                self.error_key("ui_error_disk_space", &[what, &needed, &free, &path]);
+            }
+            Error::UnsafePath { name } => {
+                self.error_key("ui_error_unsafe_path", &[name]);
+            }
+            Error::LimitExceeded { detail } => {
+                self.error_key("ui_error_limit", &[detail]);
+            }
+            Error::Parse { file, detail } => {
+                self.error_key("ui_error_parse", &[file, detail]);
+            }
+            _ => self.error(e.to_string()),
+        }
+    }
+
     /// Configured game dir, or warn (loadout wording) and None.
     pub fn game_dir_or_warn(&mut self) -> Option<String> {
         let game_dir = self.forge().user_config.game_dir.clone();
@@ -1295,7 +1324,7 @@ impl App {
                         self.merge.identical = plan.identical_duplicates();
                         self.merge.plan = Some(*plan);
                     }
-                    Err(e) => self.error(e.to_string()),
+                    Err(e) => self.error_core(&e),
                 },
                 JobMsg::MergeDone(dest, result) => match result {
                     Ok(report) => self.success(format!(
@@ -1304,7 +1333,7 @@ impl App {
                         report.conflicts_resolved,
                         dest.display()
                     )),
-                    Err(e) => self.error(e.to_string()),
+                    Err(e) => self.error_core(&e),
                 },
                 JobMsg::MergeSourcesFound(files) => self.merge_add_sources(files),
                 JobMsg::AudioScanDone(dir, files) => {
@@ -1314,7 +1343,7 @@ impl App {
                 }
                 JobMsg::SkinPatchDone(result) => match result {
                     Ok(msg) => self.success(msg),
-                    Err(e) => self.error(e.to_string()),
+                    Err(e) => self.error_core(&e),
                 },
                 JobMsg::IconReplaced {
                     mod_index,
@@ -1337,7 +1366,7 @@ impl App {
                             self.success_key("ui_icon_replaced", &[&icon_id]);
                         }
                     }
-                    Err(e) => self.error(e.to_string()),
+                    Err(e) => self.error_core(&e),
                 },
                 JobMsg::ClearConfigSubdirDone {
                     name,

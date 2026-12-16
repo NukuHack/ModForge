@@ -422,12 +422,12 @@ pub fn ensure_disk_space(path: &Path, needed: u64, what: &str) -> Result<()> {
     if let Some(free) = available_space(path)
         && free < needed
     {
-        return Err(crate::error::Error::msg(format!(
-            "Not enough disk space for {what}: needs {}, only {} free on {}",
-            human_bytes(needed),
-            human_bytes(free),
-            path.display()
-        )));
+        return Err(crate::error::Error::DiskSpace {
+            what: what.to_owned(),
+            needed,
+            free,
+            path: path.to_path_buf(),
+        });
     }
     Ok(())
 }

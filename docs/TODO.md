@@ -80,13 +80,12 @@ small, but verify each:
 
 ## Errors
 
-- [ ] `Error::msg(...)` has about 86 call sites in core and it's still the
-  catch-all. The roadmap defers this until a caller needs kinds, but the new
-  `JobMsg` results (`Result<_, Error>`) are exactly that caller. For example,
-  a "disk full" or "file locked" kind could drive a specific toast and its
-  translation.
-- [ ] The error strings in core are English-only (like the disk-space
-  message), while the UI has 16 languages.
+- [x] Typed error kinds where a caller acts on them: `DiskSpace`,
+  `UnsafePath`, `LimitExceeded`, `Parse` drive localized GUI toasts
+  (`App::error_core`); remaining `Error::msg` sites stay until a caller
+  needs their kind.
+- [x] Core error strings for the typed kinds are localized
+  (`ui_error_*` keys, English fallback); `Msg` text stays English.
 - [x] Good news: no `Result<_, String>` signatures were found left in the GUI
   crate.
 

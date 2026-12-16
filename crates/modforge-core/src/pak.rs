@@ -45,7 +45,9 @@ const MAX_PAK_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 fn open_pak(path: &Path) -> Result<zip::ZipArchive<std::fs::File>> {
     let zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     if zip.len() > MAX_PAK_ENTRIES {
-        return Err(Error::msg("pak has too many entries"));
+        return Err(Error::LimitExceeded {
+            detail: "pak has too many entries".to_owned(),
+        });
     }
     Ok(zip)
 }
@@ -95,11 +97,15 @@ pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result
         }
         let name = name.into_owned();
         let Some(data) = read_capped(&mut entry)? else {
-            return Err(Error::msg(format!("pak entry too large: {name}")));
+            return Err(Error::LimitExceeded {
+                detail: format!("pak entry too large: {name}"),
+            });
         };
         total += data.len() as u64;
         if total > MAX_PAK_TOTAL_BYTES {
-            return Err(Error::msg("pak expands beyond the allowed size"));
+            return Err(Error::LimitExceeded {
+                detail: "pak expands beyond the allowed size".to_owned(),
+            });
         }
         out.push(PakEntry { name, data });
     }
@@ -380,7 +386,7 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
             || normalized.split('/').any(|c| c == ".." || c.contains(':'))
             || normalized.is_empty()
         {
-            return Err(Error::msg(format!("unsafe pak entry name: {name}")));
+            return Err(Error::UnsafePath { name: name.clone() });
         }
         if !seen.insert(normalized.to_lowercase()) {
             return Err(Error::msg(format!("duplicate pak entry: {name}")));

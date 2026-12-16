@@ -1186,4 +1186,24 @@
 		<Cell/>
 		<Cell>Scripts (Lua)</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_error_disk_space</Cell>
+		<Cell/>
+		<Cell>Not enough disk space for {0}: needs {1}, only {2} free on {3}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_unsafe_path</Cell>
+		<Cell/>
+		<Cell>Blocked unsafe entry: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_limit</Cell>
+		<Cell/>
+		<Cell>Limit exceeded: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_parse</Cell>
+		<Cell/>
+		<Cell>Could not parse {0}: {1}</Cell>
+	</Row>
 </Table>
