@@ -204,6 +204,8 @@ impl ScanFilter {
 
 fn scan_paks(args: &[String]) -> std::process::ExitCode {
     let mut filter = ScanFilter::default();
+    let mut snapshot_arg: Option<String> = None;
+    let mut diff_arg: Option<String> = None;
     let mut path_arg: Option<&str> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -211,6 +213,16 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
             "--summary" => filter.summary = true,
             "--failed-only" => filter.failed_only = true,
             "--hide-skipped" | "--no-skipped" => filter.hide_skipped = true,
+            "--snapshot" | "--diff" => {
+                let Some(value) = iter.next() else {
+                    return usage_error(&format!("{arg} needs a file argument"));
+                };
+                if arg == "--snapshot" {
+                    snapshot_arg = Some(value.clone());
+                } else {
+                    diff_arg = Some(value.clone());
+                }
+            }
             "--grep" | "--ext" | "--limit" => {
                 let Some(value) = iter.next() else {
                     let what = match arg.as_str() {
@@ -245,7 +257,11 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                      --hide-skipped   hide skipped binary/image/table files\n  \
                      --grep TEXT      only failures whose name/reason contains TEXT\n  \
                      --ext EXT[,EXT]  only failures with these extensions\n  \
-                     --limit N        at most N failure names per pak"
+                     --limit N        at most N failure names per pak\n  \
+                     --snapshot FILE  also write a JSON snapshot (counts + non-skipped\n                               \
+                     failures) for game-patch regression diffs\n  \
+                     --diff FILE      compare against a previous snapshot; exit 1\n                               \
+                     when new parse failures appear"
                 );
                 return std::process::ExitCode::SUCCESS;
             }
@@ -292,7 +308,11 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         },
         root.display()
     );
+    let mut reports: Vec<modforge_core::services::PakScanReport> = Vec::new();
     let totals = modforge_core::services::scan_all_paks(&root, &mut |report| {
+        if snapshot_arg.is_some() || diff_arg.is_some() {
+            reports.push(report.clone());
+        }
         let shown: Vec<_> = report
             .failed
             .iter()
@@ -348,6 +368,29 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         "\nTotal: {} source(s), parsed {} file(s), {} item(s) extracted, could not parse {} file(s).",
         totals.sources, totals.parsed, totals.items, totals.failed
     );
+    if let Some(file) = &snapshot_arg {
+        let json = modforge_core::services::scan_snapshot_json(&reports, &totals);
+        match std::fs::write(file, json) {
+            Ok(()) => println!("Snapshot written to {file}"),
+            Err(e) => return usage_error(&format!("cannot write snapshot {file}: {e}")),
+        }
+    }
+    if let Some(file) = &diff_arg {
+        let old = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) => return usage_error(&format!("cannot read snapshot {file}: {e}")),
+        };
+        let new = modforge_core::services::scan_snapshot_new_failures(&old, &reports);
+        if new.is_empty() {
+            println!("No new parse failures vs {file}.");
+        } else {
+            println!("\n{} new parse failure(s) vs {file}:", new.len());
+            for line in &new {
+                println!("  {line}");
+            }
+            return std::process::ExitCode::FAILURE;
+        }
+    }
     std::process::ExitCode::SUCCESS
 }
 

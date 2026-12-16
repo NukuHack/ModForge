@@ -88,10 +88,75 @@ pub struct Finding {
 #[must_use]
 pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
     let catalog = ItemCatalog::load(Path::new(game_dir));
+    let mut findings = Vec::new();
+    // Structural checks beyond Libs/Tables schema validation:
+    // they need no game data, so they run even when the catalog
+    // cannot load. Warnings first (domain forgiveness: made-up
+    // names are allowed), errors only for unexportable rows.
+    {
+        let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+        for item in &mod_data.items {
+            if item.id.trim().is_empty() {
+                findings.push(Finding {
+                    item_id: Some(item.id.clone()),
+                    issue: Issue {
+                        severity: Severity::Error,
+                        check: Check::Required,
+                        message: format!("{} row has an empty id", item.entry.class),
+                        attribute: None,
+                    },
+                });
+            } else if !seen.insert((item.entry.class, item.id.as_str())) {
+                findings.push(Finding {
+                    item_id: Some(item.id.clone()),
+                    issue: Issue {
+                        severity: Severity::Warning,
+                        check: Check::Duplicate,
+                        message: format!(
+                            "duplicate {} row id '{}' in this mod",
+                            item.entry.class, item.id
+                        ),
+                        attribute: None,
+                    },
+                });
+            }
+            if let Some(storm) = item.storm() {
+                for rule in &storm.rules {
+                    if rule.selectors.is_empty() || rule.operations.is_empty() {
+                        findings.push(Finding {
+                            item_id: Some(item.id.clone()),
+                            issue: Issue {
+                                severity: Severity::Warning,
+                                check: Check::Required,
+                                message: format!(
+                                    "STORM rule '{}' needs at least one selector and one operation",
+                                    rule.name().unwrap_or("(unnamed)")
+                                ),
+                                attribute: None,
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        for icon in &mod_data.icons {
+            if icon.data.is_empty() {
+                findings.push(Finding {
+                    item_id: None,
+                    issue: Issue {
+                        severity: Severity::Warning,
+                        check: Check::Required,
+                        message: format!("icon {} has no image data", icon.path),
+                        attribute: None,
+                    },
+                });
+            }
+        }
+    }
     let catalog = match &catalog {
         Ok(c) => Some(c),
         Err(e) => {
-            return vec![Finding {
+            findings.push(Finding {
                 item_id: None,
                 issue: Issue {
                     severity: Severity::Warning,
@@ -99,10 +164,10 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
                     message: e.to_string(),
                     attribute: None,
                 },
-            }];
+            });
+            return findings;
         }
     };
-    let mut findings = Vec::new();
     let mut checked: Vec<(&str, IndexMap<String, String>)> = Vec::new();
     for item in &mod_data.items {
         let tag = item.entry.xml_obj_name;
@@ -135,4 +200,41 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
         });
     }
     findings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Icon, ItemEntry, ItemPath};
+
+    #[test]
+    fn structural_checks_beyond_tables() {
+        let perk = ItemEntry::by_class("Perk").unwrap();
+        let mut m = ModData::new("my_mod", "My Mod", "", "tester", "1.0", "2026");
+        m.items
+            .push(ModItem::new(perk, "dup", "Tables.pak:Libs/Tables/perk.xml"));
+        m.items
+            .push(ModItem::new(perk, "dup", "Tables.pak:Libs/Tables/perk.xml"));
+        m.items
+            .push(ModItem::new(perk, "", "Tables.pak:Libs/Tables/perk.xml"));
+        m.icons.push(Icon {
+            data: Vec::new(),
+            path: ItemPath::parse("data.pak:Libs/UI/Textures/Icons/x.dds"),
+        });
+        // No game dir: catalog fails, structural findings still run.
+        let findings = check_mod_items(&m, "/nonexistent-game-dir");
+        let messages: Vec<&str> = findings.iter().map(|f| f.issue.message.as_str()).collect();
+        assert!(
+            messages.iter().any(|m| m.contains("duplicate Perk row id")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.contains("empty id")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.contains("no image data")),
+            "{messages:?}"
+        );
+    }
 }

@@ -433,3 +433,161 @@ pub fn scan_all_paks(root: &Path, on_report: &mut dyn FnMut(&PakScanReport)) -> 
     }
     totals
 }
+
+// ── Game-patch regression snapshot ────────────────────────────────────────
+//
+// A snapshot is the scan summary worth keeping between game
+// patches: per-source counts plus every non-skipped failure
+// (the ~546k skipped binaries are noise). Diffing a fresh scan
+// against the previous snapshot surfaces parser breakage a
+// patch introduced, which CI cannot check without game files.
+
+/// Serialize scan reports as a snapshot JSON document.
+#[must_use]
+pub fn scan_snapshot_json(reports: &[PakScanReport], totals: &PakScanTotals) -> String {
+    let sources: Vec<serde_json::Value> = reports
+        .iter()
+        .map(|report| {
+            let by_kind: serde_json::Map<String, serde_json::Value> = report
+                .by_kind
+                .iter()
+                .map(|(kind, count)| (kind.as_str().to_owned(), serde_json::json!(count)))
+                .collect();
+            let failures: Vec<serde_json::Value> = report
+                .failed
+                .iter()
+                .filter(|failure| !failure.reason.is_skipped())
+                .map(|failure| {
+                    serde_json::json!({
+                        "name": failure.name,
+                        "reason": failure.reason.to_string(),
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "source": report.source,
+                "parsed": report.parsed,
+                "items": report.items,
+                "by_kind": by_kind,
+                "failed": report.failed.len(),
+                "failures": failures,
+            })
+        })
+        .collect();
+    let doc = serde_json::json!({
+        "format": 1,
+        "totals": {
+            "sources": totals.sources,
+            "parsed": totals.parsed,
+            "items": totals.items,
+            "failed": totals.failed,
+        },
+        "sources": sources,
+    });
+    serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+/// Failures in `reports` that the snapshot at `snapshot_json`
+/// did not have, as `source: name — reason` lines. An
+/// unparseable snapshot diffs against empty (everything is new)
+/// rather than hiding breakage behind a format error.
+#[must_use]
+pub fn scan_snapshot_new_failures(snapshot_json: &str, reports: &[PakScanReport]) -> Vec<String> {
+    let old: std::collections::HashSet<String> =
+        serde_json::from_str::<serde_json::Value>(snapshot_json)
+            .ok()
+            .and_then(|doc| doc.get("sources")?.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|source| {
+                let name = source
+                    .get("source")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                source
+                    .get("failures")
+                    .and_then(serde_json::Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(move |failure| {
+                        Some(format!(
+                            "{name}: {} — {}",
+                            failure.get("name")?.as_str()?,
+                            failure.get("reason")?.as_str()?
+                        ))
+                    })
+            })
+            .collect();
+    let mut new = Vec::new();
+    for report in reports {
+        for failure in report
+            .failed
+            .iter()
+            .filter(|failure| !failure.reason.is_skipped())
+        {
+            let line = format!("{}: {} — {}", report.source, failure.name, failure.reason);
+            if !old.contains(&line) {
+                new.push(line);
+            }
+        }
+    }
+    new
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    fn report(failures: Vec<PakScanFailure>) -> PakScanReport {
+        PakScanReport {
+            source: "Tables.pak".to_owned(),
+            parsed: 10,
+            items: 42,
+            by_kind: std::collections::BTreeMap::from([(ScanKind::Xml, 10)]),
+            failed: failures,
+        }
+    }
+
+    #[test]
+    fn snapshot_diff_reports_only_new_failures() {
+        let old = report(vec![
+            PakScanFailure {
+                name: "a.xml".to_owned(),
+                reason: ScanFailureReason::XmlParseFailed,
+            },
+            PakScanFailure {
+                name: "tex.dds".to_owned(),
+                reason: ScanFailureReason::SkippedBinary,
+            },
+        ]);
+        let totals = PakScanTotals {
+            sources: 1,
+            parsed: 10,
+            items: 42,
+            failed: 2,
+        };
+        let snapshot = scan_snapshot_json(&[old], &totals);
+        assert!(!snapshot.contains("tex.dds"), "skipped are noise");
+        let new = report(vec![
+            PakScanFailure {
+                name: "a.xml".to_owned(),
+                reason: ScanFailureReason::XmlParseFailed,
+            },
+            PakScanFailure {
+                name: "b.xml".to_owned(),
+                reason: ScanFailureReason::XmlParseFailed,
+            },
+        ]);
+        assert_eq!(
+            scan_snapshot_new_failures(&snapshot, &[new]),
+            vec!["Tables.pak: b.xml — XML parse failed".to_owned()]
+        );
+        // Garbage snapshot: everything counts as new.
+        assert_eq!(
+            scan_snapshot_new_failures("nope", &[report(vec![])]).len(),
+            0
+        );
+    }
+}

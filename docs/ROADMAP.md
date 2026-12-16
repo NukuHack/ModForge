@@ -5,7 +5,7 @@ Ideas that are not implemented yet (pull requests welcome).
 **Editors**
 - Parse more file types: `.adb` (animation database), BehaviorTrees, `.gfx`, `.bk2`. (`.mtl` material XML and `SurfaceTypes` already parse; a full `--scan-paks` of the game data shows no text/XML/JSON format left unparsed, only binary payload.)
 - Derive more editors from the game's `.xsd` schemas.
-- Make the checker look at more than `Libs/Tables`.
+- Checker: schema validation for more `.xsd` files beyond item.xsd (structural checks beyond `Libs/Tables` are done).
 - Files page: for files inside paks, allow overriding base-game data with a 0-byte `.tbl`.
 
 **Mods**
@@ -25,4 +25,3 @@ Ideas that are not implemented yet (pull requests welcome).
 - Full typed error kinds (`Parse { file, line }`, `UnsafePath`, `Limit`, ...) replacing the remaining `Error::Msg(String)` catch-all, if/when a caller needs to match on kinds rather than display text.
 - Per-page state structs with `fn ui(&mut self, ctx: &mut PageCtx)` so pages cannot reach any `App` field; split `pages/config.rs`/`pages/scripts.rs` when they grow.
 - Move `.properties` config files to a versioned format with migration, if a key ever needs changing incompatibly. (Current formats are stable and user-editable; migration risk outweighs benefit until then.)
-- Game-patch regression snapshot: keep a local `--scan-paks` summary and diff it after each KCD2 update to catch parser breakage (CI can't ship game files).
