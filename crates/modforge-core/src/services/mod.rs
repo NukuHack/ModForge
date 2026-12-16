@@ -25,8 +25,9 @@ pub use manifest::{
     write_manifest,
 };
 pub use scan::{
-    scan_all_paks, scan_snapshot_json, scan_snapshot_new_failures, PakScanFailure, PakScanReport,
-    PakScanTotals, ScanFailureReason, ScanKind,
+    audit_all_paks, audit_report_json, audit_report_text, scan_all_paks, scan_snapshot_json,
+    scan_snapshot_new_failures, AuditCategory, AuditFinding, AuditReport, PakScanFailure,
+    PakScanReport, PakScanTotals, ScanFailureReason, ScanKind,
 };
 
 #[cfg(test)]

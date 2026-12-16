@@ -3,7 +3,7 @@
 Ideas that are not implemented yet (pull requests welcome).
 
 **Editors**
-- Parse more file types: `.adb` (animation database), BehaviorTrees, `.gfx`, `.bk2`. (`.mtl` material XML and `SurfaceTypes` already parse; a full `--scan-paks` of the game data shows no text/XML/JSON format left unparsed, only binary payload.)
+- Animation database (`.adb`) browser/editor on top of the typed parser (fragments, layers, procedurals, blend lists already parse and round-trip; `--scan-paks --audit-unused` flags shapes beyond the known examples). Parse more file types: BehaviorTrees, `.gfx`, `.bk2`. (`.mtl` material XML and `SurfaceTypes` already parse; a full `--scan-paks` of the game data shows no text/XML/JSON format left unparsed, only binary payload.)
 - Derive more editors from the game's `.xsd` schemas.
 - Checker: schema validation for more `.xsd` files beyond item.xsd.
 - Files page: browse files inside paks.

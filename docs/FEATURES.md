@@ -28,6 +28,8 @@
 | Related items bundle (Perk ↔ PerkBuff ↔ Buff): copy/duplicate together with fresh random ids, references rewritten | Tested (logic), Manual (page) |
 | Item list shows class + human name (`perk_name`/`buff_name`), search matches name | Manual |
 | Copy console command (`wh_cheat_addItem`, `AddPerk`, `AddBuff`) from item detail/editor | Tested (command generation), Manual (button) |
+| Animation database (`.adb`) typed parser: fragment groups/variants, anim/proc layers, procedurals, blend lists; lossless round-trip, novel-shape detection | Tested |
+| `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb` shapes grouped by signature with examples (`--json` too) | Tested |
 
 ## Load order and conflicts
 | Feature | Status |

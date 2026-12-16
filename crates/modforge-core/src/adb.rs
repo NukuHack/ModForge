@@ -1,0 +1,1297 @@
+//! Animation databases (`.adb`): Mannequin fragment definitions.
+//!
+//! An `.adb` file is XML with a fixed skeleton:
+//!
+//! ```xml
+//! <AnimDB FragDef="Animations/Mannequin/ADB/wh_female_fragmentids.xml"
+//!         TagDef="Animations/Mannequin/ADB/wh_female_tags.xml">
+//!   <FragmentList>
+//!     <Door>                              <!-- fragment id -->
+//!       <Fragment BlendOutDuration="0.2" GUID="…" Tags="…" FragTags="…">
+//!         <AnimLayer>
+//!           <Blend ExitTime="0" StartTime="0" Duration="0.35" />
+//!           <Animation name="door_…" flags="Loop" />
+//!         </AnimLayer>
+//!         <ProcLayer>
+//!           <Blend … />
+//!           <Procedural type="ColliderMode">
+//!             <ProceduralParams>
+//!               <ColliderMode value="Interactive" />
+//!             </ProceduralParams>
+//!           </Procedural>
+//!         </ProcLayer>
+//!       </Fragment>
+//!     </Door>
+//!   </FragmentList>
+//!   <FragmentBlendList>                   <!-- optional -->
+//!     <Blend from="Door" to="MotionMovement">
+//!       <Variant from="" to=""><Fragment … /></Variant>
+//!     </Blend>
+//!   </FragmentBlendList>
+//! </AnimDB>
+//! ```
+//!
+//! The model is typed where the format is known and lossless where it
+//! is not: unknown elements/attributes are preserved verbatim, numeric
+//! fields keep their original text (vanilla writes values like
+//! `-0.5900002` and `1.192093e-07` that must round-trip exactly), and
+//! GUIDs/tags stay verbatim strings. Parsing is forgiving inside the
+//! skeleton — a missing attribute is `None`, never a rejection — so a
+//! hand-edited or future-version file still loads.
+
+use crate::xml::XmlNode;
+
+/// One parsed `.adb` document.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AnimDb {
+    /// `FragDef` attribute: fragment-id definition file.
+    pub frag_def: Option<String>,
+    /// `TagDef` attribute: tag definition file.
+    pub tag_def: Option<String>,
+    /// Any other root attributes, preserved verbatim.
+    pub extra_attrs: Vec<(String, String)>,
+    /// Root children in file order.
+    pub sections: Vec<AnimDbSection>,
+}
+
+/// A root child of [`AnimDb`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnimDbSection {
+    FragmentList(FragmentList),
+    FragmentBlendList(FragmentBlendList),
+    /// Anything else, preserved verbatim.
+    Unknown(XmlNode),
+}
+
+/// `<FragmentList>`: fragment groups keyed by fragment id.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FragmentList {
+    pub extra_attrs: Vec<(String, String)>,
+    pub groups: Vec<FragmentGroup>,
+}
+
+/// `<FragmentBlendList>`: transitions between fragment ids.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FragmentBlendList {
+    pub extra_attrs: Vec<(String, String)>,
+    pub blends: Vec<FragmentBlend>,
+    pub extra_children: Vec<XmlNode>,
+}
+
+/// One fragment-id group: the element tag is the fragment id
+/// (`Door`, `HousekeeperMilking`, …), its children are the
+/// tag-selected fragment variants.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FragmentGroup {
+    pub id: String,
+    pub extra_attrs: Vec<(String, String)>,
+    pub children: Vec<FragmentGroupChild>,
+}
+
+/// A child of a [`FragmentGroup`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum FragmentGroupChild {
+    Fragment(Fragment),
+    Unknown(XmlNode),
+}
+
+/// One `<Fragment>`: a tag-selected animation variant.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fragment {
+    /// `BlendOutDuration`, verbatim.
+    pub blend_out_duration: Option<String>,
+    /// `GUID`, verbatim.
+    pub guid: Option<String>,
+    /// `Tags`: `+`-joined tag selection, verbatim.
+    pub tags: Option<String>,
+    /// `FragTags`: `+`-joined fragment tags, verbatim.
+    pub frag_tags: Option<String>,
+    /// Blend-variant timing attributes (`selectTime`/`startTime`/
+    /// `enterTime`), verbatim.
+    pub select_time: Option<String>,
+    pub start_time: Option<String>,
+    pub enter_time: Option<String>,
+    pub extra_attrs: Vec<(String, String)>,
+    pub layers: Vec<Layer>,
+}
+
+/// A layer inside a [`Fragment`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Layer {
+    Anim(AnimLayer),
+    Proc(ProcLayer),
+    Unknown(XmlNode),
+}
+
+/// `<AnimLayer>`: blend/animation sequence.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AnimLayer {
+    pub extra_attrs: Vec<(String, String)>,
+    pub entries: Vec<AnimEntry>,
+}
+
+/// An entry inside an [`AnimLayer`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnimEntry {
+    Blend(BlendTiming),
+    Animation(Animation),
+    Unknown(XmlNode),
+}
+
+/// `<ProcLayer>`: blend/procedural sequence.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProcLayer {
+    pub extra_attrs: Vec<(String, String)>,
+    pub entries: Vec<ProcEntry>,
+}
+
+/// An entry inside a [`ProcLayer`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProcEntry {
+    Blend(BlendTiming),
+    Procedural(Procedural),
+    Unknown(XmlNode),
+}
+
+/// `<Blend ExitTime StartTime Duration [terminal] />` timing.
+/// All values verbatim; use the `*_secs` accessors for numbers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlendTiming {
+    pub exit_time: Option<String>,
+    pub start_time: Option<String>,
+    pub duration: Option<String>,
+    pub terminal: Option<String>,
+    pub extra_attrs: Vec<(String, String)>,
+    pub children: Vec<XmlNode>,
+}
+
+/// `<Animation name [flags] />`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Animation {
+    pub name: String,
+    pub flags: Option<String>,
+    pub extra_attrs: Vec<(String, String)>,
+    pub children: Vec<XmlNode>,
+}
+
+/// `<Procedural type="…">` with its `<ProceduralParams>` children.
+/// `kind` is the `type` attribute verbatim and may be empty
+/// (vanilla uses that for a no-op layer).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Procedural {
+    pub kind: String,
+    pub extra_attrs: Vec<(String, String)>,
+    /// Whether a `<ProceduralParams>` element was present at all
+    /// (empty-type procedurals omit it; others keep it even when
+    /// it has no params).
+    pub has_params: bool,
+    pub params: Vec<ProceduralParam>,
+    /// Children other than `<ProceduralParams>`, preserved verbatim.
+    pub extra_children: Vec<XmlNode>,
+}
+
+/// One `<ProceduralParams>` child, e.g. `<ColliderMode value="…" />`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProceduralParam {
+    pub name: String,
+    pub value: Option<String>,
+    pub extra_attrs: Vec<(String, String)>,
+    pub children: Vec<XmlNode>,
+}
+
+/// `<Blend from="…" to="…">` inside `<FragmentBlendList>`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FragmentBlend {
+    pub from: String,
+    pub to: String,
+    pub extra_attrs: Vec<(String, String)>,
+    pub variants: Vec<BlendVariant>,
+    pub extra_children: Vec<XmlNode>,
+}
+
+/// `<Variant from="…" to="…" [fromFrag="…"]>` holding blend fragments.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlendVariant {
+    pub from: String,
+    pub to: String,
+    pub from_frag: Option<String>,
+    pub extra_attrs: Vec<(String, String)>,
+    pub fragments: Vec<Fragment>,
+    pub extra_children: Vec<XmlNode>,
+}
+
+/// Unknown subtrees keep their structure/attrs/text, but
+/// whitespace-only text is indentation, not content — dropping it
+/// makes parse→serialize→parse an identity.
+fn clean_node(node: &XmlNode) -> XmlNode {
+    XmlNode {
+        tag: node.tag.clone(),
+        attrs: node.attrs.clone(),
+        children: node.children.iter().map(clean_node).collect(),
+        text: node.text.trim().to_owned(),
+    }
+}
+
+fn take_attr(attrs: &mut Vec<(String, String)>, name: &str) -> Option<String> {
+    let pos = attrs.iter().position(|(n, _)| n == name)?;
+    Some(attrs.remove(pos).1)
+}
+
+fn parse_number(raw: Option<&str>) -> Option<f64> {
+    raw.and_then(|v| v.trim().parse().ok())
+}
+
+fn split_tags(raw: Option<&str>) -> Vec<&str> {
+    raw.map_or_else(Vec::new, |tags| {
+        tags.split('+').filter(|t| !t.is_empty()).collect()
+    })
+}
+
+impl AnimDb {
+    /// Parse `.adb` bytes. `None` when the XML is malformed or the
+    /// root is not `<AnimDB>`.
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        Self::from_root(&crate::xml::parse(bytes)?)
+    }
+
+    /// Parse `.adb` text; see [`Self::parse`].
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        Self::from_root(&crate::xml::parse_str(text)?)
+    }
+
+    /// Build from an already-parsed XML root.
+    #[must_use]
+    pub fn from_root(root: &XmlNode) -> Option<Self> {
+        if root.tag != "AnimDB" {
+            return None;
+        }
+        let mut attrs = root.attrs.clone();
+        Some(AnimDb {
+            frag_def: take_attr(&mut attrs, "FragDef"),
+            tag_def: take_attr(&mut attrs, "TagDef"),
+            extra_attrs: attrs,
+            sections: root.children.iter().map(section_from_node).collect(),
+        })
+    }
+
+    /// All fragment groups across every `<FragmentList>` section.
+    pub fn groups(&self) -> impl Iterator<Item = &FragmentGroup> {
+        self.sections.iter().flat_map(|section| match section {
+            AnimDbSection::FragmentList(list) => list.groups.iter(),
+            _ => [].iter(),
+        })
+    }
+
+    /// All fragment blends across every `<FragmentBlendList>` section.
+    pub fn blends(&self) -> impl Iterator<Item = &FragmentBlend> {
+        self.sections.iter().flat_map(|section| match section {
+            AnimDbSection::FragmentBlendList(list) => list.blends.iter(),
+            _ => [].iter(),
+        })
+    }
+
+    /// Total fragments: group variants plus blend-variant fragments.
+    #[must_use]
+    pub fn fragment_count(&self) -> usize {
+        let grouped: usize = self.groups().map(|g| g.fragments().count()).sum();
+        let blended: usize = self
+            .blends()
+            .flat_map(|b| b.variants.iter())
+            .map(|v| v.fragments.len())
+            .sum();
+        grouped + blended
+    }
+
+    /// Every animation name referenced by any fragment, in file
+    /// order (duplicates kept; empty names skipped).
+    #[must_use]
+    pub fn animation_names(&self) -> Vec<&str> {
+        fn collect<'a>(fragment: &'a Fragment, names: &mut Vec<&'a str>) {
+            for layer in &fragment.layers {
+                if let Layer::Anim(layer) = layer {
+                    for entry in &layer.entries {
+                        if let AnimEntry::Animation(animation) = entry
+                            && !animation.name.is_empty()
+                        {
+                            names.push(animation.name.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        let mut names = Vec::new();
+        for group in self.groups() {
+            for fragment in group.fragments() {
+                collect(fragment, &mut names);
+            }
+        }
+        for blend in self.blends() {
+            for variant in &blend.variants {
+                for fragment in &variant.fragments {
+                    collect(fragment, &mut names);
+                }
+            }
+        }
+        names
+    }
+
+    /// The document as an XML tree.
+    #[must_use]
+    pub fn to_xml_node(&self) -> XmlNode {
+        let mut root = XmlNode::new("AnimDB");
+        push_attr(&mut root, "FragDef", self.frag_def.as_deref());
+        push_attr(&mut root, "TagDef", self.tag_def.as_deref());
+        root.attrs.extend(self.extra_attrs.iter().cloned());
+        root.children = self.sections.iter().map(section_to_node).collect();
+        root
+    }
+
+    /// Serialize in the vanilla layout: `us-ascii` declaration, tab
+    /// indentation, self-closing leaves. Semantic round-trip:
+    /// `AnimDb::parse_str(&db.serialize()) == Some(db)`.
+    #[must_use]
+    pub fn serialize(&self) -> String {
+        let mut out = String::from("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
+        render_node(&self.to_xml_node(), 0, &mut out);
+        out.push('\n');
+        out
+    }
+}
+
+impl FragmentGroup {
+    /// The group's fragment variants (unknown children skipped).
+    pub fn fragments(&self) -> impl Iterator<Item = &Fragment> {
+        self.children.iter().filter_map(|child| match child {
+            FragmentGroupChild::Fragment(fragment) => Some(fragment),
+            FragmentGroupChild::Unknown(_) => None,
+        })
+    }
+}
+
+impl Fragment {
+    #[must_use]
+    pub fn blend_out_duration_secs(&self) -> Option<f64> {
+        parse_number(self.blend_out_duration.as_deref())
+    }
+    /// `Tags` split on `+`.
+    #[must_use]
+    pub fn tag_list(&self) -> Vec<&str> {
+        split_tags(self.tags.as_deref())
+    }
+    /// `FragTags` split on `+`.
+    #[must_use]
+    pub fn frag_tag_list(&self) -> Vec<&str> {
+        split_tags(self.frag_tags.as_deref())
+    }
+}
+
+impl BlendTiming {
+    #[must_use]
+    pub fn exit_time_secs(&self) -> Option<f64> {
+        parse_number(self.exit_time.as_deref())
+    }
+    #[must_use]
+    pub fn start_time_secs(&self) -> Option<f64> {
+        parse_number(self.start_time.as_deref())
+    }
+    #[must_use]
+    pub fn duration_secs(&self) -> Option<f64> {
+        parse_number(self.duration.as_deref())
+    }
+}
+
+impl Procedural {
+    /// A param's `value` by name.
+    #[must_use]
+    pub fn param(&self, name: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|p| p.name == name)
+            .and_then(|p| p.value.as_deref())
+    }
+}
+
+fn section_from_node(node: &XmlNode) -> AnimDbSection {
+    match node.tag.as_str() {
+        "FragmentList" => AnimDbSection::FragmentList(FragmentList {
+            extra_attrs: node.attrs.clone(),
+            groups: node.children.iter().map(group_from_node).collect(),
+        }),
+        "FragmentBlendList" => {
+            let mut blends = Vec::new();
+            let mut extra_children = Vec::new();
+            for child in &node.children {
+                if child.tag == "Blend" {
+                    blends.push(blend_from_node(child));
+                } else {
+                    extra_children.push(clean_node(child));
+                }
+            }
+            AnimDbSection::FragmentBlendList(FragmentBlendList {
+                extra_attrs: node.attrs.clone(),
+                blends,
+                extra_children,
+            })
+        }
+        _ => AnimDbSection::Unknown(clean_node(node)),
+    }
+}
+
+fn group_from_node(node: &XmlNode) -> FragmentGroup {
+    FragmentGroup {
+        id: node.tag.clone(),
+        extra_attrs: node.attrs.clone(),
+        children: node
+            .children
+            .iter()
+            .map(|child| {
+                if child.tag == "Fragment" {
+                    FragmentGroupChild::Fragment(fragment_from_node(child))
+                } else {
+                    FragmentGroupChild::Unknown(clean_node(child))
+                }
+            })
+            .collect(),
+    }
+}
+
+fn fragment_from_node(node: &XmlNode) -> Fragment {
+    let mut attrs = node.attrs.clone();
+    Fragment {
+        blend_out_duration: take_attr(&mut attrs, "BlendOutDuration"),
+        guid: take_attr(&mut attrs, "GUID"),
+        tags: take_attr(&mut attrs, "Tags"),
+        frag_tags: take_attr(&mut attrs, "FragTags"),
+        select_time: take_attr(&mut attrs, "selectTime"),
+        start_time: take_attr(&mut attrs, "startTime"),
+        enter_time: take_attr(&mut attrs, "enterTime"),
+        extra_attrs: attrs,
+        layers: node.children.iter().map(layer_from_node).collect(),
+    }
+}
+
+fn layer_from_node(node: &XmlNode) -> Layer {
+    match node.tag.as_str() {
+        "AnimLayer" => Layer::Anim(AnimLayer {
+            extra_attrs: node.attrs.clone(),
+            entries: node
+                .children
+                .iter()
+                .map(|child| match child.tag.as_str() {
+                    "Blend" => AnimEntry::Blend(blend_timing_from_node(child)),
+                    "Animation" => AnimEntry::Animation(animation_from_node(child)),
+                    _ => AnimEntry::Unknown(clean_node(child)),
+                })
+                .collect(),
+        }),
+        "ProcLayer" => Layer::Proc(ProcLayer {
+            extra_attrs: node.attrs.clone(),
+            entries: node
+                .children
+                .iter()
+                .map(|child| match child.tag.as_str() {
+                    "Blend" => ProcEntry::Blend(blend_timing_from_node(child)),
+                    "Procedural" => ProcEntry::Procedural(procedural_from_node(child)),
+                    _ => ProcEntry::Unknown(clean_node(child)),
+                })
+                .collect(),
+        }),
+        _ => Layer::Unknown(clean_node(node)),
+    }
+}
+
+fn blend_timing_from_node(node: &XmlNode) -> BlendTiming {
+    let mut attrs = node.attrs.clone();
+    BlendTiming {
+        exit_time: take_attr(&mut attrs, "ExitTime"),
+        start_time: take_attr(&mut attrs, "StartTime"),
+        duration: take_attr(&mut attrs, "Duration"),
+        terminal: take_attr(&mut attrs, "terminal"),
+        extra_attrs: attrs,
+        children: node.children.iter().map(clean_node).collect(),
+    }
+}
+
+fn animation_from_node(node: &XmlNode) -> Animation {
+    let mut attrs = node.attrs.clone();
+    Animation {
+        name: take_attr(&mut attrs, "name").unwrap_or_default(),
+        flags: take_attr(&mut attrs, "flags"),
+        extra_attrs: attrs,
+        children: node.children.iter().map(clean_node).collect(),
+    }
+}
+
+fn procedural_from_node(node: &XmlNode) -> Procedural {
+    let mut attrs = node.attrs.clone();
+    let kind = take_attr(&mut attrs, "type").unwrap_or_default();
+    let mut has_params = false;
+    let mut params = Vec::new();
+    let mut extra_children = Vec::new();
+    for child in &node.children {
+        if child.tag == "ProceduralParams" && !has_params {
+            has_params = true;
+            params = child.children.iter().map(param_from_node).collect();
+        } else {
+            extra_children.push(clean_node(child));
+        }
+    }
+    Procedural {
+        kind,
+        extra_attrs: attrs,
+        has_params,
+        params,
+        extra_children,
+    }
+}
+
+fn param_from_node(node: &XmlNode) -> ProceduralParam {
+    let mut attrs = node.attrs.clone();
+    ProceduralParam {
+        name: node.tag.clone(),
+        value: take_attr(&mut attrs, "value"),
+        extra_attrs: attrs,
+        children: node.children.iter().map(clean_node).collect(),
+    }
+}
+
+fn blend_from_node(node: &XmlNode) -> FragmentBlend {
+    let mut attrs = node.attrs.clone();
+    let from = take_attr(&mut attrs, "from").unwrap_or_default();
+    let to = take_attr(&mut attrs, "to").unwrap_or_default();
+    let mut variants = Vec::new();
+    let mut extra_children = Vec::new();
+    for child in &node.children {
+        if child.tag == "Variant" {
+            variants.push(variant_from_node(child));
+        } else {
+            extra_children.push(clean_node(child));
+        }
+    }
+    FragmentBlend {
+        from,
+        to,
+        extra_attrs: attrs,
+        variants,
+        extra_children,
+    }
+}
+
+fn variant_from_node(node: &XmlNode) -> BlendVariant {
+    let mut attrs = node.attrs.clone();
+    let from = take_attr(&mut attrs, "from").unwrap_or_default();
+    let to = take_attr(&mut attrs, "to").unwrap_or_default();
+    let from_frag = take_attr(&mut attrs, "fromFrag");
+    let mut fragments = Vec::new();
+    let mut extra_children = Vec::new();
+    for child in &node.children {
+        if child.tag == "Fragment" {
+            fragments.push(fragment_from_node(child));
+        } else {
+            extra_children.push(clean_node(child));
+        }
+    }
+    BlendVariant {
+        from,
+        to,
+        from_frag,
+        extra_attrs: attrs,
+        fragments,
+        extra_children,
+    }
+}
+
+fn push_attr(node: &mut XmlNode, name: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        node.attrs.push((name.to_owned(), value.to_owned()));
+    }
+}
+
+fn node_with_attrs(
+    tag: &str,
+    known: &[(&str, Option<&str>)],
+    extra: &[(String, String)],
+    children: Vec<XmlNode>,
+) -> XmlNode {
+    let mut node = XmlNode::new(tag);
+    for (name, value) in known {
+        push_attr(&mut node, name, *value);
+    }
+    node.attrs.extend(extra.iter().cloned());
+    node.children = children;
+    node
+}
+
+fn section_to_node(section: &AnimDbSection) -> XmlNode {
+    match section {
+        AnimDbSection::FragmentList(list) => node_with_attrs(
+            "FragmentList",
+            &[],
+            &list.extra_attrs,
+            list.groups.iter().map(group_to_node).collect(),
+        ),
+        AnimDbSection::FragmentBlendList(list) => {
+            let mut children: Vec<XmlNode> = list.blends.iter().map(blend_to_node).collect();
+            children.extend(list.extra_children.iter().cloned());
+            node_with_attrs("FragmentBlendList", &[], &list.extra_attrs, children)
+        }
+        AnimDbSection::Unknown(node) => node.clone(),
+    }
+}
+
+fn group_to_node(group: &FragmentGroup) -> XmlNode {
+    node_with_attrs(
+        &group.id,
+        &[],
+        &group.extra_attrs,
+        group
+            .children
+            .iter()
+            .map(|child| match child {
+                FragmentGroupChild::Fragment(fragment) => fragment_to_node(fragment),
+                FragmentGroupChild::Unknown(node) => node.clone(),
+            })
+            .collect(),
+    )
+}
+
+fn fragment_to_node(fragment: &Fragment) -> XmlNode {
+    node_with_attrs(
+        "Fragment",
+        &[
+            ("BlendOutDuration", fragment.blend_out_duration.as_deref()),
+            ("GUID", fragment.guid.as_deref()),
+            ("Tags", fragment.tags.as_deref()),
+            ("FragTags", fragment.frag_tags.as_deref()),
+            ("selectTime", fragment.select_time.as_deref()),
+            ("startTime", fragment.start_time.as_deref()),
+            ("enterTime", fragment.enter_time.as_deref()),
+        ],
+        &fragment.extra_attrs,
+        fragment.layers.iter().map(layer_to_node).collect(),
+    )
+}
+
+fn layer_to_node(layer: &Layer) -> XmlNode {
+    match layer {
+        Layer::Anim(layer) => node_with_attrs(
+            "AnimLayer",
+            &[],
+            &layer.extra_attrs,
+            layer
+                .entries
+                .iter()
+                .map(|entry| match entry {
+                    AnimEntry::Blend(blend) => blend_timing_to_node(blend),
+                    AnimEntry::Animation(animation) => animation_to_node(animation),
+                    AnimEntry::Unknown(node) => node.clone(),
+                })
+                .collect(),
+        ),
+        Layer::Proc(layer) => node_with_attrs(
+            "ProcLayer",
+            &[],
+            &layer.extra_attrs,
+            layer
+                .entries
+                .iter()
+                .map(|entry| match entry {
+                    ProcEntry::Blend(blend) => blend_timing_to_node(blend),
+                    ProcEntry::Procedural(procedural) => procedural_to_node(procedural),
+                    ProcEntry::Unknown(node) => node.clone(),
+                })
+                .collect(),
+        ),
+        Layer::Unknown(node) => node.clone(),
+    }
+}
+
+fn blend_timing_to_node(blend: &BlendTiming) -> XmlNode {
+    node_with_attrs(
+        "Blend",
+        &[
+            ("ExitTime", blend.exit_time.as_deref()),
+            ("StartTime", blend.start_time.as_deref()),
+            ("Duration", blend.duration.as_deref()),
+            ("terminal", blend.terminal.as_deref()),
+        ],
+        &blend.extra_attrs,
+        blend.children.clone(),
+    )
+}
+
+fn animation_to_node(animation: &Animation) -> XmlNode {
+    node_with_attrs(
+        "Animation",
+        &[
+            ("name", Some(animation.name.as_str())),
+            ("flags", animation.flags.as_deref()),
+        ],
+        &animation.extra_attrs,
+        animation.children.clone(),
+    )
+}
+
+fn procedural_to_node(procedural: &Procedural) -> XmlNode {
+    let mut children = Vec::new();
+    if procedural.has_params {
+        let mut params = XmlNode::new("ProceduralParams");
+        params.children = procedural.params.iter().map(param_to_node).collect();
+        children.push(params);
+    }
+    children.extend(procedural.extra_children.iter().cloned());
+    node_with_attrs(
+        "Procedural",
+        &[("type", Some(procedural.kind.as_str()))],
+        &procedural.extra_attrs,
+        children,
+    )
+}
+
+fn param_to_node(param: &ProceduralParam) -> XmlNode {
+    node_with_attrs(
+        &param.name,
+        &[("value", param.value.as_deref())],
+        &param.extra_attrs,
+        param.children.clone(),
+    )
+}
+
+fn blend_to_node(blend: &FragmentBlend) -> XmlNode {
+    let mut children: Vec<XmlNode> = blend.variants.iter().map(variant_to_node).collect();
+    children.extend(blend.extra_children.iter().cloned());
+    node_with_attrs(
+        "Blend",
+        &[
+            ("from", Some(blend.from.as_str())),
+            ("to", Some(blend.to.as_str())),
+        ],
+        &blend.extra_attrs,
+        children,
+    )
+}
+
+fn variant_to_node(variant: &BlendVariant) -> XmlNode {
+    let mut children: Vec<XmlNode> = variant.fragments.iter().map(fragment_to_node).collect();
+    children.extend(variant.extra_children.iter().cloned());
+    node_with_attrs(
+        "Variant",
+        &[
+            ("from", Some(variant.from.as_str())),
+            ("to", Some(variant.to.as_str())),
+            ("fromFrag", variant.from_frag.as_deref()),
+        ],
+        &variant.extra_attrs,
+        children,
+    )
+}
+
+/// Tab-indented rendering matching the vanilla files.
+fn render_node(node: &XmlNode, depth: usize, out: &mut String) {
+    for _ in 0..depth {
+        out.push('\t');
+    }
+    out.push('<');
+    out.push_str(&node.tag);
+    for (name, value) in &node.attrs {
+        out.push(' ');
+        out.push_str(name);
+        out.push_str("=\"");
+        out.push_str(&crate::util::escape_xml(value));
+        out.push('"');
+    }
+    let text = node.text.trim();
+    if node.children.is_empty() && text.is_empty() {
+        out.push_str(" />");
+        return;
+    }
+    out.push('>');
+    if node.children.is_empty() {
+        out.push_str(&crate::util::escape_xml(text));
+    } else {
+        out.push('\n');
+        if !text.is_empty() {
+            for _ in 0..=depth {
+                out.push('\t');
+            }
+            out.push_str(&crate::util::escape_xml(text));
+            out.push('\n');
+        }
+        for child in &node.children {
+            render_node(child, depth + 1, out);
+            out.push('\n');
+        }
+        for _ in 0..depth {
+            out.push('\t');
+        }
+    }
+    out.push_str("</");
+    out.push_str(&node.tag);
+    out.push('>');
+}
+
+/// Procedural kinds and their exact param names, as seen in the
+/// vanilla examples this parser was built from. Anything outside
+/// this table is a novel shape worth reporting (see
+/// [`AnimDb::novel_shapes`]), not a parse failure.
+const KNOWN_PROCEDURALS: &[(&str, &[&str])] = &[
+    ("", &[]),
+    ("AnimEvent", &["EventName"]),
+    ("ColliderMode", &["ColliderMode"]),
+    ("GroundAlignment", &["Enable", "KeepZeroRootOffset"]),
+    ("GroundRotation", &[]),
+    ("Hold", &[]),
+    ("Looking", &["UseDefaultBlend"]),
+    ("LookingBlendBone", &["JointName", "BlendTime", "Additive"]),
+    (
+        "MovementControlMethod",
+        &[
+            "Horizontal",
+            "Vertical",
+            "XyMove",
+            "ZMove",
+            "Rotate",
+            "Velocity",
+            "Inertia",
+        ],
+    ),
+    (
+        "PositionAdjustAlignBone",
+        &[
+            "UseZAxis",
+            "RotateInAll",
+            "AlignWOBone",
+            "ForceAfterBlendIn",
+        ],
+    ),
+    ("Ragdoll", &["Sleep", "Stiffness"]),
+    ("StartFromIdle", &[]),
+    (
+        "Variation",
+        &["FragmentId", "From", "To", "VarPct", "VarNum"],
+    ),
+];
+
+const KNOWN_COLLIDER_MODES: &[&str] = &["Disabled", "Interactive", "PushesPlayersOnly"];
+
+impl AnimDb {
+    /// Shapes in this document that differ from the vanilla
+    /// examples the parser was built from: unknown elements or
+    /// attributes, new procedural kinds/params, new enum values,
+    /// missing fields the examples always carry, layer sequences
+    /// the examples never use. Deduplicated and sorted; empty
+    /// means "nothing new here". Data (ids, names, tags, numbers)
+    /// is not a shape and never reported.
+    #[must_use]
+    pub fn novel_shapes(&self) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        if self.frag_def.is_none() {
+            out.insert("AnimDB without FragDef".to_owned());
+        }
+        if self.tag_def.is_none() {
+            out.insert("AnimDB without TagDef".to_owned());
+        }
+        for (name, _) in &self.extra_attrs {
+            out.insert(format!("AnimDB attribute @{name}"));
+        }
+        for section in &self.sections {
+            match section {
+                AnimDbSection::FragmentList(list) => {
+                    for (name, _) in &list.extra_attrs {
+                        out.insert(format!("FragmentList attribute @{name}"));
+                    }
+                    for group in &list.groups {
+                        for (name, _) in &group.extra_attrs {
+                            out.insert(format!("fragment group attribute @{name}"));
+                        }
+                        for child in &group.children {
+                            match child {
+                                FragmentGroupChild::Fragment(fragment) => {
+                                    novel_fragment(fragment, false, &mut out);
+                                }
+                                FragmentGroupChild::Unknown(node) => {
+                                    out.insert(format!(
+                                        "unknown element <{}> in fragment group",
+                                        node.tag
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                AnimDbSection::FragmentBlendList(list) => {
+                    for (name, _) in &list.extra_attrs {
+                        out.insert(format!("FragmentBlendList attribute @{name}"));
+                    }
+                    for node in &list.extra_children {
+                        out.insert(format!(
+                            "unknown element <{}> in FragmentBlendList",
+                            node.tag
+                        ));
+                    }
+                    for blend in &list.blends {
+                        for (name, _) in &blend.extra_attrs {
+                            out.insert(format!("Blend (blend list) attribute @{name}"));
+                        }
+                        for node in &blend.extra_children {
+                            out.insert(format!(
+                                "unknown element <{}> in Blend (blend list)",
+                                node.tag
+                            ));
+                        }
+                        for variant in &blend.variants {
+                            for (name, _) in &variant.extra_attrs {
+                                out.insert(format!("Variant attribute @{name}"));
+                            }
+                            for node in &variant.extra_children {
+                                out.insert(format!("unknown element <{}> in Variant", node.tag));
+                            }
+                            for fragment in &variant.fragments {
+                                novel_fragment(fragment, true, &mut out);
+                            }
+                        }
+                    }
+                }
+                AnimDbSection::Unknown(node) => {
+                    out.insert(format!("unknown AnimDB section <{}>", node.tag));
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+}
+
+fn novel_fragment(
+    fragment: &Fragment,
+    in_blend_list: bool,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    if fragment.guid.is_none() {
+        out.insert("Fragment without GUID".to_owned());
+    }
+    if fragment.blend_out_duration.is_none() {
+        out.insert("Fragment without BlendOutDuration".to_owned());
+    }
+    if !in_blend_list && fragment.tags.is_none() {
+        out.insert("group Fragment without Tags".to_owned());
+    }
+    if in_blend_list && (fragment.select_time.is_none() || fragment.enter_time.is_none()) {
+        out.insert("blend-list Fragment without selectTime/enterTime".to_owned());
+    }
+    for (name, _) in &fragment.extra_attrs {
+        out.insert(format!("Fragment attribute @{name}"));
+    }
+    // Examples: AnimLayers first (if any), then ProcLayers.
+    let mut seen_proc = false;
+    for layer in &fragment.layers {
+        match layer {
+            Layer::Anim(_) if seen_proc => {
+                out.insert("AnimLayer after ProcLayer".to_owned());
+            }
+            Layer::Proc(_) => seen_proc = true,
+            _ => {}
+        }
+    }
+    for layer in &fragment.layers {
+        match layer {
+            Layer::Anim(layer) => {
+                for (name, _) in &layer.extra_attrs {
+                    out.insert(format!("AnimLayer attribute @{name}"));
+                }
+                // Examples alternate Blend, Animation, Blend, …
+                for (i, entry) in layer.entries.iter().enumerate() {
+                    match entry {
+                        AnimEntry::Blend(blend) => {
+                            if i % 2 == 1 {
+                                out.insert("AnimLayer entry sequence".to_owned());
+                            }
+                            novel_blend_timing(blend, out);
+                        }
+                        AnimEntry::Animation(animation) => {
+                            if i % 2 == 0 {
+                                out.insert("AnimLayer entry sequence".to_owned());
+                            }
+                            if let Some(flags) = &animation.flags
+                                && flags != "Loop"
+                            {
+                                out.insert(format!("Animation flags={flags:?}"));
+                            }
+                            for (name, _) in &animation.extra_attrs {
+                                out.insert(format!("Animation attribute @{name}"));
+                            }
+                            for node in &animation.children {
+                                out.insert(format!("unknown element <{}> in Animation", node.tag));
+                            }
+                        }
+                        AnimEntry::Unknown(node) => {
+                            out.insert(format!("unknown element <{}> in AnimLayer", node.tag));
+                        }
+                    }
+                }
+            }
+            Layer::Proc(layer) => {
+                for (name, _) in &layer.extra_attrs {
+                    out.insert(format!("ProcLayer attribute @{name}"));
+                }
+                // Examples alternate Blend, Procedural, Blend, …
+                for (i, entry) in layer.entries.iter().enumerate() {
+                    match entry {
+                        ProcEntry::Blend(blend) => {
+                            if i % 2 == 1 {
+                                out.insert("ProcLayer entry sequence".to_owned());
+                            }
+                            novel_blend_timing(blend, out);
+                        }
+                        ProcEntry::Procedural(procedural) => {
+                            if i % 2 == 0 {
+                                out.insert("ProcLayer entry sequence".to_owned());
+                            }
+                            novel_procedural(procedural, out);
+                        }
+                        ProcEntry::Unknown(node) => {
+                            out.insert(format!("unknown element <{}> in ProcLayer", node.tag));
+                        }
+                    }
+                }
+            }
+            Layer::Unknown(node) => {
+                out.insert(format!("unknown layer <{}>", node.tag));
+            }
+        }
+    }
+}
+
+fn novel_blend_timing(blend: &BlendTiming, out: &mut std::collections::BTreeSet<String>) {
+    if blend.exit_time.is_none() || blend.start_time.is_none() || blend.duration.is_none() {
+        out.insert("Blend without ExitTime/StartTime/Duration".to_owned());
+    }
+    if let Some(terminal) = &blend.terminal
+        && terminal != "1"
+    {
+        out.insert(format!("Blend terminal={terminal:?}"));
+    }
+    for (name, _) in &blend.extra_attrs {
+        out.insert(format!("Blend attribute @{name}"));
+    }
+    for node in &blend.children {
+        out.insert(format!("unknown element <{}> in Blend", node.tag));
+    }
+}
+
+fn novel_procedural(procedural: &Procedural, out: &mut std::collections::BTreeSet<String>) {
+    for (name, _) in &procedural.extra_attrs {
+        out.insert(format!("Procedural attribute @{name}"));
+    }
+    for node in &procedural.extra_children {
+        out.insert(format!("unknown element <{}> in Procedural", node.tag));
+    }
+    let Some((_, known_params)) = KNOWN_PROCEDURALS
+        .iter()
+        .find(|(kind, _)| *kind == procedural.kind)
+    else {
+        out.insert(format!("procedural type {:?}", procedural.kind));
+        return;
+    };
+    // Empty type omits <ProceduralParams>; every other known kind
+    // carries it, even when it has no params.
+    if procedural.has_params == procedural.kind.is_empty() {
+        out.insert(format!(
+            "procedural {:?} {} ProceduralParams",
+            procedural.kind,
+            if procedural.has_params {
+                "with"
+            } else {
+                "without"
+            }
+        ));
+    }
+    let param_names: Vec<&str> = procedural.params.iter().map(|p| p.name.as_str()).collect();
+    if param_names != *known_params {
+        out.insert(format!(
+            "procedural {:?} params [{}]",
+            procedural.kind,
+            param_names.join(", ")
+        ));
+    }
+    for param in &procedural.params {
+        for (name, _) in &param.extra_attrs {
+            out.insert(format!("procedural param attribute @{name}"));
+        }
+        for node in &param.children {
+            out.insert(format!(
+                "unknown element <{}> in procedural param",
+                node.tag
+            ));
+        }
+        if param.name == "ColliderMode"
+            && let Some(value) = &param.value
+            && !KNOWN_COLLIDER_MODES.contains(&value.as_str())
+        {
+            out.insert(format!("ColliderMode value {value:?}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Synthetic document covering every shape in the vanilla
+    // examples: groups, optional FragTags, multi-animation layers,
+    // empty-type procedurals, params/no-params, blend list with
+    // variants, unknown elements/attributes.
+    const SAMPLE: &str = r#"<?xml version="1.0" encoding="us-ascii"?>
+<AnimDB FragDef="Animations/Mannequin/ADB/test_fragmentids.xml" TagDef="Animations/Mannequin/ADB/test_tags.xml" FutureAttr="kept">
+	<FragmentList>
+		<Door>
+			<Fragment BlendOutDuration="0.2" GUID="1240edb0-1bc5-4cd8-9ba1-83b108d2ab3a" Tags="run+Scope_Looking" FragTags="doorTypeRight+left">
+				<AnimLayer>
+					<Blend ExitTime="0" StartTime="0" Duration="0.35" />
+					<Animation name="door_open" />
+					<Blend ExitTime="-1" StartTime="0" Duration="0.2" terminal="1" />
+					<Animation name="door_loop" flags="Loop" />
+				</AnimLayer>
+				<ProcLayer>
+					<Blend ExitTime="1.192093e-07" StartTime="0" Duration="0.3" />
+					<Procedural type="ColliderMode">
+						<ProceduralParams>
+							<ColliderMode value="Interactive" />
+						</ProceduralParams>
+					</Procedural>
+				</ProcLayer>
+				<ProcLayer>
+					<Blend ExitTime="0" StartTime="0" Duration="0" />
+					<Procedural type="" />
+				</ProcLayer>
+				<FutureLayer answer="42"><Nested x="1" /></FutureLayer>
+			</Fragment>
+			<Fragment BlendOutDuration="0" GUID="00007ff8-2db3-1370-0000-000000000000" Tags="">
+				<ProcLayer />
+			</Fragment>
+		</Door>
+		<Idle>
+			<Fragment BlendOutDuration="0.1" GUID="abc" Tags="Scope_LookPose">
+				<AnimLayer><Blend ExitTime="0" StartTime="0" Duration="0" /></AnimLayer>
+			</Fragment>
+		</Idle>
+	</FragmentList>
+	<FragmentBlendList>
+		<Blend from="Door" to="MotionMovement">
+			<Variant from="l_basket" to="walk+l_basket" fromFrag="LeftOut">
+				<Fragment BlendOutDuration="0.2" GUID="def" selectTime="0" startTime="-0.5900002" enterTime="0">
+					<AnimLayer>
+						<Blend ExitTime="-1" StartTime="0" Duration="0.4" terminal="1" />
+					</AnimLayer>
+				</Fragment>
+			</Variant>
+		</Blend>
+	</FragmentBlendList>
+	<FutureSection><Whatever /></FutureSection>
+</AnimDB>
+"#;
+
+    #[test]
+    fn parses_groups_fragments_layers_and_blends() {
+        let db = AnimDb::parse_str(SAMPLE).unwrap();
+        assert_eq!(
+            db.frag_def.as_deref(),
+            Some("Animations/Mannequin/ADB/test_fragmentids.xml")
+        );
+        assert_eq!(db.extra_attrs, [("FutureAttr".into(), "kept".into())]);
+        let groups: Vec<&str> = db.groups().map(|g| g.id.as_str()).collect();
+        assert_eq!(groups, ["Door", "Idle"]);
+        assert_eq!(db.fragment_count(), 4);
+        assert_eq!(db.animation_names(), ["door_open", "door_loop"]);
+
+        let door = db.groups().next().unwrap();
+        let fragment = door.fragments().next().unwrap();
+        assert_eq!(
+            fragment.guid.as_deref(),
+            Some("1240edb0-1bc5-4cd8-9ba1-83b108d2ab3a")
+        );
+        assert_eq!(fragment.tag_list(), ["run", "Scope_Looking"]);
+        assert_eq!(fragment.frag_tag_list(), ["doorTypeRight", "left"]);
+        assert_eq!(fragment.blend_out_duration_secs(), Some(0.2));
+        assert_eq!(fragment.layers.len(), 4);
+        assert!(matches!(fragment.layers[3], Layer::Unknown(_)));
+
+        let Layer::Proc(proc_layer) = &fragment.layers[1] else {
+            panic!("expected proc layer");
+        };
+        let ProcEntry::Procedural(procedural) = &proc_layer.entries[1] else {
+            panic!("expected procedural");
+        };
+        assert_eq!(procedural.kind, "ColliderMode");
+        assert_eq!(procedural.param("ColliderMode"), Some("Interactive"));
+
+        let blend = db.blends().next().unwrap();
+        assert_eq!(
+            (blend.from.as_str(), blend.to.as_str()),
+            ("Door", "MotionMovement")
+        );
+        let variant = &blend.variants[0];
+        assert_eq!(variant.from_frag.as_deref(), Some("LeftOut"));
+        assert_eq!(
+            variant.fragments[0].start_time.as_deref(),
+            Some("-0.5900002")
+        );
+    }
+
+    #[test]
+    fn serialize_round_trips_semantically_and_keeps_raw_numbers() {
+        let db = AnimDb::parse_str(SAMPLE).unwrap();
+        let text = db.serialize();
+        assert!(text.starts_with("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<AnimDB "));
+        assert!(text.contains("ExitTime=\"1.192093e-07\""), "{text}");
+        assert!(text.contains("startTime=\"-0.5900002\""), "{text}");
+        assert!(text.contains("<FutureLayer answer=\"42\">"), "{text}");
+        assert_eq!(AnimDb::parse_str(&text), Some(db));
+    }
+
+    #[test]
+    fn novel_shapes_reports_only_what_differs_from_examples() {
+        let db = AnimDb::parse_str(SAMPLE).unwrap();
+        assert_eq!(
+            db.novel_shapes(),
+            [
+                "AnimDB attribute @FutureAttr",
+                "unknown AnimDB section <FutureSection>",
+                "unknown layer <FutureLayer>",
+            ]
+        );
+        let novel = AnimDb::parse_str(
+            r#"<AnimDB><FragmentList><Idle><Fragment><ProcLayer><Procedural type="Teleport"><ProceduralParams><Where value="x" /></ProceduralParams></Procedural></ProcLayer></Fragment></Idle></FragmentList></AnimDB>"#,
+        )
+        .unwrap();
+        let shapes = novel.novel_shapes();
+        for expected in [
+            "AnimDB without FragDef",
+            "AnimDB without TagDef",
+            "Fragment without GUID",
+            "Fragment without BlendOutDuration",
+            "group Fragment without Tags",
+            "ProcLayer entry sequence",
+            "procedural type \"Teleport\"",
+        ] {
+            assert!(
+                shapes.iter().any(|s| s == expected),
+                "{expected} in {shapes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn forgiving_inside_the_skeleton_strict_about_the_root() {
+        // Missing everything optional still parses.
+        let db = AnimDb::parse_str("<AnimDB><FragmentList><Idle><Fragment><AnimLayer /></Fragment></Idle></FragmentList></AnimDB>").unwrap();
+        assert_eq!(db.fragment_count(), 1);
+        assert_eq!(db.frag_def, None);
+        // Wrong root / malformed XML do not.
+        assert!(AnimDb::parse_str("<NotAnimDb />").is_none());
+        assert!(AnimDb::parse_str("<AnimDB><FragmentList>").is_none());
+        assert!(AnimDb::parse(b"not xml").is_none());
+        assert!(AnimDb::parse(&[0xff, 0xfe, 0x3c, 0x00]).is_none());
+    }
+}

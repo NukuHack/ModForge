@@ -66,6 +66,10 @@ ModForge --export-plan <mod-id>          # dry-run: what exporting would write/p
 ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
                                          # later: --diff snap.json (exit 1 on
                                          # new parse failures)
+ModForge --scan-paks --audit-unused      # accepted-but-unused data, grouped
+                                         # by shape: XML with no typed items,
+                                         # unknown table rows, all JSON, novel
+                                         # .adb shapes (--json for JSON output)
 ModForge tex import path/to/Edited -r -o out/
 ModForge tex info rock_dif.dds
 ```

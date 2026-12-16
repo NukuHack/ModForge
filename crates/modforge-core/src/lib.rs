@@ -17,6 +17,7 @@
 //! outside [`paths::config_dir`], so the same crate builds and runs on
 //! Linux/Windows/macOS, x64 and ARM64.
 
+pub mod adb;
 pub mod archive;
 pub mod catalog;
 pub mod cfg;

@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 // what did not. Obvious binary payloads (textures, images, .tbl,
 // audio, meshes, …) are skipped without decompressing them but still
 // counted as not parsed; everything else is really fed to a parser:
-// XML/.ent through the XML parser (counting extracted items), JSON
+// XML/.ent through the XML parser (counting extracted items), .adb
+// through the AnimDB parser (counting fragments), JSON
 // through serde_json, and any other text (Lua, cfg, …) through the
 // text decoder with a binary sniff for unknown extensions.
 
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 /// kind string). Ordered for the report's `BTreeMap`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScanKind {
+    Adb,
     Xml,
     Ent,
     Json,
@@ -31,6 +33,7 @@ impl ScanKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            ScanKind::Adb => "adb",
             ScanKind::Xml => "xml",
             ScanKind::Ent => "ent",
             ScanKind::Json => "json",
@@ -55,6 +58,7 @@ impl std::fmt::Display for ScanKind {
 pub enum ScanFailureReason {
     SkippedBinary,
     XmlParseFailed,
+    AdbParseFailed,
     NotValidText,
     BinaryContent,
     /// Detail-carrying failures (JSON error, unreadable entry/pak).
@@ -73,6 +77,7 @@ impl std::fmt::Display for ScanFailureReason {
         match self {
             ScanFailureReason::SkippedBinary => f.write_str("skipped (binary/image/table)"),
             ScanFailureReason::XmlParseFailed => f.write_str("XML parse failed"),
+            ScanFailureReason::AdbParseFailed => f.write_str("ADB parse failed"),
             ScanFailureReason::NotValidText => f.write_str("not valid text"),
             ScanFailureReason::BinaryContent => f.write_str("binary content"),
             ScanFailureReason::Message(message) => f.write_str(message),
@@ -235,6 +240,10 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
         std::borrow::Cow::Borrowed(raw_ext)
     };
     match ext.as_ref() {
+        "adb" => {
+            let db = crate::adb::AnimDb::parse(data).ok_or(ScanFailureReason::AdbParseFailed)?;
+            Ok((ScanKind::Adb, db.fragment_count()))
+        }
         // .mtl material files are XML too (5k+ of them in the game)
         "xml" | "ent" | "manifest" | "ui" | "mtl" => {
             let root = parse(data).ok_or(ScanFailureReason::XmlParseFailed)?;
@@ -536,6 +545,442 @@ pub fn scan_snapshot_new_failures(snapshot_json: &str, reports: &[PakScanReport]
     new
 }
 
+// ── Accepted-but-unused audit (`--scan-paks --audit-unused`) ─────────────
+//
+// The scan above proves files *parse*. This audit answers the next
+// question: which parsed files does ModForge not actually *use* yet?
+// XML that yields no typed items (and is not a known-used shape like
+// a localization table, entity or manifest), JSON (no game JSON is
+// consumed yet), unknown table rows inside otherwise-used XML, and
+// .adb shapes that differ from the examples the parser was built
+// from. Findings are grouped by shape signature with a few example
+// paths each, so a full-game run stays readable and shareable.
+
+/// What kind of accepted-but-unused (or novel) data a finding is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AuditCategory {
+    XmlUnused,
+    XmlUnknownRows,
+    JsonUnused,
+    AdbNovel,
+    ParseFailed,
+}
+
+impl AuditCategory {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AuditCategory::XmlUnused => "xml-unused",
+            AuditCategory::XmlUnknownRows => "xml-unknown-rows",
+            AuditCategory::JsonUnused => "json-unused",
+            AuditCategory::AdbNovel => "adb-novel",
+            AuditCategory::ParseFailed => "parse-failed",
+        }
+    }
+}
+
+/// One shape signature seen in the audit, with example locations
+/// (`Pak.pak:inner/path` or a loose relative path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditFinding {
+    pub category: AuditCategory,
+    pub signature: String,
+    /// Files exhibiting this signature.
+    pub count: usize,
+    pub examples: Vec<String>,
+}
+
+/// Whole-audit outcome.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditReport {
+    pub sources: usize,
+    /// Candidate entries examined (XML/JSON/ADB family).
+    pub checked: usize,
+    /// Candidates ModForge already uses as-is.
+    pub used: usize,
+    /// Candidates with at least one finding.
+    pub flagged_files: usize,
+    /// Grouped findings, most common first.
+    pub findings: Vec<AuditFinding>,
+}
+
+enum AuditOutcome {
+    Used,
+    Ignored,
+    Findings(Vec<(AuditCategory, String)>),
+}
+
+fn distinct_tags<'a>(nodes: impl Iterator<Item = &'a crate::xml::XmlNode>, cap: usize) -> String {
+    let mut tags: Vec<&str> = Vec::new();
+    for node in nodes {
+        if !tags.contains(&node.tag.as_str()) {
+            tags.push(node.tag.as_str());
+        }
+    }
+    if tags.len() > cap {
+        format!("{}, … +{} more", tags[..cap].join(", "), tags.len() - cap)
+    } else {
+        tags.join(", ")
+    }
+}
+
+/// Unknown table rows in a document: `parent/row` pairs whose row
+/// tag has no registered typed entry.
+fn unknown_row_shapes(root: &crate::xml::XmlNode) -> Vec<String> {
+    let mut shapes: Vec<String> = Vec::new();
+    if crate::model::ItemEntry::by_xml_obj_name(&root.tag).is_some() {
+        return shapes; // whole-file item (storm, weapon class, …)
+    }
+    for table in &root.children {
+        for element in &table.children {
+            if crate::model::ItemEntry::by_xml_obj_name(&element.tag).is_none() {
+                let shape = format!("{}/{}", table.tag, element.tag);
+                if !shapes.contains(&shape) {
+                    shapes.push(shape);
+                }
+            }
+        }
+    }
+    shapes
+}
+
+fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
+    let Some(root) = parse(data) else {
+        return AuditOutcome::Findings(vec![(
+            AuditCategory::ParseFailed,
+            format!(".{ext} XML parse failed"),
+        )]);
+    };
+    if root.tag == "AnimDB" {
+        return audit_adb_root(&root);
+    }
+    // Known-used shapes that yield no table items.
+    if root.tag == "kcd_mod"
+        || (root.tag == "Entity" && root.attr("Name").is_some())
+        || (root.tag == "Table" && !crate::localization::parse_table(data).is_empty())
+    {
+        return AuditOutcome::Used;
+    }
+    let mut items = Vec::new();
+    let mut seen = SeenItems::new();
+    read_items_from_root(
+        &root,
+        &ItemPath::new(None, name),
+        &mut items,
+        &mut seen,
+        GenericItems::Skip,
+    );
+    let unknown_rows = unknown_row_shapes(&root);
+    if !items.is_empty() {
+        if unknown_rows.is_empty() {
+            return AuditOutcome::Used;
+        }
+        return AuditOutcome::Findings(vec![(
+            AuditCategory::XmlUnknownRows,
+            format!(
+                ".{ext} <{}> unknown rows [{}]",
+                root.tag,
+                unknown_rows.join(", ")
+            ),
+        )]);
+    }
+    let attrs: Vec<&str> = root.attrs.iter().map(|(n, _)| n.as_str()).collect();
+    let mut signature = format!(
+        ".{ext} root=<{}> attrs=[{}] children=[{}]",
+        root.tag,
+        attrs.join(", "),
+        distinct_tags(root.children.iter(), 8)
+    );
+    if !unknown_rows.is_empty() {
+        use std::fmt::Write as _;
+        let _ = write!(signature, " rows=[{}]", unknown_rows.join(", "));
+    }
+    AuditOutcome::Findings(vec![(AuditCategory::XmlUnused, signature)])
+}
+
+fn audit_adb_root(root: &crate::xml::XmlNode) -> AuditOutcome {
+    let Some(db) = crate::adb::AnimDb::from_root(root) else {
+        return AuditOutcome::Findings(vec![(
+            AuditCategory::ParseFailed,
+            ".adb ADB parse failed".to_owned(),
+        )]);
+    };
+    let shapes = db.novel_shapes();
+    if shapes.is_empty() {
+        AuditOutcome::Used
+    } else {
+        AuditOutcome::Findings(
+            shapes
+                .into_iter()
+                .map(|shape| (AuditCategory::AdbNovel, shape))
+                .collect(),
+        )
+    }
+}
+
+fn json_shape(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            if keys.len() > 12 {
+                format!(
+                    "object keys=[{}, … +{} more]",
+                    keys[..12].join(", "),
+                    keys.len() - 12
+                )
+            } else {
+                format!("object keys=[{}]", keys.join(", "))
+            }
+        }
+        serde_json::Value::Array(items) => match items.first() {
+            Some(first) => format!("array of {}", json_shape(first)),
+            None => "empty array".to_owned(),
+        },
+        serde_json::Value::String(_) => "string".to_owned(),
+        serde_json::Value::Number(_) => "number".to_owned(),
+        serde_json::Value::Bool(_) => "bool".to_owned(),
+        serde_json::Value::Null => "null".to_owned(),
+    }
+}
+
+fn audit_json(data: &[u8]) -> AuditOutcome {
+    match parse_json_lenient(data) {
+        Ok(value) => AuditOutcome::Findings(vec![(
+            AuditCategory::JsonUnused,
+            format!(".json {}", json_shape(&value)),
+        )]),
+        Err(_) => AuditOutcome::Findings(vec![(
+            AuditCategory::ParseFailed,
+            ".json JSON parse failed".to_owned(),
+        )]),
+    }
+}
+
+fn audit_entry(name: &str, data: &[u8]) -> AuditOutcome {
+    let raw_ext = extension_of(name).unwrap_or("");
+    let ext = raw_ext.to_ascii_lowercase();
+    match ext.as_str() {
+        "adb" => match crate::adb::AnimDb::parse(data) {
+            Some(db) => {
+                let shapes = db.novel_shapes();
+                if shapes.is_empty() {
+                    AuditOutcome::Used
+                } else {
+                    AuditOutcome::Findings(
+                        shapes
+                            .into_iter()
+                            .map(|shape| (AuditCategory::AdbNovel, shape))
+                            .collect(),
+                    )
+                }
+            }
+            None => AuditOutcome::Findings(vec![(
+                AuditCategory::ParseFailed,
+                ".adb ADB parse failed".to_owned(),
+            )]),
+        },
+        "xml" | "ent" | "manifest" | "ui" | "mtl" => audit_xml(name, &ext, data),
+        "json" => audit_json(data),
+        _ => {
+            // Unknown/no extension: audit only what sniffs as
+            // XML/JSON, like the scan's accepted set.
+            let Some(text) = decode_text(data) else {
+                return AuditOutcome::Ignored;
+            };
+            let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+            if trimmed.starts_with('<') {
+                audit_xml(name, if ext.is_empty() { "(none)" } else { &ext }, data)
+            } else if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                audit_json(data)
+            } else {
+                AuditOutcome::Ignored
+            }
+        }
+    }
+}
+
+fn audit_candidate(name: &str) -> bool {
+    if is_obvious_binary(name) {
+        return false;
+    }
+    match extension_of(name) {
+        Some(ext) => {
+            let ext = ext.to_ascii_lowercase();
+            matches!(
+                ext.as_str(),
+                "adb" | "xml" | "ent" | "manifest" | "ui" | "mtl" | "json"
+            ) || !matches!(
+                ext.as_str(),
+                "lua"
+                    | "cfg"
+                    | "ini"
+                    | "txt"
+                    | "md"
+                    | "csv"
+                    | "tsv"
+                    | "html"
+                    | "htm"
+                    | "css"
+                    | "js"
+                    | "properties"
+                    | "log"
+                    | "dtd"
+            )
+        }
+        None => true,
+    }
+}
+
+/// Audit every pak under `root` (recursive) plus loose files for
+/// accepted-but-unused XML/JSON and novel `.adb` shapes.
+/// `example_limit` caps example paths kept per signature.
+#[must_use]
+pub fn audit_all_paks(root: &Path, example_limit: usize) -> AuditReport {
+    let mut report = AuditReport::default();
+    let mut grouped: std::collections::BTreeMap<(AuditCategory, String), AuditFinding> =
+        std::collections::BTreeMap::new();
+    let mut record =
+        |location: String, outcome: AuditOutcome, report: &mut AuditReport| match outcome {
+            AuditOutcome::Ignored => {}
+            AuditOutcome::Used => {
+                report.checked += 1;
+                report.used += 1;
+            }
+            AuditOutcome::Findings(findings) => {
+                report.checked += 1;
+                report.flagged_files += 1;
+                for (category, signature) in findings {
+                    let finding =
+                        grouped
+                            .entry((category, signature.clone()))
+                            .or_insert_with(|| AuditFinding {
+                                category,
+                                signature,
+                                count: 0,
+                                examples: Vec::new(),
+                            });
+                    finding.count += 1;
+                    if finding.examples.len() < example_limit {
+                        finding.examples.push(location.clone());
+                    }
+                }
+            }
+        };
+    let audit_pak =
+        |pak: &Path,
+         root: &Path,
+         report: &mut AuditReport,
+         record: &mut dyn FnMut(String, AuditOutcome, &mut AuditReport)| {
+            let source = pak
+                .strip_prefix(root)
+                .unwrap_or(pak)
+                .to_string_lossy()
+                .replace('\\', "/");
+            report.sources += 1;
+            let _ = crate::pak::read_entries_each(pak, audit_candidate, |name, data| {
+                if let Some(Ok(data)) = data {
+                    let outcome = audit_entry(name, &data);
+                    record(format!("{source}:{name}"), outcome, report);
+                }
+            });
+        };
+    if root.is_file() {
+        let parent = root.parent().unwrap_or(root);
+        audit_pak(root, parent, &mut report, &mut record);
+    } else {
+        let mut files = Vec::new();
+        crate::pak::collect_files(root, &mut files);
+        files.sort();
+        let (paks, loose): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| {
+            extension_of(&p.to_string_lossy()).is_some_and(|ext| ext.eq_ignore_ascii_case("pak"))
+        });
+        for pak in &paks {
+            audit_pak(pak, root, &mut report, &mut record);
+        }
+        if !loose.is_empty() {
+            report.sources += 1;
+            for path in &loose {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if audit_candidate(&rel)
+                    && let Ok(data) = std::fs::read(path)
+                {
+                    let outcome = audit_entry(&rel, &data);
+                    record(rel, outcome, &mut report);
+                }
+            }
+        }
+    }
+    let mut findings: Vec<AuditFinding> = grouped.into_values().collect();
+    findings.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.category.cmp(&b.category))
+            .then_with(|| a.signature.cmp(&b.signature))
+    });
+    report.findings = findings;
+    report
+}
+
+/// Human-readable audit report: totals, then findings grouped by
+/// category (most common first) with example locations.
+#[must_use]
+pub fn audit_report_text(report: &AuditReport) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Accepted-but-unused audit: {} source(s), {} candidate file(s) checked, {} already used, {} flagged.",
+        report.sources, report.checked, report.used, report.flagged_files
+    );
+    if report.findings.is_empty() {
+        out.push_str("Nothing accepted-but-unused and no novel .adb shapes. \n");
+        return out;
+    }
+    let mut current: Option<AuditCategory> = None;
+    for finding in &report.findings {
+        if current != Some(finding.category) {
+            current = Some(finding.category);
+            let _ = writeln!(out, "\n[{}]", finding.category.as_str());
+        }
+        let _ = writeln!(out, "  {} × {}", finding.count, finding.signature);
+        for example in &finding.examples {
+            let _ = writeln!(out, "      e.g. {example}");
+        }
+    }
+    out
+}
+
+/// Machine-readable audit report (same content as the text form).
+#[must_use]
+pub fn audit_report_json(report: &AuditReport) -> String {
+    let findings: Vec<serde_json::Value> = report
+        .findings
+        .iter()
+        .map(|finding| {
+            serde_json::json!({
+                "category": finding.category.as_str(),
+                "signature": finding.signature,
+                "count": finding.count,
+                "examples": finding.examples,
+            })
+        })
+        .collect();
+    let doc = serde_json::json!({
+        "format": 1,
+        "sources": report.sources,
+        "checked": report.checked,
+        "used": report.used,
+        "flagged_files": report.flagged_files,
+        "findings": findings,
+    });
+    serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
@@ -548,6 +993,99 @@ mod snapshot_tests {
             by_kind: std::collections::BTreeMap::from([(ScanKind::Xml, 10)]),
             failed: failures,
         }
+    }
+
+    #[test]
+    fn adb_entries_parse_as_adb_and_count_fragments() {
+        let adb = br#"<AnimDB><FragmentList><Door><Fragment GUID="a" /><Fragment GUID="b" /></Door></FragmentList></AnimDB>"#;
+        assert_eq!(
+            classify_entry("Animations/female_doors.adb", adb),
+            Ok((ScanKind::Adb, 2))
+        );
+        assert_eq!(
+            classify_entry("Animations/broken.adb", b"<AnimDB>"),
+            Err(ScanFailureReason::AdbParseFailed)
+        );
+        // XML that is not an AnimDB is a failed .adb, not generic XML.
+        assert_eq!(
+            classify_entry("Animations/notadb.adb", b"<database />"),
+            Err(ScanFailureReason::AdbParseFailed)
+        );
+    }
+
+    #[test]
+    fn audit_flags_unused_xml_json_and_novel_adb_only() {
+        let dir = crate::util::temp_dir("audit");
+        std::fs::create_dir_all(dir.join("Animations")).unwrap();
+        // Used: typed table rows.
+        std::fs::write(
+            dir.join("perk.xml"),
+            r#"<database><perks version="1"><perk perk_id="p1" /></perks></database>"#,
+        )
+        .unwrap();
+        // Used: localization table.
+        std::fs::write(
+            dir.join("text.xml"),
+            "<Table><Row><Cell>k</Cell><Cell>k</Cell><Cell>v</Cell></Row></Table>",
+        )
+        .unwrap();
+        // Unused XML shape, twice (grouped).
+        for name in ["a.xml", "b.xml"] {
+            std::fs::write(
+                dir.join(name),
+                r#"<Mystery version="1"><Widget /></Mystery>"#,
+            )
+            .unwrap();
+        }
+        // Unknown rows inside an otherwise used table.
+        std::fs::write(
+            dir.join("mixed.xml"),
+            r#"<database><perks version="1"><perk perk_id="p1" /></perks><gadgets><gadget id="g1" /></gadgets></database>"#,
+        )
+        .unwrap();
+        // JSON is accepted but not used yet.
+        std::fs::write(dir.join("presets.json"), r#"{"presets": [],}"#).unwrap();
+        // Novel ADB shape.
+        std::fs::write(
+            dir.join("Animations/novel.adb"),
+            r#"<AnimDB FragDef="f" TagDef="t"><FragmentList><Idle><Fragment BlendOutDuration="0.2" GUID="g" Tags=""><FutureLayer /></Fragment></Idle></FragmentList></AnimDB>"#,
+        )
+        .unwrap();
+        // Known-shape ADB: used, no finding.
+        std::fs::write(
+            dir.join("Animations/known.adb"),
+            r#"<AnimDB FragDef="f" TagDef="t"><FragmentList><Idle><Fragment BlendOutDuration="0.2" GUID="g" Tags=""><AnimLayer><Blend ExitTime="0" StartTime="0" Duration="0" /></AnimLayer></Fragment></Idle></FragmentList></AnimDB>"#,
+        )
+        .unwrap();
+
+        let report = audit_all_paks(&dir, 3);
+        assert_eq!(report.used, 3, "{report:?}");
+        assert_eq!(report.flagged_files, 5, "{report:?}");
+        let by_signature: std::collections::HashMap<&str, &AuditFinding> = report
+            .findings
+            .iter()
+            .map(|f| (f.signature.as_str(), f))
+            .collect();
+        let mystery = by_signature[".xml root=<Mystery> attrs=[version] children=[Widget]"];
+        assert_eq!(mystery.category, AuditCategory::XmlUnused);
+        assert_eq!(mystery.count, 2);
+        assert_eq!(mystery.examples.len(), 2);
+        assert_eq!(
+            by_signature[".xml <database> unknown rows [gadgets/gadget]"].category,
+            AuditCategory::XmlUnknownRows
+        );
+        assert_eq!(
+            by_signature[".json object keys=[presets]"].category,
+            AuditCategory::JsonUnused
+        );
+        assert_eq!(
+            by_signature["unknown layer <FutureLayer>"].category,
+            AuditCategory::AdbNovel
+        );
+        let text = audit_report_text(&report);
+        assert!(text.contains("[xml-unused]"), "{text}");
+        assert!(audit_report_json(&report).contains("\"adb-novel\""));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

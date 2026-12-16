@@ -223,12 +223,16 @@ impl ScanFilter {
 
 fn scan_paks(args: &[String]) -> std::process::ExitCode {
     let mut filter = ScanFilter::default();
+    let mut audit_unused = false;
+    let mut audit_json = false;
     let mut snapshot_arg: Option<String> = None;
     let mut diff_arg: Option<String> = None;
     let mut path_arg: Option<&str> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--audit-unused" => audit_unused = true,
+            "--json" => audit_json = true,
             "--summary" => filter.summary = true,
             "--failed-only" => filter.failed_only = true,
             "--hide-skipped" | "--no-skipped" => filter.hide_skipped = true,
@@ -280,7 +284,13 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                      --snapshot FILE  also write a JSON snapshot (counts + non-skipped\n                               \
                      failures) for game-patch regression diffs\n  \
                      --diff FILE      compare against a previous snapshot; exit 1\n                               \
-                     when new parse failures appear"
+                     when new parse failures appear\n  \
+                     --audit-unused   instead of the parse report: list accepted-but-\n                               \
+                     unused data, grouped by shape with examples — XML with\n                               \
+                     no typed items, unknown table rows, all JSON, and .adb\n                               \
+                     shapes differing from the known examples. --limit N\n                               \
+                     caps examples per shape (default 3)\n  \
+                     --json           with --audit-unused: print the audit as JSON"
                 );
                 return std::process::ExitCode::SUCCESS;
             }
@@ -317,6 +327,24 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
     };
     if !root.is_dir() && !root.is_file() {
         return usage_error(&format!("not a directory or pak file: {}", root.display()));
+    }
+    if audit_json && !audit_unused {
+        return usage_error("--json only applies with --audit-unused");
+    }
+    if audit_unused {
+        if !audit_json {
+            println!(
+                "Auditing accepted-but-unused data under {}…",
+                root.display()
+            );
+        }
+        let report = modforge_core::services::audit_all_paks(&root, filter.limit.unwrap_or(3));
+        if audit_json {
+            println!("{}", modforge_core::services::audit_report_json(&report));
+        } else {
+            print!("{}", modforge_core::services::audit_report_text(&report));
+        }
+        return std::process::ExitCode::SUCCESS;
     }
     println!(
         "Scanning {} {}…",
