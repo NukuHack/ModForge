@@ -124,14 +124,13 @@ fn texture_import_profiles() {
 
     let png = std::fs::read(fixture("img/test.png")).unwrap();
     let result = import_texture("test_dif.png", &png, None);
-    assert!(result.conversion_succeeded, "{}", result.summary());
+    assert!(result.converted_dds().is_some(), "{}", result.summary());
     assert!(result
-        .converted_dds
-        .as_deref()
+        .converted_dds()
         .is_some_and(|b| b.starts_with(b"DDS ")));
 
     let garbage = import_texture("x_dif.png", b"not an image", None);
-    assert!(!garbage.conversion_succeeded);
+    assert!(garbage.converted_dds().is_none());
 }
 
 #[test]
@@ -139,7 +138,11 @@ fn dds_fixtures_decode() {
     for name in ["img/test-dxt1.dds", "img/test-dxt5.dds"] {
         let bytes = std::fs::read(fixture(name)).unwrap();
         let result = import_texture(name, &bytes, None);
-        assert!(result.conversion_succeeded, "{name}: {}", result.summary());
+        assert!(
+            result.converted_dds().is_some(),
+            "{name}: {}",
+            result.summary()
+        );
     }
 }
 

@@ -77,6 +77,12 @@ impl ItemEntry {
     pub fn is_file_handler(&self) -> bool {
         self.xml_obj_name == self.parent_name
     }
+    /// The STORM document kind (was `entry.class == "Storm"` magic
+    /// string comparisons at every use site).
+    #[must_use]
+    pub fn is_storm(&self) -> bool {
+        self.class == "Storm"
+    }
 }
 
 #[must_use]
@@ -256,17 +262,38 @@ impl BuffParam {
     }
 }
 
+/// Separator the game writes a list value with (was a bare `char`
+/// that could be anything; only these two occur).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListSeparator {
+    Space,
+    Comma,
+}
+
+impl ListSeparator {
+    #[must_use]
+    pub const fn as_char(self) -> char {
+        match self {
+            ListSeparator::Space => ' ',
+            ListSeparator::Comma => ',',
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttrValue {
     Bool(bool),
     Double(f64),
-    /// enum type name, constant name, declared game value.
     /// Serializes the declared value (Java serialized the ordinal — a bug
     /// that corrupted sparse enums on round-trip; fixed here).
-    Enum(&'static str, &'static str, i64),
+    Enum {
+        type_name: &'static str,
+        constant: &'static str,
+        value: i64,
+    },
     /// List values plus the separator the game writes them with
     /// (space for name/digit lists, comma where the data uses it).
-    List(Vec<String>, char),
+    List(Vec<String>, ListSeparator),
     BuffParams(Vec<BuffParam>),
     Str(String),
     Uuid(String),
@@ -279,12 +306,12 @@ impl AttrValue {
         match self {
             AttrValue::Bool(b) => b.to_string(),
             AttrValue::Double(d) => format_double(*d),
-            AttrValue::Enum(_, _, v) => v.to_string(),
+            AttrValue::Enum { value, .. } => value.to_string(),
             AttrValue::List(items, sep) => {
                 let mut out = String::new();
                 for item in items.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
                     if !out.is_empty() {
-                        out.push(*sep);
+                        out.push(sep.as_char());
                     }
                     out.push_str(item);
                 }
@@ -436,7 +463,14 @@ impl Attribute {
         if let Some(enum_name) = seeded_enum(name) {
             if let Ok(i) = value.parse::<i64>() {
                 if let Some(constant) = enum_constant(enum_name, i) {
-                    return Self::new(name, AttrValue::Enum(enum_name, constant, i));
+                    return Self::new(
+                        name,
+                        AttrValue::Enum {
+                            type_name: enum_name,
+                            constant,
+                            value: i,
+                        },
+                    );
                 }
                 if i.unsigned_abs() <= 9_007_199_254_740_992 {
                     return Self::new(name, AttrValue::Double(i as f64));
@@ -459,7 +493,10 @@ impl Attribute {
         {
             return Self::new(
                 name,
-                AttrValue::List(value.split_whitespace().map(str::to_owned).collect(), ' '),
+                AttrValue::List(
+                    value.split_whitespace().map(str::to_owned).collect(),
+                    ListSeparator::Space,
+                ),
             );
         }
         // Space-separated identifier lists (EquipmentSlotNames,
@@ -472,7 +509,10 @@ impl Attribute {
         {
             return Self::new(
                 name,
-                AttrValue::List(value.split_whitespace().map(str::to_owned).collect(), ' '),
+                AttrValue::List(
+                    value.split_whitespace().map(str::to_owned).collect(),
+                    ListSeparator::Space,
+                ),
             );
         }
         // Java UUID.fromString also accepts shortened forms; only treat
@@ -720,8 +760,10 @@ impl ModItem {
         matches!(self.body, ItemBody::Storm(_))
     }
     #[must_use]
-    pub fn path_prefix(&self) -> &str {
-        self.path.pak().unwrap_or("")
+    /// Pak part of the path, `None` for loose files (was an
+    /// empty-string sentinel).
+    pub const fn path_prefix(&self) -> Option<&str> {
+        self.path.pak()
     }
     #[must_use]
     pub const fn path_without_prefix(&self) -> &str {
@@ -750,24 +792,33 @@ impl ModItem {
         // remember the first occurrence of each label name, in
         // priority order, then pick the first usable one.
         const NAMES: [&str; 5] = ["perk_name", "buff_name", "Name", "name", "item_name"];
-        let mut found: [Option<Option<&str>>; 5] = [None; 5];
+        // First occurrence per name wins, usable or not — three
+        // states a nested Option used to encode.
+        #[derive(Clone, Copy)]
+        enum Slot<'a> {
+            Unseen,
+            Unusable,
+            Label(&'a str),
+        }
+        let mut found = [Slot::Unseen; 5];
         for attr in self.attributes() {
             if let Some(slot) = NAMES.iter().position(|n| *n == attr.name) {
-                if found[slot].is_none() {
-                    found[slot] = Some(match &attr.value {
+                if matches!(found[slot], Slot::Unseen) {
+                    found[slot] = match &attr.value {
                         AttrValue::Str(v) | AttrValue::Uuid(v) if !v.trim().is_empty() => {
-                            Some(v.as_str())
+                            Slot::Label(v.as_str())
                         }
-                        _ => None,
-                    });
+                        _ => Slot::Unusable,
+                    };
                 }
             }
         }
         found
             .into_iter()
-            .flatten()
-            .flatten()
-            .next()
+            .find_map(|slot| match slot {
+                Slot::Label(label) => Some(label),
+                Slot::Unseen | Slot::Unusable => None,
+            })
             .unwrap_or(&self.id)
     }
     /// Human label: `perk_name`/`buff_name`/`Name`/… when present, else id.
@@ -1009,13 +1060,23 @@ mod tests {
         assert_eq!(Attribute::create("Name", "sword").serialize(), "sword");
         assert_eq!(Attribute::create("list", "1 2 3").serialize(), "1 2 3");
         let names = Attribute::create("EquipmentSlotNames", "collar head_hood gloves");
-        assert!(matches!(names.value, AttrValue::List(_, ' ')));
+        assert!(matches!(
+            names.value,
+            AttrValue::List(_, ListSeparator::Space)
+        ));
         assert_eq!(names.serialize(), "collar head_hood gloves");
         // sparse enum: declared value round-trips, not ordinal
         let a = Attribute::create("ArmorArchetype", "106");
         assert_eq!(a.serialize(), "106");
         let a = Attribute::create("Class", "4");
-        assert!(matches!(a.value, AttrValue::Enum("WeaponClass", _, 4)));
+        assert!(matches!(
+            a.value,
+            AttrValue::Enum {
+                type_name: "WeaponClass",
+                value: 4,
+                ..
+            }
+        ));
         assert_eq!(a.serialize(), "4");
         // unknown enum value falls back to number
         assert_eq!(Attribute::create("AmmoClass", "99").serialize(), "99");

@@ -92,20 +92,22 @@ impl SkinFile {
             .unwrap_or(0) // parse guarantees a mesh chunk
     }
 
-    /// (vertex count, colors chunk id or 0) from the mesh chunk header.
-    fn mesh_info(&self) -> Result<(i32, i32)> {
+    /// (vertex count, colors chunk id) from the mesh chunk header;
+    /// the file's 0 id means "no colors chunk" and becomes `None`.
+    fn mesh_info(&self) -> Result<(i32, Option<std::num::NonZeroI32>)> {
         let mesh = &self.chunks[self.mesh_index()].data;
-        Ok((read_i32(mesh, 8)?, read_i32(mesh, 40)?))
+        Ok((
+            read_i32(mesh, 8)?,
+            std::num::NonZeroI32::new(read_i32(mesh, 40)?),
+        ))
     }
 
     /// Current hiding-group alpha byte, if a colors chunk exists.
     #[must_use]
     pub fn hiding_groups(&self) -> Option<u8> {
         let (_, colors_id) = self.mesh_info().ok()?;
-        let chunk = self
-            .chunks
-            .iter()
-            .find(|c| colors_id != 0 && c.id == colors_id)?;
+        let colors_id = colors_id?.get();
+        let chunk = self.chunks.iter().find(|c| c.id == colors_id)?;
         let first = read_u32(&chunk.data, 24).ok()?;
         u8::try_from(first >> 24).ok()
     }
@@ -117,14 +119,14 @@ impl SkinFile {
         if num_vertices < 0 {
             return Err(Error::msg("corrupt mesh vertex count"));
         }
-        if colors_id == 0 {
+        let Some(colors_id) = colors_id else {
             self.add_colors_chunk(num_vertices, alpha);
             return Ok(());
-        }
+        };
         let chunk = self
             .chunks
             .iter_mut()
-            .find(|c| c.id == colors_id)
+            .find(|c| c.id == colors_id.get())
             .ok_or_else(|| Error::msg("colors chunk referenced but missing"))?;
         let needed = 24 + num_vertices as usize * 4;
         if chunk.data.len() < needed {

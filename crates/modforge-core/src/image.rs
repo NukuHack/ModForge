@@ -76,18 +76,74 @@ impl FormatProfile {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+/// How the import profile was chosen. `Undetected` (auto-detect
+/// found no suffix) is distinct from a manual Unknown pick: the
+/// summary calls only the latter "manual".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProfileSelection {
+    AutoDetected(FormatProfile),
+    Manual(FormatProfile),
+    #[default]
+    Undetected,
+}
+
+impl ProfileSelection {
+    #[must_use]
+    pub const fn profile(self) -> FormatProfile {
+        match self {
+            ProfileSelection::AutoDetected(p) | ProfileSelection::Manual(p) => p,
+            ProfileSelection::Undetected => FormatProfile::Unknown,
+        }
+    }
+}
+
+/// Conversion outcome: the DDS bytes exist exactly when conversion
+/// succeeded, and the action hint exactly when it did not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextureImportOutcome {
+    Converted {
+        dds: Vec<u8>,
+        output_format: &'static str,
+    },
+    Failed {
+        action_required: &'static str,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct TextureImportResult {
     pub warnings: Vec<String>,
     pub detected_source_format: String,
     pub source_width: u32,
     pub source_height: u32,
-    pub profile: FormatProfile,
-    pub profile_auto_detected: bool,
-    pub conversion_succeeded: bool,
-    pub converted_dds: Option<Vec<u8>>,
-    pub output_format_description: String,
-    pub action_required: Option<String>,
+    pub profile: ProfileSelection,
+    pub outcome: TextureImportOutcome,
+}
+
+impl Default for TextureImportResult {
+    fn default() -> Self {
+        TextureImportResult {
+            warnings: Vec::new(),
+            detected_source_format: String::new(),
+            source_width: 0,
+            source_height: 0,
+            profile: ProfileSelection::Undetected,
+            outcome: TextureImportOutcome::Failed {
+                action_required: "select a readable texture file",
+            },
+        }
+    }
+}
+
+impl TextureImportResult {
+    /// The converted DDS, when conversion succeeded.
+    #[must_use]
+    pub fn converted_dds(&self) -> Option<&[u8]> {
+        match &self.outcome {
+            TextureImportOutcome::Converted { dds, .. } => Some(dds),
+            TextureImportOutcome::Failed { .. } => None,
+        }
+    }
 }
 
 impl TextureImportResult {
@@ -98,22 +154,14 @@ impl TextureImportResult {
             self.detected_source_format,
             self.source_width,
             self.source_height,
-            self.profile.display_name(),
-            if self.profile_auto_detected {
-                "auto"
-            } else {
-                "manual"
+            self.profile.profile().display_name(),
+            match self.profile {
+                ProfileSelection::AutoDetected(_) => "auto",
+                ProfileSelection::Manual(_) | ProfileSelection::Undetected => "manual",
             }
         );
-        if self.conversion_succeeded {
-            let _ = writeln!(
-                out,
-                "Output: {} — {}",
-                self.output_format_description,
-                self.converted_dds
-                    .as_ref()
-                    .map_or_else(|| "n/a".into(), |b| format!("{} bytes", b.len()))
-            );
+        if let TextureImportOutcome::Converted { dds, output_format } = &self.outcome {
+            let _ = writeln!(out, "Output: {output_format} — {} bytes", dds.len());
         }
         if !self.warnings.is_empty() {
             out.push_str("Warnings:\n");
@@ -121,8 +169,8 @@ impl TextureImportResult {
                 let _ = writeln!(out, "  ⚠ {w}");
             }
         }
-        if let Some(action) = &self.action_required {
-            let _ = writeln!(out, "Action needed: {action}");
+        if let TextureImportOutcome::Failed { action_required } = &self.outcome {
+            let _ = writeln!(out, "Action needed: {action_required}");
         }
         out.trim().to_owned()
     }
@@ -163,7 +211,6 @@ pub fn import_texture(
         Ok(d) => d,
         Err(e) => {
             result.warnings.push(e);
-            result.action_required = Some("select a readable texture file".into());
             return result;
         }
     };
@@ -171,8 +218,11 @@ pub fn import_texture(
     result.source_width = width;
     result.source_height = height;
     let detected = FormatProfile::detect(file_name);
-    result.profile = manual_profile.unwrap_or(detected);
-    result.profile_auto_detected = manual_profile.is_none() && detected != FormatProfile::Unknown;
+    result.profile = match manual_profile {
+        Some(p) => ProfileSelection::Manual(p),
+        None if detected != FormatProfile::Unknown => ProfileSelection::AutoDetected(detected),
+        None => ProfileSelection::Undetected,
+    };
     if !width.is_power_of_two() || !height.is_power_of_two() {
         result.warnings.push(format!(
             "Dimensions {width}×{height} are not power-of-two; the game may reject this texture."
@@ -188,31 +238,54 @@ pub fn import_texture(
             .warnings
             .push(format!("Texture is very large ({width}×{height})."));
     }
+    let profile = result.profile.profile();
     let target = if width < 4 {
         Target::Rgba8
     } else {
-        result.profile.target()
+        profile.target()
     };
-    let encoded = if result.profile.is_srgb() {
+    let encoded = if profile.is_srgb() {
         encode_dds_srgb(&pixels, width, height, target, true)
     } else {
         encode_dds(&pixels, width, height, target, true)
     };
     match encoded {
         Ok(dds) => {
-            result.conversion_succeeded = true;
-            result.output_format_description = result.profile.target_name().to_owned();
-            result.converted_dds = Some(dds);
+            result.outcome = TextureImportOutcome::Converted {
+                dds,
+                output_format: profile.target_name(),
+            };
         }
         Err(e) => {
             result.warnings.push(format!("DDS encode failed: {e}"));
-            result.action_required = Some("try a different profile".into());
+            result.outcome = TextureImportOutcome::Failed {
+                action_required: "try a different profile",
+            };
         }
     }
     result
 }
 
 // ── KCD converter prefs ───────────────────────────────────────────────────
+
+/// Converter direction. Serialized as the legacy `importer` bool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KcdDirection {
+    /// Split DDS -> TIFF/PNG.
+    #[default]
+    Exporter,
+    /// TIFF/PNG -> split DDS.
+    Importer,
+}
+
+/// Raster format for export output / import input. Serialized as
+/// the legacy `png` bool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KcdRasterFormat {
+    #[default]
+    Tiff,
+    Png,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KcdPrefs {
@@ -223,10 +296,8 @@ pub struct KcdPrefs {
     pub delete_source: bool,
     pub recursive: bool,
     pub remember_paths: bool,
-    /// Texture Importer mode (image -> split DDS) instead of Exporter.
-    pub importer: bool,
-    /// PNG instead of TIFF (export output / import input).
-    pub png: bool,
+    pub direction: KcdDirection,
+    pub format: KcdRasterFormat,
 }
 
 impl Default for KcdPrefs {
@@ -239,31 +310,27 @@ impl Default for KcdPrefs {
             delete_source: false,
             recursive: false,
             remember_paths: true,
-            importer: false,
-            png: false,
+            direction: KcdDirection::Exporter,
+            format: KcdRasterFormat::Tiff,
         }
     }
 }
 
 impl KcdPrefs {
-    const BOOL_KEYS: [&'static str; 7] = [
+    const BOOL_KEYS: [&'static str; 5] = [
         "saveRaw",
         "separateGloss",
         "deleteSource",
         "recursive",
         "rememberPaths",
-        "importer",
-        "png",
     ];
-    const fn bool_fields(&mut self) -> [&mut bool; 7] {
+    const fn bool_fields(&mut self) -> [&mut bool; 5] {
         [
             &mut self.save_raw,
             &mut self.separate_gloss,
             &mut self.delete_source,
             &mut self.recursive,
             &mut self.remember_paths,
-            &mut self.importer,
-            &mut self.png,
         ]
     }
     #[must_use]
@@ -274,6 +341,18 @@ impl KcdPrefs {
             if let Some(v) = props.get(key) {
                 *slot = v.eq_ignore_ascii_case("true");
             }
+        }
+        if props
+            .get("importer")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            prefs.direction = KcdDirection::Importer;
+        }
+        if props
+            .get("png")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            prefs.format = KcdRasterFormat::Png;
         }
         if prefs.remember_paths {
             prefs.input = props.get("input").unwrap_or("").to_owned();
@@ -293,12 +372,15 @@ impl KcdPrefs {
             self.delete_source,
             self.recursive,
             self.remember_paths,
-            self.importer,
-            self.png,
         ];
         for (key, value) in Self::BOOL_KEYS.into_iter().zip(values) {
             props.set(key, value.to_string());
         }
+        props.set(
+            "importer",
+            (self.direction == KcdDirection::Importer).to_string(),
+        );
+        props.set("png", (self.format == KcdRasterFormat::Png).to_string());
         props.save_atomic(path, "ModForge KCD converter")
     }
 }
@@ -329,12 +411,22 @@ mod tests {
         img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let result = import_texture("rock_dif.png", &png, None);
-        assert!(result.conversion_succeeded, "{}", result.summary());
-        assert!(result.converted_dds.as_ref().unwrap().starts_with(b"DDS "));
-        assert_eq!(result.output_format_description, "BC7");
+        assert!(
+            matches!(result.outcome, TextureImportOutcome::Converted { .. }),
+            "{}",
+            result.summary()
+        );
+        assert!(result.converted_dds().unwrap().starts_with(b"DDS "));
+        assert!(matches!(
+            result.outcome,
+            TextureImportOutcome::Converted {
+                output_format: "BC7",
+                ..
+            }
+        ));
         // diffuse imports are sRGB-tagged like the game's own textures
         let dds = rusty_dds::Dds::read_limited(
-            result.converted_dds.as_ref().unwrap().as_slice(),
+            result.converted_dds().unwrap(),
             crate::tex::codec::MAX_DDS_BYTES,
         )
         .unwrap();
@@ -347,8 +439,7 @@ mod tests {
             FormatProfile::Normal
         );
         let bad = import_texture("rock_dif.png", b"garbage", None);
-        assert!(!bad.conversion_succeeded);
-        assert!(bad.action_required.is_some());
+        assert!(matches!(bad.outcome, TextureImportOutcome::Failed { .. }));
     }
 
     #[test]

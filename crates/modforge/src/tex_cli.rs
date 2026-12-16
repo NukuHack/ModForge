@@ -31,6 +31,13 @@ OPTIONS (convert):
       --delete     delete the source files after a successful conversion
 ";
 
+/// Conversion direction (was `importer: bool`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TexDirection {
+    Convert,
+    Import,
+}
+
 pub fn main_entry(args: &[String]) -> ExitCode {
     match run(args) {
         Ok(code) => code,
@@ -52,8 +59,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Some("info") => info(args.get(1).ok_or("info needs a file")?),
-        Some("convert") => convert_cmd(&args[1..], false),
-        Some("import") => convert_cmd(&args[1..], true),
+        Some("convert") => convert_cmd(&args[1..], TexDirection::Convert),
+        Some("import") => convert_cmd(&args[1..], TexDirection::Import),
         Some(other) => Err(format!("unknown command '{other}' (try --help)")),
     }
 }
@@ -71,7 +78,7 @@ fn info(path: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn convert_cmd(args: &[String], importer: bool) -> Result<ExitCode, String> {
+fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, String> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut recursive = false;
@@ -98,7 +105,7 @@ fn convert_cmd(args: &[String], importer: bool) -> Result<ExitCode, String> {
         return Err(format!("{} does not exist", input.display()));
     }
     if input.is_dir() {
-        let run_batch = if importer {
+        let run_batch = if direction == TexDirection::Import {
             convert::import_batch
         } else {
             convert::batch
@@ -128,7 +135,7 @@ fn convert_cmd(args: &[String], importer: bool) -> Result<ExitCode, String> {
     match output {
         Some(o)
             if o.extension().is_some_and(|e| {
-                if importer {
+                if direction == TexDirection::Import {
                     e.eq_ignore_ascii_case("dds")
                 } else {
                     e.eq_ignore_ascii_case("tif")
@@ -142,7 +149,7 @@ fn convert_cmd(args: &[String], importer: bool) -> Result<ExitCode, String> {
         Some(o) => opts.output = convert::Output::Dir(o),
         None => {}
     }
-    let run_one = if importer {
+    let run_one = if direction == TexDirection::Import {
         convert::import
     } else {
         convert::convert

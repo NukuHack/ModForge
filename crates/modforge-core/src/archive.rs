@@ -250,25 +250,50 @@ pub fn archive_stem(archive: &Path) -> String {
     }
 }
 
+/// Archive format sniffed from magic bytes; `None` = unsupported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveFormat {
+    Zip,
+    Gzip,
+    SevenZip,
+    Rar,
+    Tar,
+}
+
+impl ArchiveFormat {
+    fn sniff(head: &[u8]) -> Option<Self> {
+        if head.starts_with(b"PK") {
+            Some(ArchiveFormat::Zip)
+        } else if head.starts_with(&[0x1F, 0x8B]) {
+            Some(ArchiveFormat::Gzip)
+        } else if head.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+            Some(ArchiveFormat::SevenZip)
+        } else if head.starts_with(b"Rar!") {
+            Some(ArchiveFormat::Rar)
+        } else if head.len() > 262 && &head[257..262] == b"ustar" {
+            Some(ArchiveFormat::Tar)
+        } else {
+            None
+        }
+    }
+}
+
 fn extract(archive: &Path, staging: &Path) -> Result<()> {
     let (head, head_len) = read_head(&mut std::fs::File::open(archive)?)?;
     let mut guard = Guard::default();
-    if head_len >= 2 && &head[..2] == b"PK" {
-        extract_zip(archive, staging, &mut guard)
-    } else if head_len >= 2 && head[..2] == [0x1F, 0x8B] {
-        extract_gzip(archive, staging, &mut guard)
-    } else if head_len >= 6 && head[..6] == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] {
-        extract_7z(archive, staging, &mut guard)
-    } else if head_len >= 4 && &head[..4] == b"Rar!" {
-        extract_rar(archive, staging, &mut guard)
-    } else if head_len > 262 && &head[257..262] == b"ustar" {
-        let file = std::fs::File::open(archive)?;
-        extract_tar(file, staging, &mut guard)
-    } else {
-        Err(Error::msg(format!(
+    match ArchiveFormat::sniff(&head[..head_len]) {
+        Some(ArchiveFormat::Zip) => extract_zip(archive, staging, &mut guard),
+        Some(ArchiveFormat::Gzip) => extract_gzip(archive, staging, &mut guard),
+        Some(ArchiveFormat::SevenZip) => extract_7z(archive, staging, &mut guard),
+        Some(ArchiveFormat::Rar) => extract_rar(archive, staging, &mut guard),
+        Some(ArchiveFormat::Tar) => {
+            let file = std::fs::File::open(archive)?;
+            extract_tar(file, staging, &mut guard)
+        }
+        None => Err(Error::msg(format!(
             "Unsupported or corrupt archive (not zip/tar/gz/7z/rar): {}",
             os_string(archive.file_name())
-        )))
+        ))),
     }
 }
 

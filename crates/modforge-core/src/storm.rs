@@ -13,19 +13,21 @@ pub struct StormRule {
 }
 
 impl StormRule {
+    /// `None` when the attribute is absent (distinct from present
+    /// but empty, which the file can also say).
     #[must_use]
-    pub fn attr(&self, key: &str) -> &str {
+    pub fn attr(&self, key: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(n, _)| n == key)
-            .map_or("", |(_, v)| v.as_str())
+            .map(|(_, v)| v.as_str())
     }
     #[must_use]
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> Option<&str> {
         self.attr("name")
     }
     #[must_use]
-    pub fn comment(&self) -> &str {
+    pub fn comment(&self) -> Option<&str> {
         self.attr("comment")
     }
     pub fn set_attr(&mut self, key: &str, value: &str) {
@@ -283,7 +285,7 @@ mod tests {
         assert_eq!(storm.category.as_deref(), Some("clothes"));
         assert_eq!(storm.common_sources, vec!["a.xml"]);
         assert_eq!(storm.tasks[0].attr("sources"), Some("x,y"));
-        assert_eq!(storm.rules[0].name(), "r1");
+        assert_eq!(storm.rules[0].name(), Some("r1"));
         assert_eq!(storm.rules[0].selectors[0].tag, "hasName");
         let out = storm.serialize();
         assert!(out.contains("<selectors>"), "{out}");

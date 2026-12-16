@@ -96,18 +96,26 @@ pub fn stem_of(path: &str) -> &str {
         .map_or(name, |i| &name[..i])
 }
 
-/// `<stem>__<id>.xml`, or `<stem>.xml` when `base`.
+/// Which form a table file name takes (was a `base: bool`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XmlFileNaming {
+    /// `<stem>.xml` — the base-game form.
+    Base,
+    /// `<stem>__<mod_id>.xml` — a mod's override form.
+    ModSuffixed,
+}
+
+/// `<stem>__<id>.xml`, or `<stem>.xml` for [`XmlFileNaming::Base`].
 #[must_use]
-pub fn mod_xml_file(file_name: &str, mod_id: &str, base: bool) -> String {
+pub fn mod_xml_file(file_name: &str, mod_id: &str, naming: XmlFileNaming) -> String {
     let stem = file_name
         .find("__")
         .map(|i| &file_name[..i])
         .or_else(|| file_name.strip_suffix(".xml"))
         .unwrap_or(file_name);
-    if base {
-        format!("{stem}.xml")
-    } else {
-        format!("{stem}__{mod_id}.xml")
+    match naming {
+        XmlFileNaming::Base => format!("{stem}.xml"),
+        XmlFileNaming::ModSuffixed => format!("{stem}__{mod_id}.xml"),
     }
 }
 
@@ -292,10 +300,17 @@ pub fn today() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Timestamp precision (was a `millis: bool`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimestampPrecision {
+    Seconds,
+    Millis,
+}
+
 /// `yyyyMMdd-HHmmss` / with millis, UTC, for backup/trash folder names.
 /// Java used local time; the names only need to sort and be unique.
 #[must_use]
-pub fn timestamp(millis: bool) -> String {
+pub fn timestamp(precision: TimestampPrecision) -> String {
     let ((y, mo, d), tod, now) = now_civil();
     let base = format!(
         "{y:04}{mo:02}{d:02}-{:02}{:02}{:02}",
@@ -303,10 +318,9 @@ pub fn timestamp(millis: bool) -> String {
         (tod % 3600) / 60,
         tod % 60
     );
-    if millis {
-        format!("{base}-{:03}", now.subsec_millis())
-    } else {
-        base
+    match precision {
+        TimestampPrecision::Millis => format!("{base}-{:03}", now.subsec_millis()),
+        TimestampPrecision::Seconds => base,
     }
 }
 
@@ -367,10 +381,13 @@ mod tests {
         assert_eq!(stem_of("a/b/icon.dds"), "icon");
         assert_eq!(stem_of(".hidden"), ".hidden");
         assert_eq!(
-            mod_xml_file("item__x.xml", "mymod", false),
+            mod_xml_file("item__x.xml", "mymod", XmlFileNaming::ModSuffixed),
             "item__mymod.xml"
         );
-        assert_eq!(mod_xml_file("item.xml", "mymod", true), "item.xml");
+        assert_eq!(
+            mod_xml_file("item.xml", "mymod", XmlFileNaming::Base),
+            "item.xml"
+        );
         assert_eq!(format_double(30.0), "30");
         assert_eq!(format_double(f64::NAN), "1");
         assert_eq!(format_double_java(25.0), "25.0");

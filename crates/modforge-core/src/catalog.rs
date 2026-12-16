@@ -9,22 +9,61 @@ use crate::xml::parse;
 use indexmap::IndexMap;
 use std::path::Path;
 
+/// The `type` an XSD attribute declares. Only boolean/NCName change
+/// validation; anything else is kept verbatim, and a spec extended
+/// from vanilla data (not in the XSD) has no declared type at all —
+/// that was an empty-string sentinel before.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum XsdType {
+    #[default]
+    Undeclared,
+    Boolean,
+    NcName,
+    Other(String),
+}
+
+impl XsdType {
+    fn parse(raw: Option<&str>) -> XsdType {
+        match raw.map(|t| t.trim_start_matches("xs:")) {
+            None => XsdType::Undeclared,
+            Some("boolean") => XsdType::Boolean,
+            Some("NCName") => XsdType::NcName,
+            Some(other) => XsdType::Other(other.to_owned()),
+        }
+    }
+}
+
+/// Whether every vanilla value is a whole number or any number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumericKind {
+    Int,
+    Float,
+}
+
+/// Inferred from vanilla values: kind and observed range together —
+/// a kind without a range (or vice versa) is unrepresentable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumericInfo {
+    pub kind: NumericKind,
+    pub lo: f64,
+    pub hi: f64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AttrSpec {
     pub name: String,
-    pub xsd_type: String,
+    pub xsd_type: XsdType,
     pub required: bool,
-    /// Some("int"/"float") when every vanilla value is numeric.
-    pub numeric: Option<&'static str>,
-    pub lo: Option<f64>,
-    pub hi: Option<f64>,
+    /// Set when every vanilla value is numeric.
+    pub numeric: Option<NumericInfo>,
 }
 
 #[derive(Debug, Clone)]
 pub struct VanillaItem {
     pub guid: String,
     pub tag: String,
-    pub name: String,
+    /// `None` = the row has no (or an empty) `Name`.
+    pub name: Option<String>,
     pub attrs: IndexMap<String, String>,
 }
 
@@ -127,11 +166,7 @@ impl ItemCatalog {
                 };
                 specs.push(AttrSpec {
                     name: attr_name.to_owned(),
-                    xsd_type: attr
-                        .attr("type")
-                        .unwrap_or("")
-                        .trim_start_matches("xs:")
-                        .to_owned(),
+                    xsd_type: XsdType::parse(attr.attr("type")),
                     required: attr.attr("use") == Some("required"),
                     ..AttrSpec::default()
                 });
@@ -154,7 +189,10 @@ impl ItemCatalog {
             let Some(id) = row.attr("Id") else { continue };
             let guid = id.to_lowercase();
             let attrs: IndexMap<String, String> = row.attrs.iter().cloned().collect();
-            let name = row.attr("Name").unwrap_or("").to_owned();
+            let name = row
+                .attr("Name")
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned);
             // extend schema with attributes vanilla uses but XSD omits
             // (get_mut first: entry() clones the tag on every row)
             if !self.schemas.contains_key(&row.tag) {
@@ -171,7 +209,7 @@ impl ItemCatalog {
                     });
                 }
             }
-            if !name.is_empty() {
+            if let Some(name) = &name {
                 let key = name.to_lowercase();
                 if !self.by_name.contains_key(&key) {
                     self.by_name.insert(key, guid.clone());
@@ -195,44 +233,54 @@ impl ItemCatalog {
         // One pass aggregating (lo, hi, is_float, all_numeric) per
         // (tag, attr); no observed-value lists are materialized.
         // Items stay guid-sorted so float min/max see a stable order.
-        let mut agg: IndexMap<(&str, &str), (f64, f64, bool, bool)> = IndexMap::new();
+        struct Agg {
+            lo: f64,
+            hi: f64,
+            is_float: bool,
+            all_numeric: bool,
+        }
+        let mut agg: IndexMap<(&str, &str), Agg> = IndexMap::new();
         let mut items: Vec<&VanillaItem> = self.by_guid.values().collect();
         items.sort_by(|a, b| a.guid.cmp(&b.guid));
         for item in items {
             for (n, v) in &item.attrs {
-                let entry = agg.entry((item.tag.as_str(), n.as_str())).or_insert((
-                    f64::INFINITY,
-                    f64::NEG_INFINITY,
-                    false,
-                    true,
-                ));
-                if !entry.3 {
+                let entry = agg.entry((item.tag.as_str(), n.as_str())).or_insert(Agg {
+                    lo: f64::INFINITY,
+                    hi: f64::NEG_INFINITY,
+                    is_float: false,
+                    all_numeric: true,
+                });
+                if !entry.all_numeric {
                     continue;
                 }
                 match parse_double(v) {
                     Some(d) if d.is_finite() => {
-                        entry.0 = entry.0.min(d);
-                        entry.1 = entry.1.max(d);
-                        entry.2 |= v.contains('.') || v.contains('e') || v.contains('E');
+                        entry.lo = entry.lo.min(d);
+                        entry.hi = entry.hi.max(d);
+                        entry.is_float |= v.contains('.') || v.contains('e') || v.contains('E');
                     }
-                    _ => entry.3 = false,
+                    _ => entry.all_numeric = false,
                 }
             }
         }
         for (tag, specs) in &mut self.schemas {
             for spec in specs.iter_mut() {
-                if spec.xsd_type == "boolean" {
+                if spec.xsd_type == XsdType::Boolean {
                     continue;
                 }
-                let Some(&(lo, hi, is_float, all_numeric)) =
-                    agg.get(&(tag.as_str(), spec.name.as_str()))
-                else {
+                let Some(agg) = agg.get(&(tag.as_str(), spec.name.as_str())) else {
                     continue;
                 };
-                if all_numeric {
-                    spec.numeric = Some(if is_float { "float" } else { "int" });
-                    spec.lo = Some(lo);
-                    spec.hi = Some(hi);
+                if agg.all_numeric {
+                    spec.numeric = Some(NumericInfo {
+                        kind: if agg.is_float {
+                            NumericKind::Float
+                        } else {
+                            NumericKind::Int
+                        },
+                        lo: agg.lo,
+                        hi: agg.hi,
+                    });
                 }
             }
         }
@@ -259,11 +307,13 @@ impl ItemCatalog {
 
 #[derive(Debug, Clone, Copy)]
 pub struct FieldInfo {
-    pub label: &'static str,
+    /// `None` = no curated label; fall back to the attribute name
+    /// via [`FieldInfo::label_or`] (was an empty-string sentinel).
+    pub label: Option<&'static str>,
     pub group: &'static str,
-    pub help: &'static str,
+    pub help: Option<&'static str>,
     pub scale: f64,
-    pub unit: &'static str,
+    pub unit: Option<&'static str>,
 }
 
 #[must_use]
@@ -271,14 +321,14 @@ pub fn field_info(attribute: &str) -> FieldInfo {
     // label falls back to the attribute name itself via label_or(attribute)
     FIELD_INFO.iter().find(|e| e.attribute == attribute).map_or(
         FieldInfo {
-            label: "",
+            label: None,
             group: "Other",
-            help: "",
+            help: None,
             scale: 1.0,
-            unit: "",
+            unit: None,
         },
         |e| FieldInfo {
-            label: e.label,
+            label: Some(e.label),
             group: e.group,
             help: e.help,
             scale: e.scale,
@@ -293,10 +343,9 @@ impl FieldInfo {
     where
         'static: 'a,
     {
-        if self.label.is_empty() {
-            attribute
-        } else {
-            self.label
+        match self.label {
+            Some(label) => label,
+            None => attribute,
         }
     }
 }
@@ -309,27 +358,67 @@ pub enum Severity {
     Warning,
 }
 
+/// Which validation check produced an issue (was a magic string
+/// compared/printed verbatim; the set is closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    GameData,
+    ItemType,
+    Guid,
+    Name,
+    Override,
+    Attribute,
+    Required,
+    Value,
+    Balance,
+    Duplicate,
+}
+
+impl Check {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Check::GameData => "Game data",
+            Check::ItemType => "Item type",
+            Check::Guid => "GUID",
+            Check::Name => "Name",
+            Check::Override => "Override",
+            Check::Attribute => "Attribute",
+            Check::Required => "Required",
+            Check::Value => "Value",
+            Check::Balance => "Balance",
+            Check::Duplicate => "Duplicate",
+        }
+    }
+}
+
+impl std::fmt::Display for Check {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
     pub severity: Severity,
-    pub check: String,
+    pub check: Check,
     pub message: String,
     pub attribute: Option<String>,
 }
 
 impl Issue {
-    fn new(severity: Severity, check: &str, message: String, attribute: Option<&str>) -> Self {
+    fn new(severity: Severity, check: Check, message: String, attribute: Option<&str>) -> Self {
         Issue {
             severity,
-            check: check.to_owned(),
+            check,
             message,
             attribute: attribute.map(str::to_owned),
         }
     }
-    fn error(check: &str, message: String, attribute: Option<&str>) -> Self {
+    fn error(check: Check, message: String, attribute: Option<&str>) -> Self {
         Self::new(Severity::Error, check, message, attribute)
     }
-    fn warning(check: &str, message: String, attribute: Option<&str>) -> Self {
+    fn warning(check: Check, message: String, attribute: Option<&str>) -> Self {
         Self::new(Severity::Warning, check, message, attribute)
     }
 }
@@ -374,14 +463,14 @@ pub fn validate_item(
 ) -> Vec<Issue> {
     let Some(catalog) = catalog else {
         return vec![Issue::error(
-            "Game data",
+            Check::GameData,
             "Game data is not available. Set the KCD2 install folder in Settings.".into(),
             None,
         )];
     };
     let Some(schema) = catalog.schema(tag) else {
         return vec![Issue::error(
-            "Item type",
+            Check::ItemType,
             format!("'{tag}' is not an item type of this game version."),
             None,
         )];
@@ -391,28 +480,28 @@ pub fn validate_item(
     let name = attrs.get("Name").cloned().unwrap_or_default();
     if !is_canonical_guid(&guid) {
         issues.push(Issue::error(
-            "GUID",
+            Check::Guid,
             format!("'{guid}' is not a canonical lowercase GUID."),
             Some("Id"),
         ));
     }
     if !name.is_empty() && !is_ncname(&name) {
         issues.push(Issue::error(
-            "Name",
+            Check::Name,
             format!("Internal name '{name}' may only contain letters, digits, '_', '-' and '.'."),
             Some("Name"),
         ));
     }
     match catalog.item(&guid) {
         Some(vanilla) if vanilla.tag != tag => issues.push(Issue::error(
-            "Override",
+            Check::Override,
             format!("The original item is a {}, not a {tag}.", vanilla.tag),
             Some("Id"),
         )),
         None if !name.is_empty() => {
             if let Some(clash) = catalog.by_name(&name) {
                 issues.push(Issue::error(
-                    "Name",
+                    Check::Name,
                     format!(
                         "Internal name '{name}' is already used by the vanilla item {}.",
                         clash.guid
@@ -426,7 +515,7 @@ pub fn validate_item(
     for attr in attrs.keys() {
         if !schema.iter().any(|s| &s.name == attr) {
             issues.push(Issue::error(
-                "Attribute",
+                Check::Attribute,
                 format!(
                     "'{attr}' is not a valid attribute for {tag}. The game would refuse to load the item table."
                 ),
@@ -437,7 +526,7 @@ pub fn validate_item(
     for spec in schema.iter().filter(|s| s.required) {
         if attrs.get(&spec.name).map_or("", |s| s.trim()).is_empty() {
             issues.push(Issue::error(
-                "Required",
+                Check::Required,
                 format!("Required attribute '{}' is missing.", spec.name),
                 Some(&spec.name),
             ));
@@ -452,32 +541,33 @@ pub fn validate_item(
         };
         let info = field_info(attr);
         let label = info.label_or(attr);
-        if spec.xsd_type == "boolean" {
+        if spec.xsd_type == XsdType::Boolean {
             if value != "true" && value != "false" {
                 issues.push(Issue::error(
-                    "Value",
+                    Check::Value,
                     format!("{label} must be true or false."),
                     Some(attr),
                 ));
             }
             continue;
         }
-        if let Some(kind) = spec.numeric {
+        if let Some(numeric) = spec.numeric {
             match parse_double(value) {
                 None => issues.push(Issue::error(
-                    "Value",
+                    Check::Value,
                     format!("{label} must be a number, got '{value}'."),
                     Some(attr),
                 )),
                 Some(d) => {
-                    if kind == "int" && d.fract() != 0.0 {
+                    if numeric.kind == NumericKind::Int && d.fract() != 0.0 {
                         issues.push(Issue::error(
-                            "Value",
+                            Check::Value,
                             format!("{label} must be a whole number."),
                             Some(attr),
                         ));
                     }
-                    if let (Some(lo), Some(hi)) = (spec.lo, spec.hi) {
+                    {
+                        let (lo, hi) = (numeric.lo, numeric.hi);
                         let bound = if d > hi {
                             Some(("above the highest", hi))
                         } else if d < lo {
@@ -487,7 +577,7 @@ pub fn validate_item(
                         };
                         if let Some((where_, bound)) = bound {
                             issues.push(Issue::warning(
-                                "Balance",
+                                Check::Balance,
                                 format!(
                                     "{label} {} is {where_} vanilla value ({}).",
                                     fmt_bound(d),
@@ -500,9 +590,9 @@ pub fn validate_item(
                 }
             }
         }
-        if spec.xsd_type == "NCName" && !value.is_empty() && !is_ncname(value) {
+        if spec.xsd_type == XsdType::NcName && !value.is_empty() && !is_ncname(value) {
             issues.push(Issue::error(
-                "Value",
+                Check::Value,
                 format!("{label} contains characters the game does not accept: '{value}'."),
                 Some(attr),
             ));
@@ -513,7 +603,7 @@ pub fn validate_item(
 
 /// Duplicate GUID/name within a mod. Items are (tag, attrs).
 #[must_use]
-pub fn validate_mod(items: &[(String, IndexMap<String, String>)]) -> Vec<Issue> {
+pub fn validate_mod(items: &[(&str, IndexMap<String, String>)]) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut guids: IndexMap<String, String> = IndexMap::with_capacity(items.len());
     let mut names: IndexMap<String, String> = IndexMap::with_capacity(items.len());
@@ -523,7 +613,7 @@ pub fn validate_mod(items: &[(String, IndexMap<String, String>)]) -> Vec<Issue> 
         let label = if name.is_empty() { guid } else { name };
         if let Some(first) = guids.get(guid) {
             issues.push(Issue::error(
-                "Duplicate",
+                Check::Duplicate,
                 format!("'{label}' and '{first}' share a GUID."),
                 Some("Id"),
             ));
@@ -532,7 +622,7 @@ pub fn validate_mod(items: &[(String, IndexMap<String, String>)]) -> Vec<Issue> 
         let name_lo = name.to_lowercase();
         if let Some(first) = names.get(&name_lo) {
             issues.push(Issue::error(
-                "Duplicate",
+                Check::Duplicate,
                 format!("'{label}' and '{first}' share an internal name."),
                 Some("Name"),
             ));
@@ -586,8 +676,14 @@ mod tests {
         assert!(catalog.by_name("APPLE").is_some());
         let schema = catalog.schema("MiscItem").unwrap();
         let price = schema.iter().find(|s| s.name == "Price").unwrap();
-        assert_eq!(price.numeric, Some("int"));
-        assert_eq!((price.lo, price.hi), (Some(10.0), Some(100.0)));
+        assert_eq!(
+            price.numeric,
+            Some(NumericInfo {
+                kind: NumericKind::Int,
+                lo: 10.0,
+                hi: 100.0
+            })
+        );
         assert!(schema.iter().any(|s| s.name == "Extra")); // vanilla-only attr allowed
 
         let mut attrs = IndexMap::new();

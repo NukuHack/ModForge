@@ -2,8 +2,39 @@
 //! gameDir, userName, nexusModsDir, language (ISO code), autoLoadGameData.
 //! `loadAllIcons` is a Rust-side addition (Java ignores unknown keys).
 
+use crate::error::Result;
 use crate::language::Language;
 use std::path::{Path, PathBuf};
+
+/// Why [`UserConfig::set_setting`] rejected a key/value pair.
+/// `Display` is the exact message the CLI prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetSettingError {
+    UnknownKey { key: String },
+    InvalidBool { value: String },
+    UnknownLanguage { value: String },
+}
+
+impl std::fmt::Display for SetSettingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SetSettingError::UnknownKey { key } => {
+                let keys: Vec<&str> = UserConfig::SETTING_KEYS.iter().map(|(k, _)| *k).collect();
+                write!(f, "unknown setting '{key}' (known: {})", keys.join(", "))
+            }
+            SetSettingError::InvalidBool { value } => {
+                write!(f, "expected true/false, got '{value}'")
+            }
+            SetSettingError::UnknownLanguage { value } => {
+                write!(
+                    f,
+                    "unknown language '{value}' (try an ISO code like en or hu)"
+                )
+            }
+        }
+    }
+}
+impl std::error::Error for SetSettingError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserConfig {
@@ -116,12 +147,18 @@ impl UserConfig {
     /// Update one setting by key (camelCase, kebab-case and
     /// snake_case spellings all work). Returns the canonical
     /// `key=value` on success.
-    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<String, String> {
-        fn parse_bool(value: &str) -> Result<bool, String> {
+    pub fn set_setting(
+        &mut self,
+        key: &str,
+        value: &str,
+    ) -> std::result::Result<String, SetSettingError> {
+        fn parse_bool(value: &str) -> std::result::Result<bool, SetSettingError> {
             match value.trim().to_ascii_lowercase().as_str() {
                 "true" | "1" | "yes" | "on" => Ok(true),
                 "false" | "0" | "no" | "off" => Ok(false),
-                _ => Err(format!("expected true/false, got '{value}'")),
+                _ => Err(SetSettingError::InvalidBool {
+                    value: value.to_owned(),
+                }),
             }
         }
         let normalized = key
@@ -129,49 +166,58 @@ impl UserConfig {
             .filter(|c| c.is_ascii_alphanumeric())
             .collect::<String>()
             .to_ascii_lowercase();
-        match normalized.as_str() {
-            "gamedir" => self.game_dir = value.to_owned(),
-            "username" => self.user_name = value.to_owned(),
-            "nexusmodsdir" => self.nexus_mods_dir = value.to_owned(),
+        let canonical = match normalized.as_str() {
+            "gamedir" => {
+                self.game_dir = value.to_owned();
+                "gameDir"
+            }
+            "username" => {
+                self.user_name = value.to_owned();
+                "userName"
+            }
+            "nexusmodsdir" => {
+                self.nexus_mods_dir = value.to_owned();
+                "nexusModsDir"
+            }
             "language" => {
                 self.language = Language::from_iso_code(value.trim())
                     .or_else(|| Language::from_display_name(value.trim()))
                     .or_else(|| Language::from_name(value.trim()))
-                    .ok_or_else(|| {
-                        format!("unknown language '{value}' (try an ISO code like en or hu)")
+                    .ok_or_else(|| SetSettingError::UnknownLanguage {
+                        value: value.to_owned(),
                     })?;
+                "language"
             }
-            "autoloadgamedata" => self.auto_load_game_data = parse_bool(value)?,
-            "loadallicons" => self.load_all_icons = parse_bool(value)?,
+            "autoloadgamedata" => {
+                self.auto_load_game_data = parse_bool(value)?;
+                "autoLoadGameData"
+            }
+            "loadallicons" => {
+                self.load_all_icons = parse_bool(value)?;
+                "loadAllIcons"
+            }
             _ => {
-                let keys: Vec<&str> = Self::SETTING_KEYS.iter().map(|(k, _)| *k).collect();
-                return Err(format!(
-                    "unknown setting '{key}' (known: {})",
-                    keys.join(", ")
-                ));
+                return Err(SetSettingError::UnknownKey {
+                    key: key.to_owned(),
+                });
             }
-        }
-        Ok(self
+        };
+        // The canonical key was just set, so it is in settings().
+        let (_, current) = self
             .settings()
             .into_iter()
-            .find(|(k, _)| {
-                k.chars()
-                    .filter(|c| c.is_ascii_alphanumeric())
-                    .collect::<String>()
-                    .to_ascii_lowercase()
-                    == normalized
-            })
-            .map_or_else(String::new, |(k, v)| format!("{k}={v}")))
+            .find(|(k, _)| *k == canonical)
+            .unwrap_or((canonical, String::new()));
+        Ok(format!("{canonical}={current}"))
     }
 
-    #[must_use]
-    pub fn save(&self, path: &Path) -> bool {
+    pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() && std::fs::create_dir_all(parent).is_err() {
-                return false;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
             }
         }
-        crate::util::write_atomic(path, self.to_json().as_bytes()).is_ok()
+        crate::util::write_atomic(path, self.to_json().as_bytes())
     }
 }
 
@@ -193,7 +239,7 @@ mod tests {
             load_all_icons: false,
             ..Default::default()
         };
-        assert!(cfg.save(&path));
+        cfg.save(&path).unwrap();
         assert_eq!(UserConfig::load(&path), cfg);
         // legacy key is ignored, bad language -> English
         std::fs::write(

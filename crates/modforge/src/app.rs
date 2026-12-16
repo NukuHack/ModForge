@@ -80,6 +80,34 @@ pub enum ToastKind {
     Error,
 }
 
+/// Localization type filter: was a magic string ("All Attributes" /
+/// "Only with Item" / an attribute hint name).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LangTypeFilter {
+    #[default]
+    All,
+    OnlyWithItem,
+    Attr(&'static str),
+}
+
+impl LangTypeFilter {
+    pub const fn label(self) -> &'static str {
+        match self {
+            LangTypeFilter::All => "All Attributes",
+            LangTypeFilter::OnlyWithItem => "Only with Item",
+            LangTypeFilter::Attr(hint) => hint,
+        }
+    }
+}
+
+/// Whether a copied bundle keeps its ids or gets fresh ones
+/// (was a bare bool threaded through modal + copy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleIds {
+    KeepOriginal,
+    AssignNew,
+}
+
 pub struct Toast {
     pub text: String,
     pub kind: ToastKind,
@@ -106,7 +134,7 @@ pub enum Modal {
     AddBundleToMod {
         items: Vec<ModItem>,
         selected: usize,
-        new_ids: bool,
+        ids: BundleIds,
     },
     RestoreMod {
         entries: Vec<PathBuf>,
@@ -142,10 +170,16 @@ pub enum JobMsg {
     ForgeReady(Box<Forge>),
     UpdateAvailable(Release),
     Installed(Vec<String>, Vec<String>), // placed, errors
-    Exported(String, Option<String>, Option<String>),
+    /// Mod id + outcome: Ok carries the bumped version if the
+    /// build changed (bumping only happens on success, so the
+    /// old (name, Option<version>, Option<error>) triple had an
+    /// unrepresentable both-set state).
+    Exported(String, Result<Option<String>, String>),
     ConflictScan(Box<ScanResult>),
-    ArchiveDone(String, bool),
-    KcdDone(Vec<String>, bool),
+    /// Modal body text, Ok = done title, Err = error title.
+    ArchiveDone(Result<String, String>),
+    /// Converter log either way; Err marks failure for the toast.
+    KcdDone(Result<Vec<String>, Vec<String>>),
     Reloaded(Box<Forge>),
 }
 
@@ -188,7 +222,7 @@ pub type LangRow = (String, String, Vec<(String, &'static str, String, String)>)
 pub type LangRows = Vec<LangRow>;
 /// Cache key for localization rows: (generation, source, language,
 /// type filter, search).
-pub type LangCacheKey = (u64, Option<usize>, Language, String, String);
+pub type LangCacheKey = (u64, Option<usize>, Language, LangTypeFilter, String);
 
 /// One entry in the item navigation history: which mod (None = base
 /// game), which class, which id. Stored by mod id, not index, so it
@@ -257,7 +291,7 @@ pub struct App {
     // lang browser
     pub lang_source: Option<usize>,
     pub lang_choice: Language,
-    pub lang_type_filter: String,
+    pub lang_type_filter: LangTypeFilter,
     pub lang_search: String,
     pub lang_selected: Option<LangRow>,
     /// Cached localization rows; rebuilding them scans every item and
@@ -276,7 +310,8 @@ pub struct App {
     pub config_dirty: bool,
     pub config_search: String,
     pub config_catalog_search: String,
-    pub config_catalog_category: String,
+    /// None = all categories (was the magic string "All").
+    pub config_catalog_category: Option<&'static str>,
     pub config_selected: Option<usize>,
     pub config_selected_catalog: Option<String>,
     pub config_issues_only: bool,
@@ -375,7 +410,7 @@ impl App {
             storm_editor: None,
             lang_source: None,
             lang_choice: Language::ENGLISH,
-            lang_type_filter: "All Attributes".to_owned(),
+            lang_type_filter: LangTypeFilter::All,
             lang_search: String::new(),
             lang_selected: None,
             lang_cache: None,
@@ -389,7 +424,7 @@ impl App {
             config_dirty: false,
             config_search: String::new(),
             config_catalog_search: String::new(),
-            config_catalog_category: "All".to_owned(),
+            config_catalog_category: None,
             config_selected: None,
             config_selected_catalog: None,
             config_issues_only: false,
@@ -814,13 +849,18 @@ impl App {
                         self.rescan_mods();
                     }
                 }
-                JobMsg::Exported(name, bumped, error) => {
-                    if let Some(error) = error {
-                        self.error(error);
-                    } else {
-                        self.unexported.remove(&name);
-                        self.success_key("ui_mod_exported", &[&name]);
-                    }
+                JobMsg::Exported(name, outcome) => {
+                    let bumped = match outcome {
+                        Ok(bumped) => {
+                            self.unexported.remove(&name);
+                            self.success_key("ui_mod_exported", &[&name]);
+                            bumped
+                        }
+                        Err(error) => {
+                            self.error(error);
+                            None
+                        }
+                    };
                     if let Some(version) = bumped {
                         self.info_key("ui_version_bumped", &[&version]);
                         if self.edit_mod.is_some() {
@@ -847,16 +887,16 @@ impl App {
                     }
                     self.conflict_scan = Some(*scan);
                 }
-                JobMsg::ArchiveDone(text, ok) => {
-                    let title = if ok {
-                        self.t("ui_archive_done_title")
-                    } else {
-                        self.t("ui_archive_error_title")
+                JobMsg::ArchiveDone(result) => {
+                    let (title, body) = match result {
+                        Ok(text) => (self.t("ui_archive_done_title"), text),
+                        Err(text) => (self.t("ui_archive_error_title"), text),
                     };
-                    self.modal = Some(Modal::Message { title, body: text });
+                    self.modal = Some(Modal::Message { title, body });
                 }
-                JobMsg::KcdDone(lines, ok) => {
-                    self.kcd_log = lines;
+                JobMsg::KcdDone(result) => {
+                    let ok = result.is_ok();
+                    self.kcd_log = result.unwrap_or_else(|lines| lines);
                     if ok {
                         self.success_key("ui_kcd_success_message", &[]);
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -1200,7 +1240,7 @@ impl App {
                     Modal::AddBundleToMod {
                         items,
                         selected,
-                        new_ids,
+                        ids,
                     } => {
                         ui.heading("Copy related items to mod");
                         for it in items.iter() {
@@ -1208,7 +1248,17 @@ impl App {
                         }
                         ui.add_space(8.0);
                         self.modal_mod_combo(ui, "add_bundle_to_mod", selected);
-                        ui.checkbox(new_ids, "Assign new random ids (recommended)");
+                        let mut assign_new = *ids == BundleIds::AssignNew;
+                        if ui
+                            .checkbox(&mut assign_new, "Assign new random ids (recommended)")
+                            .changed()
+                        {
+                            *ids = if assign_new {
+                                BundleIds::AssignNew
+                            } else {
+                                BundleIds::KeepOriginal
+                            };
+                        }
                         let add_label = self.t("ui_add");
                         close = self.modal_action(ui, &add_label, || confirmed = true);
                     }
@@ -1284,8 +1334,8 @@ impl App {
             Modal::AddBundleToMod {
                 items,
                 selected,
-                new_ids,
-            } => self.add_bundle_to_mod(&items, selected, new_ids),
+                ids,
+            } => self.add_bundle_to_mod(&items, selected, ids),
             Modal::RestoreMod { entries, selected } => {
                 if let Some(entry) = entries.get(selected) {
                     self.restore_mod(entry);
@@ -1346,7 +1396,7 @@ impl App {
         }
     }
 
-    pub fn add_bundle_to_mod(&mut self, items: &[ModItem], mod_index: usize, new_ids: bool) {
+    pub fn add_bundle_to_mod(&mut self, items: &[ModItem], mod_index: usize, ids: BundleIds) {
         let Some(forge) = &self.forge else { return };
         let Some(target) = forge.mods.get(mod_index) else {
             self.warn_key("ui_select_mod_first", &[]);
@@ -1355,7 +1405,7 @@ impl App {
         let target_id = target.id.clone();
         let target_name = target.name.clone();
         let cloned;
-        let to_add: &[ModItem] = if new_ids {
+        let to_add: &[ModItem] = if ids == BundleIds::AssignNew {
             let mut taken: std::collections::HashSet<&str> = forge
                 .game
                 .items

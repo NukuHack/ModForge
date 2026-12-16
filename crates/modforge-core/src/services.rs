@@ -1,7 +1,7 @@
 //! Application services: loading game/mod data, manifest, export pipeline,
 //! icons, item checks. Ported from `backend/service/*`.
 
-use crate::catalog::{validate_item, validate_mod, Issue, ItemCatalog, Severity};
+use crate::catalog::{validate_item, validate_mod, Check, Issue, ItemCatalog, Severity};
 use crate::cfg::{load_game_config, load_mod_config};
 use crate::error::Result;
 use crate::language::Language;
@@ -17,7 +17,8 @@ use crate::paths::{
 use crate::storm::Storm;
 use crate::user_config::UserConfig;
 use crate::util::{
-    capital_start, mod_xml_file, os_string, random_string, stem_of, write_xml, STORM_HEADER,
+    capital_start, mod_xml_file, os_string, random_string, stem_of, write_xml, XmlFileNaming,
+    STORM_HEADER,
 };
 use crate::xml::{parse, XmlNode};
 use indexmap::IndexMap;
@@ -28,6 +29,15 @@ use std::path::{Path, PathBuf};
 /// its table-shaped XML loads like any other pak (the entry filter
 /// below keeps the thousands of dialogue/AI files out).
 const IGNORED_PAKS: &[&str] = &["animations.pak", "sounds.pak", "shaders.pak"];
+
+/// Whether unknown table element types become generic items (mod
+/// data) or are skipped (base-game load) — was an `include_generic`
+/// bool threaded through the loaders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GenericItems {
+    Include,
+    Skip,
+}
 
 // ── Item loading ──────────────────────────────────────────────────────────
 
@@ -190,7 +200,7 @@ fn generic_entry(
 }
 
 /// Parse one XML table document into items. Unknown table element types
-/// become generic items when `include_generic` (mod data; base-game load
+/// become generic items under [`GenericItems::Include`] (mod data; base-game load
 /// skips them to keep startup/memory bounded).
 pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModItem>) {
     let mut seen: SeenItems = sink
@@ -198,7 +208,13 @@ pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModIt
         .map(|i| (i.entry.class, i.id.clone(), i.path))
         .collect();
     if let Some(root) = parse(bytes) {
-        read_items_from_root(&root, &ItemPath::parse(source_path), sink, &mut seen, true);
+        read_items_from_root(
+            &root,
+            &ItemPath::parse(source_path),
+            sink,
+            &mut seen,
+            GenericItems::Include,
+        );
     }
 }
 
@@ -216,11 +232,11 @@ fn read_items_from_root(
     source_path: &ItemPath,
     sink: &mut Vec<ModItem>,
     seen: &mut SeenItems,
-    include_generic: bool,
+    generic: GenericItems,
 ) {
     if let Some(entry) = ItemEntry::by_xml_obj_name(&root.tag) {
         // whole file is one item
-        let mut item = if entry.class == "Storm" {
+        let mut item = if entry.is_storm() {
             ModItem::new_storm(
                 entry,
                 format!("storm_{}", random_string(8)),
@@ -263,7 +279,7 @@ fn read_items_from_root(
         for element in &table.children {
             let entry = match ItemEntry::by_xml_obj_name(&element.tag) {
                 Some(e) => e,
-                None if include_generic => {
+                None if generic == GenericItems::Include => {
                     generic_entry(&element.tag, &table.tag, &file_stem, element)
                 }
                 None => continue,
@@ -277,7 +293,7 @@ fn read_items_from_root(
 /// Load items from every non-ignored `.pak` directly inside `data_dir`.
 #[must_use]
 pub fn load_items(data_dir: &Path) -> Vec<ModItem> {
-    load_items_inner(data_dir, true)
+    load_items_inner(data_dir, GenericItems::Include)
 }
 
 /// Directory entries as sorted paths (empty when unreadable).
@@ -289,7 +305,7 @@ fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
+fn load_items_inner(data_dir: &Path, generic: GenericItems) -> Vec<ModItem> {
     let paks: Vec<PathBuf> = sorted_dir_entries(data_dir)
         .into_iter()
         .filter(|p| {
@@ -310,7 +326,7 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
         .min(paks.len().max(1));
     let parts: Vec<Vec<ModItem>> = if threads <= 1 || paks.len() <= 1 {
         paks.iter()
-            .map(|pak| load_pak_items(pak, include_generic))
+            .map(|pak| load_pak_items(pak, generic))
             .collect()
     } else {
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -324,7 +340,7 @@ fn load_items_inner(data_dir: &Path, include_generic: bool) -> Vec<ModItem> {
                         loop {
                             let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let Some(pak) = paks.get(slot) else { break };
-                            mine.push((slot, load_pak_items(pak, include_generic)));
+                            mine.push((slot, load_pak_items(pak, generic)));
                         }
                         mine
                     })
@@ -384,12 +400,12 @@ fn base_game_table_entry(name: &str) -> bool {
 
 /// Parse one pak's XML tables: decompress+parse fused in parallel
 /// across cores, merged in entry order.
-fn load_pak_items(pak: &Path, include_generic: bool) -> Vec<ModItem> {
+fn load_pak_items(pak: &Path, generic: GenericItems) -> Vec<ModItem> {
     let pak_name = os_string(pak.file_name());
     let parts = map_entries_parallel(
         pak,
         |n| {
-            if include_generic {
+            if generic == GenericItems::Include {
                 n.len() >= 4 && n[n.len() - 4..].eq_ignore_ascii_case(".xml")
             } else {
                 base_game_table_entry(n)
@@ -404,7 +420,7 @@ fn load_pak_items(pak: &Path, include_generic: bool) -> Vec<ModItem> {
                     &ItemPath::new(Some(&pak_name), name),
                     &mut items,
                     &mut seen,
-                    include_generic,
+                    generic,
                 );
             }
             items
@@ -420,7 +436,7 @@ pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
     let (parent, name) = inner
         .rfind('/')
         .map_or((None, inner), |i| (Some(&inner[..i]), &inner[i + 1..]));
-    let xml_file = mod_xml_file(name, &target_mod.id, true);
+    let xml_file = mod_xml_file(name, &target_mod.id, XmlFileNaming::Base);
     let new_inner = match parent {
         Some(p) => format!("{p}/{xml_file}"),
         None => xml_file,
@@ -502,12 +518,12 @@ fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -
             |n| n.to_string_lossy().into_owned(),
         );
     // roadmap: STORM file names stay untouched (no __modid stripping)
-    let out = if entry.class == "Storm" {
+    let out = if entry.is_storm() {
         parent.join(&file_name)
     } else {
-        parent.join(mod_xml_file(&file_name, &mod_data.id, true))
+        parent.join(mod_xml_file(&file_name, &mod_data.id, XmlFileNaming::Base))
     };
-    let body = if entry.class == "Storm" {
+    let body = if entry.is_storm() {
         item.storm()
             .map_or_else(|| Storm::default().serialize(), Storm::serialize)
     } else {
@@ -521,7 +537,11 @@ fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -
 fn table_output_file(game_dir: &str, mod_data: &ModData, item: &ModItem) -> PathBuf {
     let base = output_file(game_dir, &item.path, &mod_data.id);
     let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
-    parent.join(mod_xml_file(item.entry.file_name, &mod_data.id, false))
+    parent.join(mod_xml_file(
+        item.entry.file_name,
+        &mod_data.id,
+        XmlFileNaming::ModSuffixed,
+    ))
 }
 
 /// Write all rows sharing one staging file in a single read/merge/write.
@@ -658,13 +678,76 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) {
 // through serde_json, and any other text (Lua, cfg, …) through the
 // text decoder with a binary sniff for unknown extensions.
 
+/// What a parsed entry turned out to be (was a magic `&'static str`
+/// kind string). Ordered for the report's `BTreeMap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScanKind {
+    Xml,
+    Ent,
+    Json,
+    Lua,
+    Cfg,
+    Text,
+}
+
+impl ScanKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ScanKind::Xml => "xml",
+            ScanKind::Ent => "ent",
+            ScanKind::Json => "json",
+            ScanKind::Lua => "lua",
+            ScanKind::Cfg => "cfg",
+            ScanKind::Text => "text",
+        }
+    }
+}
+
+impl std::fmt::Display for ScanKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why a scan entry did not parse (was a magic reason string the
+/// CLI matched with `starts_with("skipped")`). The common verdicts
+/// are unit variants: a full-game scan records ~546k failures,
+/// most of them `SkippedBinary`, and none of them allocates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanFailureReason {
+    SkippedBinary,
+    XmlParseFailed,
+    NotValidText,
+    BinaryContent,
+    /// Detail-carrying failures (JSON error, unreadable entry/pak).
+    Message(String),
+}
+
+impl ScanFailureReason {
+    #[must_use]
+    pub const fn is_skipped(&self) -> bool {
+        matches!(self, ScanFailureReason::SkippedBinary)
+    }
+}
+
+impl std::fmt::Display for ScanFailureReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScanFailureReason::SkippedBinary => f.write_str("skipped (binary/image/table)"),
+            ScanFailureReason::XmlParseFailed => f.write_str("XML parse failed"),
+            ScanFailureReason::NotValidText => f.write_str("not valid text"),
+            ScanFailureReason::BinaryContent => f.write_str("binary content"),
+            ScanFailureReason::Message(message) => f.write_str(message),
+        }
+    }
+}
+
 /// One file the scan could not parse (or deliberately skipped).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PakScanFailure {
     pub name: String,
-    /// Borrowed for the common skipped-binary verdict: a full-game
-    /// scan records ~546k failures, most of them that one string.
-    pub reason: std::borrow::Cow<'static, str>,
+    pub reason: ScanFailureReason,
 }
 
 /// Per-pak (or loose-files) scan outcome.
@@ -674,7 +757,7 @@ pub struct PakScanReport {
     pub parsed: usize,
     /// Items extracted from parsed XML tables/documents.
     pub items: usize,
-    pub by_kind: std::collections::BTreeMap<&'static str, usize>,
+    pub by_kind: std::collections::BTreeMap<ScanKind, usize>,
     pub failed: Vec<PakScanFailure>,
 }
 
@@ -683,8 +766,7 @@ impl PakScanReport {
     pub fn total(&self) -> usize {
         self.parsed + self.failed.len()
     }
-    fn fail(&mut self, name: &str, reason: impl Into<std::borrow::Cow<'static, str>>) {
-        let reason = reason.into();
+    fn fail(&mut self, name: &str, reason: ScanFailureReason) {
         self.failed.push(PakScanFailure {
             name: name.to_owned(),
             reason,
@@ -693,7 +775,7 @@ impl PakScanReport {
     fn record(
         &mut self,
         name: &str,
-        result: std::result::Result<(&'static str, usize), std::borrow::Cow<'static, str>>,
+        result: std::result::Result<(ScanKind, usize), ScanFailureReason>,
     ) {
         match result {
             Ok((kind, items)) => {
@@ -731,18 +813,20 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "pak", "zip", "rar", "7z",
 ];
 
-fn extension_of(name: &str) -> &str {
+/// Extension after the last dot, `None` when there is none (was an
+/// empty-string sentinel).
+fn extension_of(name: &str) -> Option<&str> {
     let file = name.rsplit('/').next().unwrap_or(name);
-    file.rfind('.')
-        .filter(|&i| i > 0)
-        .map_or("", |i| &file[i + 1..])
+    file.rfind('.').filter(|&i| i > 0).map(|i| &file[i + 1..])
 }
 
 /// Obvious binary payload: skipped without decompression, still
 /// counted as not parsed. Split-DDS parts (`.1`, `.2`, …, `.a`)
 /// count too.
 fn is_obvious_binary(name: &str) -> bool {
-    let ext = extension_of(name);
+    let Some(ext) = extension_of(name) else {
+        return false;
+    };
     ext.eq_ignore_ascii_case("a")
         // split-DDS parts: .1 .2 … and alpha parts .1a .2a …
         || (!ext.is_empty()
@@ -813,8 +897,8 @@ fn parse_json_lenient(data: &[u8]) -> std::result::Result<serde_json::Value, ser
 fn classify_entry(
     name: &str,
     data: &[u8],
-) -> std::result::Result<(&'static str, usize), std::borrow::Cow<'static, str>> {
-    let raw_ext = extension_of(name);
+) -> std::result::Result<(ScanKind, usize), ScanFailureReason> {
+    let raw_ext = extension_of(name).unwrap_or("");
     let ext = if raw_ext.bytes().any(|b| b.is_ascii_uppercase()) {
         std::borrow::Cow::Owned(raw_ext.to_ascii_lowercase())
     } else {
@@ -823,7 +907,7 @@ fn classify_entry(
     match ext.as_ref() {
         // .mtl material files are XML too (5k+ of them in the game)
         "xml" | "ent" | "manifest" | "ui" | "mtl" => {
-            let root = parse(data).ok_or(std::borrow::Cow::Borrowed("XML parse failed"))?;
+            let root = parse(data).ok_or(ScanFailureReason::XmlParseFailed)?;
             let mut items = Vec::new();
             let mut seen = SeenItems::new();
             read_items_from_root(
@@ -831,44 +915,51 @@ fn classify_entry(
                 &ItemPath::new(None, name),
                 &mut items,
                 &mut seen,
-                true,
+                GenericItems::Include,
             );
-            Ok((if ext == "ent" { "ent" } else { "xml" }, items.len()))
+            Ok((
+                if ext == "ent" {
+                    ScanKind::Ent
+                } else {
+                    ScanKind::Xml
+                },
+                items.len(),
+            ))
         }
         "json" => parse_json_lenient(data)
-            .map(|_| ("json", 0))
-            .map_err(|e| format!("JSON parse failed: {e}").into()),
+            .map(|_| (ScanKind::Json, 0))
+            .map_err(|e| ScanFailureReason::Message(format!("JSON parse failed: {e}"))),
         "lua" => decode_text(data)
-            .map(|_| ("lua", 0))
-            .ok_or_else(|| "not valid text".into()),
+            .map(|_| (ScanKind::Lua, 0))
+            .ok_or(ScanFailureReason::NotValidText),
         "cfg" | "ini" => decode_text(data)
             .map(|text| {
                 let _ = crate::cfg::CfgDocument::parse(&text);
-                ("cfg", 0)
+                (ScanKind::Cfg, 0)
             })
-            .ok_or_else(|| "not valid text".into()),
+            .ok_or(ScanFailureReason::NotValidText),
         // .dtd is a DTD, not an XML document; it is plain text
         "txt" | "md" | "csv" | "tsv" | "html" | "htm" | "css" | "js" | "properties" | "log"
         | "dtd" => decode_text(data)
-            .map(|_| ("text", 0))
-            .ok_or_else(|| "not valid text".into()),
+            .map(|_| (ScanKind::Text, 0))
+            .ok_or(ScanFailureReason::NotValidText),
         _ => {
             // Unknown or no extension: really try. Sniff the content.
             let Some(text) = decode_text(data) else {
-                return Err("binary content".into());
+                return Err(ScanFailureReason::BinaryContent);
             };
             let trimmed = text.trim_start_matches('\u{feff}').trim_start();
             if trimmed.starts_with('<') {
                 return parse(data)
-                    .map(|_| ("xml", 0))
-                    .ok_or(std::borrow::Cow::Borrowed("XML parse failed"));
+                    .map(|_| (ScanKind::Xml, 0))
+                    .ok_or(ScanFailureReason::XmlParseFailed);
             }
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
                 return parse_json_lenient(data)
-                    .map(|_| ("json", 0))
-                    .map_err(|e| format!("JSON parse failed: {e}").into());
+                    .map(|_| (ScanKind::Json, 0))
+                    .map_err(|e| ScanFailureReason::Message(format!("JSON parse failed: {e}")));
             }
-            Ok(("text", 0))
+            Ok((ScanKind::Text, 0))
         }
     }
 }
@@ -884,13 +975,16 @@ fn scan_entries(
     };
     for name in names {
         if is_obvious_binary(name) {
-            report.fail(name, "skipped (binary/image/table)");
+            report.fail(name, ScanFailureReason::SkippedBinary);
             continue;
         }
         match read(name) {
             Ok(data) => report.record(name, classify_entry(name, &data)),
             Err(reason) => {
-                report.fail(name, format!("could not read entry: {reason}"));
+                report.fail(
+                    name,
+                    ScanFailureReason::Message(format!("could not read entry: {reason}")),
+                );
             }
         }
     }
@@ -917,15 +1011,18 @@ fn scan_one_pak(pak: &Path, root: &Path) -> PakScanReport {
         pak,
         |name| !is_obvious_binary(name),
         |name, data| match data {
-            None => report.fail(name, "skipped (binary/image/table)"),
-            Some(Err(e)) => report.fail(name, format!("could not read entry: {e}")),
+            None => report.fail(name, ScanFailureReason::SkippedBinary),
+            Some(Err(e)) => report.fail(
+                name,
+                ScanFailureReason::Message(format!("could not read entry: {e}")),
+            ),
             Some(Ok(data)) => report.record(name, classify_entry(name, &data)),
         },
     );
     if let Err(e) = opened {
         // The pak never opened (or blew the entry cap): every file
         // in it counts as not parsed, named when the index reads.
-        let reason: std::borrow::Cow<'static, str> = format!("could not open pak: {e}").into();
+        let reason = ScanFailureReason::Message(format!("could not open pak: {e}"));
         let failed = match crate::pak::entry_names(pak) {
             Ok(names) if !names.is_empty() => names
                 .into_iter()
@@ -969,9 +1066,9 @@ pub fn scan_all_paks(root: &Path, on_report: &mut dyn FnMut(&PakScanReport)) -> 
     let mut files = Vec::new();
     crate::pak::collect_files(root, &mut files);
     files.sort();
-    let (paks, loose): (Vec<PathBuf>, Vec<PathBuf>) = files
-        .into_iter()
-        .partition(|p| extension_of(&p.to_string_lossy()).eq_ignore_ascii_case("pak"));
+    let (paks, loose): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| {
+        extension_of(&p.to_string_lossy()).is_some_and(|ext| ext.eq_ignore_ascii_case("pak"))
+    });
     let mut totals = PakScanTotals::default();
     let mut emit = |report: PakScanReport, totals: &mut PakScanTotals| {
         totals.sources += 1;
@@ -1012,16 +1109,33 @@ pub fn scan_all_paks(root: &Path, on_report: &mut dyn FnMut(&PakScanReport)) -> 
 /// Icon shown for placeholder icon ids (`0` / `replaceme`).
 pub const FALLBACK_ICON_ID: &str = "crime_investigation_icon";
 
-#[must_use]
-pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
-    index_icons_from_pak_mode(pak_path, true)
+/// How many icons to read out of a pak (was a `load_all: bool`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconLoading {
+    /// Every UI texture (opt-in via the settings toggle).
+    All,
+    /// Only the fallback icon; the rest stay on disk.
+    FallbackOnly,
 }
 
-/// With `load_all` off, only the fallback icon is read out of the
-/// pak — scanning/keeping every UI texture in RAM is opt-in via the
-/// settings toggle.
+impl IconLoading {
+    #[must_use]
+    pub const fn from_bool(load_all: bool) -> IconLoading {
+        if load_all {
+            IconLoading::All
+        } else {
+            IconLoading::FallbackOnly
+        }
+    }
+}
+
 #[must_use]
-pub fn index_icons_from_pak_mode(pak_path: &Path, load_all: bool) -> Vec<Icon> {
+pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
+    index_icons_from_pak_mode(pak_path, IconLoading::All)
+}
+
+#[must_use]
+pub fn index_icons_from_pak_mode(pak_path: &Path, loading: IconLoading) -> Vec<Icon> {
     let pak_name = os_string(pak_path.file_name());
     map_entries_parallel(
         pak_path,
@@ -1029,7 +1143,8 @@ pub fn index_icons_from_pak_mode(pak_path: &Path, load_all: bool) -> Vec<Icon> {
             crate::util::ends_with_ignore_case(n, ".dds")
                 && n.get(.."libs/ui/textures".len())
                     .is_some_and(|p| p.eq_ignore_ascii_case("libs/ui/textures"))
-                && (load_all || stem_of(n).eq_ignore_ascii_case(FALLBACK_ICON_ID))
+                && (loading == IconLoading::All
+                    || stem_of(n).eq_ignore_ascii_case(FALLBACK_ICON_ID))
         },
         |name, data| Icon {
             path: ItemPath::new(Some(&pak_name), name),
@@ -1042,7 +1157,7 @@ pub fn index_icons_from_pak_mode(pak_path: &Path, load_all: bool) -> Vec<Icon> {
 }
 
 #[must_use]
-pub fn load_mod_icons_mode(data_dir: &Path, load_all: bool) -> Vec<Icon> {
+pub fn load_mod_icons_mode(data_dir: &Path, loading: IconLoading) -> Vec<Icon> {
     sorted_dir_entries(data_dir)
         .into_iter()
         .filter(|p| {
@@ -1050,7 +1165,7 @@ pub fn load_mod_icons_mode(data_dir: &Path, load_all: bool) -> Vec<Icon> {
                 && p.extension()
                     .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("pak"))
         })
-        .flat_map(|pak| index_icons_from_pak_mode(&pak, load_all))
+        .flat_map(|pak| index_icons_from_pak_mode(&pak, loading))
         .collect()
 }
 
@@ -1157,13 +1272,11 @@ pub fn render_manifest(mod_data: &ModData) -> String {
     )
 }
 
-/// Write `mod.manifest` (and create Data/). Unchanged content is left alone.
-#[must_use]
-pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> bool {
+/// Write `mod.manifest` (and create Data/). Unchanged content is
+/// left alone. (Was a bool success code; the io error is kept now.)
+pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<()> {
     let folder = mod_folder(game_dir, &mod_data.id);
-    if std::fs::create_dir_all(folder.join("Data")).is_err() {
-        return false;
-    }
+    std::fs::create_dir_all(folder.join("Data"))?;
     let manifest = folder.join("mod.manifest");
     let content = render_manifest(mod_data);
     if let Ok(existing) = std::fs::read_to_string(&manifest) {
@@ -1184,10 +1297,10 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> bool {
             out
         };
         if normalize(&existing) == normalize(&content) {
-            return true;
+            return Ok(());
         }
     }
-    crate::util::write_atomic(&manifest, content.as_bytes()).is_ok()
+    crate::util::write_atomic(&manifest, content.as_bytes())
 }
 
 fn create_from_path(mod_path: &Path) -> ModData {
@@ -1221,16 +1334,16 @@ pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
 
 #[must_use]
 pub fn load_mod(mod_path: &Path) -> Option<ModData> {
-    load_mod_with_icon_loading(mod_path, true)
+    load_mod_with_icon_loading(mod_path, IconLoading::All)
 }
 
 #[must_use]
-pub fn load_mod_with_icon_loading(mod_path: &Path, load_all_icons: bool) -> Option<ModData> {
+pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Option<ModData> {
     let mut mod_data = load_mod_manifest(mod_path)?;
     mod_data.config = load_mod_config(mod_path);
     mod_data.localizations = load_game_localizations(&mod_path.to_string_lossy());
     mod_data.items = load_items(&mod_path.join("Data"));
-    mod_data.icons = load_mod_icons_mode(&mod_path.join("Data"), load_all_icons);
+    mod_data.icons = load_mod_icons_mode(&mod_path.join("Data"), loading);
     Some(mod_data)
 }
 
@@ -1547,7 +1660,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
                 item_id: None,
                 issue: Issue {
                     severity: Severity::Warning,
-                    check: "Game data".into(),
+                    check: Check::GameData,
                     message: e.to_string(),
                     attribute: None,
                 },
@@ -1555,7 +1668,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
         }
     };
     let mut findings = Vec::new();
-    let mut checked: Vec<(String, IndexMap<String, String>)> = Vec::new();
+    let mut checked: Vec<(&str, IndexMap<String, String>)> = Vec::new();
     for item in &mod_data.items {
         let tag = item.entry.xml_obj_name;
         if catalog.and_then(|c| c.schema(tag)).is_none() {
@@ -1578,7 +1691,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
                 issue,
             });
         }
-        checked.push((tag.to_owned(), attrs));
+        checked.push((tag, attrs));
     }
     for issue in validate_mod(&checked) {
         findings.push(Finding {
@@ -1638,11 +1751,13 @@ impl Forge {
         // Lang page loads other languages on demand.
         self.game.localizations =
             load_localizations_for(&game_dir, [self.user_config.language, Language::ENGLISH]);
-        self.game.items = load_items_inner(&Path::new(&game_dir).join("Data"), false);
+        self.game.items = load_items_inner(&Path::new(&game_dir).join("Data"), GenericItems::Skip);
         // Java passed the pak file to a directory scanner, so base icons
         // never loaded; index IPL_GameData.pak directly.
-        self.game.icons =
-            index_icons_from_pak_mode(&icons_pak(&game_dir), self.user_config.load_all_icons);
+        self.game.icons = index_icons_from_pak_mode(
+            &icons_pak(&game_dir),
+            IconLoading::from_bool(self.user_config.load_all_icons),
+        );
     }
 
     /// Load one game language on demand (Lang page).
@@ -1669,9 +1784,10 @@ impl Forge {
             .filter(|p| p.is_dir())
             .collect();
         for dir in dirs {
-            if let Some(mod_data) =
-                load_mod_with_icon_loading(&dir, self.user_config.load_all_icons)
-            {
+            if let Some(mod_data) = load_mod_with_icon_loading(
+                &dir,
+                IconLoading::from_bool(self.user_config.load_all_icons),
+            ) {
                 if !self.mods.iter().any(|m| m.id == mod_data.id) {
                     self.mods.push(mod_data);
                 }
@@ -1679,8 +1795,7 @@ impl Forge {
         }
     }
 
-    #[must_use]
-    pub fn save_user_config(&self) -> bool {
+    pub fn save_user_config(&self) -> Result<()> {
         self.user_config
             .save(&UserConfig::path_in(&self.config_dir))
     }
@@ -1941,7 +2056,7 @@ mod tests {
         let mut lang = IndexMap::new();
         lang.insert("xx_my_apple".to_owned(), "My Apple".to_owned());
         m.localizations.insert(Language::ENGLISH, lang);
-        assert!(write_manifest(game.to_str().unwrap(), &m));
+        write_manifest(game.to_str().unwrap(), &m).unwrap();
         export_mod(&m, game.to_str().unwrap(), &config).unwrap();
         let pak = game.join("Mods/my_mod/Data/Tables.pak");
         assert!(pak.exists(), "pak missing");

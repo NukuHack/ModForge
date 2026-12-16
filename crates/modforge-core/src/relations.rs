@@ -5,7 +5,7 @@
 //! bundle that can be copied/duplicated together with fresh ids and all
 //! internal references rewritten.
 
-use crate::model::{AttrValue, ModItem};
+use crate::model::{AttrValue, ListSeparator, ModItem};
 use indexmap::{IndexMap, IndexSet};
 use std::collections::HashSet;
 
@@ -363,8 +363,12 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<&str>) -> Vec<ModItem> {
                     })
                     .collect();
                 if changed {
-                    let sep = if value.contains(',') { "," } else { " " };
-                    attr.value = AttrValue::Str(rewritten.join(sep));
+                    let sep = if value.contains(',') {
+                        ListSeparator::Comma
+                    } else {
+                        ListSeparator::Space
+                    };
+                    attr.value = AttrValue::Str(rewritten.join(&sep.as_char().to_string()));
                     continue;
                 }
                 // human name attributes get a _copy suffix so the clone

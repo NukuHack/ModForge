@@ -425,7 +425,7 @@ pub fn trash_move(mods_root: &Path, mod_dir: &Path, trash_root: &Path) -> Result
     let folder = mod_dir
         .file_name()
         .map_or_else(|| "mod".to_owned(), |n| n.to_string_lossy().into_owned());
-    let stamp = timestamp(false);
+    let stamp = timestamp(crate::util::TimestampPrecision::Seconds);
     let mut target = trash_root.join(format!("{folder}_{stamp}"));
     let mut n = 2;
     while target.exists() {
@@ -558,12 +558,12 @@ pub fn export_backup(
     let newest = backup_list(backup_root, mod_id)
         .first()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-    let mut stamp = timestamp(true);
+    let mut stamp = timestamp(crate::util::TimestampPrecision::Millis);
     // same-millisecond safety: bump until after the newest existing name
     let mut tries = 0;
     while newest.as_deref().is_some_and(|n| stamp.as_str() <= n) && tries < 1000 {
         std::thread::sleep(std::time::Duration::from_millis(1));
-        stamp = timestamp(true);
+        stamp = timestamp(crate::util::TimestampPrecision::Millis);
         tries += 1;
     }
     let dest = root.join(&stamp);

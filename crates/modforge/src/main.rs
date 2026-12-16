@@ -122,14 +122,15 @@ struct ScanFilter {
 
 impl ScanFilter {
     fn shows(&self, failure: &modforge_core::services::PakScanFailure) -> bool {
-        if self.hide_skipped && failure.reason.starts_with("skipped") {
+        if self.hide_skipped && failure.reason.is_skipped() {
             return false;
         }
         if let Some(grep) = &self.grep {
             // grep is stored pre-lowercased; check both fields
             // without building a haystack string per failure
+            let reason = failure.reason.to_string();
             let hit = modforge_core::util::contains_ignore_case(&failure.name, grep)
-                || modforge_core::util::contains_ignore_case(&failure.reason, grep)
+                || modforge_core::util::contains_ignore_case(&reason, grep)
                 || (grep.contains(' ')
                     && format!("{} {}", failure.name, failure.reason)
                         .to_lowercase()
@@ -329,7 +330,7 @@ fn set_setting(args: &[String]) -> std::process::ExitCode {
     let (path, mut config) = load_config();
     match config.set_setting(key, value) {
         Ok(canonical) => {
-            if config.save(&path) {
+            if config.save(&path).is_ok() {
                 println!("{canonical}");
                 std::process::ExitCode::SUCCESS
             } else {
@@ -337,6 +338,6 @@ fn set_setting(args: &[String]) -> std::process::ExitCode {
                 std::process::ExitCode::FAILURE
             }
         }
-        Err(e) => usage_error(&e),
+        Err(e) => usage_error(&e.to_string()),
     }
 }

@@ -20,6 +20,14 @@ use modforge_core::xml::XmlNode;
 
 // ── Item editor ───────────────────────────────────────────────────────────
 
+/// Which editor the shared status/save bar belongs to
+/// (was `item: bool`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorKind {
+    Item,
+    Lang,
+}
+
 pub struct ItemEditor {
     pub item: ModItem,
     /// Draft path prefix: interned into the item only on focus loss, so
@@ -75,7 +83,7 @@ impl App {
             return;
         }
         self.item_editor = Some(ItemEditor {
-            prefix_draft: item.path_prefix().to_owned(),
+            prefix_draft: item.path_prefix().unwrap_or_default().to_owned(),
             original: item.clone(),
             item,
             source,
@@ -199,7 +207,7 @@ impl App {
                 let resp = ui.text_edit_singleline(&mut editor.prefix_draft);
                 if resp.lost_focus() {
                     let trimmed_len = editor.prefix_draft.trim().len();
-                    if editor.prefix_draft.trim() != editor.item.path_prefix() {
+                    if editor.prefix_draft.trim() != editor.item.path_prefix().unwrap_or_default() {
                         if trimmed_len == 0 {
                             editor.item.remove_path_prefix();
                         } else {
@@ -214,13 +222,14 @@ impl App {
                 }
                 if ui.button(&labels[1]).clicked() {
                     editor.prefix_draft.clear();
-                    if !editor.item.path_prefix().is_empty() {
+                    if editor.item.path_prefix().is_some() {
                         editor.item.remove_path_prefix();
                         changed = true;
                     }
                 }
                 if ui.button(&labels[2]).clicked() {
-                    ui.ctx().copy_text(editor.item.path_prefix().to_owned());
+                    ui.ctx()
+                        .copy_text(editor.item.path_prefix().unwrap_or_default().to_owned());
                 }
             });
             ui.horizontal(|ui| {
@@ -301,14 +310,13 @@ impl App {
             );
         });
 
-        self.edit_status_and_buttons(ui, true);
+        self.edit_status_and_buttons(ui, EditorKind::Item);
     }
 
-    fn edit_status_and_buttons(&mut self, ui: &mut egui::Ui, item: bool) {
-        let dirty = if item {
-            self.item_editor.as_ref().map(|e| e.dirty)
-        } else {
-            self.lang_editor.as_ref().map(|e| e.dirty)
+    fn edit_status_and_buttons(&mut self, ui: &mut egui::Ui, kind: EditorKind) {
+        let dirty = match kind {
+            EditorKind::Item => self.item_editor.as_ref().map(|e| e.dirty),
+            EditorKind::Lang => self.lang_editor.as_ref().map(|e| e.dirty),
         }
         .unwrap_or_default();
         ui.horizontal(|ui| {
@@ -321,10 +329,9 @@ impl App {
         });
         ui.horizontal(|ui| {
             if primary_button(ui, &self.t("ui_save_changes")).clicked() {
-                if item {
-                    self.save_item_editor();
-                } else {
-                    self.save_lang_editor();
+                match kind {
+                    EditorKind::Item => self.save_item_editor(),
+                    EditorKind::Lang => self.save_lang_editor(),
                 }
             }
             if danger_button(ui, &self.t("ui_back")).clicked() {
@@ -472,7 +479,7 @@ impl App {
         if changed {
             self.lang_editor.as_mut().unwrap().dirty = true;
         }
-        self.edit_status_and_buttons(ui, false);
+        self.edit_status_and_buttons(ui, EditorKind::Lang);
     }
 
     fn save_lang_editor(&mut self) {
@@ -603,19 +610,14 @@ impl App {
                     let editor = self.storm_editor.as_mut().unwrap();
                     for i in 0..editor.storm().rules.len() {
                         let rule = &editor.storm().rules[i];
-                        let name = if rule.name().is_empty() {
-                            "(unnamed)"
-                        } else {
-                            rule.name()
-                        };
+                        let name = rule.name().unwrap_or("(unnamed)");
                         let label = format!(
                             "{name}\n{}s · {}o{}",
                             rule.selectors.len(),
                             rule.operations.len(),
-                            if rule.comment().is_empty() {
-                                String::new()
-                            } else {
-                                format!("  // {}", rule.comment())
+                            match rule.comment() {
+                                None => String::new(),
+                                Some(comment) => format!("  // {comment}"),
                             }
                         );
                         let selected = editor.selected == Some(i);
@@ -728,6 +730,7 @@ impl App {
         if danger_button(ui, &self.t("ui_delete_rule")).clicked() {
             let name = self.storm_editor.as_ref().unwrap().storm().rules[selected]
                 .name()
+                .unwrap_or_default()
                 .to_owned();
             let title = self.t("ui_confirm_delete");
             self.confirm(title, name, ConfirmAction::DeleteStormRule(selected));
@@ -742,7 +745,7 @@ impl App {
         // validate + normalize rule names like the Java wizard
         let mut storm = editor.storm().clone();
         for rule in &mut storm.rules {
-            let raw = rule.name().trim().to_owned();
+            let raw = rule.name().unwrap_or_default().trim().to_owned();
             if raw.is_empty() || !valid_rule_name(&raw) {
                 self.error(format!("Invalid rule name: '{raw}'"));
                 return;
@@ -751,7 +754,7 @@ impl App {
             if rule.selectors.is_empty() || rule.operations.is_empty() {
                 self.error(format!(
                     "Rule '{}' needs at least one selector and one operation",
-                    rule.name()
+                    rule.name().unwrap_or_default()
                 ));
                 return;
             }
@@ -838,10 +841,9 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
             egui::Layout::left_to_right(egui::Align::TOP),
             |ui| {
                 let label = ui.strong(label);
-                if info.help.is_empty() {
-                    label.on_hover_text(attr.name);
-                } else {
-                    label.on_hover_text(format!("{} — {}", attr.name, info.help));
+                match info.help {
+                    None => label.on_hover_text(attr.name),
+                    Some(help) => label.on_hover_text(format!("{} — {help}", attr.name)),
                 }
             },
         );
@@ -858,11 +860,15 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                     *d = shown * info.scale;
                     changed = true;
                 }
-                if !info.unit.is_empty() {
-                    ui.colored_label(MUTED, info.unit);
+                if let Some(unit) = info.unit {
+                    ui.colored_label(MUTED, unit);
                 }
             }
-            AttrValue::Enum(enum_name, constant, value) => {
+            AttrValue::Enum {
+                type_name: enum_name,
+                constant,
+                value,
+            } => {
                 if let Some(values) = enum_values(enum_name) {
                     egui::ComboBox::from_id_salt(("enum", &attr.name))
                         .selected_text(format!("[{value}] {constant}"))
