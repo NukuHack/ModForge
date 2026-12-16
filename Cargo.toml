@@ -184,7 +184,6 @@ volatile_composites = "warn"
 wildcard_imports = "warn"
 zero_sized_map_values = "warn"
 # added 2026-12-13 after auditing pedantic/nursery/restriction for signal
-clone_into = "warn"
 case_sensitive_file_extension_comparisons = "warn"
 format_push_string = "warn"
 must_use_candidate = "warn"
