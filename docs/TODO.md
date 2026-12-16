@@ -94,14 +94,15 @@ small, but verify each:
 
 - [ ] Edition 2024 is still not done (`edition = "2021"`). It's still on the
   roadmap.
-- [ ] Release provenance (`attest-build-provenance`) and the SBOM are still
+- [x] Release provenance (`attest-build-provenance`) and the SBOM are still
   open.
-- [ ] Make the deny job blocking for licenses and sources on `master`, and
+- [x] Make the deny job blocking for licenses and sources on `master`, and
   keep advisories as warn. A permanently non-blocking job tends to get
   ignored.
-- [ ] Run a CI job for `cargo build --no-default-features` so the new
+- [x] Run a CI job for `cargo build --no-default-features` so the new
   update-check feature can't silently rot (the stubs need to compile).
-- [ ] Add `cargo-fuzz` targets, Criterion benches and coverage reporting.
+- [x] Coverage reporting (weekly `coverage.yml`, informational).
+- [ ] Add `cargo-fuzz` targets and Criterion benches.
   All three are still roadmap items.
 
 ## Product and docs

@@ -56,6 +56,11 @@ jobs:
       - name: tests
         if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
         run: cargo test --locked --workspace
+      # The update-check feature stubs must keep compiling:
+      # --no-default-features drops the TLS stack entirely.
+      - name: no-default-features check
+        if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+        run: cargo check --locked --workspace --all-targets --no-default-features
 
   # Dependency advisories, plain pushes only and non-blocking: an
   # unrelated upstream advisory must not fail a release, but it should
@@ -69,16 +74,28 @@ jobs:
       - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-audit
       - run: cargo audit
 
-  # License/ban/source policy (deny.toml). Non-blocking on plain
-  # pushes like audit; the weekly audit workflow runs it blocking.
+  # License/ban/source policy (deny.toml), blocking on plain
+  # pushes: a permanently non-blocking job gets ignored, and a
+  # licence/source regression should fail the push that caused
+  # it. Advisories stay non-blocking (audit job above + weekly).
   deny:
     if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-deny
-      - run: cargo deny check licenses bans sources
+      - name: cargo deny (licenses, bans, sources)
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! cargo deny check licenses bans sources 2>&1 | tee deny.log; then
+            # Surface the first findings as an annotation so the
+            # failure is visible without opening the full log.
+            grep -E 'error|ERROR' deny.log | head -5 | while IFS= read -r line; do
+              echo "::error::cargo-deny: $line"
+            done
+            exit 1
+          fi
 
   # MSRV: the rust-version declared in Cargo.toml must actually build.
   # (It silently stopped being true once: deps moved past 1.85 while the
@@ -127,7 +144,16 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-test-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --locked -p modforge-core
+      - name: core tests
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p modforge-core 2>&1 | tee test.log; then
+            grep -E 'FAILED|panicked|failures:' test.log | head -10 | while IFS= read -r line; do
+              echo "::error::core test: $line"
+            done
+            exit 1
+          fi
       # Compile (not test) the GUI crate too, so a Windows/macOS-only
       # GUI break shows up on plain pushes instead of at packaging.
       - run: cargo check --locked -p modforge --all-targets
@@ -264,12 +290,33 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  # CycloneDX SBOM from the locked dependency graph. Runs on
+  # packaging triggers (not plain pushes) so testing runs
+  # exercise it; the release job ships it as an asset.
+  sbom:
+    needs: [version]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with: { toolchain: stable }
+      - name: generate SBOM
+        run: python3 scripts/gen-sbom.py modforge-sbom.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom
+          path: modforge-sbom.cdx.json
+          if-no-files-found: error
+
   release:
-    needs: [version, package]
+    needs: [version, package, sbom]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master' && startsWith(github.event.head_commit.message, '[Release]')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Build provenance attestation (Sigstore) for the assets.
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.version.outputs.version }}
@@ -281,12 +328,21 @@ jobs:
           pattern: pkg-*
           merge-multiple: true
           path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sbom
+          path: release
       - name: checksums
         working-directory: release
         run: |
           find . -maxdepth 1 -type f -printf '%f  %s bytes\n' | sort
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
+          # 6 platform packages + the SBOM.
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 7
           sha256sum ./* | sed 's#\./##' > SHA256SUMS.txt
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: 'release/*'
       - name: create tag and release
         run: |
           gh release create "$TAG" release/* \

@@ -1,0 +1,40 @@
+name: coverage
+
+# Informational coverage, weekly + manual. Not a per-push gate:
+# instrumented builds are slow, and a coverage percentage must
+# never block a fix. The summary lands in the run summary and
+# the lcov file is kept as an artifact.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with: { toolchain: stable, components: llvm-tools-preview }
+      - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-llvm-cov
+      - name: linux gui build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev
+      - name: coverage (core + gui)
+        run: |
+          cargo llvm-cov --locked --workspace --lcov --output-path lcov.info
+          {
+            echo '## Coverage'
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lcov
+          path: lcov.info
+          if-no-files-found: error

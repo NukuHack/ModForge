@@ -31,4 +31,3 @@ Ideas that are not implemented yet (pull requests welcome).
 - Move `.properties` config files to a versioned format with migration, if a key ever needs changing incompatibly. (Current formats are stable and user-editable; migration risk outweighs benefit until then.)
 - Export preview: "files that will change" list before export, plus a CLI dry-run flag.
 - Game-patch regression snapshot: keep a local `--scan-paks` summary and diff it after each KCD2 update to catch parser breakage (CI can't ship game files).
-- Release provenance attestation (`actions/attest-build-provenance`) and an SBOM (`cargo-cyclonedx`) next to `SHA256SUMS.txt`, as a stand-in until code signing.
