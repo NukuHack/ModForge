@@ -36,7 +36,7 @@ uuid = { version = "1", features = ["v4"] }
 # NFC for archive collision keys (APFS is normalization-insensitive).
 unicode-normalization = "0.1"
 # Free-space precheck before extraction/export (std has no query).
-fs2 = "0.4"
+fs4 = "1"
 
 [lints]
 workspace = true

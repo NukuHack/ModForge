@@ -4,7 +4,7 @@ use crate::language::Language;
 use crate::localization::write_table;
 use crate::model::ModData;
 use crate::mods::{export_backup, starting_inventory_read, starting_inventory_write_table};
-use crate::pak::{delete_recursively, pack_folder, safe_join};
+use crate::pak::{delete_recursively, is_plain_dir, pack_folder, safe_join};
 use crate::paths::{loc_export, mod_data_dir, mod_folder, mod_local_dir, mod_staging};
 use crate::util::os_string;
 use std::path::{Path, PathBuf};
@@ -161,9 +161,12 @@ fn create_mod_paks(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
         return Ok(exported);
     }
     let stage_root = mod_staging(game_dir, &mod_data.id);
+    // Staging is ModForge-owned: a symlinked stage dir is never a
+    // legitimate setup, and packing through it would pull outside
+    // files into the pak. Plain dirs only.
     let stage_dirs: Vec<PathBuf> = sorted_dir_entries(&stage_root)
         .into_iter()
-        .filter(|p| p.is_dir())
+        .filter(|p| is_plain_dir(p))
         .collect();
     for stage_dir in stage_dirs {
         let stem = os_string(stage_dir.file_name());
@@ -214,8 +217,12 @@ fn pack_localization(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>>
             let dest = PathBuf::from(format!("{}.pak", folder.display()));
             pack_recorded(&folder, dest, |_| true, &mut exported)?;
             // Best-effort: the loose source folder is re-staged on
-            // the next export either way.
-            let _ = delete_recursively(&folder);
+            // the next export either way. A symlinked folder (a
+            // deliberate dev setup) is packed but never deleted —
+            // deleting would unlink the user's link.
+            if is_plain_dir(&folder) {
+                let _ = delete_recursively(&folder);
+            }
         }
     }
     Ok(exported)

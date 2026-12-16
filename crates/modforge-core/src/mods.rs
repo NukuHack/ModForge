@@ -595,6 +595,19 @@ pub fn export_backup(
         return Ok(None);
     }
     let root = backup_root.join(safe_backup_id(mod_id));
+    // Backups live in the config dir and are ModForge-owned: a
+    // pre-planted symlink at the backup root would redirect the
+    // copy (and the prune below) outside it. Refuse; the caller
+    // surfaces this as a backup warning, export still proceeds.
+    if root
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(Error::msg(format!(
+            "Refusing to back up through symlinked folder {}",
+            root.display()
+        )));
+    }
     std::fs::create_dir_all(&root)?;
     let newest = backup_list(backup_root, mod_id)
         .first()
@@ -837,6 +850,25 @@ mod tests {
             .is_symlink());
         crate::pak::delete_recursively(&moved).unwrap();
         assert!(outside.join("secret.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_through_symlinked_root_refused() {
+        use std::os::unix::fs::symlink;
+        let dir = temp("backup-symlink");
+        let mod_dir = dir.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+        std::fs::write(mod_dir.join("Data/data.pak"), b"pak").unwrap();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let backups = dir.join("Backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        symlink(&outside, backups.join("my_mod")).unwrap();
+        export_backup(&mod_dir, &backups, "my_mod", 5).unwrap_err();
+        // Nothing was copied through the link.
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

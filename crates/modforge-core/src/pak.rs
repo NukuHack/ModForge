@@ -645,6 +645,17 @@ pub fn absolute(path: &Path) -> PathBuf {
     }
 }
 
+/// True when `path` exists as a plain directory — not a symlink
+/// or Windows junction. Guards ModForge-owned roots (export
+/// staging, rollback-backup dest) where a link is never a
+/// legitimate user setup, unlike a mod folder itself, which a
+/// developer may deliberately symlink into `Mods/`.
+#[must_use]
+pub fn is_plain_dir(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
 /// Delete a file, symlink, or directory tree. A symlink (or
 /// junction) at `path` is unlinked itself, never followed;
 /// `remove_dir_all` likewise unlinks symlinks inside the tree
@@ -656,6 +667,16 @@ pub fn delete_recursively(path: &Path) -> Result<()> {
     };
     if meta.is_dir() && !meta.file_type().is_symlink() {
         std::fs::remove_dir_all(path)?;
+    } else if meta.file_type().is_symlink() {
+        // Unlink the link itself. Windows directory symlinks and
+        // junctions need remove_dir; file links need remove_file.
+        // Try both (order by followed type) so Empty Trash cannot
+        // wedge forever on a junction planted in Trash/Backups.
+        if path.metadata().is_ok_and(|m| m.is_dir()) {
+            std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path))?;
+        } else {
+            std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))?;
+        }
     } else {
         std::fs::remove_file(path)?;
     }
@@ -815,6 +836,42 @@ mod tests {
         symlink(&outside, &lone).unwrap();
         delete_recursively(&lone).unwrap();
         assert!(outside.join("secret.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows junction (no elevation needed, unlike dir
+    /// symlinks): collect must skip it, is_plain_dir must refuse
+    /// it, and delete_recursively must unlink the junction itself
+    /// without touching the target. Runs in the Windows CI job.
+    #[cfg(windows)]
+    #[test]
+    fn junction_never_escapes() {
+        let dir = crate::util::temp_dir("pak-junction");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        let mod_dir = dir.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+        std::fs::write(mod_dir.join("Data/real.txt"), "real").unwrap();
+        let junction = mod_dir.join("Data/linkdir");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+        assert!(!is_plain_dir(&junction));
+        assert!(is_plain_dir(&mod_dir));
+        let mut files = Vec::new();
+        collect_files(&mod_dir, &mut files);
+        assert_eq!(files.len(), 1, "{files:?}");
+        delete_recursively(&junction).unwrap();
+        assert!(junction.symlink_metadata().is_err());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "secret"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

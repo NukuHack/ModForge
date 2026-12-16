@@ -407,7 +407,7 @@ pub fn human_bytes(bytes: u64) -> String {
 pub fn available_space(path: &Path) -> Option<u64> {
     let mut dir = path;
     loop {
-        if let Ok(free) = fs2::available_space(dir) {
+        if let Ok(free) = fs4::available_space(dir) {
             return Some(free);
         }
         dir = dir.parent()?;

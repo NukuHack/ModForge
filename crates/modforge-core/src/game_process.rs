@@ -27,13 +27,47 @@ pub fn is_kcd2_process_name(name: &str) -> bool {
         .unwrap_or(name)
         .trim()
         .trim_matches('"');
-    let stem = base
-        .strip_suffix(".exe")
-        .or_else(|| base.strip_suffix(".EXE"))
-        .unwrap_or(base);
+    // A glued-args token (`"KingdomCome.exe" -devmode` as one
+    // cmdline entry): cut at the first `.exe` that is followed by
+    // a space or quote. Mixed-case extensions (`.Exe`) count.
+    let lower = base.to_ascii_lowercase();
+    let base = match lower.find(".exe") {
+        Some(i) if base[i + 4..].starts_with([' ', '"', '\'']) || i + 4 == base.len() => &base[..i],
+        _ => base,
+    };
     GAME_PROCESS_NAMES
         .iter()
-        .any(|known| stem.eq_ignore_ascii_case(known))
+        .any(|known| base.eq_ignore_ascii_case(known))
+}
+
+/// Pure parser for `tasklist /FO CSV /NH` output (Windows): the
+/// first CSV field of each line is the image name. Locale does
+/// not matter — `/NH` drops the localized header and the later
+/// localized columns are never read. Kept cfg-free so the parsing
+/// is fixture-tested on every platform, not only on Windows.
+#[must_use]
+pub fn parse_tasklist_csv(output: &str) -> bool {
+    output
+        .lines()
+        .filter_map(|line| line.split(',').next())
+        .any(is_kcd2_process_name)
+}
+
+/// Pure parser for `ps -axo comm=` output (macOS): one command
+/// path/name per line.
+#[must_use]
+pub fn parse_ps_comm(output: &str) -> bool {
+    output.lines().any(is_kcd2_process_name)
+}
+
+/// Pure check of a Linux `/proc/<pid>/cmdline` blob: NUL-separated
+/// argv tokens, any of which may be the Proton/Wine game path.
+#[must_use]
+pub fn cmdline_has_game(cmdline: &[u8]) -> bool {
+    cmdline
+        .split(|b| *b == 0)
+        .filter_map(|token| std::str::from_utf8(token).ok())
+        .any(is_kcd2_process_name)
 }
 
 /// Whether a KCD2 process appears to be running right now.
@@ -79,12 +113,7 @@ fn linux_proc_scan() -> bool {
                 return true;
             }
         }
-        std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
-            cmdline
-                .split(|b| *b == 0)
-                .filter_map(|token| std::str::from_utf8(token).ok())
-                .any(is_kcd2_process_name)
-        })
+        std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| cmdline_has_game(&cmdline))
     })
 }
 
@@ -98,12 +127,7 @@ fn windows_tasklist() -> bool {
         .args(["/FO", "CSV", "/NH"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
-    output.is_ok_and(|out| {
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|line| line.split(',').next())
-            .any(is_kcd2_process_name)
-    })
+    output.is_ok_and(|out| parse_tasklist_csv(&String::from_utf8_lossy(&out.stdout)))
 }
 
 #[cfg(target_os = "macos")]
@@ -111,11 +135,7 @@ fn macos_ps() -> bool {
     let output = std::process::Command::new("ps")
         .args(["-axo", "comm="])
         .output();
-    output.is_ok_and(|out| {
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .any(is_kcd2_process_name)
-    })
+    output.is_ok_and(|out| parse_ps_comm(&String::from_utf8_lossy(&out.stdout)))
 }
 
 #[cfg(test)]
@@ -131,6 +151,10 @@ mod tests {
             "C:\\Steam\\KingdomComeDeliverance2\\Bin\\Win64MasterMasterSteamPGO\\KingdomCome.exe",
             "/home/u/.steam/KingdomComeDeliverance2/Bin/Win64/KingdomCome.exe",
             "\"KingdomCome.exe\"",
+            "KingdomCome.Exe",
+            "KingdomCome.eXe",
+            "\"KingdomCome.exe\" -devmode",
+            "Z:\\home\\u\\KingdomCome.exe",
         ] {
             assert!(is_kcd2_process_name(yes), "{yes}");
         }
@@ -143,6 +167,34 @@ mod tests {
         ] {
             assert!(!is_kcd2_process_name(no), "{no}");
         }
+    }
+
+    #[test]
+    fn tasklist_csv_fixtures() {
+        // Quoted CSV, CRLF, localized session column after the name.
+        let yes = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\
+                   \"KingdomCome.exe\",\"1234\",\"Console\",\"1\",\"2,000,000 K\"\r\n";
+        assert!(parse_tasklist_csv(yes));
+        let no = "\"KingdomComeModding.exe\",\"1\",\"Console\"\r\n\
+                  \"ModForge.exe\",\"2\",\"Console\"\r\n";
+        assert!(!parse_tasklist_csv(no));
+        assert!(!parse_tasklist_csv(""));
+        assert!(parse_tasklist_csv("\"KingdomCome2.Exe\",\"9\""));
+    }
+
+    #[test]
+    fn ps_and_cmdline_fixtures() {
+        assert!(parse_ps_comm(
+            "/sbin/launchd\n/Applications/KingdomCome.exe\n"
+        ));
+        assert!(!parse_ps_comm("/usr/bin/steam\nModForge\n"));
+        assert!(!parse_ps_comm(""));
+        // Proton: wine token, then the Z: game path, then args.
+        let cmdline = b"wine64-preloader\0Z:\\Steam\\KingdomCome.exe\0-devmode\0";
+        assert!(cmdline_has_game(cmdline));
+        assert!(!cmdline_has_game(b"steam\0KingdomComeDeliverance2\0"));
+        assert!(!cmdline_has_game(b""));
+        assert!(!cmdline_has_game(&[0xff, 0xfe, 0]));
     }
 
     #[test]

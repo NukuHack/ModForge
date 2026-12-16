@@ -10,7 +10,7 @@ them before acting, as they will drift.
   literal spaces inside the string ("...extract this archive: next entry
   needs..."). It looks like a `\` line continuation was lost. The user will
   see the gap in the toast.
-- [ ] `fs2` 0.4.3 is unmaintained (last release 2018), and it's used only for
+- [x] `fs2` 0.4.3 is unmaintained (last release 2018), and it's used only for
   `available_space`. Check whether `fs4` or `rustix`/`sysinfo` is a better
   fit, or run `cargo deny check advisories` to see how it's flagged.
 - [x] `game_running_gate` race: `game_running_ack` is a one-shot bool consumed
@@ -61,18 +61,18 @@ small, but verify each:
 - [ ] Add tests for the new modules: `jobs.rs` (panic becomes `Failed`,
   single-flight refusal, `RestoreForge` recovery) can be tested without a
   window, and `game_process::is_kcd2_process_name` already looks testable.
-- [ ] Add a symlink test for the directory-level code, not just archive
+- [x] Add a symlink test for the directory-level code, not just archive
   entries (see the next section).
 
 ## Safety
 
-- [ ] Symlinks in mod folders: the new checks cover archive entries and the
+- [x] Symlinks in mod folders: the new checks cover archive entries and the
   install destination. No matching checks were seen in `copy_tree`,
   `delete_recursively` or `collect_files` (`pak.rs` and `mods.rs`). Verify
   that a symlink or junction inside a mod folder can't make Trash, delete or
   pack follow it out of the Mods directory, and that a loop can't hang the
   scanner.
-- [ ] Windows `tasklist` parsing depends on the locale and on the exe name.
+- [x] Windows `tasklist` parsing depends on the locale and on the exe name.
   A false negative is the old behaviour, which is acceptable, but test the
   Proton and renamed-exe cases in the doc comment.
 - [ ] UnRAR: it's still the main native-code risk. Consider isolating RAR
