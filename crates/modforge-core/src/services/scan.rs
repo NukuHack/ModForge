@@ -24,6 +24,7 @@ pub enum ScanKind {
     Mtl,
     BlendSpace,
     CharacterDefinition,
+    GameXml,
     Prefab,
     Commands,
     Xml,
@@ -42,6 +43,7 @@ impl ScanKind {
             ScanKind::Mtl => "mtl",
             ScanKind::BlendSpace => "bspace",
             ScanKind::CharacterDefinition => "cdf",
+            ScanKind::GameXml => "game-xml",
             ScanKind::Prefab => "prefab",
             ScanKind::Commands => "commands",
             ScanKind::Xml => "xml",
@@ -281,6 +283,9 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                 && let Some(commands) = crate::formats::CommandList::parse(data)
             {
                 return Ok((ScanKind::Commands, commands.commands.len()));
+            }
+            if let Some(doc) = crate::formats::GameXml::from_root(root.clone(), true) {
+                return Ok((ScanKind::GameXml, doc.entry_count()));
             }
             let mut items = Vec::new();
             let mut seen = SeenItems::new();
@@ -742,6 +747,9 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     }
     if let Some(cdf) = crate::formats::CharacterDefinition::from_root(&root, true) {
         return novel_outcome(cdf.novel_shapes());
+    }
+    if let Some(doc) = crate::formats::GameXml::from_root(root.clone(), true) {
+        return novel_outcome(doc.novel_shapes());
     }
     if root.tag == "StatsConfig" {
         // Network stats config; its <stat> rows only

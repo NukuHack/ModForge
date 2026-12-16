@@ -72,6 +72,11 @@ pub fn escape_xml(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            // Literal whitespace in attribute values is normalized
+            // to spaces by XML parsers; character references are not.
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            '\t' => out.push_str("&#9;"),
             _ => out.push(c),
         }
     }
@@ -81,7 +86,10 @@ pub fn escape_xml(s: &str) -> String {
 /// Single-pass reverse of the entities [`escape_xml`] emits (plus `&nbsp;`).
 #[must_use]
 pub fn unescape_xml(s: &str) -> String {
-    s.replace("&nbsp;", " ")
+    s.replace("&#10;", "\n")
+        .replace("&#13;", "\r")
+        .replace("&#9;", "\t")
+        .replace("&nbsp;", " ")
         .replace("&apos;", "'")
         .replace("&quot;", "\"")
         .replace("&gt;", ">")
