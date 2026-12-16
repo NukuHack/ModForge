@@ -216,6 +216,27 @@ impl UiStrings {
         out
     }
 
+    /// Borrowed lookup for the common no-args, no-escapes case:
+    /// per-frame labels (sidebar) should not allocate a String
+    /// per label per frame.
+    pub fn get_ref<'a>(&'a self, lang: Language, key: &'a str) -> std::borrow::Cow<'a, str> {
+        if key.trim().is_empty() {
+            return std::borrow::Cow::Borrowed("");
+        }
+        let raw = self
+            .map
+            .get(&lang)
+            .and_then(|m| m.get(key))
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.map.get(&Language::ENGLISH).and_then(|m| m.get(key)))
+            .map_or(key, String::as_str);
+        if raw.contains("''") || raw.contains('{') {
+            std::borrow::Cow::Owned(self.get(lang, key, &[]))
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        }
+    }
+
     pub fn keys(&self, lang: Language) -> usize {
         self.map.get(&lang).map_or(0, IndexMap::len)
     }

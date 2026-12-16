@@ -126,6 +126,9 @@ pub struct ItemEditor {
     pub target_mod: Option<usize>,
     pub dirty: bool,
     pub history: History<ModItem>,
+    /// Cached details() preview; invalidated on change/undo so
+    /// an unchanged editor does not re-serialize every frame.
+    pub preview: Option<String>,
 }
 
 pub struct LangEditor {
@@ -150,6 +153,8 @@ pub struct StormEditor {
     pub selected: Option<usize>,
     pub dirty: bool,
     pub history: History<ModItem>,
+    /// Cached serialize() XML preview, as ItemEditor::preview.
+    pub preview: Option<String>,
 }
 
 impl StormEditor {
@@ -188,6 +193,7 @@ impl App {
         }
         if item.is_storm() {
             self.storm_editor = Some(StormEditor {
+                preview: None,
                 history: History::new(item.clone()),
                 item,
                 target_mod: source,
@@ -198,6 +204,7 @@ impl App {
             return;
         }
         self.item_editor = Some(ItemEditor {
+            preview: None,
             history: History::new(item.clone()),
             prefix_draft: item.path_prefix().unwrap_or_default().to_owned(),
             original: item.clone(),
@@ -433,14 +440,18 @@ impl App {
         });
         if changed {
             editor.dirty = editor.item != editor.original;
+            editor.preview = None;
             let snapshot = editor.item.clone();
             editor.history.checkpoint(&snapshot, false);
+        }
+        if editor.preview.is_none() {
+            editor.preview = Some(editor.item.details());
         }
 
         // live preview
         card(ui, &labels[8], |ui| {
             ui.label(
-                egui::RichText::new(editor.item.details())
+                egui::RichText::new(editor.preview.as_deref().unwrap_or_default())
                     .monospace()
                     .size(12.0),
             );
@@ -519,6 +530,7 @@ impl App {
                         };
                         if let Some(item) = state {
                             editor.item = item;
+                            editor.preview = None;
                             editor.dirty = editor.item != editor.original;
                         }
                     }
@@ -776,6 +788,7 @@ impl App {
                 editor.storm_mut().rules.push(rule);
                 editor.selected = Some(editor.storm().rules.len() - 1);
                 editor.dirty = true;
+                editor.preview = None;
                 let snapshot = editor.item.clone();
                 editor.history.checkpoint(&snapshot, true);
             }
@@ -818,6 +831,7 @@ impl App {
                 };
                 if let Some(item) = state {
                     editor.item = item;
+                    editor.preview = None;
                     editor.dirty = true;
                     let rules = editor.storm().rules.len();
                     editor.selected = editor.selected.filter(|i| *i < rules);
@@ -911,8 +925,14 @@ impl App {
         });
         if changed && let Some(editor) = &mut self.storm_editor {
             editor.dirty = true;
+            editor.preview = None;
             let snapshot = editor.item.clone();
             editor.history.checkpoint(&snapshot, false);
+        }
+        if let Some(editor) = &mut self.storm_editor
+            && editor.preview.is_none()
+        {
+            editor.preview = Some(editor.storm().serialize());
         }
         // XML preview
         card(ui, "XML", |ui| {
@@ -923,7 +943,7 @@ impl App {
             // the area (default 64 = 4-5 lines); reserving ~12 is fine
             vscroll_min("storm_xml", 180.0, self.page_list_height(430.0)).show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new(editor.storm().serialize())
+                    egui::RichText::new(editor.preview.as_deref().unwrap_or_default())
                         .monospace()
                         .size(12.0),
                 );

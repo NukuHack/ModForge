@@ -44,14 +44,20 @@ impl App {
         });
         ui.add_space(8.0);
         self.ensure_lang_entries();
+        self.ensure_lang_filtered();
         let Some((lang_key, entries)) = self.lang_cache.take() else {
             return;
         };
+        let filtered = self
+            .lang_filtered
+            .as_ref()
+            .map(|(_, indices)| indices.clone())
+            .unwrap_or_default();
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.55).max(320.0);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
-                if entries.is_empty() {
+                if filtered.is_empty() {
                     muted_label(
                         ui,
                         self.tf(
@@ -68,9 +74,10 @@ impl App {
                 vscroll_min("lang_list", 320.0, self.page_list_height(150.0)).show_rows(
                     ui,
                     22.0,
-                    entries.len(),
+                    filtered.len(),
                     |ui, range| {
-                        for idx in range {
+                        for pos in range {
+                            let idx = filtered[pos];
                             let (key, _value, _related) = &entries[idx];
                             let selected = self
                                 .lang_selected
@@ -144,7 +151,6 @@ impl App {
             && lang_key.1 == self.lang_source
             && lang_key.2 == self.lang_choice
             && lang_key.3 == self.lang_type_filter
-            && lang_key.4 == self.lang_search
         {
             self.lang_cache = Some((lang_key, entries));
         }
@@ -172,7 +178,6 @@ impl App {
                 && key.1 == self.lang_source
                 && key.2 == self.lang_choice
                 && key.3 == self.lang_type_filter
-                && key.4 == self.lang_search
         }) {
             return;
         }
@@ -181,10 +186,41 @@ impl App {
             self.lang_source,
             self.lang_choice,
             self.lang_type_filter,
-            self.lang_search.clone(),
         );
         let entries = self.build_lang_entries();
         self.lang_cache = Some((key, entries));
+        self.lang_filtered = None;
+    }
+
+    /// Filter base-row indices by the search text (alloc-free
+    /// case-insensitive match; base rows stay sorted, so the
+    /// filtered order is the display order).
+    pub(super) fn ensure_lang_filtered(&mut self) {
+        if self
+            .lang_filtered
+            .as_ref()
+            .is_some_and(|(search, _)| search == &self.lang_search)
+        {
+            return;
+        }
+        let needle = self.lang_search.clone();
+        let indices: Vec<usize> = self
+            .lang_cache
+            .as_ref()
+            .map(|(_, entries)| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (k, v, _))| {
+                        needle.is_empty()
+                            || modforge_core::util::contains_ignore_case(k, &needle)
+                            || modforge_core::util::contains_ignore_case(v, &needle)
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.lang_filtered = Some((needle, indices));
     }
 
     pub(super) fn build_lang_entries(&self) -> Vec<crate::app::LangRow> {
@@ -207,14 +243,8 @@ impl App {
                 ));
             }
         }
-        let needle = self.lang_search.to_lowercase();
         let mut out: Vec<crate::app::LangRow> = map
             .iter()
-            .filter(|(k, v)| {
-                needle.is_empty()
-                    || k.to_lowercase().contains(&needle)
-                    || v.to_lowercase().contains(&needle)
-            })
             .map(|(k, v)| (k.clone(), v.clone(), by_key.remove(k).unwrap_or_default()))
             .filter(|(_, _, related)| match self.lang_type_filter {
                 LangTypeFilter::All => true,

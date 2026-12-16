@@ -117,4 +117,9 @@ impl Forge {
     pub fn text(&self, key: &str, args: &[&str]) -> String {
         self.ui.get(self.user_config.language, key, args)
     }
+
+    #[must_use]
+    pub fn text_ref<'a>(&'a self, key: &'a str) -> std::borrow::Cow<'a, str> {
+        self.ui.get_ref(self.user_config.language, key)
+    }
 }

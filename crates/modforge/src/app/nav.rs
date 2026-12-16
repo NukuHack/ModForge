@@ -26,7 +26,7 @@ impl App {
     pub(super) fn nav_button(&self, ui: &mut egui::Ui, page: Page) -> bool {
         let selected = self.page == page;
         ui.add(
-            egui::Button::new(egui::RichText::new(self.t(page.title_key())).size(15.0))
+            egui::Button::new(egui::RichText::new(self.tr(page.title_key()).as_ref()).size(15.0))
                 .fill(if selected { TITLEBAR } else { SURFACE })
                 .stroke(egui::Stroke::NONE)
                 .min_size(egui::vec2(ui.available_width(), 40.0)),

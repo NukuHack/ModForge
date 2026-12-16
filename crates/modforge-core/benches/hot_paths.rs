@@ -64,6 +64,43 @@ fn benches(c: &mut Criterion) {
         });
     });
 
+    // Lang page search: old rebuilt+cloned every row and
+    // lowercased key+value per keystroke; new filters indices
+    // over cached base rows with alloc-free matching.
+    let lang_rows: Vec<(String, String)> = (0..30_000)
+        .map(|i| {
+            (
+                format!("perk_name_{i:05}"),
+                format!("Perk Number {i} description text"),
+            )
+        })
+        .collect();
+    c.bench_function("lang_filter_old_rebuild_30k", |b| {
+        b.iter(|| {
+            let needle = "number 299".to_lowercase();
+            lang_rows
+                .iter()
+                .filter(|(k, v)| {
+                    k.to_lowercase().contains(&needle) || v.to_lowercase().contains(&needle)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+    });
+    c.bench_function("lang_filter_new_indices_30k", |b| {
+        b.iter(|| {
+            lang_rows
+                .iter()
+                .enumerate()
+                .filter(|(_, (k, v))| {
+                    modforge_core::util::contains_ignore_case(k, "number 299")
+                        || modforge_core::util::contains_ignore_case(v, "number 299")
+                })
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        });
+    });
+
     let pool: Vec<&ModItem> = items.iter().collect();
     c.bench_function("relation_index_build_30k", |b| {
         b.iter(|| modforge_core::relations::RelationIndex::build_parallel(black_box(&pool)));

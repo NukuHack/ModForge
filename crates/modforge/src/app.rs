@@ -264,9 +264,11 @@ pub struct BundleKey {
 /// (attribute name, class, label, id) for the Related section.
 pub type LangRow = (String, String, Vec<(String, &'static str, String, String)>);
 pub type LangRows = Vec<LangRow>;
-/// Cache key for localization rows: (generation, source, language,
-/// type filter, search).
-pub type LangCacheKey = (u64, Option<usize>, Language, LangTypeFilter, String);
+/// Cache key for localization base rows: (generation, source,
+/// language, type filter). Search is NOT in the key: filtering
+/// is a separate index cache, so a keystroke no longer rebuilds
+/// (and re-clones) tens of thousands of rows.
+pub type LangCacheKey = (u64, Option<usize>, Language, LangTypeFilter);
 
 /// One entry in the item navigation history: which mod (None = base
 /// game), which class, which id. Stored by mod id, not index, so it
@@ -377,6 +379,9 @@ pub struct App {
     /// made the page crawl. Key: (generation, source, language, type
     /// filter, search).
     pub lang_cache: Option<(LangCacheKey, LangRows)>,
+    /// Search-filtered indices into the base rows, keyed by the
+    /// search text; cleared whenever base rows rebuild.
+    pub lang_filtered: Option<(String, Vec<usize>)>,
     // settings form
     pub settings: crate::pages::SettingsForm,
     /// Update-check opt-out as last read/written (`None` = not read
@@ -503,6 +508,7 @@ impl App {
             lang_search: String::new(),
             lang_selected: None,
             lang_cache: None,
+            lang_filtered: None,
             settings: Default::default(),
             update_check_enabled: None,
             settings_usage: None,
@@ -620,6 +626,15 @@ impl App {
 
     pub fn t(&self, key: &str) -> String {
         self.tf(key, &[])
+    }
+
+    /// Borrowed `t` for per-frame labels (sidebar): no String
+    /// allocation when the translation needs no substitution.
+    pub fn tr<'a>(&'a self, key: &'a str) -> std::borrow::Cow<'a, str> {
+        match &self.forge {
+            Some(f) => f.text_ref(key),
+            None => std::borrow::Cow::Borrowed(key),
+        }
     }
     pub fn tf(&self, key: &str, args: &[&str]) -> String {
         match &self.forge {
