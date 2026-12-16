@@ -284,7 +284,7 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
             {
                 return Ok((ScanKind::Commands, commands.commands.len()));
             }
-            if let Some(doc) = crate::formats::GameXml::from_root(root.clone(), true) {
+            if let Some(doc) = crate::formats::GameXml::from_root(&root, true) {
                 return Ok((ScanKind::GameXml, doc.entry_count()));
             }
             let mut items = Vec::new();
@@ -748,9 +748,6 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     if let Some(cdf) = crate::formats::CharacterDefinition::from_root(&root, true) {
         return novel_outcome(cdf.novel_shapes());
     }
-    if let Some(doc) = crate::formats::GameXml::from_root(root.clone(), true) {
-        return novel_outcome(doc.novel_shapes());
-    }
     if root.tag == "StatsConfig" {
         // Network stats config; its <stat> rows only
         // coincidentally match the game stat registry, so report
@@ -789,6 +786,11 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
                 capped_shapes(&unknown_rows)
             ),
         )]);
+    }
+    // Generic game-XML registry, after typed table items so a
+    // `database` file with registered rows keeps that verdict.
+    if let Some(doc) = crate::formats::GameXml::from_root(&root, true) {
+        return novel_outcome(doc.novel_shapes());
     }
     let attrs: Vec<&str> = root.attrs.iter().map(|(n, _)| n.as_str()).collect();
     let mut signature = format!(
