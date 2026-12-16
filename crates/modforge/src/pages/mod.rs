@@ -2,8 +2,8 @@
 //! Image Convert, KCD Converter, Loadouts, Conflicts, Settings.
 
 use crate::app::{
-    open_in_file_manager, App, BundleIds, ConfirmAction, JobMsg, LangTypeFilter, Modal, Page,
-    ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
+    open_in_file_manager, App, BundleIds, ConfirmAction, GameRunningGate, JobMsg, LangTypeFilter,
+    Modal, Page, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;

@@ -492,6 +492,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Not enough disk space"), "{err}");
+        assert!(!err.contains("  "), "collapsed line continuation: {err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

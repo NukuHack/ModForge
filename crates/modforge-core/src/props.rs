@@ -57,7 +57,7 @@ impl Properties {
         if props.version > PROPERTIES_VERSION {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 crate::log::LogFile::in_config_dir(parent).warn(&format!(
-                    "{} has properties version {} (this ModForge understands {});                      reading it best-effort",
+                    "{} has properties version {} (this ModForge understands {}); reading it best-effort",
                     path.display(),
                     props.version,
                     PROPERTIES_VERSION

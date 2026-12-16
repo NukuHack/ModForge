@@ -242,6 +242,19 @@ pub struct ItemHistoryEntry {
     pub id: String,
 }
 
+/// Whether the KCD2-running warning still has to be asked about
+/// before an export/install. Passed as a parameter (not stored on
+/// `App`) so a confirmation can never stay armed for a later,
+/// unrelated action: the confirm modal re-enters the entry point
+/// with `Confirmed`, and that value dies with the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameRunningGate {
+    /// Ask first if KCD2 is running.
+    Ask,
+    /// The user just confirmed in the modal; proceed.
+    Confirmed,
+}
+
 pub struct App {
     pub forge: Option<Forge>,
     /// Append-only log in the config dir, for bug reports. Every
@@ -258,9 +271,6 @@ pub struct App {
     pub toasts: Vec<Toast>,
     pub modal: Option<Modal>,
     pub pending_discard: Option<PendingDiscard>,
-    /// One-shot acknowledgement of the KCD2-running warning, set by
-    /// the confirm modal and consumed by the export/install gate.
-    pub game_running_ack: bool,
     pub tx: Sender<JobMsg>,
     pub rx: Receiver<JobMsg>,
     pub busy: Option<String>,
@@ -436,7 +446,6 @@ impl App {
             toasts: Vec::new(),
             modal: None,
             pending_discard: None,
-            game_running_ack: false,
             tx,
             rx,
             busy: None,
@@ -514,7 +523,7 @@ impl App {
         // it (toast + log), never auto-apply.
         if let Some(latest) = recovery_files.last() {
             app.warn(format!(
-                "Recovery dump from a previous crash: {} ({} file(s) in the config dir;                  copy what you need back by hand, then delete)",
+                "Recovery dump from a previous crash: {} ({} file(s) in the config dir; copy what you need back by hand, then delete)",
                 latest.display(),
                 recovery_files.len()
             ));
@@ -615,11 +624,12 @@ impl App {
 
     /// Gate for export/install: if KCD2 is running it may lock mod
     /// files (Windows), so ask first. Returns `true` to proceed —
-    /// game not running, or the user just confirmed (one-shot ack,
-    /// consumed here). On `false` a confirm modal is open whose
-    /// action re-enters the entry point.
-    pub fn game_running_gate(&mut self, action: ConfirmAction) -> bool {
-        if std::mem::take(&mut self.game_running_ack) {
+    /// game not running, or `gate` is `Confirmed` (the user just
+    /// said yes in the modal). On `false` a confirm modal is open
+    /// whose action re-enters the entry point with `Confirmed`;
+    /// cancelling it leaves nothing armed.
+    pub fn game_running_gate(&mut self, action: ConfirmAction, gate: GameRunningGate) -> bool {
+        if gate == GameRunningGate::Confirmed {
             return true;
         }
         if !modforge_core::game_process::is_kcd2_running() {
@@ -1299,12 +1309,16 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let started = Instant::now();
         self.ui_inner(ui);
-        // Slow-frame logging (no overlay): frames over 50ms land
-        // in modforge.log with the page name, at most once a
-        // second, so jank regressions are visible in bug reports
-        // without spamming the log during a sustained stall.
+        // Slow-frame logging (no overlay): slow frames land in
+        // modforge.log with the page name, at most once a second,
+        // so jank regressions are visible in bug reports without
+        // spamming the log during a sustained stall. Debug builds
+        // (what gets run day to day) use the 16ms frame budget so
+        // UI-thread blocking shows up in practice; release builds
+        // only flag egregious 50ms+ stalls.
         let elapsed = started.elapsed();
-        if elapsed > std::time::Duration::from_millis(50)
+        let slow = if cfg!(debug_assertions) { 16 } else { 50 };
+        if elapsed > std::time::Duration::from_millis(slow)
             && self
                 .last_slow_frame_log
                 .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
@@ -1771,7 +1785,9 @@ impl App {
                 }
             }
             Modal::UpdateAvailable(release) => open_in_browser(&release.url),
-            Modal::ExportCheck { mod_index, .. } => self.start_export(mod_index),
+            Modal::ExportCheck { mod_index, .. } => {
+                self.start_export(mod_index, GameRunningGate::Ask);
+            }
             Modal::Message { .. } => {}
         }
     }
@@ -1874,12 +1890,10 @@ impl App {
                 }
             }
             ConfirmAction::ExportAnyway(index) => {
-                self.game_running_ack = true;
-                self.start_export(index);
+                self.start_export(index, GameRunningGate::Confirmed);
             }
             ConfirmAction::InstallAnyway(files) => {
-                self.game_running_ack = true;
-                self.install_archives(files);
+                self.install_archives(files, GameRunningGate::Confirmed);
             }
             ConfirmAction::QuitAnyway => {
                 // ctx not available here; the Closing state is acted on

@@ -35,7 +35,7 @@ impl App {
                                 &self.settings.game_dir,
                             ) {
                                 self.warn(
-                                    "Mods-only folder: browsing/editing mods works,                                      base-game data is unavailable"
+                                    "Mods-only folder: browsing/editing mods works, base-game data is unavailable"
                                         .to_owned(),
                                 );
                             } else if let Some(first) = problems.first() {

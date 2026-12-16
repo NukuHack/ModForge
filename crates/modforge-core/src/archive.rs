@@ -156,7 +156,7 @@ impl Guard {
         };
         if free < needed {
             return Err(Error::msg(format!(
-                "Not enough disk space to extract this archive:                  next entry needs {}, only {} free",
+                "Not enough disk space to extract this archive: next entry needs {}, only {} free",
                 crate::util::human_bytes(needed),
                 crate::util::human_bytes(free)
             )));

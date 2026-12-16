@@ -24,13 +24,11 @@ Ideas that are not implemented yet (pull requests welcome).
 - Criterion benchmarks with a stored baseline for hot paths (item load, relation index, pak scan), replacing the ad-hoc `examples/perf.rs`.
 
 **Code health**
-- Split `pages.rs` (~6.7k lines) into `pages/<page>.rs` before the next big feature lands in it, or at ~8k lines, whichever comes first. `services.rs` split by responsibility if it grows similarly.
 - Full typed error kinds (`Parse { file, line }`, `UnsafePath`, `Limit`, ...) replacing the remaining `Error::Msg(String)` catch-all, if/when a caller needs to match on kinds rather than display text.
 - Edition 2024 migration (`cargo fix --edition`) once the MSRV floor makes it free.
 - Coverage reporting (`cargo llvm-cov`, informational) and egui snapshot tests (`egui_kittest`) for crash-on-render regressions.
 - Coverage-guided `cargo-fuzz` targets for archive extractors and the PAK reader. (Seeded pseudo-random tests cover these in CI today; cargo-fuzz needs nightly + corpus upkeep.)
 - Move `.properties` config files to a versioned format with migration, if a key ever needs changing incompatibly. (Current formats are stable and user-editable; migration risk outweighs benefit until then.)
-- Warn before export/install if KCD2 is running (Windows file locks cause confusing partial failures).
 - Export preview: "files that will change" list before export, plus a CLI dry-run flag.
 - Game-patch regression snapshot: keep a local `--scan-paks` summary and diff it after each KCD2 update to catch parser breakage (CI can't ship game files).
 - Release provenance attestation (`actions/attest-build-provenance`) and an SBOM (`cargo-cyclonedx`) next to `SHA256SUMS.txt`, as a stand-in until code signing.

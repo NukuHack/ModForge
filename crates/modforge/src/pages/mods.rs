@@ -5,8 +5,8 @@ use super::{
     filled_frame, form_row, generate_mod_id, header, is_user_mod, load_mod, mod_folder,
     mod_id_valid, mods_dir, muted_label, muted_small, open_in_file_manager, pak_fingerprint,
     primary_button, search_field, section_label, trash_list, trash_move, trash_restore,
-    write_manifest, App, ConfirmAction, JobMsg, ModData, ModForm, ModItem, Modal, Page, PathBuf,
-    SettingsForm, SUCCESS, TITLEBAR, WARNING,
+    write_manifest, App, ConfirmAction, GameRunningGate, JobMsg, ModData, ModForm, ModItem, Modal,
+    Page, PathBuf, SettingsForm, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -17,7 +17,7 @@ impl App {
         // drag & drop archives onto the page
         let dropped = dropped_files(ui);
         if !dropped.is_empty() {
-            self.install_archives(dropped);
+            self.install_archives(dropped, GameRunningGate::Ask);
         }
         ui.horizontal(|ui| {
             if primary_button(ui, &self.t("ui_mod_new")).clicked() {
@@ -180,15 +180,15 @@ impl App {
             dialog = dialog.set_directory(start);
         }
         if let Some(files) = dialog.pick_files() {
-            self.install_archives(files);
+            self.install_archives(files, GameRunningGate::Ask);
         }
     }
 
-    pub(crate) fn install_archives(&mut self, files: Vec<PathBuf>) {
+    pub(crate) fn install_archives(&mut self, files: Vec<PathBuf>, gate: GameRunningGate) {
         if self.busy.is_some() {
             return;
         }
-        if !self.game_running_gate(ConfirmAction::InstallAnyway(files.clone())) {
+        if !self.game_running_gate(ConfirmAction::InstallAnyway(files.clone()), gate) {
             return;
         }
         let Some(game_dir) = self.game_dir_or_warn() else {
@@ -494,7 +494,7 @@ impl App {
             check_mod_items(m, &forge.user_config.game_dir)
         };
         if findings.is_empty() {
-            self.start_export(index);
+            self.start_export(index, GameRunningGate::Ask);
         } else {
             let errors = findings
                 .iter()
@@ -528,11 +528,11 @@ impl App {
         }
     }
 
-    pub fn start_export(&mut self, index: usize) {
+    pub fn start_export(&mut self, index: usize, gate: GameRunningGate) {
         if self.busy.is_some() {
             return;
         }
-        if !self.game_running_gate(ConfirmAction::ExportAnyway(index)) {
+        if !self.game_running_gate(ConfirmAction::ExportAnyway(index), gate) {
             return;
         }
         let forge = self.forge();
