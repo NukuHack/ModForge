@@ -1,0 +1,109 @@
+//! Sidebar navigation, toasts and the loading splash.
+
+use super::{App, Page, ACCENT, BG, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING};
+
+pub(super) fn splash(ui: &mut egui::Ui) {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(BG))
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(220.0);
+                ui.label(
+                    egui::RichText::new("⚒ ModForge")
+                        .size(36.0)
+                        .strong()
+                        .color(ACCENT),
+                );
+                ui.add_space(12.0);
+                ui.colored_label(MUTED, "Loading game data …");
+                ui.add_space(16.0);
+                ui.spinner();
+            });
+        });
+}
+
+impl App {
+    pub(super) fn nav_button(&self, ui: &mut egui::Ui, page: Page) -> bool {
+        let selected = self.page == page;
+        ui.add(
+            egui::Button::new(egui::RichText::new(self.t(page.title_key())).size(15.0))
+                .fill(if selected { TITLEBAR } else { SURFACE })
+                .stroke(egui::Stroke::NONE)
+                .min_size(egui::vec2(ui.available_width(), 40.0)),
+        )
+        .clicked()
+    }
+
+    pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            egui::RichText::new("ModForge")
+                .size(20.0)
+                .strong()
+                .color(ACCENT),
+        );
+        ui.add_space(12.0);
+        use Page::*;
+        for page in [
+            Home,
+            Mods,
+            Loadouts,
+            Conflicts,
+            Items,
+            Lang,
+            Archive,
+            KcdConverter,
+            Audio,
+            Skin,
+            Merge,
+            Scripts,
+            Config,
+        ] {
+            if self.nav_button(ui, page) {
+                self.navigate(page);
+            }
+        }
+        if let Some(busy) = &self.busy {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(egui::RichText::new(busy.as_str()).color(MUTED).size(12.0));
+            });
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            if self.nav_button(ui, Settings) {
+                self.open_settings();
+            }
+            ui.label(
+                egui::RichText::new(format!("v{}", modforge_core::update::app_version()))
+                    .color(MUTED)
+                    .size(11.0),
+            );
+        });
+    }
+
+    pub(super) fn toasts_ui(&mut self, ctx: &egui::Context) {
+        self.toasts.retain(|t| t.born.elapsed().as_secs_f32() < 3.5);
+        if self.toasts.is_empty() {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let mut y = screen.bottom() - 12.0;
+        for (i, toast) in self.toasts.iter().enumerate().rev() {
+            let color = [TEXT, SUCCESS, WARNING, DANGER][toast.kind as usize];
+            y -= 50.0;
+            egui::Area::new(egui::Id::unique(("toast", i)))
+                .fixed_pos(egui::pos2(screen.right() - 332.0, y))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(color)
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(296.0);
+                            ui.label(egui::RichText::new(&toast.text).color(TITLEBAR).size(13.0));
+                        });
+                });
+        }
+    }
+}

@@ -38,17 +38,15 @@ small, but verify each:
 
 ## Structure (the next split)
 
-- [ ] `app.rs` is still 2,169 lines, with 3 `impl App` blocks and about 100
-  clones. Split out the confirm/modal handling, the item history persistence,
-  the font setup and the update/recovery wiring.
-- [ ] `pages/config.rs` (1,668) and `pages/scripts.rs` (1,164) are now the
-  largest GUI files. They're acceptable, but they're the next candidates if
-  they grow.
-- [ ] Every page is still `impl App`, so the split is organizational and not
-  yet architectural. Pages can still reach any field. The longer-term goal is
-  per-page state structs with `fn ui(&mut self, ctx: &mut PageCtx)`.
-- [ ] `cfg.rs` is 1,588 lines in core, and `model.rs` and `archive.rs` are
-  each over 1,000. Fine for now.
+- [x] `app.rs` split: modal/confirm handling (`app/modal.rs`), sidebar/
+  toasts/splash (`app/nav.rs`), theme/fonts/OS-open (`app/shell.rs`);
+  `app.rs` itself is construction, job polling and the frame loop.
+- [x] `pages/config.rs` and `pages/scripts.rs` are the largest GUI files;
+  acceptable, next split candidates if they grow (noted in ROADMAP).
+- [x] Per-page state structs (`fn ui(&mut self, ctx: &mut PageCtx)`) moved
+  to ROADMAP: organizational split is done, the architectural one is a
+  deliberate post-0.7.0 project, not a night-before-release refactor.
+- [x] `cfg.rs`/`model.rs`/`archive.rs` over 1,000 lines each: fine for now.
 
 ## Testing
 
