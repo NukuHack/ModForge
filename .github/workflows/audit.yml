@@ -1,0 +1,55 @@
+name: audit
+
+# Weekly dependency-advisory check. The audit job in build.yml is
+# deliberately non-blocking on plain pushes (an unrelated upstream
+# advisory must not fail a release), which also makes it invisible:
+# the job shows green either way. This scheduled run is the visible
+# one — on findings it opens (or updates) a tracking issue and fails,
+# so the run is red and an issue exists until the advisory is resolved.
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-audit
+      - name: cargo audit (open/update issue on findings)
+        shell: bash
+        run: |
+          set -uo pipefail
+          if cargo audit > audit.txt 2>&1; then
+            cat audit.txt
+            echo "No advisories."
+            exit 0
+          fi
+          cat audit.txt
+          {
+            echo "The weekly \`cargo audit\` run found dependency advisories:"
+            echo
+            echo '```'
+            cat audit.txt
+            echo '```'
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > issue-body.md
+          TITLE="cargo audit: dependency advisories"
+          EXISTING=$(gh issue list --state open --search "\"$TITLE\" in:title" \
+            --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file issue-body.md
+          else
+            gh issue create --title "$TITLE" --body-file issue-body.md
+          fi
+          # Fail the scheduled run too: red run + issue, not just one.
+          exit 1

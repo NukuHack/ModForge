@@ -6,9 +6,14 @@
 //! produced it. The file is capped: past [`MAX_LOG_BYTES`] it is cut
 //! back to the newest [`KEEP_LOG_BYTES`], so it cannot grow forever.
 //!
+//! Messages are scrubbed before writing: the home directory becomes
+//! `~` and user-name path components (`/home/<name>/`, `C:\\Users\\<name>\\`,
+//! `/Users/<name>/`) become `<user>`, so attaching the log to a bug
+//! report does not leak the account name or home layout.
+//!
 //! Logging must never break the app: every failure here is swallowed.
 
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 /// Rotate (cut back) once the log grows past this.
@@ -95,6 +100,9 @@ impl LogFile {
     /// continuation lines indented so each event stays greppable by
     /// its timestamped first line. All I/O errors are swallowed.
     pub fn append(&self, level: LogLevel, message: &str) {
+        // Enforce the cap during long sessions too, not only at
+        // session start.
+        self.cut_back_if_needed();
         if let Some(parent) = self.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -106,6 +114,7 @@ impl LogFile {
             return;
         };
         let mut line = format!("{} [{}] ", crate::util::datetime_string(), level.as_str());
+        let message = scrub_paths(message, &crate::paths::home_dir());
         for (i, part) in message.lines().enumerate() {
             if i > 0 {
                 line.push_str("\n    ");
@@ -126,10 +135,23 @@ impl LogFile {
         if meta.len() <= self.max_bytes {
             return;
         }
-        let Ok(bytes) = std::fs::read(&self.path) else {
+        // Read only the tail we might keep (plus a line of slack),
+        // so a pre-existing huge log is not loaded whole.
+        let keep = usize::try_from(self.keep_bytes).unwrap_or(usize::MAX);
+        let read_from = meta
+            .len()
+            .saturating_sub(self.keep_bytes.saturating_add(4096));
+        let Ok(mut file) = std::fs::File::open(&self.path) else {
             return;
         };
-        let keep = usize::try_from(self.keep_bytes).unwrap_or(usize::MAX);
+        if file.seek(SeekFrom::Start(read_from)).is_err() {
+            return;
+        }
+        let tail_len = usize::try_from(meta.len() - read_from).unwrap_or(usize::MAX);
+        let mut bytes = vec![0u8; tail_len];
+        if file.read_exact(&mut bytes).is_err() {
+            return;
+        }
         let start = bytes.len().saturating_sub(keep);
         // Align to the next line start so no half-line survives.
         let start = bytes[start..]
@@ -139,12 +161,78 @@ impl LogFile {
         let mut out = format!(
             "{} [info] --- log cut back (was {} bytes) ---\n",
             crate::util::datetime_string(),
-            bytes.len()
+            meta.len()
         )
         .into_bytes();
         out.extend_from_slice(&bytes[start..]);
         let _ = crate::util::write_atomic(&self.path, &out);
     }
+}
+
+/// Scrub home/user path components from a log message: the exact
+/// home dir (either separator) becomes `~`, and any remaining
+/// `/home/<name>/`, `/Users/<name>/` or `X:\Users\<name>\` (also
+/// forward-slash form) has the name replaced with `<user>`.
+/// Paths outside a home directory are left alone.
+#[must_use]
+pub fn scrub_paths(message: &str, home: &Path) -> String {
+    let mut out = message.to_owned();
+    let home_str = home.to_string_lossy();
+    let home_str = home_str.trim_end_matches(['/', '\\']);
+    if home_str.len() > 1 {
+        out = out.replace(home_str, "~");
+        let flipped: String = home_str
+            .chars()
+            .map(|c| match c {
+                '/' => '\\',
+                '\\' => '/',
+                c => c,
+            })
+            .collect();
+        if flipped != home_str {
+            out = out.replace(&flipped, "~");
+        }
+    }
+    for marker in ["/home/", "/Users/", "\\Users\\", "/Users\\", "\\Users/"] {
+        out = scrub_user_component(&out, marker);
+    }
+    out
+}
+
+/// Replace the path component after each `marker` occurrence with
+/// `<user>`, when a separator follows it (so `/home` alone and
+/// prose like "home/away" are untouched).
+fn scrub_user_component(text: &str, marker: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(marker) {
+        let (before, after) = rest.split_at(pos + marker.len());
+        out.push_str(before);
+        let end = after.find(['/', '\\']);
+        match end {
+            Some(end)
+                if end > 0
+                    && !after[..end].contains([' ', '"', '\'', ':', ';', ',', ')', '\n'])
+                    && !after[..end].eq_ignore_ascii_case("<user>") =>
+            {
+                out.push_str("<user>");
+                rest = &after[end..];
+            }
+            _ => {
+                // No user component here; emit one char and rescan.
+                let mut chars = after.chars();
+                if let Some(c) = chars.next() {
+                    out.push(c);
+                    rest = chars.as_str();
+                } else {
+                    rest = after;
+                    break;
+                }
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -198,7 +286,8 @@ mod tests {
         for i in 0..100 {
             log.info(&format!("event {i:03} padding padding"));
         }
-        assert!(std::fs::metadata(log.path()).unwrap().len() > 1000);
+        // Cap is enforced on append, not only at session start.
+        assert!(std::fs::metadata(log.path()).unwrap().len() <= 1100);
         log.session_header("9.9.9");
         let text = std::fs::read_to_string(log.path()).unwrap();
         assert!(text.len() < 1000, "cut back: {} bytes", text.len());
@@ -213,6 +302,63 @@ mod tests {
                 "half line survived: {line:?}"
             );
         }
+    }
+
+    #[test]
+    fn scrub_home_and_user_components() {
+        let home = Path::new("/home/alice");
+        assert_eq!(
+            scrub_paths("saved /home/alice/Mods/x.pak ok", home),
+            "saved ~/Mods/x.pak ok"
+        );
+        assert_eq!(
+            scrub_paths(r"saved \home\alice\Mods\x.pak", home),
+            r"saved ~\Mods\x.pak"
+        );
+        // Other users / other machines' paths in pasted errors.
+        assert_eq!(
+            scrub_paths("at /home/bob/game/Data and /Users/carol/game", home),
+            "at /home/<user>/game/Data and /Users/<user>/game"
+        );
+        assert_eq!(
+            scrub_paths(r"at C:\Users\dave\game and C:/Users/erin/game", home),
+            r"at C:\Users\<user>\game and C:/Users/<user>/game"
+        );
+        // Windows home with backslashes, message with forward ones.
+        assert_eq!(
+            scrub_paths("at C:/Users/frank/game", Path::new(r"C:\Users\frank")),
+            "at ~/game"
+        );
+        // Not paths: left alone.
+        assert_eq!(
+            scrub_paths("home/away, /home alone", home),
+            "home/away, /home alone"
+        );
+        assert_eq!(
+            scrub_paths("D:/Games/KCD2/Data", home),
+            "D:/Games/KCD2/Data"
+        );
+        assert_eq!(
+            scrub_paths("already /home/<user>/x", home),
+            "already /home/<user>/x"
+        );
+    }
+
+    #[test]
+    fn append_scrubs_home_path() {
+        let dir = crate::util::temp_dir("log-scrub");
+        let log = log_in(&dir);
+        let home = crate::paths::home_dir();
+        if home.as_os_str().is_empty() {
+            return;
+        }
+        log.info(&format!("wrote {}/Mods/x.pak", home.display()));
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        assert!(text.contains("~/Mods/x.pak"), "{text}");
+        assert!(
+            !text.contains(&home.to_string_lossy().into_owned()),
+            "{text}"
+        );
     }
 
     #[test]

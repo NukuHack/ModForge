@@ -32,9 +32,11 @@ message:
 | starts with `[Testing]` | also packages all 6 platforms (Windows/Linux/macOS × x64/ARM64) |
 | starts with `[Release]` (master only) | packages + publishes a GitHub release |
 
-> The bracketed tags only match at the very start of the commit message,
+"> The bracketed tags only match at the very start of the commit message,
 > so mentioning them mid-message is safe. Start a message with one only
-> when you actually want that run.
+> when you actually want that run. Note the flip side: old-style messages
+> with the tag at the end (e.g. `Release retry [Release]`) no longer
+> trigger anything — the tag must be the first thing in the message.
 
 ## Code style
 

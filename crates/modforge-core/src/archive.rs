@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 
 const MAX_ENTRIES: usize = 200_000;
 const MAX_EXPANDED: u64 = 8 * 1024 * 1024 * 1024;
+/// Per-entry expanded cap. A legit mod's largest single file is a
+/// `.pak`; even a texture-overhaul pak is far under 4 GiB, while
+/// half the total budget still bounds what one entry (in
+/// particular a RAR entry whose header understates its size, see
+/// `extract_rar`) may legitimately expand to.
+const MAX_ENTRY_EXPANDED: u64 = 4 * 1024 * 1024 * 1024;
 
 #[derive(Default)]
 struct Guard {
@@ -29,6 +35,41 @@ struct Guard {
 /// high half of windows_attributes, RAR file_attr on Unix hosts).
 const fn mode_is_symlink(mode: u32) -> bool {
     mode & 0o170_000 == 0o120_000
+}
+
+/// Windows `FILE_ATTRIBUTE_REPARSE_POINT`.
+const REPARSE_POINT: u32 = 0x400;
+
+/// 7z symlink: unix mode in the high half of `windows_attributes`,
+/// or the Windows reparse-point bit in the low half.
+const fn sevenz_is_symlink(windows_attributes: u32) -> bool {
+    mode_is_symlink(windows_attributes >> 16) || (windows_attributes & REPARSE_POINT != 0)
+}
+
+/// RAR symlink: `file_attr` is a unix mode on Unix hosts, DOS
+/// attributes on Windows hosts. The reparse bit only counts when
+/// no unix file-type bits are present — otherwise bit 0x400 is
+/// just the setgid bit of a regular unix file.
+const fn rar_is_symlink(file_attr: u32) -> bool {
+    mode_is_symlink(file_attr) || ((file_attr & 0o170_000 == 0) && (file_attr & REPARSE_POINT != 0))
+}
+
+/// Collision key for an entry path: case-folded, with trailing
+/// dots/spaces trimmed per component (`a.`/`a ` alias `a` on
+/// Windows; `safe_join` rejects those names outright, this is
+/// defense in depth so the guard stays correct on its own).
+/// Unicode NFC normalization is *not* applied — that needs a
+/// normalization table (no such dependency, deliberately), so
+/// canonically-equivalent names (precomposed vs combining) are
+/// not detected as colliding on normalization-insensitive
+/// filesystems (APFS). Case folding uses full Unicode lowercase.
+fn collision_key(normalized_path: &str) -> String {
+    normalized_path
+        .trim_end_matches('/')
+        .split('/')
+        .map(|part| part.trim_end_matches(['.', ' ']).to_lowercase())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 impl Guard {
@@ -52,7 +93,7 @@ impl Guard {
             return Err(Error::msg(format!("Blocked unsafe archive entry: {name}")));
         };
         // Case-insensitive collision check on the normalized path.
-        let folded = trimmed.trim_end_matches('/').to_lowercase();
+        let folded = collision_key(trimmed);
         let mut ancestors: Vec<&str> = Vec::new();
         let mut rest = folded.as_str();
         while let Some((parent, _)) = rest.rsplit_once('/') {
@@ -73,12 +114,32 @@ impl Guard {
         Ok(Some(path))
     }
     /// Reject before reading when the header's declared unpacked
-    /// size already busts the remaining budget (RAR used to read
-    /// the whole entry into RAM before any check). Actual bytes
-    /// are still counted while writing, so a lying header gains
-    /// nothing.
+    /// size already busts the per-entry cap or the remaining
+    /// total budget (RAR used to read the whole entry into RAM
+    /// before any check). Actual bytes are still counted while
+    /// writing, so a lying header gains nothing.
     fn check_declared(&self, declared: u64) -> Result<()> {
+        if declared > MAX_ENTRY_EXPANDED {
+            return Err(Error::msg("Archive entry expands beyond the allowed size"));
+        }
         if self.bytes.saturating_add(declared) > MAX_EXPANDED {
+            return Err(Error::msg("Archive expands beyond the allowed size"));
+        }
+        Ok(())
+    }
+    /// Account for an entry extracted by an external decoder
+    /// (RAR `extract_to`, which cannot be bounded mid-stream):
+    /// verify the actual size against both caps and delete the
+    /// file on overflow so a lying header leaves nothing behind
+    /// (the staging dir is deleted on error anyway).
+    fn record_actual(&mut self, target: &Path, actual: u64) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(actual);
+        if actual > MAX_ENTRY_EXPANDED {
+            let _ = std::fs::remove_file(target);
+            return Err(Error::msg("Archive entry expands beyond the allowed size"));
+        }
+        if self.bytes > MAX_EXPANDED {
+            let _ = std::fs::remove_file(target);
             return Err(Error::msg("Archive expands beyond the allowed size"));
         }
         Ok(())
@@ -89,13 +150,24 @@ impl Guard {
         }
         let mut file = std::fs::File::create(target)?;
         let mut buf = vec![0u8; 64 * 1024];
+        let mut entry_bytes: u64 = 0;
         loop {
             let n = reader.read(&mut buf)?;
             if n == 0 {
                 break;
             }
-            self.bytes += n as u64;
+            entry_bytes = entry_bytes.saturating_add(n as u64);
+            self.bytes = self.bytes.saturating_add(n as u64);
+            // Abort before writing the chunk that busts a cap, and
+            // remove the partial file.
+            if entry_bytes > MAX_ENTRY_EXPANDED {
+                drop(file);
+                let _ = std::fs::remove_file(target);
+                return Err(Error::msg("Archive entry expands beyond the allowed size"));
+            }
             if self.bytes > MAX_EXPANDED {
+                drop(file);
+                let _ = std::fs::remove_file(target);
                 return Err(Error::msg("Archive expands beyond the allowed size"));
             }
             std::io::Write::write_all(&mut file, &buf[..n])?;
@@ -411,10 +483,8 @@ fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
         if entry.is_directory {
             return Ok(true);
         }
-        // Symlink: unix mode in the high half of the attributes,
-        // or the Windows reparse-point bit. Skip, never link.
-        let attrs = entry.windows_attributes;
-        if mode_is_symlink(attrs >> 16) || attrs & 0x400 != 0 {
+        // Symlink entries are skipped, never materialized as links.
+        if sevenz_is_symlink(entry.windows_attributes) {
             return Ok(true);
         }
         if let Err(e) = guard.check_declared(entry.size) {
@@ -455,12 +525,8 @@ fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         };
         let entry = header.entry();
         let name = entry.filename.to_string_lossy().into_owned();
-        // Symlink (unix mode type bits, or Windows reparse point):
-        // skip, never materialize as a link.
-        if entry.is_directory()
-            || mode_is_symlink(entry.file_attr)
-            || entry.file_attr & 0x400 != 0 && entry.file_attr < 0x1_0000
-        {
+        // Symlink entries are skipped, never materialized as links.
+        if entry.is_directory() || rar_is_symlink(entry.file_attr) {
             open = header.skip().map_err(rar_err)?;
             continue;
         }
@@ -476,14 +542,18 @@ fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        // extract_to streams to disk (no whole-entry Vec); verify
-        // the actual size afterwards in case the header lied.
+        // extract_to streams to disk (no whole-entry Vec) but
+        // cannot be bounded mid-stream — unrar exposes no chunk
+        // callback, std has no free-space query, and unsafe FFI
+        // is forbidden workspace-wide, so a header understating
+        // its size can write past the caps before we see it.
+        // Mitigation: declared size pre-checked above, actual
+        // size verified (and the file deleted) right after, and
+        // the whole staging dir is deleted on error. The residual
+        // risk is transient disk fill during that one entry.
         open = header.extract_to(&target).map_err(rar_err)?;
         let actual = std::fs::metadata(&target).map_or(0, |m| m.len());
-        guard.bytes = guard.bytes.saturating_add(actual);
-        if guard.bytes > MAX_EXPANDED {
-            return Err(Error::msg("Archive expands beyond the allowed size"));
-        }
+        guard.record_actual(&target, actual)?;
     }
     Ok(())
 }
@@ -637,11 +707,16 @@ mod tests {
             zip.finish().unwrap()
         };
         assert_eq!(install_archive(&zip_path, &mods).unwrap(), ["cool_mod"]);
+        // Platform-independent: `add_symlink` only sets the unix
+        // mode bits in the zip header (no OS link is created), and
+        // the assertion is absence — neither a link nor a regular
+        // file with the target path as content, on any OS.
         let link = mods.join("cool_mod/Data/evil");
         assert!(
             link.symlink_metadata().is_err(),
             "symlink entry must not be materialized at all"
         );
+        assert!(!link.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -716,11 +791,181 @@ mod tests {
     #[test]
     fn guard_declared_size_precheck() {
         let mut guard = Guard::default();
-        guard.check_declared(MAX_EXPANDED).unwrap();
-        assert!(guard.check_declared(MAX_EXPANDED + 1).is_err());
+        guard.check_declared(MAX_ENTRY_EXPANDED).unwrap();
+        // Per-entry cap fires even with the whole budget free.
+        assert!(guard.check_declared(MAX_ENTRY_EXPANDED + 1).is_err());
         guard.bytes = MAX_EXPANDED - 10;
         guard.check_declared(10).unwrap();
         assert!(guard.check_declared(11).is_err());
         assert!(guard.check_declared(u64::MAX).is_err());
+    }
+
+    #[test]
+    fn guard_record_actual_deletes_on_overflow() {
+        let dir = temp("archive-record-actual");
+        let target = dir.join("big.pak");
+        std::fs::write(&target, "small on disk, lying header").unwrap();
+        let mut guard = Guard::default();
+        guard.record_actual(&target, 5).unwrap();
+        assert!(target.exists());
+        // Actual size past the per-entry cap: file deleted.
+        let err = guard
+            .record_actual(&target, MAX_ENTRY_EXPANDED + 1)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("entry"), "{err}");
+        assert!(!target.exists());
+        // Total budget overflow also deletes.
+        std::fs::write(&target, "x").unwrap();
+        guard.bytes = MAX_EXPANDED;
+        assert!(guard.record_actual(&target, 1).is_err());
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_write_reader_aborts_and_removes_partial() {
+        let dir = temp("archive-write-reader");
+        let target = dir.join("out.bin");
+        let mut guard = Guard {
+            bytes: MAX_EXPANDED - 4,
+            ..Guard::default()
+        };
+        let data = vec![7u8; 1024];
+        let err = guard
+            .write_reader(&target, &mut data.as_slice())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("allowed size"), "{err}");
+        assert!(!target.exists(), "partial file must be removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn symlink_predicates() {
+        // Unix modes: symlink / regular / dir / setgid regular.
+        assert!(mode_is_symlink(0o120_777));
+        assert!(!mode_is_symlink(0o100_644));
+        assert!(!mode_is_symlink(0o040_755));
+        assert!(!mode_is_symlink(0o102_644)); // setgid regular file
+                                              // 7z: mode in high half, reparse bit in low half.
+        assert!(sevenz_is_symlink((0o120_777 << 16) | 0x8000));
+        assert!(sevenz_is_symlink(REPARSE_POINT | 0x20));
+        assert!(!sevenz_is_symlink((0o100_644 << 16) | 0x8000 | 0x20));
+        assert!(!sevenz_is_symlink(0x20)); // plain DOS archive bit
+        assert!(!sevenz_is_symlink(0));
+        // RAR: unix mode, DOS attrs, and the setgid trap — bit
+        // 0x400 in a unix mode is setgid, not a reparse point.
+        assert!(rar_is_symlink(0o120_777));
+        assert!(rar_is_symlink(REPARSE_POINT | 0x20));
+        assert!(!rar_is_symlink(0o102_644));
+        assert!(!rar_is_symlink(0o100_644));
+        assert!(!rar_is_symlink(0x20));
+        assert!(!rar_is_symlink(0));
+    }
+
+    #[test]
+    fn collision_key_normalizes_windows_aliases() {
+        assert_eq!(collision_key("Data/A.txt"), "data/a.txt");
+        assert_eq!(collision_key("Data/a.txt/"), "data/a.txt");
+        assert_eq!(collision_key("a./b"), collision_key("a/b"));
+        assert_eq!(collision_key("a /b "), collision_key("A/B"));
+        assert_eq!(collision_key("x.../y.."), "x/y");
+        assert_ne!(collision_key("a/b"), collision_key("a/c"));
+    }
+
+    #[test]
+    fn guard_rejects_windows_names() {
+        let dir = temp("archive-win-names");
+        for name in [
+            "cool_mod/CON",
+            "cool_mod/con.txt",
+            "cool_mod/NUL.pak",
+            "cool_mod/com1",
+            "cool_mod/LPT9.txt",
+            "cool_mod/aux/Data/x.txt",
+            "cool_mod/Data/trailing.",
+            "cool_mod/Data/trailing ",
+            "cool_mod/Data./x.txt",
+        ] {
+            let mut guard = Guard::default();
+            let err = guard.entry(name, &dir).unwrap_err().to_string();
+            assert!(err.contains("unsafe"), "{name}: {err}");
+        }
+        // Lookalikes that are fine on Windows stay allowed.
+        let mut guard = Guard::default();
+        assert!(guard.entry("cool_mod/console.txt", &dir).unwrap().is_some());
+        assert!(guard.entry("cool_mod/com10.txt", &dir).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_7z(path: &Path, entries: &[(&str, &str, Option<u32>)]) {
+        let mut writer = sevenz_rust2::ArchiveWriter::create(path).unwrap();
+        writer.set_encrypt_header(false);
+        for (name, data, attrs) in entries {
+            let mut entry = sevenz_rust2::ArchiveEntry::new_file(name);
+            if let Some(attrs) = attrs {
+                entry.has_windows_attributes = true;
+                entry.windows_attributes = *attrs;
+            }
+            writer
+                .push_archive_entry(entry, Some(std::io::Cursor::new(data.as_bytes())))
+                .unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn install_7z_and_symlink_skipped() {
+        let dir = temp("archive-7z");
+        let mods = dir.join("Mods");
+        let path = dir.join("cool.7z");
+        make_7z(
+            &path,
+            &[
+                ("cool_mod/mod.manifest", MANIFEST, None),
+                ("cool_mod/Data/x.pak", "pak", None),
+                // Unix symlink mode in the high half of the attrs.
+                (
+                    "cool_mod/Data/evil",
+                    "/etc/passwd",
+                    Some((0o120_777 << 16) | 0x8000),
+                ),
+                // Windows reparse point.
+                (
+                    "cool_mod/Data/evil2",
+                    "C:\\Windows",
+                    Some(REPARSE_POINT | 0x20),
+                ),
+            ],
+        );
+        assert_eq!(install_archive(&path, &mods).unwrap(), ["cool_mod"]);
+        assert!(mods.join("cool_mod/Data/x.pak").exists());
+        mods.join("cool_mod/Data/evil")
+            .symlink_metadata()
+            .unwrap_err();
+        mods.join("cool_mod/Data/evil2")
+            .symlink_metadata()
+            .unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_7z_case_collision_rejected() {
+        let dir = temp("archive-7z-collision");
+        let mods = dir.join("Mods");
+        let path = dir.join("collision.7z");
+        make_7z(
+            &path,
+            &[
+                ("cool_mod/mod.manifest", MANIFEST, None),
+                ("cool_mod/Data/A.txt", "a", None),
+                ("cool_mod/Data/a.txt", "b", None),
+            ],
+        );
+        let err = install_archive(&path, &mods).unwrap_err().to_string();
+        assert!(err.contains("colliding"), "{err}");
+        assert!(!mods.join("cool_mod").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

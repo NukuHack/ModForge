@@ -122,7 +122,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 fn alpha_plane(a: &Dds, w: u32, h: u32) -> Result<Vec<u8>> {
     let img = crate::tex::codec::decode_dds_obj(a)?;
     if img.width == w && img.height == h {
-        return Ok(img.pixels.chunks_exact(4).map(|p| p[0]).collect());
+        return Ok(img.pixels.as_chunks::<4>().0.iter().map(|p| p[0]).collect());
     }
     let mut out = Vec::with_capacity((w as u64 * h as u64) as usize);
     for y in 0..h {
@@ -139,7 +139,7 @@ fn alpha_plane(a: &Dds, w: u32, h: u32) -> Result<Vec<u8>> {
 fn normal_to_float_rgba(rgba_f32: &[f32]) -> Vec<f32> {
     let pack = |v: f32| ((v + 1.0) / 2.0).powf(2.2);
     let mut out = Vec::with_capacity(rgba_f32.len());
-    for px in rgba_f32.chunks_exact(4) {
+    for px in rgba_f32.as_chunks::<4>().0 {
         let (x, y) = (px[0], px[1]);
         let z = (1.0 - (x * x + y * y)).max(0.0).sqrt();
         out.extend_from_slice(&[pack(y), pack(x), pack(z), 1.0]);
@@ -231,7 +231,7 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         let f = tex.color.decode_rgba_f32(id0)?;
         let mut px = normal_to_float_rgba(&f.pixels);
         if let Some(a) = merge_alpha {
-            for (px, v) in px.chunks_exact_mut(4).zip(a) {
+            for (px, v) in px.as_chunks_mut::<4>().0.iter_mut().zip(a) {
                 px[3] = *v as f32 / 255.0;
             }
         }
@@ -244,7 +244,7 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     } else {
         let mut img = crate::tex::codec::decode_dds_obj(&tex.color)?;
         if let Some(a) = merge_alpha {
-            for (px, v) in img.pixels.chunks_exact_mut(4).zip(a) {
+            for (px, v) in img.pixels.as_chunks_mut::<4>().0.iter_mut().zip(a) {
                 px[3] = *v;
             }
         }
@@ -535,7 +535,9 @@ fn decode_image_file(path: &Path) -> Result<DecodedImage> {
             None,
             Some(
                 buf.into_raw()
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .flat_map(|p| [p[0], p[1], p[2], 1.0])
                     .collect(),
             ),
@@ -558,7 +560,7 @@ fn unpack_normal(w: u32, h: u32, rgba8: &[u8], floats: Option<&[f32]>) -> Vec<u8
     let to_byte = |v: f32| ((v + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
     let mut out = Vec::with_capacity((w as u64 * h as u64 * 4) as usize);
     if let Some(f) = floats {
-        for px in f.chunks_exact(4) {
+        for px in f.as_chunks::<4>().0 {
             let x = unpack(px[1]);
             let y = unpack(px[0]);
             out.extend_from_slice(&[to_byte(x), to_byte(y), 128, 255]);
@@ -574,7 +576,7 @@ fn unpack_normal(w: u32, h: u32, rgba8: &[u8], floats: Option<&[f32]>) -> Vec<u8
             }
             lut
         });
-        for px in rgba8.chunks_exact(4) {
+        for px in rgba8.as_chunks::<4>().0 {
             out.extend_from_slice(&[lut[px[1] as usize], lut[px[0] as usize], 128, 255]);
         }
     }
@@ -615,7 +617,7 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
                         "alpha map is {aw}x{ah}, colour is {w}x{h}"
                     )));
                 }
-                alpha_plane = Some(apx.chunks_exact(4).map(|p| p[0]).collect());
+                alpha_plane = Some(apx.as_chunks::<4>().0.iter().map(|p| p[0]).collect());
                 alpha_source = Some(candidate);
                 break;
             }
@@ -626,15 +628,25 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         // merged gloss in the alpha channel splits back out
         if profile == FormatProfile::Normal {
             if let Some(f) = &floats {
-                if f.chunks_exact(4).any(|p| float_to_u8(p[3]) != 255) {
-                    alpha_plane = Some(f.chunks_exact(4).map(|p| float_to_u8(p[3])).collect());
+                if f.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| float_to_u8(p[3]) != 255)
+                {
+                    alpha_plane = Some(
+                        f.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|p| float_to_u8(p[3]))
+                            .collect(),
+                    );
                 }
             }
         }
         if alpha_plane.is_none() && floats.is_none() || profile != FormatProfile::Normal {
             let px = pixels.get_or_insert_with(|| decoded.materialize(floats.as_deref()));
-            if px.chunks_exact(4).any(|p| p[3] != 255) {
-                alpha_plane = Some(px.chunks_exact(4).map(|p| p[3]).collect());
+            if px.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+                alpha_plane = Some(px.as_chunks::<4>().0.iter().map(|p| p[3]).collect());
             }
         }
     }
@@ -645,7 +657,7 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         pixels.unwrap_or_else(|| decoded.materialize(floats.as_deref()))
     };
     if profile != FormatProfile::Normal && alpha_plane.is_some() {
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }

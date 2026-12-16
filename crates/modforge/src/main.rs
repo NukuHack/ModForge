@@ -21,10 +21,12 @@ mod editors;
 mod pages;
 mod tex_cli;
 
-/// Panic hook: mirror the crash into the bug-report log (config
-/// dir) before the default hook prints it, so a GUI crash that
-/// loses the terminal still leaves message + location + version
-/// behind for a bug report. Best effort only — the hook itself
+/// Panic hook: dump unsaved editor state (registered by the GUI
+/// in the recovery slot) to a timestamped config-dir file and
+/// mirror the crash into the bug-report log before the default
+/// hook prints it, so a GUI crash that loses the terminal still
+/// leaves message + location + version + the user's unsaved work
+/// behind. Best effort only — the hook itself
 /// must never panic (it runs while already unwinding), so every
 /// step is fallible-and-swallowed and formatting avoids indexing.
 fn install_panic_hook() {
@@ -43,17 +45,21 @@ fn install_panic_hook() {
         );
         let thread = std::thread::current();
         let thread_name = thread.name().unwrap_or("<unnamed>");
+        let config_dir = modforge_core::paths::config_dir();
+        // Dump unsaved editor state registered by the GUI, if any.
+        // Best effort: dump_recovery swallows all I/O errors.
+        let recovery = modforge_core::recovery::dump_recovery(&config_dir)
+            .map(|p| format!("\nunsaved editor state dumped to {}", p.display()))
+            .unwrap_or_default();
         // LogFile::append swallows all I/O errors by design.
-        modforge_core::log::LogFile::in_config_dir(&modforge_core::paths::config_dir()).error(
-            &format!(
-                "PANIC in thread '{thread_name}': {message}\n\
-                 at {location}\n\
-                 ModForge {} ({}/{})",
-                modforge_core::update::app_version(),
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-            ),
-        );
+        modforge_core::log::LogFile::in_config_dir(&config_dir).error(&format!(
+            "PANIC in thread '{thread_name}': {message}\n\
+             at {location}\n\
+             ModForge {} ({}/{}){recovery}",
+            modforge_core::update::app_version(),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        ));
         default_hook(info);
     }));
 }

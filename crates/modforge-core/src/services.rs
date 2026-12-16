@@ -764,7 +764,7 @@ pub struct PakScanReport {
 
 impl PakScanReport {
     #[must_use]
-    pub fn total(&self) -> usize {
+    pub const fn total(&self) -> usize {
         self.parsed + self.failed.len()
     }
     fn fail(&mut self, name: &str, reason: ScanFailureReason) {
@@ -1352,7 +1352,16 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Opti
 
 // ── Export ────────────────────────────────────────────────────────────────
 
-pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Result<()> {
+/// Result of a successful export. A failed rollback backup does
+/// not fail the export, but it is reported here so the GUI can
+/// warn instead of letting the user believe a rollback copy
+/// exists when it may not.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ExportOutcome {
+    pub backup_warning: Option<String>,
+}
+
+pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Result<ExportOutcome> {
     if !crate::mods::mod_id_valid(&mod_data.id) {
         return Err(crate::error::Error::msg(format!(
             "invalid mod id: {}",
@@ -1365,8 +1374,11 @@ pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Resu
     // Staging cleanup is best-effort: leftovers are re-staged over
     // below and the stage dir is deleted again after packing.
     let _ = delete_recursively(&mod_staging(game_dir, &mod_data.id));
-    // A failed rollback backup must not block the export itself.
-    let _ = export_backup(&folder, &config_dir.join("Backups"), &mod_data.id, 5);
+    // A failed rollback backup must not block the export itself,
+    // but it must not be silent either.
+    let backup_warning = export_backup(&folder, &config_dir.join("Backups"), &mod_data.id, 5)
+        .err()
+        .map(|e| format!("rollback backup failed (export continued): {e}"));
     write_mod_items(mod_data, game_dir)?;
     let flagged = starting_inventory_read(&folder);
     starting_inventory_write_table(
@@ -1380,7 +1392,8 @@ pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Resu
     exported.extend(pack_localization(mod_data, game_dir)?);
     exported.extend(pack_voiceovers(mod_data, game_dir)?);
     exported.extend(pack_loose_data(mod_data, game_dir)?);
-    prune_stale_exported_paks(mod_data, game_dir, config_dir, &exported)
+    prune_stale_exported_paks(mod_data, game_dir, config_dir, &exported)?;
+    Ok(ExportOutcome { backup_warning })
 }
 
 /// Paks `ModForge` itself exported last time but not this time are stale
@@ -2136,6 +2149,23 @@ mod tests {
             loaded.localizations[&Language::ENGLISH]["xx_my_apple"],
             "My Apple"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_backup_failure_warns_but_exports() {
+        let (dir, game) = game_fixture("export-backup-fail");
+        let config = dir.join("config");
+        std::fs::create_dir_all(game.join("Mods/my_mod/Data")).unwrap();
+        // An existing pak makes export_backup want to copy; a file
+        // where the Backups dir should be makes that copy fail.
+        std::fs::write(game.join("Mods/my_mod/Data/old.pak"), b"old").unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("Backups"), b"not a dir").unwrap();
+        let m = my_mod();
+        let outcome = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        let warning = outcome.backup_warning.expect("backup failure reported");
+        assert!(warning.contains("rollback backup failed"), "{warning}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

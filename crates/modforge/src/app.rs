@@ -166,6 +166,12 @@ pub enum ConfirmAction {
     QuitAnyway,
 }
 
+/// Successful export job result.
+pub struct ExportDone {
+    pub bumped_version: Option<String>,
+    pub backup_warning: Option<String>,
+}
+
 pub enum JobMsg {
     ForgeReady(Box<Forge>),
     UpdateAvailable(Release),
@@ -173,8 +179,9 @@ pub enum JobMsg {
     /// Mod id + outcome: Ok carries the bumped version if the
     /// build changed (bumping only happens on success, so the
     /// old (name, Option<version>, Option<error>) triple had an
-    /// unrepresentable both-set state).
-    Exported(String, Result<Option<String>, String>),
+    /// unrepresentable both-set state) plus a rollback-backup
+    /// warning when the backup failed but the export succeeded.
+    Exported(String, Result<ExportDone, String>),
     ConflictScan(Box<ScanResult>),
     /// Modal body text, Ok = done title, Err = error title.
     ArchiveDone(Result<String, String>),
@@ -239,6 +246,12 @@ pub struct App {
     /// Append-only log in the config dir, for bug reports. Every
     /// toast is mirrored here; write failures are swallowed.
     pub log: modforge_core::log::LogFile,
+    /// Last time the dirty-editor recovery snapshot was refreshed
+    /// (throttled; see `refresh_recovery_snapshot`).
+    pub recovery_refreshed: Option<Instant>,
+    /// Whether a snapshot is currently registered in the shared
+    /// recovery slot, so clearing happens once, not per frame.
+    pub recovery_registered: bool,
     pub page: Page,
     pub source_page: Page,
     pub toasts: Vec<Toast>,
@@ -383,11 +396,15 @@ impl App {
             let _ = tx2.send(JobMsg::ForgeReady(Box::new(forge)));
             ctx2.request_repaint();
         });
-        let log = modforge_core::log::LogFile::in_config_dir(&modforge_core::paths::config_dir());
+        let config_dir = modforge_core::paths::config_dir();
+        let log = modforge_core::log::LogFile::in_config_dir(&config_dir);
         log.session_header(modforge_core::update::app_version());
-        App {
+        let recovery_files = modforge_core::recovery::recovery_files(&config_dir);
+        let mut app = App {
             forge: None,
             log,
+            recovery_refreshed: None,
+            recovery_registered: false,
             page: Page::Home,
             source_page: Page::Home,
             toasts: Vec::new(),
@@ -460,7 +477,17 @@ impl App {
             conflict_scan: None,
             conflict_report: None,
             conflict_text: String::new(),
+        };
+        // A previous crash dumped unsaved editor state: point at
+        // it (toast + log), never auto-apply.
+        if let Some(latest) = recovery_files.last() {
+            app.warn(format!(
+                "Recovery dump from a previous crash: {} ({} file(s) in the config dir;                  copy what you need back by hand, then delete)",
+                latest.display(),
+                recovery_files.len()
+            ));
         }
+        app
     }
 
     /// The loaded game/mod data. Invariant: `App::ui` renders only
@@ -589,6 +616,98 @@ impl App {
         self.item_editor.as_ref().is_some_and(|e| e.dirty)
             || self.lang_editor.as_ref().is_some_and(|e| e.dirty)
             || self.storm_editor.as_ref().is_some_and(|e| e.dirty)
+    }
+
+    /// Anything with unsaved editor state worth a recovery dump
+    /// (broader than `editors_dirty`: script and config edits too).
+    fn recovery_dirty(&self) -> bool {
+        self.editors_dirty() || self.scripts.dirty || self.config_dirty
+    }
+
+    /// Keep the shared recovery slot (dumped by the panic hook)
+    /// in sync with dirty editors. Throttled to one rebuild per
+    /// two seconds while dirty — building the snapshot clones
+    /// editor text, which must not happen per frame. Clears the
+    /// slot once everything is saved/discarded.
+    pub fn refresh_recovery_snapshot(&mut self) {
+        if !self.recovery_dirty() {
+            if self.recovery_registered {
+                modforge_core::recovery::set_recovery_snapshot(None);
+                self.recovery_registered = false;
+                self.recovery_refreshed = None;
+            }
+            return;
+        }
+        let due = self
+            .recovery_refreshed
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
+        if !due {
+            return;
+        }
+        self.recovery_refreshed = Some(Instant::now());
+        modforge_core::recovery::set_recovery_snapshot(Some(self.recovery_snapshot_text()));
+        self.recovery_registered = true;
+    }
+
+    fn recovery_snapshot_text(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        if let Some(editor) = &self.item_editor {
+            if editor.dirty {
+                let _ = writeln!(
+                    out,
+                    "== item editor (target mod index: {:?}) ==\n{}\npath prefix draft: {}\n",
+                    editor.target_mod,
+                    editor.item.details(),
+                    editor.prefix_draft
+                );
+            }
+        }
+        if let Some(editor) = &self.lang_editor {
+            if editor.dirty {
+                let _ = writeln!(
+                    out,
+                    "== localization editor ({}) ==",
+                    editor.language.name()
+                );
+                for entry in &editor.entries {
+                    let _ = writeln!(out, "{} = {}", entry.key, entry.value);
+                }
+                out.push('\n');
+            }
+        }
+        if let Some(editor) = &self.storm_editor {
+            if editor.dirty {
+                let _ = writeln!(
+                    out,
+                    "== STORM editor ({}) ==\n{}\n",
+                    editor.item.id,
+                    editor.storm().serialize()
+                );
+            }
+        }
+        if self.scripts.dirty {
+            let inner = self
+                .scripts
+                .selected
+                .and_then(|i| self.scripts.scripts.get(i))
+                .map_or("<unknown script>", |s| s.inner.as_str());
+            let _ = writeln!(
+                out,
+                "== Lua script ({inner}, mod: {}) ==\n{}\n",
+                self.scripts.mod_id, self.scripts.text
+            );
+        }
+        if self.config_dirty {
+            if let Some(doc) = &self.config_doc {
+                let path = self
+                    .config_path
+                    .as_ref()
+                    .map_or_else(|| "<unknown cfg>".to_owned(), |p| p.display().to_string());
+                let _ = writeln!(out, "== config ({path}) ==\n{}\n", doc);
+            }
+        }
+        out
     }
 
     pub fn has_unsaved(&self) -> bool {
@@ -960,10 +1079,13 @@ impl App {
                 }
                 JobMsg::Exported(name, outcome) => {
                     let bumped = match outcome {
-                        Ok(bumped) => {
+                        Ok(done) => {
                             self.unexported.remove(&name);
                             self.success_key("ui_mod_exported", &[&name]);
-                            bumped
+                            if let Some(warning) = done.backup_warning {
+                                self.warn(warning);
+                            }
+                            done.bumped_version
                         }
                         Err(error) => {
                             self.error(error);
@@ -1126,6 +1248,7 @@ impl eframe::App for App {
             });
         self.toasts_ui(&ctx);
         self.modal_ui(&ctx);
+        self.refresh_recovery_snapshot();
         if self.busy.is_some() || !self.toasts.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }

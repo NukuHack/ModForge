@@ -5,7 +5,7 @@ members = ["crates/modforge-core", "crates/modforge"]
 [workspace.package]
 version = "0.6.4"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/NukuHack/ModForge"
 

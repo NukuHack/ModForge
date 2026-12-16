@@ -1485,19 +1485,19 @@ impl App {
             let folder = mod_folder(&game_dir, &m.id);
             let before = pak_fingerprint(&folder);
             let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
-            let export_error = export_mod(&m, &game_dir, &config_dir)
-                .err()
-                .map(|e| e.to_string());
+            let exported = export_mod(&m, &game_dir, &config_dir);
             let after = pak_fingerprint(&folder);
-            let bumped = (had_paks && after != before).then(|| {
+            let bumped = (exported.is_ok() && had_paks && after != before).then(|| {
                 m.mod_version = bump_version(&m.mod_version);
                 let _ = write_manifest(&game_dir, &m);
                 std::mem::take(&mut m.mod_version)
             });
-            let outcome = match export_error {
-                Some(error) => Err(error),
-                None => Ok(bumped),
-            };
+            let outcome = exported
+                .map(|done| crate::app::ExportDone {
+                    bumped_version: bumped,
+                    backup_warning: done.backup_warning,
+                })
+                .map_err(|e| e.to_string());
             let _ = tx.send(JobMsg::Exported(m.id, outcome));
         });
     }
@@ -1548,7 +1548,7 @@ impl App {
     ) {
         // Borrow names instead of cloning every mod name per frame.
         let mods: &[ModData] = self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-        fn name_of(m: &ModData) -> &str {
+        const fn name_of(m: &ModData) -> &str {
             if m.name.is_empty() {
                 m.id.as_str()
             } else {

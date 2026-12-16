@@ -11,6 +11,8 @@ on:
 # (master only). Tags only match at the very start of the message, so
 # mentioning them mid-message is safe. Manual workflow_dispatch counts
 # as [Testing].
+# Plain pushes/PRs also run the msrv, test-plain (Windows/macOS core
+# tests) and audit jobs below.
 # The lint job has two flavours: plain commits get lint + tests, while
 # packaging runs get basic lint only (fmt/clippy/translations) because the
 # package jobs already run the test suite on all 6 platforms.
@@ -29,10 +31,10 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: "rustfmt, clippy" }
-      - uses: actions/cache@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with: { toolchain: stable, components: "rustfmt, clippy" }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -63,9 +65,58 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@cargo-audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-audit
       - run: cargo audit
+
+  # MSRV: the rust-version declared in Cargo.toml must actually build.
+  # (It silently stopped being true once: deps moved past 1.85 while the
+  # declaration stayed.) Plain pushes/PRs only; packaging runs use stable.
+  msrv:
+    if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with: { toolchain: "1.95" }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-msrv-${{ hashFiles('Cargo.lock') }}
+      - name: linux gui build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev
+      - run: cargo check --locked --workspace --all-targets
+
+  # Plain pushes/PRs: core tests on Windows and macOS too, not just
+  # Ubuntu. Core-only to bound cost: nearly all tests live in
+  # modforge-core (path/archive/pak logic is where platform differences
+  # bite); the GUI crate build is already covered on all 6 platforms by
+  # packaging runs, and building egui here would triple plain-push cost.
+  test-plain:
+    if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with: { toolchain: stable }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-test-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked -p modforge-core
 
   version:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[Testing]') || startsWith(github.event.head_commit.message, '[Release]')
@@ -74,7 +125,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { fetch-depth: 0 }
       - id: v
         shell: bash
@@ -116,9 +167,10 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       MODFORGE_VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with: { toolchain: stable }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -192,7 +244,7 @@ jobs:
               tar -C build/app -czf "out/${APP}.tar.gz" . ;;
           esac
           ls -lh out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pkg-${{ matrix.plat }}
           path: out/*
@@ -209,8 +261,8 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: pkg-*
           merge-multiple: true

@@ -403,12 +403,23 @@ pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
                 if part.contains(':') || part.ends_with('.') || part.ends_with(' ') {
                     return None;
                 }
+                // Windows reserved device names, with or without
+                // extension (`con.txt` is still CON). COM0/LPT0 and
+                // the superscript variants are reserved too.
                 const RESERVED: &[&str] = &[
-                    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
-                    "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
-                    "LPT8", "LPT9",
+                    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2",
+                    "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+                    "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+                    "LPT¹", "LPT²", "LPT³",
                 ];
-                let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+                // `con .txt`: Windows trims the stem's trailing
+                // spaces/dots before the device-name lookup.
+                let stem = part
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches([' ', '.'])
+                    .to_uppercase();
                 if RESERVED.contains(&stem.as_str()) {
                     return None;
                 }
@@ -562,6 +573,36 @@ mod tests {
         assert!(safe_join(&dest, "../evil").is_none());
         assert!(safe_join(&dest, "/abs").is_some()); // leading slash stripped into dest
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_join_windows_names() {
+        let base = Path::new("base");
+        for bad in [
+            "CON",
+            "con.txt",
+            "NUL.pak",
+            "PRN",
+            "AUX/Data/x.txt",
+            "COM0",
+            "com9.txt",
+            "LPT0",
+            "lpt1.txt",
+            "CONIN$",
+            "conout$.txt",
+            "con .txt",
+            "Data/trailing.",
+            "Data/trailing ",
+            "Data./x.txt",
+            "Data /x.txt",
+            "C:evil",
+            "file:stream",
+        ] {
+            assert!(safe_join(base, bad).is_none(), "{bad} must be rejected");
+        }
+        for good in ["console.txt", "com10.txt", "lpt.txt", "Data/x.pak", "a.b/c"] {
+            assert!(safe_join(base, good).is_some(), "{good} must be allowed");
+        }
     }
 }
 

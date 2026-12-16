@@ -40,7 +40,7 @@ pub fn decode_dds_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> Result<Rgba> {
     ) {
         let f = dds.decode_rgba_f32(id)?;
         let mut pixels = Vec::with_capacity(f.pixels.len());
-        for px in f.pixels.chunks_exact(4) {
+        for px in f.pixels.as_chunks::<4>().0 {
             let map = |v: f32| ((v.clamp(-1.0, 1.0) + 1.0) * 127.5).round() as u8;
             pixels.extend_from_slice(&[map(px[0]), map(px[1]), 128, 255]);
         }
@@ -53,7 +53,7 @@ pub fn decode_dds_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> Result<Rgba> {
     let mut img = dds.decode_rgba8(id)?;
     // BC4 is single-channel: present as grey, not red
     if matches!(dds.decode_content(), Ok(DecodeContent::Bc4UNorm)) {
-        for px in img.pixels.chunks_exact_mut(4) {
+        for px in img.pixels.as_chunks_mut::<4>().0 {
             px[1] = px[0];
             px[2] = px[0];
             px[3] = 255;

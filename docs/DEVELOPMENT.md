@@ -71,6 +71,9 @@ fails on malformed files, duplicate keys and keys that the code uses but
 
 The tags only match at the very start of the commit message, so mentioning
 them mid-message (e.g. in a commit explaining this convention) is safe.
+The flip side: old-style messages with the tag at the end (e.g.
+`Release retry [Release]`) no longer trigger anything — the tag must be
+the first thing in the message.
 
 The version job reads `MAJOR.MINOR` from `Cargo.toml` (`[workspace.package] version`;
 bump it there for a new minor, and update `Cargo.lock` with `cargo update --workspace`)

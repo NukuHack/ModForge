@@ -328,3 +328,378 @@ fn dds_random_and_truncated_never_panics() {
         }
     }
 }
+
+// ── Archive / PAK / STORM / texture fuzz ─────────────────────────────
+//
+// Same seeded approach, wider surface: the extractors and readers
+// that face downloaded mods. Invariants: never panic, never write
+// outside the sandbox folder, never materialize a symlink, bounded
+// output size for bounded input.
+
+use std::path::{Path, PathBuf};
+
+/// Fresh sandbox dir per test; caller removes it at the end.
+fn sandbox(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("modforge-fuzz-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Every path under `root` (files and dirs), symlinks not followed.
+fn walk(root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        out.push(path.clone());
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            walk(&path, out);
+        }
+    }
+}
+
+/// Containment invariant shared by archive/texture tests: nothing
+/// outside `root`, no symlinks anywhere, bounded total bytes.
+fn assert_contained(root: &Path, max_total_bytes: u64) {
+    let mut paths = Vec::new();
+    walk(root, &mut paths);
+    let mut total: u64 = 0;
+    for path in &paths {
+        assert!(path.starts_with(root), "escaped sandbox: {path:?}");
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        assert!(
+            !meta.file_type().is_symlink(),
+            "symlink materialized: {path:?}"
+        );
+        if meta.is_file() {
+            total += meta.len();
+        }
+    }
+    assert!(
+        total <= max_total_bytes,
+        "output {total} bytes exceeds bound {max_total_bytes}"
+    );
+}
+
+/// Flip/truncate/extend a valid seed — reaches deeper parser states
+/// than pure random bytes.
+fn mutate(rng: &mut Rng, seed: &[u8]) -> Vec<u8> {
+    let mut data = seed.to_vec();
+    for _ in 0..=rng.below(8) {
+        match rng.below(3) {
+            0 if !data.is_empty() => {
+                let i = rng.below(data.len());
+                data[i] ^= 1 << rng.below(8);
+            }
+            1 if !data.is_empty() => {
+                let cut = rng.below(data.len());
+                data.truncate(cut);
+            }
+            _ => data.extend(rng.bytes(64)),
+        }
+    }
+    data
+}
+
+fn valid_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// Minimal ustar archive with one regular file, built by hand so the
+/// test needs no tar dev-dependency.
+fn valid_tar(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut header = [0u8; 512];
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[148..156].copy_from_slice(b"        ");
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut out = header.to_vec();
+    out.extend_from_slice(data);
+    out.resize(out.len().div_ceil(512) * 512, 0);
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+/// Gzip wrapping stored (uncompressed) deflate blocks, by hand.
+fn valid_gzip(data: &[u8]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for byte in data {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+    let mut out = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 255];
+    for (i, chunk) in data.chunks(65_535).enumerate() {
+        let last = (i + 1) * 65_535 >= data.len();
+        out.push(u8::from(last));
+        let len = chunk.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    if data.is_empty() {
+        out.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
+    }
+    out.extend_from_slice(&crc32(data).to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out
+}
+
+#[test]
+fn archive_random_and_mutated_never_panics_or_escapes() {
+    let mut rng = Rng::new(0xC0FF_EE08);
+    let root = sandbox("archive");
+    let manifest = b"<kcd_mod><info><modid>fuzz_mod</modid></info></kcd_mod>";
+    let seeds: Vec<Vec<u8>> = vec![
+        valid_zip(&[("mod.manifest", manifest), ("Data/x.txt", b"hello")]),
+        valid_zip(&[("../evil/mod.manifest", manifest)]),
+        valid_tar("mod.manifest", manifest),
+        valid_gzip(&valid_tar("mod.manifest", manifest)),
+        valid_gzip(b"single file contents"),
+    ];
+    let magics: &[&[u8]] = &[
+        b"PK\x03\x04",
+        b"PK\x05\x06",
+        &[0x1F, 0x8B],
+        &[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C],
+        b"Rar!\x1A\x07\x00",
+        b"Rar!\x1A\x07\x01\x00",
+    ];
+    for i in 0..600 {
+        // Fresh Mods/ per case so a placed mod can't mask an escape;
+        // the archive itself sits beside it, inside the sandbox.
+        let mods = root.join("Mods");
+        let _ = std::fs::remove_dir_all(&mods);
+        let data = match rng.below(3) {
+            0 => {
+                let mut d = rng.pick(magics).to_vec();
+                d.extend(rng.bytes(2048));
+                d
+            }
+            1 => {
+                let seed = seeds[rng.below(seeds.len())].clone();
+                mutate(&mut rng, &seed)
+            }
+            _ => rng.bytes(2048),
+        };
+        let archive = root.join(format!("case{i}.zip"));
+        std::fs::write(&archive, &data).unwrap();
+        // Ok or Err both fine; panic / escape / symlink is not.
+        let _ = modforge_core::archive::install_archive(&archive, &mods);
+        assert_contained(&root, 64 * 1024 * 1024);
+        // Nothing may appear in the sandbox root besides the archive
+        // and Mods/ (staging lives inside Mods/ and is cleaned up).
+        for entry in std::fs::read_dir(&root).unwrap().flatten() {
+            let name = entry.file_name();
+            assert!(
+                name == "Mods" || entry.path() == archive,
+                "unexpected file in sandbox root: {name:?}"
+            );
+        }
+        std::fs::remove_file(&archive).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pak_random_and_mutated_never_panics() {
+    let mut rng = Rng::new(0xC0FF_EE09);
+    let root = sandbox("pak");
+    let seed_path = root.join("seed.pak");
+    modforge_core::pak::write_pak(
+        &seed_path,
+        &[
+            ("Libs/Tables/a.xml".to_owned(), b"<root/>".to_vec()),
+            ("Scripts/b.lua".to_owned(), vec![b'x'; 4096]),
+            ("empty.txt".to_owned(), Vec::new()),
+        ],
+    )
+    .unwrap();
+    let seed = std::fs::read(&seed_path).unwrap();
+    let case = root.join("case.pak");
+    for _ in 0..600 {
+        let data = match rng.below(3) {
+            0 => mutate(&mut rng, &seed),
+            1 => {
+                let mut d = b"PK\x03\x04".to_vec();
+                d.extend(rng.bytes(2048));
+                d
+            }
+            _ => rng.bytes(2048),
+        };
+        std::fs::write(&case, &data).unwrap();
+        let _ = modforge_core::pak::is_zip_like(&case);
+        if let Ok(entries) = modforge_core::pak::read_entries(&case) {
+            let total: usize = entries.iter().map(|e| e.data.len()).sum();
+            assert!(total <= 64 * 1024 * 1024, "pak expanded to {total}");
+        }
+        let _ = modforge_core::pak::entry_names(&case);
+        let mut seen = 0usize;
+        let _ = modforge_core::pak::read_entries_each(
+            &case,
+            |_| true,
+            |_, result| {
+                seen += 1;
+                if let Some(Ok(data)) = result {
+                    assert!(data.len() <= 64 * 1024 * 1024);
+                }
+            },
+        );
+        let mapped = modforge_core::pak::map_entries_parallel(
+            &case,
+            |_| true,
+            |name, data| (name.len(), data.len()),
+        );
+        assert!(mapped.len() <= seen.max(1) || seen == 0);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn storm_random_and_fragment_never_panics_and_rerenders_stably() {
+    use modforge_core::storm::Storm;
+    let mut rng = Rng::new(0xC0FF_EE0A);
+    let fragments = [
+        "<storm category=\"combat\">",
+        "</storm>",
+        "<common><source path=\"a.xml\"/></common>",
+        "<tasks><task name=\"t\"><source path=\"b.xml\"/>text</task></tasks>",
+        "<customSelectors><sel id=\"1\"/></customSelectors>",
+        "<customOperations><op/></customOperations>",
+        "<rules><rule name=\"r\" comment=\"c\">",
+        "<selectors><s attr=\"v\"/></selectors>",
+        "<conditions><c/></conditions>",
+        "<operations><o/></operations>",
+        "<unknown><nested x=\"é🦀\"/></unknown>",
+        "</rule></rules>",
+        "<rule/>",
+        "plain text",
+        "<source>path/in/text.xml</source>",
+    ];
+    for _ in 0..3_000 {
+        let text = match rng.below(3) {
+            0 => rng.text(SOUP, 384),
+            1 => (0..rng.below(10))
+                .map(|_| *rng.pick(&fragments))
+                .collect::<Vec<_>>()
+                .join(""),
+            _ => format!(
+                "<storm>{}</storm>",
+                (0..rng.below(8))
+                    .map(|_| *rng.pick(&fragments))
+                    .collect::<Vec<_>>()
+                    .join("")
+            ),
+        };
+        let storm = Storm::parse_bytes(text.as_bytes());
+        let rendered = storm.serialize();
+        let again = Storm::parse_bytes(rendered.as_bytes());
+        assert_eq!(
+            again.serialize(),
+            rendered,
+            "storm serialize must be a fixpoint for {text:?}"
+        );
+        // Accessors the editor uses on every rule.
+        for rule in &storm.rules {
+            let _ = rule.name();
+            let _ = rule.comment();
+            let _ = rule.attr("mode");
+        }
+    }
+}
+
+#[test]
+fn texture_random_and_mutated_never_panics_or_escapes() {
+    use modforge_core::image::import_texture;
+    use modforge_core::tex::convert::{convert, import, Options, Output};
+    let mut rng = Rng::new(0xC0FF_EE0B);
+    let root = sandbox("texture");
+    let out_dir = root.join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    // Plausible headers, truncated/garbage bodies: claimed sizes
+    // stay modest so a decoder bug shows as Err, not a real OOM.
+    let png_header = |rng: &mut Rng| {
+        let mut d = b"\x89PNG\r\n\x1A\n".to_vec();
+        d.extend_from_slice(&13u32.to_be_bytes());
+        d.extend_from_slice(b"IHDR");
+        d.extend_from_slice(&(rng.below(4096) as u32).to_be_bytes());
+        d.extend_from_slice(&(rng.below(4096) as u32).to_be_bytes());
+        d.extend_from_slice(&[8, 6, 0, 0, 0]);
+        d.extend(rng.bytes(256));
+        d
+    };
+    let tiff_header = |rng: &mut Rng| {
+        let mut d = if rng.below(2) == 0 {
+            b"II*\0".to_vec()
+        } else {
+            b"MM\0*".to_vec()
+        };
+        d.extend(rng.bytes(512));
+        d
+    };
+    // Valid DDS seed: mutations reach decode/encode paths that
+    // random headers almost never do.
+    let dds_seed = modforge_core::tex::codec::encode_dds(
+        &[200u8; 16 * 16 * 4],
+        16,
+        16,
+        modforge_core::tex::codec::Target::Bc3,
+        true,
+    )
+    .unwrap();
+    for i in 0..500 {
+        let (name, data) = match rng.below(5) {
+            0 => ("fuzz_diff.dds", {
+                let mut d = b"DDS ".to_vec();
+                d.extend(rng.bytes(512));
+                d
+            }),
+            1 => ("fuzz_diff.png", png_header(&mut rng)),
+            2 => ("fuzz_diff.tif", tiff_header(&mut rng)),
+            3 => ("fuzz_diff.png", rng.bytes(512)),
+            _ => ("fuzz_diff.dds", mutate(&mut rng, &dds_seed)),
+        };
+        // In-memory import path (GUI icon/texture import).
+        let result = import_texture(name, &data, None);
+        if let Some(dds) = result.converted_dds() {
+            assert!(dds.len() <= 64 * 1024 * 1024);
+        }
+        let _ = result.summary();
+        // File convert/import paths, output pinned inside sandbox.
+        let input = root.join(name);
+        std::fs::write(&input, &data).unwrap();
+        let opts = Options {
+            output: Output::Dir(out_dir.clone()),
+            ..Options::default()
+        };
+        let _ = convert(&input, &opts);
+        let _ = import(&input, &opts);
+        assert_contained(&root, 64 * 1024 * 1024);
+        let _ = i;
+        std::fs::remove_file(&input).unwrap();
+        let _ = std::fs::remove_dir_all(&out_dir);
+        std::fs::create_dir_all(&out_dir).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
