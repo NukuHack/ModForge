@@ -4058,13 +4058,11 @@ impl App {
                     self.config_selected = Some(i);
                 }
             }
-            Some(RowAction::Enable(i)) => {
-                if self.config_edit(|doc| doc.enable_commented(i)) {
-                    self.config_selected = Some(i);
-                    self.config_selected_catalog = None;
-                }
+            Some(RowAction::Enable(i)) if self.config_edit(|doc| doc.enable_commented(i)) => {
+                self.config_selected = Some(i);
+                self.config_selected_catalog = None;
             }
-            None => {}
+            Some(RowAction::Enable(_)) | None => {}
         }
         ui.horizontal(|ui| {
             if ui.button("＋ Setting").clicked() {
