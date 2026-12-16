@@ -683,6 +683,15 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     if root.tag == "Material" {
         return audit_material_root(&root);
     }
+    if root.tag == "StatsConfig" {
+        // Network stats config; its <stat> rows only
+        // coincidentally match the game stat registry, so report
+        // it as one unused family instead of unknown rows.
+        return AuditOutcome::Findings(vec![(
+            AuditCategory::XmlUnused,
+            format!(".{ext} root=<StatsConfig> children=[group, category]"),
+        )]);
+    }
     // Known-used shapes that yield no table items.
     if root.tag == "kcd_mod"
         || (root.tag == "Entity" && root.attr("Name").is_some())
@@ -905,6 +914,18 @@ fn audit_candidate(name: &str) -> bool {
 /// `example_limit` caps example paths kept per signature.
 #[must_use]
 pub fn audit_all_paks(root: &Path, example_limit: usize) -> AuditReport {
+    // Example locations are relative to the parent of `root`, so
+    // auditing a game install reads `Data/Scripts.pak:Quests/…`
+    // (pak + full inner path, relative to the KCD2 root) instead
+    // of just `Scripts.pak:…`.
+    let base = if root.is_file() {
+        root.parent()
+            .and_then(|parent| parent.file_name())
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    } else {
+        root.file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    };
     let mut report = AuditReport::default();
     let mut grouped: std::collections::BTreeMap<(AuditCategory, String), AuditFinding> =
         std::collections::BTreeMap::new();
@@ -940,11 +961,16 @@ pub fn audit_all_paks(root: &Path, example_limit: usize) -> AuditReport {
          root: &Path,
          report: &mut AuditReport,
          record: &mut dyn FnMut(String, AuditOutcome, &mut AuditReport)| {
-            let source = pak
+            let rel = pak
                 .strip_prefix(root)
                 .unwrap_or(pak)
                 .to_string_lossy()
                 .replace('\\', "/");
+            let source = if base.is_empty() {
+                rel
+            } else {
+                format!("{base}/{rel}")
+            };
             report.sources += 1;
             let _ = crate::pak::read_entries_each(pak, audit_candidate, |name, data| {
                 if let Some(Ok(data)) = data {
@@ -978,7 +1004,12 @@ pub fn audit_all_paks(root: &Path, example_limit: usize) -> AuditReport {
                     && let Ok(data) = std::fs::read(path)
                 {
                     let outcome = audit_entry(&rel, &data);
-                    record(rel, outcome, &mut report);
+                    let location = if base.is_empty() {
+                        rel
+                    } else {
+                        format!("{base}/{rel}")
+                    };
+                    record(location, outcome, &mut report);
                 }
             }
         }
