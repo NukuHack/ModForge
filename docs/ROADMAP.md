@@ -16,7 +16,6 @@ Ideas that are not implemented yet (pull requests welcome).
 - Code signing / notarisation of the Windows and macOS packages.
 
 **Editors / UX**
-- Undo/redo in the item, lang, STORM, script and config editors. (Recovery dumps cover crashes; undo is the everyday version. Too big to bolt on casually — needs a per-editor history design.)
 - Screenshots/GIF in the README (needs a real desktop session to capture honestly).
 
 **Performance**

@@ -306,6 +306,41 @@ impl App {
                 if primary_button(ui, "Save").clicked() {
                     self.save_config();
                 }
+                let (can_undo, can_redo) = (
+                    self.config_history.can_undo(),
+                    self.config_history.can_redo(),
+                );
+                let mut do_undo = ui
+                    .add_enabled(can_undo, egui::Button::new(self.t("ui_undo")))
+                    .clicked();
+                let mut do_redo = ui
+                    .add_enabled(can_redo, egui::Button::new(self.t("ui_redo")))
+                    .clicked();
+                if ui.ctx().memory(|m| m.focused().is_none()) {
+                    let (u, r) = ui.input_mut(|i| {
+                        (
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
+                            i.consume_key(
+                                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                                egui::Key::Z,
+                            ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
+                        )
+                    });
+                    do_undo |= u && can_undo;
+                    do_redo |= r && can_redo;
+                }
+                if do_undo || do_redo {
+                    let state = if do_undo {
+                        self.config_history.undo()
+                    } else {
+                        self.config_history.redo()
+                    };
+                    if let Some(doc) = state {
+                        self.config_doc = Some(doc);
+                        self.config_dirty = true;
+                        self.config_reset_selection();
+                    }
+                }
                 let reload_label = if self.config_dirty {
                     "Reload / discard"
                 } else {
@@ -317,6 +352,9 @@ impl App {
                     self.config_doc = Some(cfg::CfgDocument::load(&path));
                     self.config_path = Some(path);
                     self.config_dirty = false;
+                    if let Some(doc) = &self.config_doc {
+                        self.config_history = crate::editors::History::new(doc.clone());
+                    }
                     self.config_reset_selection();
                 }
             }
@@ -593,6 +631,10 @@ impl App {
         }
         if changed {
             self.config_dirty = true;
+            if let Some(doc) = &self.config_doc {
+                let snapshot = doc.clone();
+                self.config_history.checkpoint(&snapshot, false);
+            }
         }
         match action {
             Some(RowAction::Select(i)) => {
@@ -1066,6 +1108,10 @@ impl App {
             }
             if merged_keys > 0 {
                 self.config_dirty = true;
+                if let Some(doc) = &self.config_doc {
+                    let snapshot = doc.clone();
+                    self.config_history.checkpoint(&snapshot, true);
+                }
                 self.config_selected = None;
                 self.config_clear_merge();
                 self.success(format!(
@@ -1659,6 +1705,9 @@ impl App {
         self.config_doc = Some(cfg::CfgDocument::load(&path));
         self.config_path = Some(path);
         self.config_dirty = false;
+        if let Some(doc) = &self.config_doc {
+            self.config_history = crate::editors::History::new(doc.clone());
+        }
         self.config_reset_selection();
     }
 

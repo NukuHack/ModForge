@@ -185,6 +185,9 @@ pub struct ScriptsState {
     pub scripts: Vec<modforge_core::lua::LuaScript>,
     pub selected: Option<usize>,
     pub text: String,
+    /// Text as last opened/saved; `dirty` is derived from it so
+    /// undoing back to the saved text clears the unsaved state.
+    pub saved_text: String,
     pub dirty: bool,
     pub search: String,
     /// Autocomplete popup state for the script editor.

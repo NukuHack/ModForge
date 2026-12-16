@@ -1236,4 +1236,19 @@
 		<Cell/>
 		<Cell>Export</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_undo</Cell>
+		<Cell/>
+		<Cell>Undo</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_redo</Cell>
+		<Cell/>
+		<Cell>Redo</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo_hint</Cell>
+		<Cell/>
+		<Cell>Ctrl+Z / Ctrl+Shift+Z when no text field is focused</Cell>
+	</Row>
 </Table>

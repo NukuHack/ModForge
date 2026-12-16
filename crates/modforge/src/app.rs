@@ -393,6 +393,7 @@ pub struct App {
     pub config_doc: Option<modforge_core::cfg::CfgDocument>,
     pub config_path: Option<PathBuf>,
     pub config_dirty: bool,
+    pub config_history: crate::editors::History<modforge_core::cfg::CfgDocument>,
     pub config_search: String,
     pub config_catalog_search: String,
     /// None = all categories (was the magic string "All").
@@ -512,6 +513,7 @@ impl App {
             config_doc: None,
             config_path: None,
             config_dirty: false,
+            config_history: crate::editors::History::default(),
             config_search: String::new(),
             config_catalog_search: String::new(),
             config_catalog_category: None,

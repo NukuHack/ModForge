@@ -106,8 +106,9 @@ small, but verify each:
 
 - [x] Export preview ("files that will change" modal before export, also
   appended to the checker findings) and `--export-plan <mod-id>` CLI dry-run.
-- [ ] Undo/redo is still the biggest everyday gap. Start with the script
-  editor (`TextEdit` has undo built in).
+- [x] Undo/redo: script editor per-file egui undo (cross-file contamination
+  fixed) + snapshot History with buttons/Ctrl+Z for item, lang, STORM and
+  config editors.
 - [ ] README screenshots are still missing.
 - [ ] Add a "how to add a page" section to `ARCHITECTURE.md` now that pages
   are separate files.

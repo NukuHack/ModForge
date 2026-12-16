@@ -29,6 +29,93 @@ enum EditorKind {
     Lang,
 }
 
+/// Snapshot undo/redo for one editor buffer. Checkpoints are
+/// coalesced (typing is one step per ~800 ms pause, not per
+/// keystroke) and capped; a new checkpoint clears the redo
+/// stack. Text fields keep egui's own per-field undo while
+/// focused — this history is the structural/whole-buffer one,
+/// driven by the Undo/Redo buttons and Ctrl+Z/Y when no text
+/// field has focus.
+pub struct History<T: Clone + PartialEq> {
+    past: Vec<T>,
+    future: Vec<T>,
+    last: Option<std::time::Instant>,
+}
+
+impl<T: Clone + PartialEq> Default for History<T> {
+    fn default() -> Self {
+        History {
+            past: Vec::new(),
+            future: Vec::new(),
+            last: None,
+        }
+    }
+}
+
+impl<T: Clone + PartialEq> History<T> {
+    const CAP: usize = 100;
+
+    pub fn new(initial: T) -> Self {
+        History {
+            past: vec![initial],
+            future: Vec::new(),
+            last: None,
+        }
+    }
+
+    /// Record `state` after a change. Coalesced checkpoints
+    /// replace the top instead of pushing, so a typing burst is
+    /// one undo step; `force` always pushes (structural ops).
+    pub fn checkpoint(&mut self, state: &T, force: bool) {
+        if self.past.last() == Some(state) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let coalesce = !force
+            && self
+                .last
+                .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(800))
+            && self.past.len() > 1;
+        if coalesce {
+            if let Some(top) = self.past.last_mut() {
+                top.clone_from(state);
+            }
+        } else {
+            self.past.push(state.clone());
+            if self.past.len() > Self::CAP {
+                self.past.remove(0);
+            }
+        }
+        self.future.clear();
+        self.last = Some(now);
+    }
+
+    pub const fn can_undo(&self) -> bool {
+        self.past.len() > 1
+    }
+
+    pub const fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    pub fn undo(&mut self) -> Option<T> {
+        if !self.can_undo() {
+            return None;
+        }
+        let current = self.past.pop()?;
+        self.future.push(current);
+        self.last = None;
+        self.past.last().cloned()
+    }
+
+    pub fn redo(&mut self) -> Option<T> {
+        let next = self.future.pop()?;
+        self.past.push(next.clone());
+        self.last = None;
+        Some(next)
+    }
+}
+
 pub struct ItemEditor {
     pub item: ModItem,
     /// Draft path prefix: interned into the item only on focus loss, so
@@ -38,6 +125,7 @@ pub struct ItemEditor {
     pub source: Option<usize>,
     pub target_mod: Option<usize>,
     pub dirty: bool,
+    pub history: History<ModItem>,
 }
 
 pub struct LangEditor {
@@ -45,9 +133,10 @@ pub struct LangEditor {
     pub language: Language,
     pub target_mod: Option<usize>,
     pub dirty: bool,
+    pub history: History<Vec<LangEntry>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LangEntry {
     pub attr: Option<String>,
     pub key: String,
@@ -60,6 +149,7 @@ pub struct StormEditor {
     pub target_mod: Option<usize>,
     pub selected: Option<usize>,
     pub dirty: bool,
+    pub history: History<ModItem>,
 }
 
 impl StormEditor {
@@ -98,6 +188,7 @@ impl App {
         }
         if item.is_storm() {
             self.storm_editor = Some(StormEditor {
+                history: History::new(item.clone()),
                 item,
                 target_mod: source,
                 selected: Some(0),
@@ -107,6 +198,7 @@ impl App {
             return;
         }
         self.item_editor = Some(ItemEditor {
+            history: History::new(item.clone()),
             prefix_draft: item.path_prefix().unwrap_or_default().to_owned(),
             original: item.clone(),
             item,
@@ -123,7 +215,7 @@ impl App {
             return;
         }
         let language = self.lang_choice;
-        let entries = item
+        let entries: Vec<LangEntry> = item
             .lang_attributes()
             .iter()
             .map(|a| {
@@ -136,6 +228,7 @@ impl App {
             })
             .collect();
         self.lang_editor = Some(LangEditor {
+            history: History::new(entries.clone()),
             entries,
             language,
             target_mod: self.lang_source.or(self.item_source),
@@ -151,12 +244,14 @@ impl App {
             ));
             return;
         }
+        let entries = vec![LangEntry {
+            attr: None,
+            key,
+            value,
+        }];
         self.lang_editor = Some(LangEditor {
-            entries: vec![LangEntry {
-                attr: None,
-                key,
-                value,
-            }],
+            history: History::new(entries.clone()),
+            entries,
             language: self.lang_choice,
             target_mod: self.lang_source,
             dirty: false,
@@ -337,7 +432,9 @@ impl App {
             });
         });
         if changed {
-            editor.dirty = true;
+            editor.dirty = editor.item != editor.original;
+            let snapshot = editor.item.clone();
+            editor.history.checkpoint(&snapshot, false);
         }
 
         // live preview
@@ -366,6 +463,81 @@ impl App {
             };
             ui.label(egui::RichText::new(text).color(color).italics());
         });
+        // Undo/redo: buttons always; Ctrl+Z/Y only when no text
+        // field has focus (focused fields keep egui's own undo).
+        let (can_undo, can_redo) = match kind {
+            EditorKind::Item => self.item_editor.as_ref().map_or((false, false), |e| {
+                (e.history.can_undo(), e.history.can_redo())
+            }),
+            EditorKind::Lang => self.lang_editor.as_ref().map_or((false, false), |e| {
+                (e.history.can_undo(), e.history.can_redo())
+            }),
+        };
+        let no_focus = ui.ctx().memory(|m| m.focused().is_none());
+        let (undo_key, redo_key) = if no_focus {
+            ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
+                    i.consume_key(
+                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                        egui::Key::Z,
+                    ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
+                )
+            })
+        } else {
+            (false, false)
+        };
+        let mut do_undo = undo_key && can_undo;
+        let mut do_redo = redo_key && can_redo;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(can_undo, egui::Button::new(self.t("ui_undo")))
+                .clicked()
+            {
+                do_undo = true;
+            }
+            if ui
+                .add_enabled(can_redo, egui::Button::new(self.t("ui_redo")))
+                .clicked()
+            {
+                do_redo = true;
+            }
+            ui.label(
+                egui::RichText::new(self.t("ui_undo_hint"))
+                    .color(MUTED)
+                    .size(11.0),
+            );
+        });
+        if do_undo || do_redo {
+            match kind {
+                EditorKind::Item => {
+                    if let Some(editor) = &mut self.item_editor {
+                        let state = if do_undo {
+                            editor.history.undo()
+                        } else {
+                            editor.history.redo()
+                        };
+                        if let Some(item) = state {
+                            editor.item = item;
+                            editor.dirty = editor.item != editor.original;
+                        }
+                    }
+                }
+                EditorKind::Lang => {
+                    if let Some(editor) = &mut self.lang_editor {
+                        let state = if do_undo {
+                            editor.history.undo()
+                        } else {
+                            editor.history.redo()
+                        };
+                        if let Some(entries) = state {
+                            editor.entries = entries;
+                            editor.dirty = true;
+                        }
+                    }
+                }
+            }
+        }
         ui.horizontal(|ui| {
             if primary_button(ui, &self.t("ui_save_changes")).clicked() {
                 match kind {
@@ -529,6 +701,8 @@ impl App {
         }
         if changed && let Some(editor) = &mut self.lang_editor {
             editor.dirty = true;
+            let snapshot = editor.entries.clone();
+            editor.history.checkpoint(&snapshot, false);
         }
         self.edit_status_and_buttons(ui, EditorKind::Lang);
     }
@@ -602,6 +776,8 @@ impl App {
                 editor.storm_mut().rules.push(rule);
                 editor.selected = Some(editor.storm().rules.len() - 1);
                 editor.dirty = true;
+                let snapshot = editor.item.clone();
+                editor.history.checkpoint(&snapshot, true);
             }
             let label = format!("✎ {}", self.t("ui_save_to_mod"));
             let target = self.storm_editor.as_ref().and_then(|e| e.target_mod);
@@ -610,6 +786,43 @@ impl App {
                 editor.target_mod = target;
             }
             save = clicked;
+            let (can_undo, can_redo) = self.storm_editor.as_ref().map_or((false, false), |e| {
+                (e.history.can_undo(), e.history.can_redo())
+            });
+            let mut do_undo = ui
+                .add_enabled(can_undo, egui::Button::new(self.t("ui_undo")))
+                .clicked();
+            let mut do_redo = ui
+                .add_enabled(can_redo, egui::Button::new(self.t("ui_redo")))
+                .clicked();
+            if ui.ctx().memory(|m| m.focused().is_none()) {
+                let (u, r) = ui.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
+                        i.consume_key(
+                            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                            egui::Key::Z,
+                        ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
+                    )
+                });
+                do_undo |= u && can_undo;
+                do_redo |= r && can_redo;
+            }
+            if (do_undo || do_redo)
+                && let Some(editor) = &mut self.storm_editor
+            {
+                let state = if do_undo {
+                    editor.history.undo()
+                } else {
+                    editor.history.redo()
+                };
+                if let Some(item) = state {
+                    editor.item = item;
+                    editor.dirty = true;
+                    let rules = editor.storm().rules.len();
+                    editor.selected = editor.selected.filter(|i| *i < rules);
+                }
+            }
             if danger_button(ui, &self.t("ui_back")).clicked() {
                 self.navigate_back();
             }
@@ -698,6 +911,8 @@ impl App {
         });
         if changed && let Some(editor) = &mut self.storm_editor {
             editor.dirty = true;
+            let snapshot = editor.item.clone();
+            editor.history.checkpoint(&snapshot, false);
         }
         // XML preview
         card(ui, "XML", |ui| {
@@ -1219,4 +1434,43 @@ fn node_list_editor(ui: &mut egui::Ui, nodes: &mut Vec<XmlNode>, default_tag: &s
                 .inner
         },
     )
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::History;
+
+    #[test]
+    fn undo_redo_and_branch() {
+        let mut h = History::new(0);
+        assert!(!h.can_undo());
+        h.checkpoint(&1, true);
+        h.checkpoint(&2, true);
+        assert_eq!(h.undo(), Some(1));
+        assert_eq!(h.undo(), Some(0));
+        assert_eq!(h.undo(), None);
+        assert_eq!(h.redo(), Some(1));
+        // New checkpoint clears the redo branch.
+        h.checkpoint(&5, true);
+        assert!(!h.can_redo());
+        assert_eq!(h.undo(), Some(1));
+    }
+
+    #[test]
+    fn coalescing_and_cap() {
+        let mut h = History::new(0);
+        h.checkpoint(&1, false);
+        // Within 800 ms and past the initial state: replaces top.
+        h.checkpoint(&2, false);
+        assert_eq!(h.undo(), Some(0));
+        let mut h = History::new(0);
+        for i in 1..=150 {
+            h.checkpoint(&i, true);
+        }
+        let mut steps = 0;
+        while h.undo().is_some() {
+            steps += 1;
+        }
+        assert_eq!(steps, 99);
+    }
 }

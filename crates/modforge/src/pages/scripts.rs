@@ -281,14 +281,30 @@ impl App {
             job.wrap.max_width = wrap_width;
             ui.fonts_mut(|f| f.layout_job(job))
         };
+        // Per-file id: egui's undoer lives in TextEditState keyed
+        // by widget id, so a shared auto-id would let Ctrl+Z in
+        // one script resurrect the previous script's text (and
+        // Save would write it to this script's path).
+        let editor_id = (
+            "script_editor",
+            self.scripts.mod_id.clone(),
+            self.scripts
+                .selected
+                .and_then(|i| self.scripts.scripts.get(i))
+                .map(|s| s.inner.clone())
+                .unwrap_or_default(),
+        );
         let mut output = egui::TextEdit::multiline(&mut self.scripts.text)
+            .id_salt(editor_id)
             .code_editor()
             .desired_width(ui.available_width())
             .desired_rows(28)
             .layouter(&mut layouter)
             .show(ui);
         if output.response.changed() {
-            self.scripts.dirty = true;
+            // Derived, not sticky: undo back to the saved text
+            // is clean again.
+            self.scripts.dirty = self.scripts.text != self.scripts.saved_text;
         }
         self.scripts.editor_focused = output.response.has_focus();
         let cursor_char = output.cursor_range.map(|r| r.primary.index.0);
@@ -308,7 +324,7 @@ impl App {
         {
             let new_cursor =
                 modforge_core::lua::apply_completion(&mut self.scripts.text, cursor, &comp, item);
-            self.scripts.dirty = true;
+            self.scripts.dirty = self.scripts.text != self.scripts.saved_text;
             self.scripts.editor_cursor = Some(new_cursor);
             self.scripts.completion_dismissed = None;
             let char_index = byte_to_char(&self.scripts.text, new_cursor);
@@ -319,7 +335,7 @@ impl App {
         }
         ui.label(
             egui::RichText::new(
-                "Autocomplete: type a name or System. — ↑↓ select, Tab/Enter accept, Esc dismiss",
+                "Autocomplete: type a name or System. — ↑↓ select, Tab/Enter accept, Esc dismiss · Ctrl+Z undo, Ctrl+Shift+Z redo",
             )
             .color(MUTED)
             .size(11.0),
@@ -816,6 +832,7 @@ impl App {
         self.scripts.scripts = modforge_core::lua::collect_scripts(&folder);
         self.scripts.selected = None;
         self.scripts.text.clear();
+        self.scripts.saved_text.clear();
         self.scripts.dirty = false;
         self.scripts.editor_cursor = None;
         self.scripts.completion_dismissed = None;
@@ -920,6 +937,7 @@ impl App {
         self.scripts.tab = ScriptsTab::Scripts;
         match result {
             Ok(text) => {
+                self.scripts.saved_text.clone_from(&text);
                 self.scripts.text = text;
                 self.scripts.dirty = false;
                 self.scripts.editor_cursor = None;
@@ -997,6 +1015,7 @@ impl App {
         // mid-save would lose the script being saved.
         match modforge_core::util::write_atomic(dest, self.scripts.text.as_bytes()) {
             Ok(()) => {
+                self.scripts.saved_text.clone_from(&self.scripts.text);
                 self.scripts.dirty = false;
                 self.success(format!("Saved {}", dest.display()));
                 if was_pak {
