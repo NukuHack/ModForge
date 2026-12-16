@@ -1,6 +1,6 @@
 //! Plain DDS <-> RGBA8 helpers.
 use crate::tex::{Result, TexError};
-use rusty_dds::{Dds, DecodeContent, EncodeLayout, SubresourceId};
+use rusty_dds::{Dds, DdsBase, DdsView, DecodeContent, EncodeLayout, SubresourceId};
 
 /// Largest DDS payload we are willing to load (guards against hostile headers).
 pub const MAX_DDS_BYTES: usize = 1 << 30;
@@ -23,11 +23,15 @@ impl std::fmt::Debug for Rgba {
 
 /// Decode mip 0 (layer 0, face 0) of any supported DDS to RGBA8.
 pub fn decode_dds(bytes: &[u8]) -> Result<Rgba> {
-    let dds = Dds::read_limited(bytes, MAX_DDS_BYTES)?;
-    decode_dds_obj(&dds)
+    // Zero-copy view: read_limited would copy the whole payload
+    // (icons decode through here at load). Cap preserved.
+    if bytes.len() > MAX_DDS_BYTES + 148 {
+        return Err(TexError::msg("DDS payload too large"));
+    }
+    decode_dds_obj(&DdsView::parse(bytes)?)
 }
 
-pub fn decode_dds_obj(dds: &Dds) -> Result<Rgba> {
+pub fn decode_dds_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> Result<Rgba> {
     let id = SubresourceId::new(0, 0, 0);
     // SNORM channels wrap through the 8-bit path; remap via f32 instead
     if matches!(
@@ -109,7 +113,7 @@ pub fn encode_dds(
         layout.mipmap_levels = 32 - width.max(height).leading_zeros();
     }
     let dds = Dds::encode_from_rgba8(rgba, layout)?;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(148 + dds.data.len());
     dds.write(&mut out)?;
     Ok(out)
 }

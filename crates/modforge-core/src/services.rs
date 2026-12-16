@@ -102,23 +102,23 @@ fn tree_child_attributes(element: &XmlNode) -> Vec<Attribute> {
         .children
         .iter()
         .zip(indexed_child_names(&element.children))
-        .map(|(child, name)| Attribute::new(&name, AttrValue::XmlNode(index_tree_node(child))))
+        .map(|(child, name)| Attribute {
+            name: crate::model::intern(&name),
+            value: AttrValue::XmlNode(index_tree_node(child, name)),
+        })
         .collect()
 }
 
 /// Apply `[i]` suffixes to duplicate sibling tags, recursively.
-fn index_tree_node(node: &XmlNode) -> XmlNode {
+fn index_tree_node(node: &XmlNode, tag: String) -> XmlNode {
     XmlNode {
-        tag: node.tag.clone(),
+        tag,
         attrs: node.attrs.clone(),
         children: node
             .children
             .iter()
             .zip(indexed_child_names(&node.children))
-            .map(|(child, name)| XmlNode {
-                tag: name,
-                ..index_tree_node(child)
-            })
+            .map(|(child, name)| index_tree_node(child, name))
             .collect(),
         text: node.text.clone(),
     }
@@ -408,7 +408,10 @@ pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
         .rfind('/')
         .map_or((None, inner), |i| (Some(&inner[..i]), &inner[i + 1..]));
     let xml_file = mod_xml_file(name, &target_mod.id, true);
-    let new_inner = parent.map_or_else(|| xml_file.clone(), |p| format!("{p}/{xml_file}"));
+    let new_inner = match parent {
+        Some(p) => format!("{p}/{xml_file}"),
+        None => xml_file,
+    };
     let mut copy = src.clone();
     copy.path = src.path.with_inner(&new_inner);
     copy
@@ -492,7 +495,8 @@ fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -
         parent.join(mod_xml_file(&file_name, &mod_data.id, true))
     };
     let body = if entry.class == "Storm" {
-        item.storm().cloned().unwrap_or_default().serialize()
+        item.storm()
+            .map_or_else(|| Storm::default().serialize(), Storm::serialize)
     } else {
         item_element(item).render(0)
     };
@@ -524,16 +528,20 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
     };
     // Index existing rows by (parent, tag, id) once: scanning the
     // group per item is O(n^2) on thousand-row tables (soul, role).
-    let existing_rows: usize = root.children.iter().map(|g| g.children.len()).sum();
-    let mut index: IndexMap<(String, String, String), (usize, usize)> =
-        IndexMap::with_capacity(existing_rows + items.len());
+    // Keys borrow the registry's &'static names: only rows in the
+    // group a lookup would ask for can ever match, so other groups
+    // are not indexed (and no group/tag strings are cloned per row).
+    type RowIndex = IndexMap<(&'static str, &'static str), IndexMap<String, (usize, usize)>>;
+    let mut index = RowIndex::new();
     for (gi, group) in root.children.iter().enumerate() {
         for (ci, child) in group.children.iter().enumerate() {
             if let Some(entry) = ItemEntry::by_xml_obj_name(&child.tag) {
-                index.insert(
-                    (group.tag.clone(), child.tag.clone(), entry.id_of(child)),
-                    (gi, ci),
-                );
+                if group.tag == entry.parent_name {
+                    index
+                        .entry((entry.parent_name, entry.xml_obj_name))
+                        .or_default()
+                        .insert(entry.id_of(child), (gi, ci));
+                }
             }
         }
     }
@@ -553,18 +561,23 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
         };
         let new_el = item_element(item);
         let id_val = entry.id_of(&new_el);
-        let key = (entry.parent_name.to_owned(), new_el.tag.clone(), id_val);
-        let existing = if key.2.trim_matches('+').trim().is_empty() {
+        let existing = if id_val.trim_matches('+').trim().is_empty() {
             None
         } else {
-            index.get(&key).copied()
+            index
+                .get(&(entry.parent_name, entry.xml_obj_name))
+                .and_then(|rows| rows.get(&id_val))
+                .copied()
         };
         if let Some((egi, ci)) = existing {
             root.children[egi].children[ci] = new_el;
         } else {
             let ci = root.children[gi].children.len();
             root.children[gi].children.push(new_el);
-            index.insert(key, (gi, ci));
+            index
+                .entry((entry.parent_name, entry.xml_obj_name))
+                .or_default()
+                .insert(id_val, (gi, ci));
         }
     }
     // deterministic element order (Java: HashSet order), borrowed keys
@@ -574,9 +587,10 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
             .map(|i| i.entry)
             .find(|e| e.parent_name == group.tag)
         {
-            group
-                .children
-                .sort_by_cached_key(|a| (a.tag.clone(), entry.id_of(a)));
+            // Stable sorts compose: by id, then by tag == (tag, id)
+            // order without cloning every row's tag into the key.
+            group.children.sort_by_cached_key(|a| entry.id_of(a));
+            group.children.sort_by(|a, b| a.tag.cmp(&b.tag));
         }
     }
     write_xml(&to_us_ascii(&root.render(0)), out)
@@ -635,7 +649,9 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PakScanFailure {
     pub name: String,
-    pub reason: String,
+    /// Borrowed for the common skipped-binary verdict: a full-game
+    /// scan records ~546k failures, most of them that one string.
+    pub reason: std::borrow::Cow<'static, str>,
 }
 
 /// Per-pak (or loose-files) scan outcome.
@@ -654,13 +670,18 @@ impl PakScanReport {
     pub fn total(&self) -> usize {
         self.parsed + self.failed.len()
     }
-    fn fail(&mut self, name: &str, reason: String) {
+    fn fail(&mut self, name: &str, reason: impl Into<std::borrow::Cow<'static, str>>) {
+        let reason = reason.into();
         self.failed.push(PakScanFailure {
             name: name.to_owned(),
             reason,
         });
     }
-    fn record(&mut self, name: &str, result: std::result::Result<(&'static str, usize), String>) {
+    fn record(
+        &mut self,
+        name: &str,
+        result: std::result::Result<(&'static str, usize), std::borrow::Cow<'static, str>>,
+    ) {
         match result {
             Ok((kind, items)) => {
                 self.parsed += 1;
@@ -776,7 +797,10 @@ fn parse_json_lenient(data: &[u8]) -> std::result::Result<serde_json::Value, ser
 }
 
 /// Try to parse one entry. Ok((kind, items extracted)) or Err(reason).
-fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str, usize), String> {
+fn classify_entry(
+    name: &str,
+    data: &[u8],
+) -> std::result::Result<(&'static str, usize), std::borrow::Cow<'static, str>> {
     let raw_ext = extension_of(name);
     let ext = if raw_ext.bytes().any(|b| b.is_ascii_uppercase()) {
         std::borrow::Cow::Owned(raw_ext.to_ascii_lowercase())
@@ -786,7 +810,7 @@ fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str,
     match ext.as_ref() {
         // .mtl material files are XML too (5k+ of them in the game)
         "xml" | "ent" | "manifest" | "ui" | "mtl" => {
-            let root = parse(data).ok_or("XML parse failed")?;
+            let root = parse(data).ok_or(std::borrow::Cow::Borrowed("XML parse failed"))?;
             let mut items = Vec::new();
             let mut seen = SeenItems::new();
             read_items_from_root(
@@ -800,36 +824,36 @@ fn classify_entry(name: &str, data: &[u8]) -> std::result::Result<(&'static str,
         }
         "json" => parse_json_lenient(data)
             .map(|_| ("json", 0))
-            .map_err(|e| format!("JSON parse failed: {e}")),
+            .map_err(|e| format!("JSON parse failed: {e}").into()),
         "lua" => decode_text(data)
             .map(|_| ("lua", 0))
-            .ok_or_else(|| "not valid text".to_owned()),
+            .ok_or_else(|| "not valid text".into()),
         "cfg" | "ini" => decode_text(data)
             .map(|text| {
                 let _ = crate::cfg::CfgDocument::parse(&text);
                 ("cfg", 0)
             })
-            .ok_or_else(|| "not valid text".to_owned()),
+            .ok_or_else(|| "not valid text".into()),
         // .dtd is a DTD, not an XML document; it is plain text
         "txt" | "md" | "csv" | "tsv" | "html" | "htm" | "css" | "js" | "properties" | "log"
         | "dtd" => decode_text(data)
             .map(|_| ("text", 0))
-            .ok_or_else(|| "not valid text".to_owned()),
+            .ok_or_else(|| "not valid text".into()),
         _ => {
             // Unknown or no extension: really try. Sniff the content.
             let Some(text) = decode_text(data) else {
-                return Err("binary content".to_owned());
+                return Err("binary content".into());
             };
             let trimmed = text.trim_start_matches('\u{feff}').trim_start();
             if trimmed.starts_with('<') {
                 return parse(data)
                     .map(|_| ("xml", 0))
-                    .ok_or_else(|| "XML parse failed".to_owned());
+                    .ok_or(std::borrow::Cow::Borrowed("XML parse failed"));
             }
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
                 return parse_json_lenient(data)
                     .map(|_| ("json", 0))
-                    .map_err(|e| format!("JSON parse failed: {e}"));
+                    .map_err(|e| format!("JSON parse failed: {e}").into());
             }
             Ok(("text", 0))
         }
@@ -847,7 +871,7 @@ fn scan_entries(
     };
     for name in names {
         if is_obvious_binary(name) {
-            report.fail(name, "skipped (binary/image/table)".to_owned());
+            report.fail(name, "skipped (binary/image/table)");
             continue;
         }
         match read(name) {
@@ -880,7 +904,7 @@ fn scan_one_pak(pak: &Path, root: &Path) -> PakScanReport {
         pak,
         |name| !is_obvious_binary(name),
         |name, data| match data {
-            None => report.fail(name, "skipped (binary/image/table)".to_owned()),
+            None => report.fail(name, "skipped (binary/image/table)"),
             Some(Err(e)) => report.fail(name, format!("could not read entry: {e}")),
             Some(Ok(data)) => report.record(name, classify_entry(name, &data)),
         },
@@ -888,7 +912,7 @@ fn scan_one_pak(pak: &Path, root: &Path) -> PakScanReport {
     if let Err(e) = opened {
         // The pak never opened (or blew the entry cap): every file
         // in it counts as not parsed, named when the index reads.
-        let reason = format!("could not open pak: {e}");
+        let reason: std::borrow::Cow<'static, str> = format!("could not open pak: {e}").into();
         let failed = match crate::pak::entry_names(pak) {
             Ok(names) if !names.is_empty() => names
                 .into_iter()
@@ -1027,10 +1051,10 @@ pub fn icon_rgba_by_id(
 ) -> Option<crate::tex::codec::Rgba> {
     // Placeholder ids (buffs carry them) fall back to the
     // crime-investigation bunny — deliberate, nukuhack likes it.
-    let key = if raw == "0" || raw.eq_ignore_ascii_case("replaceme") {
-        FALLBACK_ICON_ID.to_owned()
+    let key: std::borrow::Cow<'_, str> = if raw == "0" || raw.eq_ignore_ascii_case("replaceme") {
+        FALLBACK_ICON_ID.into()
     } else {
-        raw.to_lowercase()
+        raw.to_lowercase().into()
     };
     let icon = mod_data.get_icon(&key).or_else(|| game.get_icon(&key))?;
     crate::tex::codec::decode_dds(&icon.data).ok()
@@ -1382,8 +1406,9 @@ fn pack_voiceovers(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
             &parent,
             dest,
             |rel| {
-                let lo = rel.to_lowercase();
-                lo.starts_with("dialog/") && crate::util::ends_with_ignore_case(&lo, ".ogg")
+                rel.get(.."dialog/".len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case("dialog/"))
+                    && crate::util::ends_with_ignore_case(rel, ".ogg")
             },
             &mut exported,
         )?;
@@ -1400,10 +1425,13 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
         return Ok(Vec::new());
     }
     let loose = |rel: &str| {
-        let lo = rel.to_lowercase();
-        !lo.starts_with("_stage/")
-            && !crate::util::ends_with_ignore_case(&lo, ".pak")
-            && !lo.starts_with("libs/tables/")
+        let starts_ci = |prefix: &str| {
+            rel.get(..prefix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        };
+        !starts_ci("_stage/")
+            && !crate::util::ends_with_ignore_case(rel, ".pak")
+            && !starts_ci("libs/tables/")
     };
     let has_loose = any_file(&data, |f| {
         f.strip_prefix(&data)
@@ -1430,16 +1458,18 @@ pub fn diff_table_rows(modified: &[ModItem], reference: &[ModItem]) -> Vec<ModIt
         attrs.sort();
         attrs
     };
-    let reference_map: IndexMap<(&'static str, &str), Vec<(&'static str, String)>> = reference
+    // Index references only; fingerprinting all ~73k base rows to
+    // diff a handful of modified ones serialized every attribute.
+    let reference_map: IndexMap<(&'static str, &str), &ModItem> = reference
         .iter()
-        .map(|i| ((i.entry.class, i.id.as_str()), fingerprint(i)))
+        .map(|i| ((i.entry.class, i.id.as_str()), i))
         .collect();
     modified
         .iter()
         .filter(|item| {
             reference_map
                 .get(&(item.entry.class, item.id.as_str()))
-                .is_none_or(|fp| *fp != fingerprint(item))
+                .is_none_or(|reference| fingerprint(reference) != fingerprint(item))
         })
         .cloned()
         .collect()

@@ -65,7 +65,7 @@ pub fn collect_scripts(mod_folder: &Path) -> Vec<LuaScript> {
                 .collect()
         },
     );
-    scripts.sort_by_key(|s| s.inner.to_lowercase());
+    scripts.sort_by_cached_key(|s| s.inner.to_lowercase());
     scripts
 }
 

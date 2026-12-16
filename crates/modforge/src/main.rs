@@ -151,7 +151,7 @@ impl ScanFilter {
 
 fn scan_paks(args: &[String]) -> std::process::ExitCode {
     let mut filter = ScanFilter::default();
-    let mut path_arg: Option<String> = None;
+    let mut path_arg: Option<&str> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -205,7 +205,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                 if path_arg.is_some() {
                     return usage_error(&format!("unexpected extra argument '{other}'"));
                 }
-                path_arg = Some(other.to_owned());
+                path_arg = Some(other);
             }
         }
     }
@@ -317,17 +317,17 @@ fn show_settings() -> std::process::ExitCode {
 fn set_setting(args: &[String]) -> std::process::ExitCode {
     let (key, value) = match args {
         [pair] => match pair.split_once('=') {
-            Some((k, v)) if !k.trim().is_empty() => (k.trim().to_owned(), v.to_owned()),
+            Some((k, v)) if !k.trim().is_empty() => (k.trim(), v),
             _ => return usage_error("expected KEY=VALUE (see: ModForge --settings)"),
         },
-        [key, value] => (key.clone(), value.clone()),
+        [key, value] => (key.as_str(), value.as_str()),
         _ => {
             eprintln!("usage: ModForge --set KEY=VALUE  (one setting at a time; see --settings)");
             return std::process::ExitCode::from(2);
         }
     };
     let (path, mut config) = load_config();
-    match config.set_setting(&key, &value) {
+    match config.set_setting(key, value) {
         Ok(canonical) => {
             if config.save(&path) {
                 println!("{canonical}");

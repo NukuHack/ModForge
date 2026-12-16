@@ -49,10 +49,14 @@ pub fn capital_start(s: &str) -> String {
 
 #[must_use]
 pub fn remove_blank_lines(inp: &str) -> String {
-    inp.lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::with_capacity(inp.len());
+    for line in inp.lines().filter(|l| !l.trim().is_empty()) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 #[must_use]

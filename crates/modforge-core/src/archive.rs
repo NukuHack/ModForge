@@ -241,14 +241,13 @@ pub fn safe_name(name: &str) -> String {
 #[must_use]
 pub fn archive_stem(archive: &Path) -> String {
     let name = os_string(archive.file_name());
-    let lo = name.to_lowercase();
-    [".tar.gz", ".tgz", ".tar", ".zip", ".7z", ".rar", ".gz"]
+    match [".tar.gz", ".tgz", ".tar", ".zip", ".7z", ".rar", ".gz"]
         .iter()
-        .find(|ext| lo.ends_with(**ext))
-        .map_or_else(
-            || name.clone(),
-            |ext| name[..name.len() - ext.len()].to_owned(),
-        )
+        .find(|ext| crate::util::ends_with_ignore_case(&name, ext))
+    {
+        Some(ext) => name[..name.len() - ext.len()].to_owned(),
+        None => name,
+    }
 }
 
 fn extract(archive: &Path, staging: &Path) -> Result<()> {
@@ -317,7 +316,7 @@ fn extract_gzip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()>
     let mut decoder = flate2::read::GzDecoder::new(file);
     let (head, n) = read_head(&mut decoder)?;
     let is_tar = n > 262 && &head[257..262] == b"ustar";
-    let chained = std::io::Cursor::new(head[..n].to_vec()).chain(decoder);
+    let chained = std::io::Cursor::new(head).take(n as u64).chain(decoder);
     if is_tar {
         extract_tar(chained, staging, guard)
     } else {

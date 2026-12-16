@@ -588,7 +588,9 @@ pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
     for (source, path) in sources.iter().enumerate() {
         for entry in read_entries(path)? {
             let key = entry.name.to_lowercase();
-            display_names.entry(key.clone()).or_insert(entry.name);
+            if !display_names.contains_key(&key) {
+                display_names.insert(key.clone(), entry.name);
+            }
             entries.entry(key).or_default().push(MergeCandidate {
                 source,
                 size: entry.data.len(),
@@ -662,18 +664,18 @@ pub fn execute_merge(
         )));
     }
     // winner source per entry
-    let mut wanted: std::collections::BTreeMap<usize, Vec<String>> =
+    let mut wanted: std::collections::BTreeMap<usize, Vec<&String>> =
         std::collections::BTreeMap::new();
     for (key, candidates) in &plan.entries {
         let winner = choices
             .get(key)
             .copied()
             .unwrap_or_else(|| candidates.first().map_or(0, |c| c.source));
-        wanted.entry(winner).or_default().push(key.clone());
+        wanted.entry(winner).or_default().push(key);
     }
     let mut merged: Vec<(String, Vec<u8>)> = Vec::new();
     for (source, keys) in wanted {
-        let key_set: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
+        let key_set: std::collections::HashSet<&str> = keys.iter().map(|k| k.as_str()).collect();
         for entry in read_entries(&plan.sources[source])? {
             let key = entry.name.to_lowercase();
             if key_set.contains(key.as_str()) {
@@ -682,7 +684,7 @@ pub fn execute_merge(
             }
         }
     }
-    merged.sort_by_key(|a| a.0.to_lowercase());
+    merged.sort_by_cached_key(|a| a.0.to_lowercase());
     merged.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
     let report = MergeReport {
         entries: merged.len(),

@@ -97,11 +97,11 @@ pub enum Modal {
         body: String,
     },
     AddToMod {
-        item: Box<ModItem>,
+        item: std::rc::Rc<ModItem>,
         selected: usize,
     },
     AddBundleToMod {
-        items: Vec<ModItem>,
+        items: std::rc::Rc<Vec<ModItem>>,
         selected: usize,
         new_ids: bool,
     },
@@ -126,7 +126,7 @@ pub enum ConfirmAction {
     DeleteMod(usize),
     DeleteItem {
         mod_index: usize,
-        item: Box<ModItem>,
+        item: std::rc::Rc<ModItem>,
     },
     DeleteStormRule(usize),
     DiscardAndGo(Page),
@@ -818,17 +818,17 @@ impl App {
                         self.success_key("ui_mod_exported", &[&name]);
                     }
                     if let Some(version) = bumped {
+                        self.info_key("ui_version_bumped", &[&version]);
+                        if self.edit_mod.is_some() {
+                            self.mod_form.version.clone_from(&version);
+                        }
                         if let Some(m) = self
                             .forge
                             .as_mut()
                             .and_then(|f| f.mods.iter_mut().find(|m| m.id == name))
                         {
-                            m.mod_version = version.clone();
+                            m.mod_version = version;
                         }
-                        if self.edit_mod.is_some() {
-                            self.mod_form.version = version.clone();
-                        }
-                        self.info_key("ui_version_bumped", &[&version]);
                     }
                 }
                 JobMsg::ConflictScan(scan) => {
@@ -1145,13 +1145,9 @@ impl App {
             return;
         };
         let mut close = false;
-        let mut action: Option<ConfirmAction> = None;
-        let mut add_to_mod: Option<(ModItem, usize)> = None;
-        let mut add_bundle: Option<(Vec<ModItem>, usize, bool)> = None;
-        let mut restore: Option<PathBuf> = None;
-        let mut whitelist: Option<Vec<String>> = None;
-        let mut open_url: Option<String> = None;
-        let mut export_anyway: Option<usize> = None;
+        // Payloads move out of `modal` after the window closes;
+        // cloning them on click would copy whole items/bundles.
+        let mut confirmed = false;
 
         egui::Window::new("modal")
             .title_bar(false)
@@ -1171,12 +1167,12 @@ impl App {
                     Modal::Confirm {
                         title,
                         body,
-                        action: a,
+                        action: _,
                     } => {
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
                         ui.label(body.as_str());
-                        close = self.modal_action(ui, "OK", || action = Some(a.clone()));
+                        close = self.modal_action(ui, "OK", || confirmed = true);
                     }
                     Modal::Message { title, body } => {
                         ui.heading(title.as_str());
@@ -1189,16 +1185,13 @@ impl App {
                             close = true;
                         }
                     }
-                    Modal::AddToMod { item, selected } => {
+                    Modal::AddToMod { selected, .. } => {
                         ui.heading(self.t("ui_add_to_mod_title"));
                         ui.label(self.t("ui_add_to_mod_prompt"));
                         ui.add_space(8.0);
                         self.modal_mod_combo(ui, "add_to_mod", selected);
-                        let sel = *selected;
                         let add_label = self.t("ui_add");
-                        close = self.modal_action(ui, &add_label, || {
-                            add_to_mod = Some(((**item).clone(), sel));
-                        });
+                        close = self.modal_action(ui, &add_label, || confirmed = true);
                     }
                     Modal::AddBundleToMod {
                         items,
@@ -1211,12 +1204,9 @@ impl App {
                         }
                         ui.add_space(8.0);
                         self.modal_mod_combo(ui, "add_bundle_to_mod", selected);
-                        let sel = *selected;
                         ui.checkbox(new_ids, "Assign new random ids (recommended)");
                         let add_label = self.t("ui_add");
-                        close = self.modal_action(ui, &add_label, || {
-                            add_bundle = Some((items.clone(), sel, *new_ids));
-                        });
+                        close = self.modal_action(ui, &add_label, || confirmed = true);
                     }
                     Modal::RestoreMod { entries, selected } => {
                         ui.heading(self.t("ui_mod_restore"));
@@ -1227,13 +1217,13 @@ impl App {
                             for (i, entry) in entries.iter().enumerate() {
                                 let name = entry
                                     .file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .map(|n| n.to_string_lossy())
                                     .unwrap_or_default();
-                                ui.selectable_value(&mut sel, i, name);
+                                ui.selectable_value(&mut sel, i, &*name);
                             }
                         });
                         *selected = sel;
-                        close = self.modal_action(ui, "OK", || restore = entries.get(sel).cloned());
+                        close = self.modal_action(ui, "OK", || confirmed = true);
                     }
                     Modal::Whitelist { entries } => {
                         ui.heading(self.t("ui_conflicts_whitelist"));
@@ -1244,15 +1234,7 @@ impl App {
                                 ui.checkbox(selected, label.as_str());
                             }
                         });
-                        close = self.modal_action(ui, "OK", || {
-                            whitelist = Some(
-                                entries
-                                    .iter()
-                                    .filter(|(_, s)| *s)
-                                    .map(|(l, _)| l.clone())
-                                    .collect(),
-                            );
-                        });
+                        close = self.modal_action(ui, "OK", || confirmed = true);
                     }
                     Modal::UpdateAvailable(release) => {
                         ui.heading(self.t("ui_update_title"));
@@ -1261,11 +1243,10 @@ impl App {
                             "ui_update_available",
                             &[&release.tag, modforge_core::update::app_version()],
                         ));
-                        close =
-                            self.modal_action(ui, "OK", || open_url = Some(release.url.clone()));
+                        close = self.modal_action(ui, "OK", || confirmed = true);
                     }
                     Modal::ExportCheck {
-                        mod_index,
+                        mod_index: _,
                         body,
                         errors,
                         warnings,
@@ -1281,43 +1262,50 @@ impl App {
                         Self::modal_scroll(ui, "modal_about", 300.0, |ui| {
                             ui.label(body.as_str());
                         });
-                        close = self.modal_action(ui, "OK", || export_anyway = Some(*mod_index));
+                        close = self.modal_action(ui, "OK", || confirmed = true);
                     }
                 }
             });
 
         if !close {
             self.modal = Some(modal);
+            return;
         }
-        if let Some(action) = action {
-            self.run_confirm(action);
+        if !confirmed {
+            return;
         }
-        if let Some((item, mod_index)) = add_to_mod {
-            self.add_item_to_mod(&item, mod_index);
-        }
-        if let Some((items, mod_index, new_ids)) = add_bundle {
-            self.add_bundle_to_mod(&items, mod_index, new_ids);
-        }
-        if let Some(entry) = restore {
-            self.restore_mod(&entry);
-        }
-        if let Some(labels) = whitelist {
-            self.conflict_prefs.whitelist = labels.into_iter().collect();
-            if let Some(forge) = &self.forge {
-                let _ = self
-                    .conflict_prefs
-                    .save(&forge.config_dir.join("conflict-checker.properties"));
+        match modal {
+            Modal::Confirm { action, .. } => self.run_confirm(action),
+            Modal::AddToMod { item, selected } => self.add_item_to_mod(&item, selected),
+            Modal::AddBundleToMod {
+                items,
+                selected,
+                new_ids,
+            } => self.add_bundle_to_mod(&items, selected, new_ids),
+            Modal::RestoreMod { entries, selected } => {
+                if let Some(entry) = entries.get(selected) {
+                    self.restore_mod(entry);
+                }
             }
-            if let Some(scan) = self.conflict_scan.take() {
-                self.refresh_conflict_report(&scan);
-                self.conflict_scan = Some(scan);
+            Modal::Whitelist { entries } => {
+                self.conflict_prefs.whitelist = entries
+                    .into_iter()
+                    .filter(|(_, s)| *s)
+                    .map(|(l, _)| l)
+                    .collect();
+                if let Some(forge) = &self.forge {
+                    let _ = self
+                        .conflict_prefs
+                        .save(&forge.config_dir.join("conflict-checker.properties"));
+                }
+                if let Some(scan) = self.conflict_scan.take() {
+                    self.refresh_conflict_report(&scan);
+                    self.conflict_scan = Some(scan);
+                }
             }
-        }
-        if let Some(url) = open_url {
-            open_in_browser(&url);
-        }
-        if let Some(mod_index) = export_anyway {
-            self.start_export(mod_index);
+            Modal::UpdateAvailable(release) => open_in_browser(&release.url),
+            Modal::ExportCheck { mod_index, .. } => self.start_export(mod_index),
+            Modal::Message { .. } => {}
         }
     }
 
@@ -1362,18 +1350,20 @@ impl App {
         };
         let target_id = target.id.clone();
         let target_name = target.name.clone();
-        let to_add: Vec<ModItem> = if new_ids {
-            let mut taken: std::collections::HashSet<String> = forge
+        let cloned;
+        let to_add: &[ModItem] = if new_ids {
+            let mut taken: std::collections::HashSet<&str> = forge
                 .game
                 .items
                 .iter()
                 .chain(forge.mods.iter().flat_map(|m| m.items.iter()))
-                .map(|i| i.id.clone())
+                .map(|i| i.id.as_str())
                 .collect();
-            taken.extend(items.iter().map(|i| i.id.clone()));
-            modforge_core::relations::clone_bundle(items, &taken)
+            taken.extend(items.iter().map(|i| i.id.as_str()));
+            cloned = modforge_core::relations::clone_bundle(items, &taken);
+            &cloned
         } else {
-            items.to_vec()
+            items
         };
         let count = to_add.len();
         if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {

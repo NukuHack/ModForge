@@ -198,16 +198,19 @@ impl App {
                 ui.label(&labels[0]);
                 let resp = ui.text_edit_singleline(&mut editor.prefix_draft);
                 if resp.lost_focus() {
-                    let prefix = editor.prefix_draft.trim().to_owned();
-                    if prefix != editor.item.path_prefix() {
-                        if prefix.is_empty() {
+                    let trimmed_len = editor.prefix_draft.trim().len();
+                    if editor.prefix_draft.trim() != editor.item.path_prefix() {
+                        if trimmed_len == 0 {
                             editor.item.remove_path_prefix();
                         } else {
+                            let prefix = editor.prefix_draft.trim().to_owned();
                             editor.item.set_path_prefix(&prefix);
                         }
                         changed = true;
                     }
-                    editor.prefix_draft = prefix;
+                    if trimmed_len != editor.prefix_draft.len() {
+                        editor.prefix_draft = editor.prefix_draft.trim().to_owned();
+                    }
                 }
                 if ui.button(&labels[1]).clicked() {
                     editor.prefix_draft.clear();
@@ -330,40 +333,41 @@ impl App {
         });
     }
 
-    fn validate_editor_item(&mut self, item: &ModItem) -> bool {
+    fn validate_editor_item(&self, item: &ModItem) -> Result<(), String> {
         if item.id.trim().is_empty() {
-            self.error_key("ui_no_item", &[]);
-            return false;
+            return Err(self.t("ui_no_item"));
         }
         if let Some((name, v)) = item.attributes().iter().find_map(|attr| match &attr.value {
             AttrValue::Uuid(v) if !v.is_empty() && !is_uuid(v) => Some((attr.name, v)),
             _ => None,
         }) {
-            self.error(format!("{name}: '{v}' is not a valid UUID"));
-            return false;
+            return Err(format!("{name}: '{v}' is not a valid UUID"));
         }
-        true
+        Ok(())
     }
 
     fn save_item_editor(&mut self) {
         let Some(editor) = &self.item_editor else {
             return;
         };
-        let item = editor.item.clone();
         let source = editor.source;
-        let original = editor.original.clone();
-        if !self.validate_editor_item(&item) {
+        if let Err(msg) = self.validate_editor_item(&editor.item) {
+            self.error(msg);
             return;
         }
         match source {
             Some(mod_index) => {
-                if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
-                    upsert_item(&mut m.items, &original, item.clone());
+                // Two copies are inherent: one lands in the mod, one
+                // becomes the editor's new "original" snapshot.
+                let Self {
+                    forge, item_editor, ..
+                } = self;
+                let editor = item_editor.as_mut().unwrap();
+                if let Some(m) = forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
+                    upsert_item(&mut m.items, &editor.original, editor.item.clone());
                 }
-                if let Some(e) = &mut self.item_editor {
-                    e.original = item;
-                    e.dirty = false;
-                }
+                editor.original.clone_from(&editor.item);
+                editor.dirty = false;
                 self.mark_unexported(mod_index);
                 self.success_key("ui_item_changes_saved", &[]);
             }
@@ -375,23 +379,24 @@ impl App {
     }
 
     fn item_editor_add_to_mod(&mut self) {
-        let Some(editor) = &self.item_editor else {
+        let Some(mut editor) = self.item_editor.take() else {
             return;
         };
         let Some(target) = editor.target_mod else {
+            self.item_editor = Some(editor);
             self.warn_key("ui_select_mod_first", &[]);
             return;
         };
-        let item = editor.item.clone();
-        if !self.validate_editor_item(&item) {
+        if let Err(msg) = self.validate_editor_item(&editor.item) {
+            self.item_editor = Some(editor);
+            self.error(msg);
             return;
         }
-        self.add_item_to_mod(&item, target);
-        if let Some(e) = &mut self.item_editor {
-            e.dirty = false;
-            e.source = Some(target);
-            e.original = e.item.clone();
-        }
+        self.add_item_to_mod(&editor.item, target);
+        editor.dirty = false;
+        editor.source = Some(target);
+        editor.original.clone_from(&editor.item);
+        self.item_editor = Some(editor);
     }
 
     // ── Lang edit page ────────────────────────────────────────────────────
@@ -413,17 +418,13 @@ impl App {
                     // Java silently discarded edits here; refuse instead.
                     self.warn_key("ui_unsaved_changes", &[]);
                 } else {
-                    let keys: Vec<String> = self
+                    let values: Vec<String> = self
                         .lang_editor
                         .as_ref()
                         .unwrap()
                         .entries
                         .iter()
-                        .map(|e| e.key.clone())
-                        .collect();
-                    let values: Vec<String> = keys
-                        .iter()
-                        .map(|k| self.lookup_local(chosen, k).unwrap_or_default())
+                        .map(|e| self.lookup_local(chosen, &e.key).unwrap_or_default())
                         .collect();
                     let editor = self.lang_editor.as_mut().unwrap();
                     editor.language = chosen;
@@ -563,17 +564,23 @@ impl App {
             let editor = self.storm_editor.as_mut().unwrap();
             ui.horizontal(|ui| {
                 ui.label(format!("{category_label}:"));
-                let mut cat = editor.storm().category.clone().unwrap_or_default();
-                if ui
-                    .add(egui::TextEdit::singleline(&mut cat).hint_text("Miscellaneous"))
-                    .changed()
-                {
-                    editor.storm_mut().category = if cat.trim().is_empty() {
-                        None
-                    } else {
-                        Some(cat)
-                    };
+                let was_none = editor.storm().category.is_none();
+                let cat = editor.storm_mut().category.get_or_insert_with(String::new);
+                let edited = ui
+                    .add(egui::TextEdit::singleline(cat).hint_text("Miscellaneous"))
+                    .changed();
+                if edited {
+                    if editor
+                        .storm()
+                        .category
+                        .as_deref()
+                        .is_some_and(|c| c.trim().is_empty())
+                    {
+                        editor.storm_mut().category = None;
+                    }
                     changed = true;
+                } else if was_none {
+                    editor.storm_mut().category = None;
                 }
             });
             if !editor.storm().common_sources.is_empty() {
@@ -663,10 +670,14 @@ impl App {
             for key in ["name", "comment", "mode"] {
                 ui.horizontal(|ui| {
                     ui.label(format!("{key}:"));
-                    let mut value = rule.attr(key).to_owned();
-                    if ui.text_edit_singleline(&mut value).changed() {
-                        rule.set_attr(key, &value);
-                        changed = true;
+                    if let Some((_, value)) = rule.attrs.iter_mut().find(|(name, _)| name == key) {
+                        changed |= ui.text_edit_singleline(value).changed();
+                    } else {
+                        let mut value = String::new();
+                        if ui.text_edit_singleline(&mut value).changed() {
+                            rule.set_attr(key, &value);
+                            changed = true;
+                        }
                     }
                 });
             }
@@ -749,14 +760,16 @@ impl App {
             self.warn_key("ui_select_mod_first", &[]);
             return;
         };
-        let mut item = editor.item.clone();
-        item.body = modforge_core::model::ItemBody::Storm(storm.clone());
-        if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(target)) {
-            upsert_item(&mut m.items, &item.clone(), item);
-        }
         if let Some(e) = &mut self.storm_editor {
             *e.storm_mut() = storm;
             e.dirty = false;
+        }
+        let item = self.storm_editor.as_ref().unwrap().item.clone();
+        if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(target)) {
+            match m.items.iter_mut().find(|i| *i == &item) {
+                Some(slot) => *slot = item,
+                None => m.items.push(item),
+            }
         }
         self.mark_unexported(target);
         self.success_key("ui_item_changes_saved", &[]);
@@ -819,16 +832,17 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
     let mut changed = false;
     let info = field_info(attr.name);
     ui.horizontal_top(|ui| {
-        let label = info.label_or(attr.name).to_owned();
+        let label = info.label_or(attr.name);
         ui.allocate_ui_with_layout(
             egui::vec2(210.0, 20.0),
             egui::Layout::left_to_right(egui::Align::TOP),
             |ui| {
-                ui.strong(label).on_hover_text(if info.help.is_empty() {
-                    attr.name.to_owned()
+                let hover: std::borrow::Cow<'_, str> = if info.help.is_empty() {
+                    attr.name.into()
                 } else {
-                    format!("{} — {}", attr.name, info.help)
-                });
+                    format!("{} — {}", attr.name, info.help).into()
+                };
+                ui.strong(label).on_hover_text(hover);
             },
         );
         match &mut attr.value {
@@ -883,8 +897,9 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                 {
                     *items = text
                         .split([',', ' ', '\n'])
-                        .map(|s| s.trim().to_owned())
+                        .map(str::trim)
                         .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
                         .collect();
                     changed = true;
                 }
@@ -962,16 +977,17 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
             .selected_text("▾")
             .width(36.0)
             .show_ui(ui, |ui| {
-                let needle = param.key().to_owned();
-                for info in BUFF_PARAMS
+                let needle = param.key();
+                let matches: Vec<_> = BUFF_PARAMS
                     .iter()
                     .filter(|info| {
                         needle.is_empty()
-                            || modforge_core::util::contains_ignore_case(info.key, &needle)
-                            || modforge_core::util::contains_ignore_case(info.display_name, &needle)
+                            || modforge_core::util::contains_ignore_case(info.key, needle)
+                            || modforge_core::util::contains_ignore_case(info.display_name, needle)
                     })
                     .take(80)
-                {
+                    .collect();
+                for info in matches {
                     if ui
                         .selectable_label(
                             param.key() == info.key,
@@ -980,7 +996,7 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
                         .on_hover_text(info.description)
                         .clicked()
                     {
-                        *param.key_mut() = info.key.to_string();
+                        info.key.clone_into(param.key_mut());
                         changed = true;
                     }
                 }
@@ -1008,8 +1024,9 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
                         match param {
                             BuffParam::Op { op: slot, .. } => *slot = op,
                             BuffParam::Flag(text) => {
+                                let key = std::mem::take(text);
                                 *param = BuffParam::Op {
-                                    key: text.clone(),
+                                    key,
                                     op,
                                     value: 0.0,
                                 };
@@ -1020,7 +1037,8 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
                 }
                 if ui.selectable_label(current_op.is_none(), "flag").clicked() {
                     if let BuffParam::Op { key, .. } = param {
-                        *param = BuffParam::Flag(key.clone());
+                        let key = std::mem::take(key);
+                        *param = BuffParam::Flag(key);
                         changed = true;
                     }
                 }

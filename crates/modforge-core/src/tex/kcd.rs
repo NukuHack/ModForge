@@ -10,7 +10,7 @@
 //! The complete payload is therefore `[.N, ..., .2, .1, main]`.
 use crate::tex::codec::MAX_DDS_BYTES;
 use crate::tex::{Result, TexError};
-use rusty_dds::{Dds, SubresourceId};
+use rusty_dds::{Dds, DdsView, SubresourceId};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 4] = b"DDS ";
@@ -67,7 +67,7 @@ fn collect_mips(base: &Path, alpha: bool) -> Result<(Vec<Vec<u8>>, Vec<PathBuf>)
 }
 
 fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: &[Vec<u8>], what: &str) -> Result<Dds> {
-    let mut main = if trimmed_magic {
+    let main = if trimmed_magic {
         let mut v = Vec::with_capacity(file.len() + 4);
         v.extend_from_slice(MAGIC);
         v.extend_from_slice(&file);
@@ -76,25 +76,32 @@ fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: &[Vec<u8>], what: &str) 
         file
     };
     let hl = header_len(&main)?;
-    let tail = main.split_off(hl); // main == header now, tail == smallest mips
-    let total = main.len() + chunks.iter().map(Vec::len).sum::<usize>() + tail.len();
-    if total > MAX_DDS_BYTES {
+    let tail = &main[hl..]; // smallest mips, already in the main file
+    let payload_len = chunks.iter().map(Vec::len).sum::<usize>() + tail.len();
+    if payload_len > MAX_DDS_BYTES {
         return Err(TexError::msg(format!(
             "{what}: texture larger than {} MiB",
             MAX_DDS_BYTES >> 20
         )));
     }
-    main.reserve(total - main.len());
-    for c in chunks {
-        main.extend_from_slice(c);
-    }
-    main.extend_from_slice(&tail);
     let fail = |e: rusty_dds::Error| {
         TexError::msg(format!(
             "{what}: failed to load all necessary MIP levels ({e})"
         ))
     };
-    let dds = Dds::read_limited(main.as_slice(), MAX_DDS_BYTES).map_err(fail)?;
+    // Header via zero-copy view; payload assembled once, directly
+    // into the owned Dds (read_limited would copy it a second time).
+    let view = DdsView::parse(&main).map_err(fail)?;
+    let mut data = Vec::with_capacity(payload_len);
+    for c in chunks {
+        data.extend_from_slice(c);
+    }
+    data.extend_from_slice(tail);
+    let dds = Dds {
+        header: view.header,
+        header10: view.header10,
+        data,
+    };
     // The reader tolerates short payloads; verify the *last* mip is fully present.
     let mips = dds.header.mip_map_count.unwrap_or(1).max(1);
     dds.surface(SubresourceId::new(mips - 1, 0, 0))

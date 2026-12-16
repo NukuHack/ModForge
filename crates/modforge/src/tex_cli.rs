@@ -108,12 +108,10 @@ fn convert_cmd(args: &[String], importer: bool) -> Result<ExitCode, String> {
         let mut failed = 0;
         for (file, r) in &results {
             match r {
-                Ok(out) => println!(
-                    "ok    {} -> {}",
-                    file.display(),
-                    out.last()
-                        .map_or(String::new(), |p| p.display().to_string())
-                ),
+                Ok(out) => match out.last() {
+                    Some(p) => println!("ok    {} -> {}", file.display(), p.display()),
+                    None => println!("ok    {} -> ", file.display()),
+                },
                 Err(e) => {
                     failed += 1;
                     eprintln!("FAIL  {}: {e}", file.display());

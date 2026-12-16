@@ -147,7 +147,11 @@ pub fn import_texture(
     } else {
         image::load_from_memory(bytes)
             .map(|img| {
-                let rgba = img.to_rgba8();
+                // to_rgba8() copies even when already RGBA8
+                let rgba = match img {
+                    image::DynamicImage::ImageRgba8(buf) => buf,
+                    img => img.to_rgba8(),
+                };
                 let (w, h) = rgba.dimensions();
                 let format = image::guess_format(bytes)
                     .map_or_else(|_| "Raster".into(), |f| format!("{f:?}"));
@@ -283,8 +287,16 @@ impl KcdPrefs {
             props.set("input", self.input.clone());
             props.set("output", self.output.clone());
         }
-        let mut copy = self.clone();
-        for (key, value) in Self::BOOL_KEYS.into_iter().zip(copy.bool_fields()) {
+        let values = [
+            self.save_raw,
+            self.separate_gloss,
+            self.delete_source,
+            self.recursive,
+            self.remember_paths,
+            self.importer,
+            self.png,
+        ];
+        for (key, value) in Self::BOOL_KEYS.into_iter().zip(values) {
             props.set(key, value.to_string());
         }
         props.save_atomic(path, "ModForge KCD converter")

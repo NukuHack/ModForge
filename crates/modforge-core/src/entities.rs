@@ -168,7 +168,7 @@ pub fn collect_entities(mod_folder: &Path) -> Vec<EntityDef> {
                 .collect()
         },
     );
-    entities.sort_by_key(|e| e.name.to_lowercase());
+    entities.sort_by_cached_key(|e| e.name.to_lowercase());
     entities
 }
 

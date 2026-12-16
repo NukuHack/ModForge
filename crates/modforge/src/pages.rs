@@ -46,12 +46,12 @@ impl ModForm {
         }
     }
     fn apply(&self, m: &mut ModData) {
-        m.id = self.id.clone();
-        m.name = self.name.clone();
-        m.author = self.author.clone();
-        m.mod_version = self.version.clone();
-        m.created_on = self.created_on.clone();
-        m.description = self.description.clone();
+        m.id.clone_from(&self.id);
+        m.name.clone_from(&self.name);
+        m.author.clone_from(&self.author);
+        m.mod_version.clone_from(&self.version);
+        m.created_on.clone_from(&self.created_on);
+        m.description.clone_from(&self.description);
         m.modifies_level = self.modifies_level;
         m.supports_game_versions = self
             .supported
@@ -87,9 +87,8 @@ pub struct SkinState {
 pub struct MergeState {
     pub sources: Vec<PathBuf>,
     pub plan: Option<modforge_core::pak::MergePlan>,
-    /// Conflict keys + identical-duplicate count from the plan,
-    /// computed once on Analyze instead of scanning per frame.
-    pub conflicts: Vec<String>,
+    /// Identical-duplicate count from the plan, computed once on
+    /// Analyze instead of scanning per frame.
     pub identical: usize,
     pub choices: std::collections::HashMap<String, usize>,
     pub output: String,
@@ -99,6 +98,9 @@ pub struct MergeState {
 pub struct ScriptsState {
     /// None = base game (Scripts.pak, read-only).
     pub mod_index: Option<usize>,
+    /// Cached id of `mod_index` (empty for base game), refreshed
+    /// when it no longer matches the forge.
+    pub mod_id: String,
     pub source_chosen: bool,
     /// LoadScript targets missing from the current source, computed
     /// on reload (reading every script per frame is not an option
@@ -188,7 +190,7 @@ pub struct ItemDetailCache {
     pub related: Vec<(usize, &'static str, String, String)>,
     /// (attribute index, name, shown value, has Copy-XML button,
     /// referenced item id when the value itself is a link).
-    pub attrs: Vec<(usize, String, String, bool, Option<String>)>,
+    pub attrs: Vec<(usize, &'static str, String, bool, Option<String>)>,
     pub storm_xml: Option<String>,
 }
 
@@ -222,10 +224,10 @@ pub struct ConfigDuplicateDecision {
 
 /// One cvar-catalog row, pre-rendered for the catalog list.
 pub struct ConfigCatalogEntry {
-    pub key: String,
-    pub category: String,
-    pub description: String,
-    pub kind: String,
+    pub key: std::borrow::Cow<'static, str>,
+    pub category: std::borrow::Cow<'static, str>,
+    pub description: std::borrow::Cow<'static, str>,
+    pub kind: &'static str,
     pub is_command: bool,
 }
 
@@ -248,7 +250,7 @@ pub struct ConfigCache {
     filtered: Rc<Vec<usize>>,
     catalog_key: Option<(String, String, u64)>,
     categories_key: u64,
-    categories: Rc<Vec<String>>,
+    categories: Rc<Vec<&'static str>>,
     entries: Rc<Vec<ConfigCatalogEntry>>,
 }
 
@@ -395,12 +397,13 @@ pub fn vscroll_min(id_salt: &'static str, min_height: f32, max_height: f32) -> e
     vscroll(id_salt, max_height).min_scrolled_height(min_height)
 }
 
-pub fn truncate_ellipsis(text: String, limit: usize, keep: usize) -> String {
+pub fn truncate_ellipsis(mut text: String, limit: usize, keep: usize) -> String {
     if text.chars().count() > limit {
-        format!("{}…", text.chars().take(keep).collect::<String>())
-    } else {
-        text
+        let end = text.char_indices().nth(keep).map_or(text.len(), |(i, _)| i);
+        text.truncate(end);
+        text.push('…');
     }
+    text
 }
 
 /// One Related row: class, clickable label, muted detail.
@@ -569,9 +572,9 @@ fn small_hover_button(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, hov
     ui.small_button(label).on_hover_text(hover).clicked()
 }
 
-fn copy_button(ui: &mut egui::Ui, label: &str, text: String) -> bool {
+fn copy_button(ui: &mut egui::Ui, label: &str, text: &str) -> bool {
     if ui.button(label).clicked() {
-        ui.ctx().copy_text(text);
+        ui.ctx().copy_text(text.to_owned());
         true
     } else {
         false
@@ -759,12 +762,12 @@ fn cfg_line_matches(
     analysis: &cfg::CfgLineAnalysis,
     search_lower: &str,
 ) -> bool {
-    let mut haystack = match line {
+    let mut haystack: std::borrow::Cow<'_, str> = match line {
         cfg::CfgLine::Setting {
             key,
             value,
             comment,
-        } => format!("{key} {value} {}", comment.as_deref().unwrap_or_default()),
+        } => format!("{key} {value} {}", comment.as_deref().unwrap_or_default()).into(),
         cfg::CfgLine::Bind {
             key,
             command,
@@ -772,22 +775,20 @@ fn cfg_line_matches(
         } => format!(
             "bind {key} {command} {}",
             comment.as_deref().unwrap_or_default()
-        ),
-        cfg::CfgLine::Raw(text) => text.clone(),
+        )
+        .into(),
+        cfg::CfgLine::Raw(text) => text.as_str().into(),
     };
-    let key = line
-        .setting_key()
-        .map(str::to_owned)
-        .or_else(|| analysis.commented_key.clone());
-    if let Some(key) = key {
-        if let Some(info) = cfg::cvar_info(&key) {
+    if let Some(key) = line.setting_key().or(analysis.commented_key.as_deref()) {
+        if let Some(info) = cfg::cvar_info(key) {
+            let haystack = haystack.to_mut();
             haystack.push(' ');
             haystack.push_str(&info.category);
             haystack.push(' ');
             haystack.push_str(&info.description);
         }
     }
-    haystack.to_ascii_lowercase().contains(search_lower)
+    modforge_core::util::contains_ignore_case(&haystack, search_lower)
 }
 
 fn cfg_numeric_step(value: &str) -> f64 {
@@ -808,8 +809,10 @@ fn cfg_format_number(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         format!("{}", n as i64)
     } else {
-        let text = format!("{n:.6}");
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        let mut text = format!("{n:.6}");
+        let len = text.trim_end_matches('0').trim_end_matches('.').len();
+        text.truncate(len);
+        text
     }
 }
 
@@ -868,23 +871,28 @@ impl App {
             }
             // recently opened mods (roadmap): indices only, names
             // borrowed at render time instead of cloned per frame
-            let recent: Vec<usize> = self
-                .recent
-                .ids
-                .iter()
-                .filter_map(|id| self.forge.as_ref()?.mods.iter().position(|m| &m.id == id))
-                .collect();
-            if !recent.is_empty() {
-                ui.add_space(16.0);
-                muted_label(ui, self.t("ui_recent_mods"));
-                let mut open = None;
-                for &i in &recent {
-                    let m = &self.forge().mods[i];
-                    let name = if m.name.is_empty() { &m.id } else { &m.name };
-                    if sized_button(ui, btn, name.as_str()) {
-                        open = Some(i);
-                    }
+            let mut open = None;
+            let mut shown_recent = false;
+            for id in &self.recent.ids {
+                let Some(i) = self
+                    .forge
+                    .as_ref()
+                    .and_then(|f| f.mods.iter().position(|m| &m.id == id))
+                else {
+                    continue;
+                };
+                if !shown_recent {
+                    ui.add_space(16.0);
+                    muted_label(ui, self.t("ui_recent_mods"));
+                    shown_recent = true;
                 }
+                let m = &self.forge().mods[i];
+                let name = if m.name.is_empty() { &m.id } else { &m.name };
+                if sized_button(ui, btn, name.as_str()) {
+                    open = Some(i);
+                }
+            }
+            if shown_recent {
                 if let Some(i) = open {
                     self.open_mod_edit(i);
                     return;
@@ -895,11 +903,10 @@ impl App {
                 crate::app::open_in_browser("steam://rungameid/1771300");
             }
             if sized_button(ui, btn, self.t("ui_open_game_dir")) {
-                let dir = self.forge().user_config.game_dir.clone();
-                if dir.trim().is_empty() {
+                if self.forge().user_config.game_dir.trim().is_empty() {
                     self.warn_key("ui_loadout_no_gamedir", &[]);
                 } else {
-                    open_in_file_manager(std::path::Path::new(&dir));
+                    open_in_file_manager(std::path::Path::new(&self.forge().user_config.game_dir));
                 }
             }
         });
@@ -939,7 +946,6 @@ impl App {
         let hint = self.t("ui_search_all");
         search_field(ui, &mut self.mod_search, &hint, 280.0, Some("mod_search"));
         ui.add_space(8.0);
-        let user = self.forge().user_config.user_name.clone();
         let (unknown, editable_label, external_label, copy_label) = (
             self.t("ui_unknown"),
             self.t("ui_editable"),
@@ -948,8 +954,9 @@ impl App {
         );
         // Indices only: cloning five strings per mod (and lowercasing
         // the search per mod) every frame was pure waste.
-        let q = self.mod_search.trim().to_owned();
-        let mods: Vec<usize> = self
+        let q = self.mod_search.trim();
+        let user = &self.forge().user_config.user_name;
+        let mods: Vec<(usize, bool)> = self
             .forge
             .as_ref()
             .unwrap()
@@ -958,18 +965,25 @@ impl App {
             .enumerate()
             .filter(|(_, m)| {
                 q.is_empty()
-                    || modforge_core::util::contains_ignore_case(&m.name, &q)
-                    || modforge_core::util::contains_ignore_case(&m.id, &q)
-                    || modforge_core::util::contains_ignore_case(&m.author, &q)
+                    || modforge_core::util::contains_ignore_case(&m.name, q)
+                    || modforge_core::util::contains_ignore_case(&m.id, q)
+                    || modforge_core::util::contains_ignore_case(&m.author, q)
             })
-            .map(|(idx, _)| idx)
+            .map(|(idx, m)| {
+                let author = if m.author.is_empty() {
+                    unknown.as_str()
+                } else {
+                    m.author.as_str()
+                };
+                (idx, is_user_mod(author, user))
+            })
             .collect();
         let mut open: Option<usize> = None;
         card(ui, "", |ui| {
             if mods.is_empty() {
                 muted_label(ui, self.t("ui_mods_not_Found"));
             }
-            for &i in &mods {
+            for &(i, editable) in &mods {
                 let m = &self.forge().mods[i];
                 let (name, version, id) = (
                     if m.name.is_empty() { &m.id } else { &m.name },
@@ -981,7 +995,6 @@ impl App {
                 } else {
                     m.author.as_str()
                 };
-                let editable = is_user_mod(author, &user);
                 let resp = filled_frame(TITLEBAR, 8.0, (14, 10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1024,7 +1037,7 @@ impl App {
             &id,
             "New Mod",
             "Your mod description",
-            &forge.user_config.user_name.clone(),
+            &forge.user_config.user_name,
             "1.0",
             &modforge_core::util::today(),
         );
@@ -1043,15 +1056,15 @@ impl App {
             return;
         };
         if let Some(m) = load_mod(&folder) {
-            let forge = self.forge_mut();
-            if forge.mods.iter().any(|x| x.id == m.id) {
+            if self.forge().mods.iter().any(|x| x.id == m.id) {
                 self.warn_key("ui_mod_already_exists", &[&m.id]);
             } else {
-                let name = m.name.clone();
+                let msg = self.tf("ui_mod_imported", &[&m.name]);
+                let forge = self.forge_mut();
                 forge.mods.push(m);
                 let idx = forge.mods.len() - 1;
                 self.mark_unexported(idx);
-                self.success_key("ui_mod_imported", &[&name]);
+                self.success(msg);
             }
         } else {
             self.warn_key("ui_import_failed_mod_null", &[]);
@@ -1117,8 +1130,8 @@ impl App {
     }
 
     pub fn restore_mod(&mut self, entry: &std::path::Path) {
-        let game_dir = self.forge().user_config.game_dir.clone();
-        match trash_restore(entry, &mods_dir(&game_dir)) {
+        let result = trash_restore(entry, &mods_dir(&self.forge().user_config.game_dir));
+        match result {
             Ok(target) => {
                 let name = target
                     .file_name()
@@ -1137,8 +1150,7 @@ impl App {
         if let Some(m) = self.forge.as_ref().and_then(|f| f.mods.get(index)) {
             self.mod_form = ModForm::from_mod(m);
             self.edit_mod = Some(index);
-            let id = m.id.clone();
-            self.recent.push(&id);
+            self.recent.push(&m.id);
             if let Some(forge) = &self.forge {
                 let _ = self
                     .recent
@@ -1224,9 +1236,8 @@ impl App {
                 self.export_clicked(index);
             }
             if danger_button(ui, &self.t("ui_mod_delete")).clicked() {
-                let name = self.mod_form.name.clone();
                 let title = self.t("ui_confirm_delete");
-                let body = self.tf("ui_delete_mod_confirm", &[&name]);
+                let body = self.tf("ui_delete_mod_confirm", &[&self.mod_form.name]);
                 self.confirm(title, body, ConfirmAction::DeleteMod(index));
             }
             if ui
@@ -1262,7 +1273,7 @@ impl App {
             return false;
         }
         if !mod_id_valid(&self.mod_form.id) {
-            let msg = self.tf("ui_modid_invalid", &[&self.mod_form.id.clone()]);
+            let msg = self.tf("ui_modid_invalid", &[&self.mod_form.id]);
             self.error(msg);
             return false;
         }
@@ -1272,14 +1283,12 @@ impl App {
                 continue;
             }
             // game expects ^\d+\.\d+(\.\d+|\*)?$
-            let parts: Vec<&str> = v.split('.').collect();
-            let ok = (2..=3).contains(&parts.len())
-                && parts[..2]
-                    .iter()
-                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-                && parts.get(2).is_none_or(|p| {
-                    *p == "*" || (!p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-                });
+            let mut parts = v.split('.');
+            let numeric = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+            let ok = parts.next().is_some_and(numeric)
+                && parts.next().is_some_and(numeric)
+                && parts.next().is_none_or(|p| p == "*" || numeric(p))
+                && parts.next().is_none();
             if !ok {
                 self.error(format!(
                     "Invalid game version: {v} (expected e.g. 1.2 or 1.2.*)"
@@ -1301,27 +1310,31 @@ impl App {
                 .enumerate()
                 .any(|(i, m)| i != index && m.id == self.mod_form.id)
         }) {
-            let msg = self.tf("ui_mod_already_exists", &[&self.mod_form.id.clone()]);
+            let msg = self.tf("ui_mod_already_exists", &[&self.mod_form.id]);
             self.error(msg);
             return false;
         }
-        let form = self.mod_form.clone();
-        let forge = self.forge_mut();
-        let Some(slot) = forge.mods.get_mut(index) else {
-            return false;
+        {
+            let forge = self.forge.as_mut().unwrap();
+            let Some(slot) = forge.mods.get_mut(index) else {
+                return false;
+            };
+            self.mod_form.apply(slot);
         };
-        form.apply(slot);
-        let game_dir = forge.user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
+        if self.forge().user_config.game_dir.trim().is_empty() {
             self.warn_key("ui_loadout_no_gamedir", &[]);
             return false;
         }
-        let m = forge.mods[index].clone();
-        let ok = write_manifest(&game_dir, &m);
-        let folder = mod_folder(&game_dir, &m.id);
-        let _ = cfg::save_mod_config(&folder, &m.id, &m.config);
-        if ok {
-            self.success_key("ui_manifest_saved", &[&m.name]);
+        let (ok, msg) = {
+            let forge = self.forge();
+            let m = &forge.mods[index];
+            let ok = write_manifest(&forge.user_config.game_dir, m);
+            let folder = mod_folder(&forge.user_config.game_dir, &m.id);
+            let _ = cfg::save_mod_config(&folder, &m.id, &m.config);
+            (ok, ok.then(|| self.tf("ui_manifest_saved", &[&m.name])))
+        };
+        if let Some(msg) = msg {
+            self.success(msg);
         } else {
             self.error_key("ui_manifest_save_failed", &[]);
         }
@@ -1330,20 +1343,20 @@ impl App {
 
     fn export_clicked(&mut self, index: usize) {
         if !mod_id_valid(&self.mod_form.id) {
-            let msg = self.tf("ui_modid_invalid", &[&self.mod_form.id.clone()]);
+            let msg = self.tf("ui_modid_invalid", &[&self.mod_form.id]);
             self.error(msg);
             return;
         }
         // apply form first so checks run on what will be exported
         // (Java checked the pre-edit state)
-        let form = self.mod_form.clone();
-        let forge = self.forge_mut();
-        let Some(slot) = forge.mods.get_mut(index) else {
-            return;
+        let findings = {
+            let forge = self.forge.as_mut().unwrap();
+            let Some(slot) = forge.mods.get_mut(index) else {
+                return;
+            };
+            self.mod_form.apply(slot);
+            check_mod_items(&forge.mods[index], &forge.user_config.game_dir)
         };
-        form.apply(slot);
-        let game_dir = forge.user_config.game_dir.clone();
-        let findings = check_mod_items(&forge.mods[index], &game_dir);
         if findings.is_empty() {
             self.start_export(index);
         } else {
@@ -1352,19 +1365,24 @@ impl App {
                 .filter(|f| f.issue.severity == modforge_core::catalog::Severity::Error)
                 .count();
             let warnings = findings.len() - errors;
-            let body = findings
-                .iter()
-                .take(40)
-                .map(|f| {
-                    let mark = if f.issue.severity == modforge_core::catalog::Severity::Error {
-                        "✖"
-                    } else {
-                        "⚠"
-                    };
-                    format!("{mark} {} {}", f.item_id.as_deref().unwrap_or(""), f.issue)
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let mut body = String::new();
+            for f in findings.iter().take(40) {
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                let mark = if f.issue.severity == modforge_core::catalog::Severity::Error {
+                    "✖"
+                } else {
+                    "⚠"
+                };
+                use std::fmt::Write as _;
+                let _ = write!(
+                    body,
+                    "{mark} {} {}",
+                    f.item_id.as_deref().unwrap_or(""),
+                    f.issue
+                );
+            }
             self.modal = Some(Modal::ExportCheck {
                 mod_index: index,
                 body,
@@ -1379,7 +1397,7 @@ impl App {
             return;
         }
         let forge = self.forge();
-        let Some(m) = forge.mods.get(index).cloned() else {
+        let Some(mut m) = forge.mods.get(index).cloned() else {
             return;
         };
         let config_dir = forge.config_dir.clone();
@@ -1399,10 +1417,9 @@ impl App {
                 .map(|e| e.to_string());
             let after = pak_fingerprint(&folder);
             let bumped = (had_paks && after != before).then(|| {
-                let mut m2 = m.clone();
-                m2.mod_version = bump_version(&m.mod_version);
-                let _ = write_manifest(&game_dir, &m2);
-                m2.mod_version
+                m.mod_version = bump_version(&m.mod_version);
+                let _ = write_manifest(&game_dir, &m);
+                std::mem::take(&mut m.mod_version)
             });
             let bumped = if export_error.is_some() { None } else { bumped };
             let _ = tx.send(JobMsg::Exported(m.id, bumped, export_error));
@@ -1410,15 +1427,22 @@ impl App {
     }
 
     pub fn delete_mod(&mut self, index: usize) {
-        let forge = self.forge();
-        let game_dir = forge.user_config.game_dir.clone();
-        let config_dir = forge.config_dir.clone();
-        let Some(id) = forge.mods.get(index).map(|m| m.id.clone()) else {
+        let Some(id) = self.forge().mods.get(index).map(|m| m.id.clone()) else {
             return;
         };
-        let folder = mod_folder(&game_dir, &id);
-        if folder.exists() {
-            match trash_move(&mods_dir(&game_dir), &folder, &config_dir.join("Trash")) {
+        let result = {
+            let forge = self.forge();
+            let folder = mod_folder(&forge.user_config.game_dir, &id);
+            folder.exists().then(|| {
+                trash_move(
+                    &mods_dir(&forge.user_config.game_dir),
+                    &folder,
+                    &forge.config_dir.join("Trash"),
+                )
+            })
+        };
+        if let Some(result) = result {
+            match result {
                 Ok(target) => {
                     self.success_key("ui_mod_trashed", &[&id, &target.display().to_string()]);
                 }
@@ -1527,18 +1551,23 @@ impl App {
             ui.label(self.t("ui_type"));
             egui::ComboBox::from_id_salt("items_type")
                 .selected_text(match self.item_type_filter {
-                    Some(entry) => entry.display_name(),
-                    None => "All Types".to_owned(),
+                    Some(entry) => std::borrow::Cow::Owned(entry.display_name()),
+                    None => std::borrow::Cow::Borrowed("All Types"),
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.item_type_filter, None, "All Types");
-                    let mut entries: Vec<&'static ItemEntry> = ItemEntry::all()
-                        .iter()
-                        .filter(|e| e.show_in_display)
-                        .collect();
-                    entries.sort_by_key(|e| e.display_name());
-                    entries.dedup_by_key(|e| e.class);
-                    for entry in entries {
+                    static ENTRIES: std::sync::OnceLock<Vec<&'static ItemEntry>> =
+                        std::sync::OnceLock::new();
+                    let entries = ENTRIES.get_or_init(|| {
+                        let mut entries: Vec<&'static ItemEntry> = ItemEntry::all()
+                            .iter()
+                            .filter(|e| e.show_in_display)
+                            .collect();
+                        entries.sort_by_key(|e| e.display_name());
+                        entries.dedup_by_key(|e| e.class);
+                        entries
+                    });
+                    for &entry in entries {
                         ui.selectable_value(
                             &mut self.item_type_filter,
                             Some(entry),
@@ -1825,7 +1854,7 @@ impl App {
                     })
                     .collect(),
                 attrs: {
-                    let link_ids: std::collections::HashSet<String> = item
+                    let link_ids: std::collections::HashSet<&str> = item
                         .attributes()
                         .iter()
                         .filter_map(|attr| match &attr.value {
@@ -1834,7 +1863,7 @@ impl App {
                                 if v != &item.id
                                     && !item.entry.id_keys().any(|k| k == attr.name) =>
                             {
-                                Some(v.clone())
+                                Some(v.as_str())
                             }
                             _ => None,
                         })
@@ -1858,13 +1887,13 @@ impl App {
                             let link = match &attr.value {
                                 modforge_core::model::AttrValue::Str(v)
                                 | modforge_core::model::AttrValue::Uuid(v)
-                                    if link_ids.contains(v) =>
+                                    if link_ids.contains(v.as_str()) =>
                                 {
                                     Some(v.clone())
                                 }
                                 _ => None,
                             };
-                            (index, attr.name.to_owned(), shown, copy_xml, link)
+                            (index, attr.name, shown, copy_xml, link)
                         })
                         .collect()
                 },
@@ -1874,7 +1903,7 @@ impl App {
         let detail = self.detail_cache.take().unwrap();
         let related = &detail.related;
         let mut jump: Option<ModItem> = None;
-        let mut jump_id: Option<String> = None;
+        let mut jump_id: Option<&str> = None;
         // One scroll area for actions + related + attributes, with its
         // own id so it never shares scroll state with the items list,
         // and auto_shrink off so the scrollbar stays at the right edge
@@ -1896,7 +1925,7 @@ impl App {
                     }
                     if ui.button(self.t("ui_add_to_mod")).clicked() {
                         self.modal = Some(Modal::AddToMod {
-                            item: Box::new((*item).clone()),
+                            item: item.clone(),
                             selected: 0,
                         });
                     }
@@ -1921,7 +1950,7 @@ impl App {
                                 body,
                                 ConfirmAction::DeleteItem {
                                     mod_index,
-                                    item: Box::new((*item).clone()),
+                                    item: item.clone(),
                                 },
                             );
                         }
@@ -1981,7 +2010,7 @@ impl App {
                                 }
                                 if button.clicked() {
                                     self.modal = Some(Modal::AddBundleToMod {
-                                        items: (***items).clone(),
+                                        items: Rc::clone(items),
                                         selected: self.item_source.unwrap_or(0),
                                         new_ids: true,
                                     });
@@ -2033,7 +2062,7 @@ impl App {
                             .on_hover_text("Open the referenced item")
                             .clicked()
                         {
-                            jump_id = Some(target_id.clone());
+                            jump_id = Some(target_id);
                         }
                     } else {
                         ui.add(
@@ -2057,10 +2086,10 @@ impl App {
                 });
             }
         });
-        self.detail_cache = Some(detail);
         if let Some(id) = jump_id {
-            jump = self.item_by_id(&id);
+            jump = self.item_by_id(id);
         }
+        self.detail_cache = Some(detail);
         if let Some(target) = jump {
             self.select_item(target);
         }
@@ -2170,8 +2199,7 @@ impl App {
             return;
         };
         let forge = self.forge();
-        let game_dir = forge.user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
+        if forge.user_config.game_dir.trim().is_empty() {
             self.warn_key("ui_starting_inventory_not_in_mod", &[]);
             return;
         }
@@ -2179,22 +2207,22 @@ impl App {
             self.warn_key("ui_starting_inventory_not_in_mod", &[]);
             return;
         };
-        let folder = mod_folder(&game_dir, &forge.mods[mod_index].id);
+        let folder = mod_folder(&forge.user_config.game_dir, &forge.mods[mod_index].id);
         let mut names = starting_inventory_read(&folder);
-        let added = if names.contains(&name) {
-            names.retain(|n| n != &name);
-            false
-        } else {
-            names.push(name.clone());
-            true
-        };
-        let _ = starting_inventory_write(&folder, &names);
+        let added = !names.contains(&name);
         let key = if added {
             "ui_starting_inventory_added"
         } else {
             "ui_starting_inventory_removed"
         };
-        self.success_key(key, &[&name]);
+        let message = self.tf(key, &[&name]);
+        if added {
+            names.push(name);
+        } else {
+            names.retain(|n| n != &name);
+        }
+        let _ = starting_inventory_write(&folder, &names);
+        self.success(message);
     }
 
     // ── Localization browser ──────────────────────────────────────────────
@@ -2215,16 +2243,21 @@ impl App {
             ui.label(self.t("ui_lang"));
             language_selector(ui, "lang_choice", &mut self.lang_choice);
             ui.label(self.t("ui_type"));
-            combo_value(
-                ui,
-                "lang_type",
-                self.lang_type_filter.clone(),
-                &mut self.lang_type_filter,
-                ["All Attributes", "Only with Item"]
-                    .into_iter()
-                    .chain(LANG_ATTR_HINTS.iter().copied())
-                    .map(|hint| (hint.to_owned(), hint)),
-            );
+            egui::ComboBox::from_id_salt("lang_type")
+                .selected_text(self.lang_type_filter.as_str())
+                .show_ui(ui, |ui| {
+                    for hint in ["All Attributes", "Only with Item"]
+                        .into_iter()
+                        .chain(LANG_ATTR_HINTS.iter().copied())
+                    {
+                        if ui
+                            .selectable_label(self.lang_type_filter == hint, hint)
+                            .clicked()
+                        {
+                            self.lang_type_filter = hint.to_owned();
+                        }
+                    }
+                });
             let hint = self.t("ui_search_keys_or_values");
             search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
         });
@@ -2235,8 +2268,13 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 if entries.is_empty() {
-                    let lang = self.lang_choice.display_name().to_owned();
-                    muted_label(ui, self.tf("ui_no_localization_data", &[&lang]));
+                    muted_label(
+                        ui,
+                        self.tf(
+                            "ui_no_localization_data",
+                            &[self.lang_choice.display_name()],
+                        ),
+                    );
                 }
                 // Virtualized rows: base-game localization is tens of
                 // thousands of entries; laying out even 2000 labels per
@@ -2354,7 +2392,7 @@ impl App {
             self.lang_search.clone(),
         );
         let entries = Rc::new(self.build_lang_entries());
-        self.lang_cache = Some((key, entries.clone()));
+        self.lang_cache = Some((key, Rc::clone(&entries)));
         entries
     }
 
@@ -2386,13 +2424,7 @@ impl App {
                     || k.to_lowercase().contains(&needle)
                     || v.to_lowercase().contains(&needle)
             })
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    v.clone(),
-                    by_key.get(k).cloned().unwrap_or_default(),
-                )
-            })
+            .map(|(k, v)| (k.clone(), v.clone(), by_key.remove(k).unwrap_or_default()))
             .filter(|(_, _, related)| match self.lang_type_filter.as_str() {
                 "All Attributes" => true,
                 "Only with Item" => !related.is_empty(),
@@ -2489,10 +2521,13 @@ impl App {
             }
             if let Some(out) = &self.archive.done_output {
                 if ui.button(self.t("ui_open_folder")).clicked() {
-                    let dir = if out.is_dir() {
-                        out.clone()
+                    let dir: std::borrow::Cow<'_, std::path::Path> = if out.is_dir() {
+                        out.as_path().into()
                     } else {
-                        out.parent().map(|p| p.to_path_buf()).unwrap_or_default()
+                        out.parent()
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_default()
+                            .into()
                     };
                     open_in_file_manager(&dir);
                 }
@@ -2727,9 +2762,9 @@ impl App {
                         out_ext == "tif" || out_ext == "tiff" || out_ext == "png"
                     };
                     opts.output = if single_file {
-                        modforge_core::tex::convert::Output::File(output.clone())
+                        modforge_core::tex::convert::Output::File(output)
                     } else {
-                        modforge_core::tex::convert::Output::Dir(output.clone())
+                        modforge_core::tex::convert::Output::Dir(output)
                     };
                     let written = if prefs.importer {
                         modforge_core::tex::convert::import(&input, &opts)
@@ -2907,8 +2942,8 @@ impl App {
             self.loadouts.remove(slot, &id);
         }
         if move_delta != 0 {
-            if let Some(id) = self.loadout_active_sel.clone() {
-                self.loadouts.move_by(slot, &id, move_delta);
+            if let Some(id) = &self.loadout_active_sel {
+                self.loadouts.move_by(slot, id, move_delta);
             }
         }
         ui.add_space(10.0);
@@ -3026,15 +3061,13 @@ impl App {
             {
                 let mut labels: Vec<String> = self
                     .conflict_scan
-                    .as_ref()
-                    .map(|s| s.mod_labels.clone())
-                    .unwrap_or_default();
-                for l in &self.conflict_prefs.whitelist {
-                    if !labels.contains(l) {
-                        labels.push(l.clone());
-                    }
-                }
+                    .iter()
+                    .flat_map(|s| s.mod_labels.iter())
+                    .chain(&self.conflict_prefs.whitelist)
+                    .cloned()
+                    .collect();
                 labels.sort();
+                labels.dedup();
                 let entries = labels
                     .into_iter()
                     .map(|l| {
@@ -3359,9 +3392,9 @@ impl App {
             }
             if ui.button("Open file…").clicked() {
                 if let Some(file) = pick_file("Audio", &["ogg", "wav", "mp3"]) {
-                    self.audio.files = vec![file.clone()];
+                    self.play_audio(&file);
+                    self.audio.files = vec![file];
                     self.audio.filter_cache = None;
-                    self.play_audio(file);
                 }
             }
             if self.audio.sink.as_ref().is_some_and(|s| !s.empty()) && ui.button("⏹ Stop").clicked()
@@ -3405,7 +3438,7 @@ impl App {
                 indices
             }
         };
-        let mut play: Option<PathBuf> = None;
+        let mut play: Option<usize> = None;
         vscroll_min("audio_list", 320.0, self.page_list_height(170.0)).show_rows(
             ui,
             24.0,
@@ -3416,11 +3449,11 @@ impl App {
                     ui.horizontal(|ui| {
                         let playing = self.audio.playing.as_ref() == Some(file);
                         if ui.button(if playing { "⏸" } else { "▶" }).clicked() {
-                            play = Some(file.clone());
+                            play = Some(idx);
                         }
                         ui.label(file.file_name().map_or_else(
-                            || file.display().to_string(),
-                            |n| n.to_string_lossy().into_owned(),
+                            || std::borrow::Cow::Owned(file.display().to_string()),
+                            |n| n.to_string_lossy(),
                         ));
                         ui.label(
                             egui::RichText::new(file.to_string_lossy().as_ref())
@@ -3431,8 +3464,9 @@ impl App {
                 }
             },
         );
-        if let Some(file) = play {
-            self.play_audio(file);
+        if let Some(idx) = play {
+            let file = self.audio.files[idx].clone();
+            self.play_audio(&file);
         }
     }
 
@@ -3452,7 +3486,7 @@ impl App {
         self.audio.dir = Some(dir);
     }
 
-    fn play_audio(&mut self, file: PathBuf) {
+    fn play_audio(&mut self, file: &std::path::Path) {
         use rodio::Source as _;
         if self.audio.stream.is_none() {
             match rodio::OutputStream::try_default() {
@@ -3471,14 +3505,14 @@ impl App {
             return;
         };
         sink.stop();
-        match std::fs::File::open(&file)
+        match std::fs::File::open(file)
             .map(std::io::BufReader::new)
             .and_then(|r| rodio::Decoder::new(r).map_err(std::io::Error::other))
         {
             Ok(source) => {
                 sink.append(source.convert_samples::<f32>());
                 sink.play();
-                self.audio.playing = Some(file);
+                self.audio.playing = Some(file.to_path_buf());
             }
             Err(e) => self.error(format!("Cannot play {}: {e}", file.display())),
         }
@@ -3531,10 +3565,15 @@ impl App {
                 .iter()
                 .zip(&analysis)
                 .filter_map(|(line, a)| {
-                    a.commented_key.clone().or_else(|| match line {
-                        cfg::CfgLine::Raw(text) => cfg::commented_setting(text).map(|(key, _)| key),
-                        _ => None,
-                    })
+                    a.commented_key
+                        .as_deref()
+                        .map(std::borrow::Cow::Borrowed)
+                        .or_else(|| match line {
+                            cfg::CfgLine::Raw(text) => {
+                                cfg::commented_setting(text).map(|(key, _)| key.into())
+                            }
+                            _ => None,
+                        })
                 })
                 .map(|key| key.to_ascii_lowercase())
                 .collect(),
@@ -3605,20 +3644,20 @@ impl App {
         }))
     }
 
-    fn config_categories(&mut self) -> Rc<Vec<String>> {
+    fn config_categories(&mut self) -> Rc<Vec<&'static str>> {
         let dump_hash = self.config_dump_hash();
         if self.config_cache.categories_key == dump_hash && !self.config_cache.categories.is_empty()
         {
             return Rc::clone(&self.config_cache.categories);
         }
-        let mut categories: Vec<String> = vec!["All".to_owned()];
-        let mut push = |category: &str| {
-            if !categories.iter().any(|c| c == category) {
-                categories.push(category.to_owned());
+        let mut categories: Vec<&'static str> = vec!["All"];
+        let mut push = |category: &'static str| {
+            if !categories.contains(&category) {
+                categories.push(category);
             }
         };
         for info in cfg::cvar_catalog() {
-            push(&info.category);
+            push(info.category.as_str());
         }
         for dump in &self.config_dump {
             push(cfg::cvar_category(&dump.name));
@@ -3651,10 +3690,10 @@ impl App {
                 continue;
             }
             entries.push(ConfigCatalogEntry {
-                key: info.key.clone(),
-                category: info.category.clone(),
-                description: info.description.clone(),
-                kind: info.value_kind_label().to_owned(),
+                key: info.key.as_str().into(),
+                category: info.category.as_str().into(),
+                description: info.description.as_str().into(),
+                kind: info.value_kind_label(),
                 is_command: false,
             });
         }
@@ -3662,30 +3701,30 @@ impl App {
             if cfg::cvar_info(&dump.name).is_some() {
                 continue;
             }
-            let category = cfg::cvar_category(&dump.name).to_owned();
-            if category_filter != "All" && &category != category_filter {
+            let category = cfg::cvar_category(&dump.name);
+            if category_filter != "All" && category != category_filter {
                 continue;
             }
-            let description = if dump.is_command {
-                "Console command from imported dump.".to_owned()
+            let description: std::borrow::Cow<'static, str> = if dump.is_command {
+                "Console command from imported dump.".into()
             } else {
-                format!("Cvar from imported dump; captured value {}.", dump.value)
+                format!("Cvar from imported dump; captured value {}.", dump.value).into()
             };
             if !search.is_empty()
                 && !modforge_core::util::contains_ignore_case(&dump.name, &search)
-                && !modforge_core::util::contains_ignore_case(&category, &search)
+                && !modforge_core::util::contains_ignore_case(category, &search)
                 && !modforge_core::util::contains_ignore_case(&description, &search)
             {
                 continue;
             }
             entries.push(ConfigCatalogEntry {
-                key: dump.name.clone(),
-                category,
+                key: dump.name.clone().into(),
+                category: category.into(),
                 description,
                 kind: if dump.is_command {
-                    "Command".to_owned()
+                    "Command"
                 } else {
-                    "Imported cvar".to_owned()
+                    "Imported cvar"
                 },
                 is_command: dump.is_command,
             });
@@ -3702,36 +3741,38 @@ impl App {
 
     fn config_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_config"));
-        let game_dir = self
-            .forge
-            .as_ref()
-            .map(|f| f.user_config.game_dir.clone())
-            .unwrap_or_default();
-        let current_mod = self.edit_mod.and_then(|index| {
-            self.forge
-                .as_ref()
-                .and_then(|f| f.mods.get(index))
-                .map(|m| m.id.clone())
-        });
         ui.horizontal_wrapped(|ui| {
             for name in ["user.cfg", "autoexec.cfg"] {
                 if ui.button(format!("Game {name}")).clicked() {
-                    if game_dir.trim().is_empty() {
-                        self.warn_key("ui_loadout_no_gamedir", &[]);
-                    } else {
-                        self.open_config(PathBuf::from(&game_dir).join(name));
+                    let path = self.forge.as_ref().and_then(|f| {
+                        (!f.user_config.game_dir.trim().is_empty())
+                            .then(|| PathBuf::from(&f.user_config.game_dir).join(name))
+                    });
+                    match path {
+                        Some(path) => self.open_config(path),
+                        None => self.warn_key("ui_loadout_no_gamedir", &[]),
                     }
                 }
             }
-            if let Some(mod_id) = &current_mod {
-                if ui
-                    .button(format!("Current mod mod.cfg ({mod_id})"))
-                    .clicked()
-                {
-                    if game_dir.trim().is_empty() {
-                        self.warn_key("ui_loadout_no_gamedir", &[]);
-                    } else {
-                        self.open_config(mod_folder(&game_dir, mod_id).join("mod.cfg"));
+            let current_mod_label = self.edit_mod.and_then(|index| {
+                self.forge
+                    .as_ref()
+                    .and_then(|f| f.mods.get(index))
+                    .map(|m| format!("Current mod mod.cfg ({})", m.id))
+            });
+            if let Some(label) = current_mod_label {
+                if ui.button(label).clicked() {
+                    let path = self.edit_mod.and_then(|index| {
+                        self.forge.as_ref().and_then(|f| {
+                            (!f.user_config.game_dir.trim().is_empty()).then(|| {
+                                mod_folder(&f.user_config.game_dir, &f.mods[index].id)
+                                    .join("mod.cfg")
+                            })
+                        })
+                    });
+                    match path {
+                        Some(path) => self.open_config(path),
+                        None => self.warn_key("ui_loadout_no_gamedir", &[]),
                     }
                 }
             }
@@ -3770,8 +3811,9 @@ impl App {
                     "Reload"
                 };
                 if ui.button(reload_label).clicked() {
-                    if let Some(path) = self.config_path.clone() {
+                    if let Some(path) = self.config_path.take() {
                         self.config_doc = Some(cfg::CfgDocument::load(&path));
+                        self.config_path = Some(path);
                         self.config_dirty = false;
                         self.config_reset_selection();
                     }
@@ -4126,7 +4168,10 @@ impl App {
                 decision.keep_index = effective.index;
                 decision.key.clone_from(&effective.key);
                 decision.value.clone_from(&effective.value);
-                decision.comment = effective.comment.clone().unwrap_or_default();
+                match &effective.comment {
+                    Some(comment) => decision.comment.clone_from(comment),
+                    None => decision.comment.clear(),
+                }
                 decision.explicit = group.same_value;
             }
         }
@@ -4226,7 +4271,7 @@ impl App {
                                             .find(|other| other.index == decision.keep_index);
                                         let comment_untouched = old.is_some_and(|old| {
                                             decision.comment
-                                                == old.comment.clone().unwrap_or_default()
+                                                == old.comment.as_deref().unwrap_or_default()
                                         });
                                         let key_untouched =
                                             old.is_some_and(|old| decision.key == old.key);
@@ -4237,8 +4282,12 @@ impl App {
                                             decision.value.clone_from(&occurrence.value);
                                         }
                                         if comment_untouched {
-                                            decision.comment =
-                                                occurrence.comment.clone().unwrap_or_default();
+                                            match &occurrence.comment {
+                                                Some(comment) => {
+                                                    decision.comment.clone_from(comment);
+                                                }
+                                                None => decision.comment.clear(),
+                                            }
                                         }
                                         if key_untouched {
                                             decision.key.clone_from(&occurrence.key);
@@ -4421,12 +4470,12 @@ impl App {
                 }
             });
         });
-        let mut apply_keys: Vec<String> = match &action {
-            Some(MergeAction::ApplyGroup(key)) => vec![key.clone()],
+        let mut apply_keys: Vec<&str> = match &action {
+            Some(MergeAction::ApplyGroup(key)) => vec![key.as_str()],
             Some(MergeAction::ApplySame) => groups
                 .iter()
                 .filter(|group| group.same_value)
-                .map(|group| group.key.clone())
+                .map(|group| group.key.as_str())
                 .collect(),
             Some(MergeAction::ApplyResolved) => groups
                 .iter()
@@ -4435,7 +4484,7 @@ impl App {
                         .get(&group.key.to_ascii_lowercase())
                         .is_some_and(|decision| decision.explicit)
                 })
-                .map(|group| group.key.clone())
+                .map(|group| group.key.as_str())
                 .collect(),
             Some(MergeAction::Close) => {
                 self.config_merge_open = false;
@@ -4446,14 +4495,14 @@ impl App {
         // A hand-edited key that no longer names its cvar must not
         // silently skip that group (or clear every decision): stop
         // the whole batch and say which keys to fix.
-        let invalid_keys: Vec<String> = apply_keys
+        let invalid_keys: Vec<&str> = apply_keys
             .iter()
+            .copied()
             .filter(|key| {
                 self.config_merge_decisions
                     .get(&key.to_ascii_lowercase())
                     .is_some_and(|decision| !decision.key.trim().eq_ignore_ascii_case(key))
             })
-            .cloned()
             .collect();
         if !invalid_keys.is_empty() {
             self.warn(format!(
@@ -4468,10 +4517,7 @@ impl App {
             // Reverse order: deleting later lines cannot shift the
             // indices of earlier groups still to be applied.
             for key in apply_keys.iter().rev() {
-                let Some(decision) = self
-                    .config_merge_decisions
-                    .get(&key.to_ascii_lowercase())
-                    .cloned()
+                let Some(decision) = self.config_merge_decisions.get(&key.to_ascii_lowercase())
                 else {
                     continue;
                 };
@@ -4530,16 +4576,16 @@ impl App {
     }
 
     fn config_details(&mut self, ui: &mut egui::Ui) {
-        let catalog_key = self.config_selected_catalog.clone();
-        if self.config_doc.is_none() {
-            if let Some(key) = catalog_key {
-                self.config_catalog_details(ui, &key, None);
-            }
-            return;
-        }
-        if let Some(key) = catalog_key {
-            let presence = self.config_presence(&key);
+        if let Some(key) = self.config_selected_catalog.take() {
+            let presence = if self.config_doc.is_none() {
+                None
+            } else {
+                self.config_presence(&key)
+            };
             self.config_catalog_details(ui, &key, presence);
+            if self.config_selected_catalog.is_none() {
+                self.config_selected_catalog = Some(key);
+            }
             return;
         }
         let selected = self.config_selected;
@@ -4549,12 +4595,13 @@ impl App {
             return;
         };
         self.config_snapshot();
-        // Clone the one selected line + its analysis, not the doc.
-        let a = self.config_cache.analysis[index].clone();
+        // Clone the one selected line, not the doc; analysis is Rc.
+        let analysis = Rc::clone(&self.config_cache.analysis);
+        let a = &analysis[index];
         let line = self.config_doc.as_ref().unwrap().lines[index].clone();
         card(ui, "Details", |ui| match &line {
             cfg::CfgLine::Setting { key, value, .. } => {
-                self.config_cvar_details(ui, key, Some((index, value, &a)), None);
+                self.config_cvar_details(ui, key, Some((index, value, a)), None);
             }
             cfg::CfgLine::Bind { key, command, .. } => {
                 ui.label(
@@ -4573,7 +4620,7 @@ impl App {
                     }
                 }
                 ui.horizontal(|ui| {
-                    copy_button(ui, "Copy bind", format!("bind {key} {command}"));
+                    copy_button(ui, "Copy bind", &format!("bind {key} {command}"));
                     if ui.button("Comment out").clicked() {
                         self.config_edit(|doc| doc.comment_out(index));
                     }
@@ -4581,7 +4628,7 @@ impl App {
             }
             cfg::CfgLine::Raw(text) => {
                 if let Some(key) = &a.commented_key {
-                    self.config_cvar_details(ui, key, Some((index, "", &a)), None);
+                    self.config_cvar_details(ui, key, Some((index, "", a)), None);
                     if ui.button("Enable commented setting").clicked() {
                         self.config_edit(|doc| doc.enable_commented(index));
                     }
@@ -4604,11 +4651,10 @@ impl App {
         });
     }
 
-    fn config_dump_entry(&self, key: &str) -> Option<cfg::DumpedCvar> {
+    fn config_dump_entry(&self, key: &str) -> Option<&cfg::DumpedCvar> {
         self.config_dump
             .iter()
             .find(|d| d.name.eq_ignore_ascii_case(key))
-            .cloned()
     }
 
     fn config_cvar_details(
@@ -4619,7 +4665,18 @@ impl App {
         presence: Option<(bool, bool)>,
     ) {
         let info = cfg::cvar_info(key);
-        let dump = self.config_dump_entry(key);
+        // Extract what rendering needs, then drop the dump borrow
+        // before &mut self calls below.
+        let dump = self.config_dump_entry(key).map(|d| {
+            (
+                d.is_command,
+                d.value.clone(),
+                d.flags.join(", "),
+                d.flags.iter().any(|f| f == "REQUIRE_APP_RESTART"),
+                d.flags.iter().any(|f| f == "REQUIRE_LEVEL_RELOAD"),
+                d.flags.iter().any(|f| f == "READONLY"),
+            )
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(key).size(16.0).strong().color(ACCENT));
             if let Some(info) = info {
@@ -4651,30 +4708,29 @@ impl App {
                 "No bundled English description. It may be a newer/renamed cvar, a command, or a typo. Import a DumpCommandsVars dump to check it against your game build.",
             );
         }
-        if let Some(dump) = &dump {
-            if dump.is_command {
+        if let Some((is_command, value, flags, restart, reload, readonly)) = &dump {
+            if *is_command {
                 ui.label("Dump type: console command (not a cvar assignment).");
             } else {
                 ui.label(format!(
-                    "Dump value when captured: {} (not necessarily the default)",
-                    dump.value
+                    "Dump value when captured: {value} (not necessarily the default)"
                 ));
             }
-            if !dump.flags.is_empty() {
-                ui.label(format!("Dump flags: {}", dump.flags.join(", ")));
-                if dump.flags.iter().any(|f| f == "REQUIRE_APP_RESTART") {
+            if !flags.is_empty() {
+                ui.label(format!("Dump flags: {flags}"));
+                if *restart {
                     ui.label(
                         egui::RichText::new("Changing this may require restarting the game.")
                             .color(WARNING),
                     );
                 }
-                if dump.flags.iter().any(|f| f == "REQUIRE_LEVEL_RELOAD") {
+                if *reload {
                     ui.label(
                         egui::RichText::new("Changing this may require reloading the level.")
                             .color(WARNING),
                     );
                 }
-                if dump.flags.iter().any(|f| f == "READONLY") {
+                if *readonly {
                     ui.colored_label(CFG_RED, "Dump marks this read-only.");
                 }
             }
@@ -4732,9 +4788,9 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    copy_button(ui, "Copy key", key.to_owned());
-                    copy_button(ui, "Copy value", value.to_owned());
-                    copy_button(ui, "Copy line", format!("{key}={value}"));
+                    copy_button(ui, "Copy key", key);
+                    copy_button(ui, "Copy value", value);
+                    copy_button(ui, "Copy line", &format!("{key}={value}"));
                     if a.duplicate && ui.button("Clear duplicates for this key").clicked() {
                         self.config_clear_duplicates();
                     }
@@ -4758,7 +4814,7 @@ impl App {
                 } else if ui.button("Add to file").clicked() {
                     self.config_add_catalog_entry(key);
                 }
-                copy_button(ui, "Copy key", key.to_owned());
+                copy_button(ui, "Copy key", key);
             });
         }
     }
@@ -4766,7 +4822,8 @@ impl App {
     fn config_set_line_value(&mut self, index: usize, value: &str) {
         if let Some(doc) = &mut self.config_doc {
             if let Some(cfg::CfgLine::Setting { value: v, .. }) = doc.lines.get_mut(index) {
-                *v = value.to_owned();
+                v.clear();
+                v.push_str(value);
                 self.config_dirty = true;
             }
         }
@@ -4807,7 +4864,9 @@ impl App {
 
     fn config_add_catalog_entry(&mut self, key: &str) {
         let info = cfg::cvar_info(key);
-        let dump = self.config_dump_entry(key);
+        let dump = self
+            .config_dump_entry(key)
+            .map(|d| (d.is_command, d.value.clone()));
         let Some(doc) = &mut self.config_doc else {
             self.warn("Open a cfg file first".to_owned());
             return;
@@ -4816,7 +4875,7 @@ impl App {
             self.warn(format!("{key} is already in the file"));
             return;
         }
-        if dump.as_ref().is_some_and(|d| d.is_command) && info.is_none() {
+        if dump.as_ref().is_some_and(|d| d.0) && info.is_none() {
             if self.config_add_comments {
                 doc.lines.push(cfg::CfgLine::Raw(format!(
                     "; {key}: console command from imported dump"
@@ -4825,7 +4884,7 @@ impl App {
             doc.lines.push(cfg::CfgLine::Raw(key.to_owned()));
         } else {
             let value = info.map_or_else(
-                || dump.as_ref().map_or_else(String::new, |d| d.value.clone()),
+                || dump.map_or_else(String::new, |d| d.1),
                 |info| info.add_value(),
             );
             if self.config_add_comments {
@@ -4869,13 +4928,18 @@ impl App {
                 320.0,
                 Some("config_catalog_search"),
             );
-            combo_value(
-                ui,
-                "config_catalog_category",
-                self.config_catalog_category.clone(),
-                &mut self.config_catalog_category,
-                categories.iter().map(|c| (c.clone(), c.as_str())),
-            );
+            egui::ComboBox::from_id_salt("config_catalog_category")
+                .selected_text(self.config_catalog_category.as_str())
+                .show_ui(ui, |ui| {
+                    for category in categories.iter() {
+                        if ui
+                            .selectable_label(self.config_catalog_category == *category, *category)
+                            .clicked()
+                        {
+                            self.config_catalog_category = (*category).to_owned();
+                        }
+                    }
+                });
             if !self.config_dump.is_empty() && ui.button("Clear dump").clicked() {
                 self.config_dump.clear();
                 self.config_dump_path = None;
@@ -4894,7 +4958,7 @@ impl App {
             Jump(String),
         }
         let mut action: Option<CatalogAction> = None;
-        let selected_catalog = self.config_selected_catalog.clone();
+        let selected_catalog = &self.config_selected_catalog;
         let description_width = (self.page_width * 0.46).clamp(260.0, 980.0);
         vscroll_min("config_catalog", 240.0, self.page_list_height(300.0)).show_rows(
             ui,
@@ -4923,25 +4987,26 @@ impl App {
                             };
                             if ui
                                 .selectable_label(
-                                    selected_catalog.as_deref() == Some(&entry.key),
-                                    egui::RichText::new(&entry.key).color(key_color),
+                                    selected_catalog.as_deref() == Some(entry.key.as_ref()),
+                                    egui::RichText::new(entry.key.as_ref()).color(key_color),
                                 )
                                 .clicked()
                             {
-                                action = Some(CatalogAction::Details(entry.key.clone()));
+                                action =
+                                    Some(CatalogAction::Details(entry.key.clone().into_owned()));
                             }
-                            cfg_badge(ui, &entry.category, MUTED);
-                            cfg_badge(ui, &entry.kind, SUCCESS);
+                            cfg_badge(ui, entry.category.as_ref(), MUTED);
+                            cfg_badge(ui, entry.kind, SUCCESS);
                             ui.add_sized(
                                 [description_width, 18.0],
                                 egui::Label::new(
-                                    egui::RichText::new(&entry.description)
+                                    egui::RichText::new(entry.description.as_ref())
                                         .color(MUTED)
                                         .size(12.0),
                                 )
                                 .truncate(),
                             )
-                            .on_hover_text(&entry.description);
+                            .on_hover_text(entry.description.as_ref());
                             if present > 0 {
                                 cfg_badge(
                                     ui,
@@ -4953,15 +5018,18 @@ impl App {
                                     CFG_RED,
                                 );
                                 if ui.small_button("Jump").clicked() {
-                                    action = Some(CatalogAction::Jump(entry.key.clone()));
+                                    action =
+                                        Some(CatalogAction::Jump(entry.key.clone().into_owned()));
                                 }
                             } else if commented {
                                 cfg_badge(ui, "commented", WARNING);
                                 if ui.small_button("Jump").clicked() {
-                                    action = Some(CatalogAction::Jump(entry.key.clone()));
+                                    action =
+                                        Some(CatalogAction::Jump(entry.key.clone().into_owned()));
                                 }
                                 if ui.small_button("Add active").clicked() {
-                                    action = Some(CatalogAction::Add(entry.key.clone()));
+                                    action =
+                                        Some(CatalogAction::Add(entry.key.clone().into_owned()));
                                 }
                             } else if self.config_doc.is_some() {
                                 let label = if entry.is_command {
@@ -4970,7 +5038,8 @@ impl App {
                                     "Add"
                                 };
                                 if ui.small_button(label).clicked() {
-                                    action = Some(CatalogAction::Add(entry.key.clone()));
+                                    action =
+                                        Some(CatalogAction::Add(entry.key.clone().into_owned()));
                                 }
                             }
                         });
@@ -5234,19 +5303,18 @@ impl App {
             match modforge_core::pak::plan_merge(&self.merge.sources) {
                 Ok(plan) => {
                     self.merge.choices.clear();
-                    self.merge.conflicts = plan.conflicts().into_iter().cloned().collect();
                     self.merge.identical = plan.identical_duplicates();
                     self.merge.plan = Some(plan);
                 }
                 Err(e) => self.error(e.to_string()),
             }
         }
-        // Take plan + conflict keys so rendering needs no clones;
-        // restored at the end of the page.
+        // Take the plan so rendering needs no clones; restored at
+        // the end of the page. Conflict keys borrow from it.
         let Some(plan) = self.merge.plan.take() else {
             return;
         };
-        let conflicts = std::mem::take(&mut self.merge.conflicts);
+        let conflicts = plan.conflicts();
         ui.add_space(8.0);
         ui.label(format!(
             "{} entries, {} identical duplicate(s) auto-merged, {} conflict(s)",
@@ -5262,16 +5330,22 @@ impl App {
             );
             vscroll("conflict_keys", self.page_list_height(320.0)).show(ui, |ui| {
                 for key in &conflicts {
-                    let display = plan.display_names.get(key).unwrap_or(key);
+                    let display = plan.display_names.get(*key).unwrap_or(key);
                     ui.monospace(display.as_str());
                     ui.horizontal_wrapped(|ui| {
-                        for candidate in &plan.entries[key] {
+                        for candidate in &plan.entries[*key] {
                             let source_name =
                                 plan.sources[candidate.source].file_name().map_or_else(
-                                    || format!("source {}", candidate.source + 1),
-                                    |n| n.to_string_lossy().into_owned(),
+                                    || {
+                                        std::borrow::Cow::Owned(format!(
+                                            "source {}",
+                                            candidate.source + 1
+                                        ))
+                                    },
+                                    |n| n.to_string_lossy(),
                                 );
-                            let selected = self.merge.choices.get(key) == Some(&candidate.source);
+                            let selected =
+                                self.merge.choices.get(key.as_str()) == Some(&candidate.source);
                             if ui
                                 .selectable_label(
                                     selected,
@@ -5279,7 +5353,12 @@ impl App {
                                 )
                                 .clicked()
                             {
-                                self.merge.choices.insert(key.clone(), candidate.source);
+                                match self.merge.choices.get_mut(key.as_str()) {
+                                    Some(choice) => *choice = candidate.source,
+                                    None => {
+                                        self.merge.choices.insert((*key).clone(), candidate.source);
+                                    }
+                                }
                             }
                         }
                     });
@@ -5325,7 +5404,6 @@ impl App {
             );
         }
         self.merge.plan = Some(plan);
-        self.merge.conflicts = conflicts;
     }
 
     fn scripts_page(&mut self, ui: &mut egui::Ui) {
@@ -5359,16 +5437,22 @@ impl App {
             self.scripts_reload();
         }
         let is_base = self.scripts.mod_index.is_none();
-        let mod_id = {
-            let forge = self.forge();
+        {
+            let forge = self.forge.as_ref().unwrap();
             match self.scripts.mod_index.and_then(|i| forge.mods.get(i)) {
-                Some(m) => m.id.clone(),
-                None if is_base => String::new(),
+                Some(m) => {
+                    if self.scripts.mod_id != m.id {
+                        self.scripts.mod_id.clone_from(&m.id);
+                    }
+                }
+                None if is_base => self.scripts.mod_id.clear(),
                 None => return,
             }
-        };
+        }
+        let mod_id = std::mem::take(&mut self.scripts.mod_id);
         if self.scripts.show_entities {
             self.entities_section(ui, &mod_id);
+            self.scripts.mod_id = mod_id;
             return;
         }
         // checks (entry path built once, not per script per frame)
@@ -5397,7 +5481,7 @@ impl App {
             );
         }
         ui.add_space(6.0);
-        let needle = self.scripts.search.clone();
+        let needle = std::mem::take(&mut self.scripts.search);
         let mut open: Option<usize> = None;
         ui.horizontal_top(|ui| {
             vscroll_min("scripts_list", 320.0, self.page_list_height(190.0))
@@ -5462,6 +5546,8 @@ impl App {
                 });
             });
         });
+        self.scripts.search = needle;
+        self.scripts.mod_id = mod_id;
         if let Some(i) = open {
             self.scripts_open(i);
         }
@@ -5472,7 +5558,12 @@ impl App {
     fn scripts_completions(&mut self) -> Option<modforge_core::lua::Completions> {
         let cursor = self.scripts.editor_cursor?;
         let comp = modforge_core::lua::completions(&self.scripts.text, cursor)?;
-        if self.scripts.completion_dismissed.as_ref() == Some(&(cursor, comp.prefix.clone())) {
+        if self
+            .scripts
+            .completion_dismissed
+            .as_ref()
+            .is_some_and(|(c, p)| *c == cursor && *p == comp.prefix)
+        {
             return None;
         }
         if comp.prefix != self.scripts.completion_prefix {
@@ -5552,12 +5643,12 @@ impl App {
             if let (Some(cursor), Some(comp)) =
                 (self.scripts.editor_cursor, self.scripts_completions())
             {
-                if let Some(item) = comp.items.get(index).cloned() {
+                if let Some(item) = comp.items.get(index) {
                     let new_cursor = modforge_core::lua::apply_completion(
                         &mut self.scripts.text,
                         cursor,
                         &comp,
-                        &item,
+                        item,
                     );
                     self.scripts.dirty = true;
                     self.scripts.editor_cursor = Some(new_cursor);
@@ -5745,11 +5836,12 @@ impl App {
                     return;
                 }
                 ui.label(egui::RichText::new("New entity").strong().color(TEXT));
-                let hint = if self.scripts.new_entity_name.trim().is_empty() {
-                    "Scripts/Entities/MyThing.lua".to_owned()
-                } else {
-                    default_script_path(self.scripts.new_entity_name.trim())
-                };
+                let hint: std::borrow::Cow<'_, str> =
+                    if self.scripts.new_entity_name.trim().is_empty() {
+                        "Scripts/Entities/MyThing.lua".into()
+                    } else {
+                        default_script_path(self.scripts.new_entity_name.trim()).into()
+                    };
                 pick_for_new = entity_form(
                     ui,
                     &mut self.scripts.new_entity_name,
@@ -5773,7 +5865,10 @@ impl App {
             self.scripts.entity_selected = Some(i);
             if let Some(ent) = self.scripts.entities.get(i) {
                 self.scripts.entity_name.clone_from(&ent.name);
-                self.scripts.entity_script = ent.script.clone().unwrap_or_default();
+                match &ent.script {
+                    Some(script) => self.scripts.entity_script.clone_from(script),
+                    None => self.scripts.entity_script.clear(),
+                }
                 self.scripts.entity_invisible = ent.invisible;
             }
         }
@@ -5824,7 +5919,7 @@ impl App {
         if let Ok(rel) = picked.strip_prefix(&data) {
             return modforge_core::entities::normalize_script_path(&rel.to_string_lossy());
         }
-        let file_name = picked.file_name()?.to_string_lossy().into_owned();
+        let file_name = picked.file_name()?.to_string_lossy();
         self.warn(format!(
             "Picked file is outside the mod's Data folder — using \
              Scripts/Entities/{file_name}; copy it there or use Create script"
@@ -5858,12 +5953,16 @@ impl App {
         ent.invisible = self.scripts.entity_invisible;
         let forge = self.forge();
         // loose .ent saves in place; pak .ent becomes a loose override
-        let dest = ent.loose.clone().unwrap_or_else(|| {
-            mod_folder(&forge.user_config.game_dir, mod_id)
+        let fallback;
+        let dest: &std::path::Path = if let Some(p) = &ent.loose {
+            p
+        } else {
+            fallback = mod_folder(&forge.user_config.game_dir, mod_id)
                 .join("Data")
-                .join(&ent.inner)
-        });
-        if self.write_file_toast(&dest, ent.render(), format!("Saved {}", dest.display())) {
+                .join(&ent.inner);
+            &fallback
+        };
+        if self.write_file_toast(dest, ent.render(), format!("Saved {}", dest.display())) {
             let inner = ent.inner;
             self.scripts_reload();
             self.entity_reselect(&inner);
@@ -5879,11 +5978,12 @@ impl App {
             self.warn("Give the entity a name without path characters".to_owned());
             return;
         }
-        let script_input = if self.scripts.new_entity_script.trim().is_empty() {
-            default_script_path(&name)
-        } else {
-            self.scripts.new_entity_script.clone()
-        };
+        let script_input: std::borrow::Cow<'_, str> =
+            if self.scripts.new_entity_script.trim().is_empty() {
+                default_script_path(&name).into()
+            } else {
+                self.scripts.new_entity_script.as_str().into()
+            };
         let Some(script) = normalize_script_path(&script_input) else {
             self.warn("Script path escapes the mod (\"..\") — not created".to_owned());
             return;
@@ -5896,20 +5996,20 @@ impl App {
             self.warn(format!("{} already exists", dest.display()));
             return;
         }
+        let msg = format!(
+            "Created {} — script does not need to exist yet",
+            dest.display()
+        );
         let ent = EntityDef {
             inner: format!("Entities/{name}.ent"),
-            loose: Some(dest.clone()),
+            loose: Some(dest),
             pak: None,
             name,
             script: Some(script),
             invisible: false,
             extra_attrs: Vec::new(),
         };
-        let msg = format!(
-            "Created {} — script does not need to exist yet",
-            dest.display()
-        );
-        if self.write_file_toast(&dest, ent.render(), msg) {
+        if self.write_file_toast(ent.loose.as_deref().unwrap(), ent.render(), msg) {
             self.scripts.new_entity_name.clear();
             self.scripts.new_entity_script.clear();
             let inner = ent.inner;
@@ -5935,8 +6035,7 @@ impl App {
             self.warn(format!("{} already exists", dest.display()));
             return;
         }
-        let class = self.scripts.entity_name.trim().to_owned();
-        let template = entity_script_template(&class);
+        let template = entity_script_template(self.scripts.entity_name.trim());
         if self.write_file_toast(&dest, template, format!("Created {}", dest.display())) {
             // reload scripts but stay able to open the new file;
             // scripts_reload clears selections, so reopen by path
@@ -5965,10 +6064,12 @@ impl App {
             .scripts
             .entity_selected
             .and_then(|i| self.scripts.entities.get(i))
-            .cloned()
         {
-            self.scripts.entity_name = ent.name;
-            self.scripts.entity_script = ent.script.unwrap_or_default();
+            self.scripts.entity_name.clone_from(&ent.name);
+            match &ent.script {
+                Some(script) => self.scripts.entity_script.clone_from(script),
+                None => self.scripts.entity_script.clear(),
+            }
             self.scripts.entity_invisible = ent.invisible;
         }
     }
@@ -6001,7 +6102,8 @@ impl App {
             .iter()
             .map(|s| s.inner.to_lowercase())
             .collect();
-        self.scripts.known_scripts = Rc::new(known.clone());
+        let known = Rc::new(known);
+        self.scripts.known_scripts = Rc::clone(&known);
         let mut missing: Vec<String> = Vec::new();
         for script in &self.scripts.scripts {
             if let Ok(text) = script.read() {
@@ -6017,12 +6119,12 @@ impl App {
 
     /// Open a script in the editor by index into `scripts.scripts`.
     fn scripts_open(&mut self, index: usize) {
-        let Some(script) = self.scripts.scripts.get(index).cloned() else {
+        let Some(result) = self.scripts.scripts.get(index).map(|s| s.read()) else {
             return;
         };
         self.scripts.selected = Some(index);
         self.scripts.show_entities = false;
-        match script.read() {
+        match result {
             Ok(text) => {
                 self.scripts.text = text;
                 self.scripts.dirty = false;
@@ -6057,15 +6159,14 @@ impl App {
         let Some(m) = forge.mods.get(index) else {
             return;
         };
-        let (id, name) = (m.id.clone(), m.name.clone());
-        let path = mod_folder(&forge.user_config.game_dir, &id)
+        let path = mod_folder(&forge.user_config.game_dir, &m.id)
             .join("Data/Scripts/Mods")
-            .join(format!("{id}.lua"));
+            .join(format!("{}.lua", m.id));
         if path.exists() {
             self.warn("Entry point already exists".to_owned());
             return;
         }
-        let template = modforge_core::lua::entry_point_template(&id, &name);
+        let template = modforge_core::lua::entry_point_template(&m.id, &m.name);
         if self.write_file_toast(&path, template, format!("Created {}", path.display())) {
             self.scripts_reload();
         }
@@ -6075,25 +6176,30 @@ impl App {
         let Some(selected) = self.scripts.selected else {
             return;
         };
-        let Some(script) = self.scripts.scripts.get(selected).cloned() else {
+        let Some(script) = self.scripts.scripts.get(selected) else {
             return;
         };
+        let was_pak = script.loose.is_none();
         let forge = self.forge();
         // loose scripts save in place; pak scripts become a loose override
         // under Data/ (export packs it into data.pak, which wins by path)
-        let dest = script.loose.clone().unwrap_or_else(|| {
-            mod_folder(&forge.user_config.game_dir, mod_id)
+        let fallback;
+        let dest: &std::path::Path = if let Some(p) = &script.loose {
+            p
+        } else {
+            fallback = mod_folder(&forge.user_config.game_dir, mod_id)
                 .join("Data")
-                .join(&script.inner)
-        });
+                .join(&script.inner);
+            &fallback
+        };
         if let Some(parent) = dest.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        match std::fs::write(&dest, &self.scripts.text) {
+        match std::fs::write(dest, &self.scripts.text) {
             Ok(()) => {
                 self.scripts.dirty = false;
                 self.success(format!("Saved {}", dest.display()));
-                if script.loose.is_none() {
+                if was_pak {
                     self.scripts_reload();
                 }
             }

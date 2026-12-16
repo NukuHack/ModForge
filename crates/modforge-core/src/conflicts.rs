@@ -138,7 +138,7 @@ fn scan_inner(
             // only paks the game actually mounts: Mods/<mod>/Data/*.pak and
             // Mods/<mod>/Localization/*.pak (not _stage, backups, nested)
             let paks: Vec<PathBuf> = files
-                .into_iter()
+                .iter()
                 .filter(|f| {
                     if !f
                         .extension()
@@ -149,12 +149,16 @@ fn scan_inner(
                     let Ok(rel) = f.strip_prefix(&mod_dir) else {
                         return false;
                     };
-                    let parts: Vec<String> = rel
-                        .components()
-                        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-                        .collect();
-                    parts.len() == 2 && (parts[0] == "data" || parts[0] == "localization")
+                    let mut parts = rel.components();
+                    let first = parts.next().map(|c| c.as_os_str());
+                    parts.next().is_some()
+                        && parts.next().is_none()
+                        && first.is_some_and(|c| {
+                            c.to_string_lossy().eq_ignore_ascii_case("data")
+                                || c.to_string_lossy().eq_ignore_ascii_case("localization")
+                        })
                 })
+                .cloned()
                 .collect();
             let paks = crate::util::sorted_unique(paks);
             let mut mod_index: Option<usize> = None;
@@ -185,13 +189,25 @@ fn scan_inner(
                 // key by mount point so Data and Localization entries (and
                 // different languages) never conflate; patch tables merge
                 // in game, so they never conflict
+                // Consume the owned entry names and normalize in
+                // place instead of replace+trim+lowercase+format
+                // allocating four strings per pak entry.
                 let normalized: Vec<String> = entries
-                    .iter()
-                    .map(|n| {
-                        n.replace('\\', "/")
-                            .trim_start_matches("./")
-                            .trim_start_matches('/')
-                            .to_lowercase()
+                    .into_iter()
+                    .map(|mut n| {
+                        if n.contains('\\') {
+                            n = n.replace('\\', "/");
+                        }
+                        let trimmed = n.trim_start_matches("./").trim_start_matches('/').len();
+                        if trimmed < n.len() {
+                            n.drain(..n.len() - trimmed);
+                        }
+                        if n.is_ascii() {
+                            n.make_ascii_lowercase();
+                        } else {
+                            n = n.to_lowercase();
+                        }
+                        n
                     })
                     .filter(|n| !n.is_empty() && !is_patch_table(n))
                     .map(|n| {
@@ -212,10 +228,9 @@ fn scan_inner(
                     by_file.entry(entry).or_default().insert(idx);
                 }
             }
-            // loose files outside paks (roadmap: loose-file conflicts)
-            let mut loose: Vec<PathBuf> = Vec::new();
-            collect_files(&mod_dir, &mut loose);
-            for file in loose {
+            // loose files outside paks (roadmap: loose-file conflicts);
+            // same walk as above, no second directory traversal
+            for file in &files {
                 let Ok(rel) = file.strip_prefix(&mod_dir) else {
                     continue;
                 };
@@ -254,7 +269,6 @@ fn scan_inner(
                 .insert(file, crate::util::sorted_unique(ls));
         }
     }
-    result.mod_labels = crate::util::sorted_unique(labels.clone());
     result.scanned_paks = crate::util::sorted_unique(
         pak_labels
             .iter()
@@ -269,6 +283,7 @@ fn scan_inner(
             })
             .collect(),
     );
+    result.mod_labels = crate::util::sorted_unique(labels);
     result
 }
 
@@ -314,9 +329,16 @@ impl ConflictReport {
                 continue;
             }
             for m in mods {
-                conflicting_mods.insert(m.clone());
+                if !conflicting_mods.contains(m) {
+                    conflicting_mods.insert(m.clone());
+                }
             }
-            by_mods.entry(mods.clone()).or_default().push(file.clone());
+            match by_mods.get_mut(mods) {
+                Some(files) => files.push(file.clone()),
+                None => {
+                    by_mods.insert(mods.clone(), vec![file.clone()]);
+                }
+            }
         }
         let conflicting_files: usize = by_mods.values().map(Vec::len).sum();
         let mut groups: Vec<(Vec<String>, Vec<String>)> = by_mods.into_iter().collect();
@@ -415,14 +437,14 @@ impl ConflictPrefs {
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         let mut props = Properties::default();
-        props.set(
-            "whitelist",
-            self.whitelist
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        let mut whitelist = String::new();
+        for (i, label) in self.whitelist.iter().enumerate() {
+            if i > 0 {
+                whitelist.push('\n');
+            }
+            whitelist.push_str(label);
+        }
+        props.set("whitelist", whitelist);
         props.set(
             "lookupWorkshopNames",
             self.lookup_workshop_names.to_string(),

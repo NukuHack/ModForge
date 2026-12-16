@@ -222,10 +222,14 @@ impl Storm {
                     selectors.children = rule.selectors.clone();
                     let mut operations = XmlNode::new("operations");
                     operations.children = rule.operations.clone();
+                    let mut children = Vec::with_capacity(2 + rule.extra.len());
+                    children.push(selectors);
+                    children.push(operations);
+                    children.extend(rule.extra.iter().cloned());
                     XmlNode {
                         tag: "rule".to_owned(),
                         attrs: rule.attrs.clone(),
-                        children: [vec![selectors, operations], rule.extra.clone()].concat(),
+                        children,
                         text: String::new(),
                     }
                 })

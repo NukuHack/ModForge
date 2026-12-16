@@ -108,7 +108,14 @@ impl RelationIndex {
     }
 
     fn index_one(&mut self, pos: usize, item: &ModItem) {
-        self.by_id.entry(item.id.clone()).or_default().push(pos);
+        // get_mut first: entry() would clone the id even on a hit
+        // (duplicate ids across classes are common at base-game scale)
+        match self.by_id.get_mut(&item.id) {
+            Some(positions) => positions.push(pos),
+            None => {
+                self.by_id.insert(item.id.clone(), vec![pos]);
+            }
+        }
         self.classes.push(item.entry.class);
         // A row's own single id attribute is not a reference to
         // itself; composite-key parts are references to other rows.
@@ -120,10 +127,12 @@ impl RelationIndex {
             .map(Arc::from)
             .collect();
         for target in &refs {
-            self.referrers
-                .entry(Arc::clone(target))
-                .or_default()
-                .push(pos);
+            match self.referrers.get_mut(target.as_ref()) {
+                Some(positions) => positions.push(pos),
+                None => {
+                    self.referrers.insert(Arc::clone(target), vec![pos]);
+                }
+            }
         }
         self.refs.push(refs);
     }
@@ -273,8 +282,11 @@ pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModI
 /// attribute value referencing an old id is rewritten, as are
 /// `perk_name`/`buff_name`-style name attributes (suffixed `_copy`).
 #[must_use]
-pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> {
-    let mut used: IndexSet<String> = taken.iter().cloned().collect();
+pub fn clone_bundle(items: &[ModItem], taken: &HashSet<&str>) -> Vec<ModItem> {
+    // Borrowed taken ids (73k at base-game scale — cloning them into
+    // an owned set per bundle copy was pure waste); only the fresh
+    // ids generated here are owned.
+    let mut used: IndexSet<String> = IndexSet::new();
     let mut remap: IndexMap<String, String> = IndexMap::new();
     for item in items {
         // Composite-key join rows have no id of their own: their
@@ -285,14 +297,14 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<String>) -> Vec<ModItem> 
         let new_id = if is_uuid(&item.id) {
             loop {
                 let candidate = uuid::Uuid::new_v4().to_string();
-                if !used.contains(&candidate) {
+                if !taken.contains(candidate.as_str()) && !used.contains(&candidate) {
                     break candidate;
                 }
             }
         } else {
             let mut candidate = format!("{}_copy", item.id);
             let mut n = 2;
-            while used.contains(&candidate) {
+            while taken.contains(candidate.as_str()) || used.contains(&candidate) {
                 candidate = format!("{}_copy{n}", item.id);
                 n += 1;
             }
@@ -434,7 +446,7 @@ mod tests {
     #[test]
     fn clone_rewrites_ids_and_refs() {
         let pool = pool();
-        let taken: HashSet<String> = pool.iter().map(|i| i.id.clone()).collect();
+        let taken: HashSet<&str> = pool.iter().map(|i| i.id.as_str()).collect();
         let cloned = clone_bundle(&bundle(&pool[2], &pool), &taken);
         assert_eq!(cloned.len(), 3);
         let perk = cloned.iter().find(|i| i.entry.class == "Perk").unwrap();
@@ -524,7 +536,7 @@ mod tests {
         ];
         let b = bundle(&pool[0], &pool);
         assert_eq!(b.len(), 3, "preset + referenced preset + preset item");
-        let taken: HashSet<String> = pool.iter().map(|i| i.id.clone()).collect();
+        let taken: HashSet<&str> = pool.iter().map(|i| i.id.as_str()).collect();
         let cloned = clone_bundle(&b, &taken);
         let copy = cloned
             .iter()

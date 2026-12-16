@@ -280,17 +280,26 @@ impl AttrValue {
             AttrValue::Bool(b) => b.to_string(),
             AttrValue::Double(d) => format_double(*d),
             AttrValue::Enum(_, _, v) => v.to_string(),
-            AttrValue::List(items, sep) => items
-                .iter()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(&sep.to_string()),
-            AttrValue::BuffParams(params) => params
-                .iter()
-                .map(BuffParam::serialize)
-                .collect::<Vec<_>>()
-                .join(","),
+            AttrValue::List(items, sep) => {
+                let mut out = String::new();
+                for item in items.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    if !out.is_empty() {
+                        out.push(*sep);
+                    }
+                    out.push_str(item);
+                }
+                out
+            }
+            AttrValue::BuffParams(params) => {
+                let mut out = String::new();
+                for param in params {
+                    if !out.is_empty() {
+                        out.push(',');
+                    }
+                    out.push_str(&param.serialize());
+                }
+                out
+            }
             AttrValue::Str(s) | AttrValue::Uuid(s) => s.clone(),
             AttrValue::XmlNode(n) => n.render(1),
         }
@@ -905,18 +914,36 @@ impl ModData {
     /// linear scan per item (importing/cloning thousands of rows into a
     /// mod was O(n^2)).
     pub fn add_items(&mut self, items: impl IntoIterator<Item = ModItem>) {
-        let mut index: IndexMap<(&'static str, String), usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| ((item.entry.class, item.id.clone()), i))
-            .collect();
+        // Hash-keyed index: cloning every existing + incoming id
+        // into a (class, id) map was the bulk of the cost. Candidates
+        // are verified against the real items, so collisions only
+        // cost a comparison.
+        fn key(class: &str, id: &str) -> u64 {
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for byte in class.bytes().chain([0]).chain(id.bytes()) {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            hash
+        }
+        let mut index: IndexMap<u64, Vec<usize>> = IndexMap::with_capacity(self.items.len());
+        for (i, item) in self.items.iter().enumerate() {
+            index
+                .entry(key(item.entry.class, &item.id))
+                .or_default()
+                .push(i);
+        }
         for item in items {
-            let key = (item.entry.class, item.id.clone());
-            if let Some(&slot) = index.get(&key) {
+            let k = key(item.entry.class, &item.id);
+            let slot = index.get(&k).and_then(|candidates| {
+                candidates.iter().copied().find(|&i| {
+                    self.items[i].entry.class == item.entry.class && self.items[i].id == item.id
+                })
+            });
+            if let Some(slot) = slot {
                 self.items[slot] = item;
             } else {
-                index.insert(key, self.items.len());
+                index.entry(k).or_default().push(self.items.len());
                 self.items.push(item);
             }
         }

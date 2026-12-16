@@ -192,7 +192,7 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             // same single output file
             target = target.with_extension("dds");
         }
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(148 + tex.color.data.len());
         tex.color.write(&mut bytes)?;
         // atomic: a crash can never leave a half-written base texture
         write_atomic(&target, &bytes)?;
@@ -442,7 +442,7 @@ fn remove_stale_parts(base: &Path, start: usize, suffix: &str) {
 /// `.1`, `.2`, … (`.1` = next larger than main). With `alpha`, files get
 /// the `a` suffix and the main header loses its magic, as in the game.
 fn write_split_dds(bytes: &[u8], base: &Path, alpha: bool) -> Result<Vec<PathBuf>> {
-    let dds = Dds::read_limited(bytes, crate::tex::codec::MAX_DDS_BYTES)?;
+    let dds = rusty_dds::DdsView::parse(bytes)?; // zero-copy: only sizes/dims needed
     let hl = header_len(bytes)?;
     let mips = dds.header.mip_map_count.unwrap_or(1).max(1) as usize;
     let mut sizes = Vec::with_capacity(mips);

@@ -179,10 +179,9 @@ pub fn parse_config(text: &str) -> Config {
         if let Some((k, v)) = parse_setting(line) {
             if let Some(old) = map
                 .keys()
-                .find(|existing| existing.eq_ignore_ascii_case(&k))
-                .cloned()
+                .position(|existing| existing.eq_ignore_ascii_case(&k))
             {
-                map.shift_remove(&old);
+                map.shift_remove_index(old);
             }
             map.insert(k, v);
         }
@@ -507,27 +506,46 @@ impl CfgDocument {
     }
     #[must_use]
     pub fn commented_keys(&self) -> BTreeSet<String> {
+        // Same verdicts as analysis().commented_key, without
+        // building the whole per-line analysis Vec.
         let mut keys = BTreeSet::new();
-        for (line, analysis) in self.lines.iter().zip(self.analysis()) {
-            if let Some(key) = analysis.commented_key {
+        let mut in_block = false;
+        for line in &self.lines {
+            let CfgLine::Raw(text) = line else { continue };
+            let was_in_block = in_block;
+            let block_line = block_comment_step(text, &mut in_block);
+            let key = if was_in_block || block_line {
+                parse_setting(text.trim())
+                    .map(|(key, _)| key)
+                    .or_else(|| commented_setting(text).map(|(key, _)| key))
+            } else {
+                commented_setting(text).map(|(key, _)| key)
+            };
+            if let Some(key) = key {
                 keys.insert(key.to_ascii_lowercase());
-            } else if let CfgLine::Raw(text) = line {
-                if let Some((key, _)) = commented_setting(text) {
-                    keys.insert(key.to_ascii_lowercase());
-                }
             }
         }
         keys
     }
     #[must_use]
     pub fn analysis(&self) -> Vec<CfgLineAnalysis> {
-        let counts = self.active_key_counts();
-        let last_index: BTreeMap<String, usize> = self
-            .lines
-            .iter()
-            .enumerate()
-            .filter_map(|(i, l)| l.setting_key().map(|k| (k.to_ascii_lowercase(), i)))
-            .collect();
+        self.analysis_with_counts(&self.active_key_counts())
+    }
+    fn analysis_with_counts(&self, counts: &BTreeMap<String, usize>) -> Vec<CfgLineAnalysis> {
+        // Last occurrence per key, from the same pass shape as
+        // counts; the old code lowercased every key three times
+        // (counts, last-index, per-line lookup).
+        let mut last_index: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, line) in self.lines.iter().enumerate() {
+            if let Some(k) = line.setting_key() {
+                match last_index.get_mut(&k.to_ascii_lowercase()) {
+                    Some(slot) => *slot = i,
+                    None => {
+                        last_index.insert(k.to_ascii_lowercase(), i);
+                    }
+                }
+            }
+        }
         let mut in_block = false;
         self.lines
             .iter()
@@ -562,7 +580,7 @@ impl CfgDocument {
     #[must_use]
     pub fn summary(&self) -> CfgSummary {
         let counts = self.active_key_counts();
-        let analysis = self.analysis();
+        let analysis = self.analysis_with_counts(&counts);
         CfgSummary {
             active_settings: counts.values().sum(),
             duplicate_keys: counts.values().filter(|&&n| n > 1).count(),
@@ -623,6 +641,9 @@ impl CfgDocument {
     /// Duplicate groups in first-occurrence order, for the merge view.
     #[must_use]
     pub fn duplicate_groups(&self) -> Vec<CfgDuplicateGroup> {
+        // Count first: cloning key/value/comment of every setting
+        // to then discard the unique ones was the common case.
+        let counts = self.active_key_counts();
         let mut order: Vec<String> = Vec::new();
         let mut groups: BTreeMap<String, Vec<CfgDuplicateOccurrence>> = BTreeMap::new();
         for (index, line) in self.lines.iter().enumerate() {
@@ -633,6 +654,9 @@ impl CfgDocument {
             } = line
             {
                 let lower = key.to_ascii_lowercase();
+                if counts.get(&lower).copied().unwrap_or(0) < 2 {
+                    continue;
+                }
                 if !groups.contains_key(&lower) {
                     order.push(lower.clone());
                 }
@@ -755,10 +779,10 @@ impl CfgDocument {
 
     /// Comment out a setting/bind in place. Returns false for raw lines.
     pub fn comment_out(&mut self, index: usize) -> bool {
-        let Some(line) = self.lines.get(index).cloned() else {
+        let Some(line) = self.lines.get(index) else {
             return false;
         };
-        let text = match &line {
+        let text = match line {
             CfgLine::Setting { .. } | CfgLine::Bind { .. } => format!(";{}", line.render()),
             CfgLine::Raw(_) => return false,
         };
@@ -769,18 +793,29 @@ impl CfgDocument {
     /// comment stays parked; an active copy is inserted after the block
     /// instead, so the old block remains intact as a record.
     pub fn enable_commented(&mut self, index: usize) -> bool {
-        let Some(CfgLine::Raw(text)) = self.lines.get(index).cloned() else {
+        let Some(CfgLine::Raw(text)) = self.lines.get(index) else {
             return false;
         };
-        let analysis = self.analysis();
-        let in_block = analysis.get(index).is_some_and(|a| a.in_block_comment);
+        // Block state at `index` only; full analysis() allocated a
+        // Vec plus three lowercased keys per setting for this bool.
+        let mut in_block = false;
+        let mut at_index = false;
+        for (i, line) in self.lines.iter().enumerate().take(index + 1) {
+            if let CfgLine::Raw(text) = line {
+                let block_line = block_comment_step(text, &mut in_block);
+                if i == index {
+                    at_index = block_line;
+                }
+            }
+        }
+        let in_block = at_index;
         // Preserve the inline comment: `;key=value ; note` and
         // `;key=value // note` must come back with `note` intact
         // (it is part of the inner line parse_typed_line reads).
         let typed = if in_block {
             parse_typed_line(text.trim(), true)
         } else {
-            strip_comment_marker(&text).and_then(|inner| parse_typed_line(inner, true))
+            strip_comment_marker(text).and_then(|inner| parse_typed_line(inner, true))
         };
         let Some(typed) = typed else {
             return false;
@@ -983,9 +1018,9 @@ impl CvarInfo {
     #[must_use]
     pub fn matches(&self, search_lower: &str) -> bool {
         search_lower.is_empty()
-            || self.key.to_ascii_lowercase().contains(search_lower)
-            || self.category.to_ascii_lowercase().contains(search_lower)
-            || self.description.to_ascii_lowercase().contains(search_lower)
+            || crate::util::contains_ignore_case(&self.key, search_lower)
+            || crate::util::contains_ignore_case(&self.category, search_lower)
+            || crate::util::contains_ignore_case(&self.description, search_lower)
     }
 }
 
@@ -1069,9 +1104,15 @@ pub fn cvar_catalog() -> &'static [CvarInfo] {
 
 #[must_use]
 pub fn cvar_info(key: &str) -> Option<&'static CvarInfo> {
-    let lower = key.to_ascii_lowercase();
+    // Catalog is sorted by ascii-lowercased key; compare in place
+    // instead of lowercasing the probe and every visited row.
+    let cmp_lower = |a: &str, b: &str| {
+        a.bytes()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+    };
     cvar_catalog()
-        .binary_search_by(|row| row.key.to_ascii_lowercase().cmp(&lower))
+        .binary_search_by(|row| cmp_lower(&row.key, key))
         .ok()
         .map(|i| &cvar_catalog()[i])
 }
@@ -1079,7 +1120,6 @@ pub fn cvar_info(key: &str) -> Option<&'static CvarInfo> {
 /// Category for a cvar that only exists in an imported dump.
 #[must_use]
 pub fn cvar_category(key: &str) -> &'static str {
-    let lower = key.to_ascii_lowercase();
     for (prefix, category) in [
         ("wh_cs_", "Input / combat lock-on"),
         ("wh_ui_", "UI"),
@@ -1109,7 +1149,10 @@ pub fn cvar_category(key: &str) -> &'static str {
         ("q_", "Shaders"),
         ("t_", "Time"),
     ] {
-        if lower.starts_with(prefix) {
+        if key
+            .get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        {
             return category;
         }
     }

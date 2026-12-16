@@ -156,7 +156,13 @@ impl ItemCatalog {
             let attrs: IndexMap<String, String> = row.attrs.iter().cloned().collect();
             let name = row.attr("Name").unwrap_or("").to_owned();
             // extend schema with attributes vanilla uses but XSD omits
-            let specs = self.schemas.entry(row.tag.clone()).or_default();
+            // (get_mut first: entry() clones the tag on every row)
+            if !self.schemas.contains_key(&row.tag) {
+                self.schemas.insert(row.tag.clone(), Vec::new());
+            }
+            let Some(specs) = self.schemas.get_mut(&row.tag) else {
+                continue;
+            };
             for attr_name in attrs.keys() {
                 if !specs.iter().any(|s| &s.name == attr_name) {
                     specs.push(AttrSpec {
@@ -166,16 +172,22 @@ impl ItemCatalog {
                 }
             }
             if !name.is_empty() {
-                self.by_name
-                    .entry(name.to_lowercase())
-                    .or_insert_with(|| guid.clone());
+                let key = name.to_lowercase();
+                if !self.by_name.contains_key(&key) {
+                    self.by_name.insert(key, guid.clone());
+                }
             }
-            self.by_guid.entry(guid.clone()).or_insert(VanillaItem {
-                guid,
-                tag: row.tag.clone(),
-                name,
-                attrs,
-            });
+            if !self.by_guid.contains_key(&guid) {
+                self.by_guid.insert(
+                    guid.clone(),
+                    VanillaItem {
+                        guid,
+                        tag: row.tag.clone(),
+                        name,
+                        attrs,
+                    },
+                );
+            }
         }
     }
 
@@ -506,21 +518,17 @@ pub fn validate_mod(items: &[(String, IndexMap<String, String>)]) -> Vec<Issue> 
     let mut guids: IndexMap<String, String> = IndexMap::with_capacity(items.len());
     let mut names: IndexMap<String, String> = IndexMap::with_capacity(items.len());
     for (_tag, attrs) in items {
-        let guid = attrs.get("Id").cloned().unwrap_or_default();
-        let name = attrs.get("Name").cloned().unwrap_or_default();
-        let label = if name.is_empty() {
-            guid.clone()
-        } else {
-            name.clone()
-        };
-        if let Some(first) = guids.get(&guid) {
+        let guid = attrs.get("Id").map_or("", String::as_str);
+        let name = attrs.get("Name").map_or("", String::as_str);
+        let label = if name.is_empty() { guid } else { name };
+        if let Some(first) = guids.get(guid) {
             issues.push(Issue::error(
                 "Duplicate",
                 format!("'{label}' and '{first}' share a GUID."),
                 Some("Id"),
             ));
         }
-        guids.insert(guid, label.clone());
+        guids.insert(guid.to_owned(), label.to_owned());
         let name_lo = name.to_lowercase();
         if let Some(first) = names.get(&name_lo) {
             issues.push(Issue::error(
@@ -529,7 +537,7 @@ pub fn validate_mod(items: &[(String, IndexMap<String, String>)]) -> Vec<Issue> 
                 Some("Name"),
             ));
         }
-        names.insert(name_lo, label);
+        names.insert(name_lo, label.to_owned());
     }
     issues
 }
