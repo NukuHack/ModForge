@@ -864,10 +864,16 @@ mod tests {
         // ComSpec is the documented cmd.exe path; bare "cmd"
         // failed to spawn on the Windows CI runner.
         let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
+        // cmd /C takes the rest of the command line verbatim;
+        // separately-quoted args make mklink see literal quotes
+        // and fail. raw_arg passes one exact command string.
+        use std::os::windows::process::CommandExt as _;
         let output = std::process::Command::new(&comspec)
-            .args(["/C", "mklink", "/J"])
-            .arg(&junction)
-            .arg(&outside)
+            .raw_arg(format!(
+                "/C mklink /J \"{}\" \"{}\"",
+                junction.display(),
+                outside.display()
+            ))
             .output()
             .unwrap_or_else(|e| panic!("spawning {comspec} for mklink /J: {e}"));
         assert!(

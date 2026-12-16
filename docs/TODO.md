@@ -110,8 +110,7 @@ small, but verify each:
   fixed) + snapshot History with buttons/Ctrl+Z for item, lang, STORM and
   config editors.
 - [ ] README screenshots are still missing.
-- [ ] Add a "how to add a page" section to `ARCHITECTURE.md` now that pages
-  are separate files.
+- [x] "How to add a page" section in `ARCHITECTURE.md`.
 - [x] Check the new localization keys (`ui_game_running_*`). The diff only
   shows `English.xml` changing, so confirm that the other languages fall back
   sensibly and that `check-localization.py` passes.

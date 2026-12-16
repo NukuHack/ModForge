@@ -129,3 +129,46 @@ have no stamp and report version `dev` (shown as `vdev` in the UI,
 `ModForge dev` for `--version`) and never trigger update notices. So a
 stale-looking Cargo version (e.g. `0.6.4` while releases are at 0.6.7)
 is expected — bump it only to start a new minor line or skip a patch.
+
+## How to add a page
+
+Pages are `impl App` methods in `crates/modforge/src/pages/<page>.rs`;
+state lives on `App` or in a `*State` struct in `pages/mod.rs`
+(the newer pattern, e.g. `ScriptsState`). Checklist:
+
+1. Add the variant to `Page` (`app.rs`) **and** its title key at the
+   matching position in `title_key()` — the array is indexed by
+   `self as usize`, so inserting a variant mid-enum without updating
+   the array silently shifts every later title. Append, or update
+   both together. Also add it to the `#[cfg(test)] Page::ALL` list;
+   the smoke test then renders it empty and populated.
+2. Add the `ui_<page>` key (and any page strings) to
+   `assets/localization/English.xml`; other languages fall back to
+   English. Run `python3 scripts/check-localization.py`.
+3. Create `pages/<page>.rs` with
+   `impl App { pub(super) fn <page>_page(&mut self, ui: &mut egui::Ui) }`,
+   importing shared widgets/types via `use super::{…}`; declare
+   `mod <page>;` in `pages/mod.rs`. Start with
+   `header(ui, &self.t("ui_<page>"))` and the `card` / `vscroll_min` /
+   `search_field` helpers from `widgets.rs`. ComboBoxes use the
+   labeled constructor (`ComboBox::new(id, label)`) and text inputs
+   carry a hint — the smoke test's accessibility check enforces
+   accessible names on every page.
+4. Dispatch it in `page_ui()` (`pages/mod.rs`) — exhaustive match,
+   compiler-enforced.
+5. Add it to the sidebar list (`app/nav.rs`) if it is a top-level
+   page; editor-style pages are reached via `navigate()` / `open_*`
+   instead and stay out of the sidebar.
+6. State: a `#[derive(Default)] pub struct <Page>State` in
+   `pages/mod.rs` held as one `App` field (initialized in
+   `App::blank`). If the page can be dirty, wire it into
+   `has_unsaved()` / the recovery snapshot and the confirm-discard
+   flow, or page switches will treat it inconsistently.
+7. Async work goes through `spawn_job` + a new `JobMsg` variant
+   (`jobs.rs`) handled in `poll_jobs`; never IO/compute in the frame
+   callback. Cache per-frame-expensive work keyed by
+   generation/search (see Caches above); virtualize lists with
+   `show_rows`.
+8. If it has search, give `search_field` an id and add the page to
+   the Ctrl+F match in `ui_inner`; if it has a save action, add it
+   to `save_current_page` for Ctrl+S.
