@@ -56,10 +56,16 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 pub fn parse_github_release(json: &str) -> Option<Release> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let tag = value.get("tag_name")?.as_str()?.to_owned();
-    let url = value.get("html_url").and_then(|v| v.as_str()).map_or_else(
-        || format!("https://github.com/{REPO}/releases/latest"),
-        str::to_owned,
-    );
+    // Only ever show/open URLs on this repo: html_url comes from the
+    // network, and a compromised/mocked API response must not turn
+    // the update notice into a link to somewhere else. Anything
+    // unexpected falls back to the canonical releases page.
+    let fallback = format!("https://github.com/{REPO}/releases/latest");
+    let url = value
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .filter(|u| u.starts_with(&format!("https://github.com/{REPO}/")))
+        .map_or(fallback, str::to_owned);
     Some(Release { tag, url })
 }
 
@@ -95,6 +101,35 @@ pub fn fetch_latest() -> Option<Release> {
     parse_github_release(&body)
 }
 
+/// `MODFORGE_NO_UPDATE_CHECK=1`/`true` in the environment: wins over
+/// the persisted opt-out, so the Settings toggle is inert while set.
+#[must_use]
+pub fn env_disabled() -> bool {
+    std::env::var("MODFORGE_NO_UPDATE_CHECK")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// Persisted opt-out only (`enabled` in the state file; missing =
+/// enabled, matching the original Java default). The environment
+/// override is separate: see [`env_disabled`].
+#[must_use]
+pub fn enabled(state_file: &Path) -> bool {
+    Properties::load(state_file)
+        .get("enabled")
+        .is_none_or(|v| v.eq_ignore_ascii_case("true"))
+}
+
+/// Persist the opt-out immediately, preserving other state keys
+/// (`lastNotified`) so re-enabling does not re-notify old versions.
+pub fn set_enabled(state_file: &Path, enabled: bool) -> crate::error::Result<()> {
+    let mut state = Properties::load(state_file);
+    state.set("enabled", if enabled { "true" } else { "false" });
+    state.save(
+        state_file,
+        "ModForge update check (set enabled=false to turn it off)",
+    )
+}
+
 /// Check with an injectable fetcher; never fails. Returns the release only
 /// when newer than `current` and not already notified (state saved first).
 pub fn check(
@@ -102,9 +137,7 @@ pub fn check(
     current: &str,
     fetcher: &dyn Fn() -> Option<Release>,
 ) -> Option<Release> {
-    if std::env::var("MODFORGE_NO_UPDATE_CHECK")
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-    {
+    if env_disabled() {
         return None;
     }
     let mut state = Properties::load(state_file);
@@ -159,12 +192,38 @@ mod tests {
         assert!(check(&state, "0.5.0", &fetcher).is_none()); // once per version
         std::fs::write(&state, "enabled=false\n").unwrap();
         assert!(check(&state, "0.5.0", &fetcher).is_none());
+        // Settings toggle: default on, persists, keeps lastNotified.
+        let state2 = dir.join("toggle.properties");
+        assert!(enabled(&state2), "missing file = enabled");
+        set_enabled(&state2, false).unwrap();
+        assert!(!enabled(&state2));
+        std::fs::write(&state2, "enabled=false\nlastNotified=v9.9.9\n").unwrap();
+        set_enabled(&state2, true).unwrap();
+        assert!(enabled(&state2));
+        assert!(
+            check(&state2, "0.5.0", &fetcher).is_none(),
+            "lastNotified survived the toggle"
+        );
         assert!(parse_github_release("{}").is_none());
+        // html_url is only trusted on this repo; anything else
+        // falls back to the canonical releases page.
+        let fallback = "https://github.com/NukuHack/ModForge/releases/latest";
+        for hostile in [
+            r#"{"tag_name":"v1","html_url":"https:\/\/x"}"#,
+            r#"{"tag_name":"v1","html_url":"https:\/\/github.com\/evil\/ModForge\/releases\/v1"}"#,
+            r#"{"tag_name":"v1","html_url":"https:\/\/github.com.evil.example\/NukuHack\/ModForge\/"}"#,
+            r#"{"tag_name":"v1","html_url":"http:\/\/github.com\/NukuHack\/ModForge\/releases\/v1"}"#,
+            r#"{"tag_name":"v1"}"#,
+        ] {
+            assert_eq!(parse_github_release(hostile).unwrap().url, fallback);
+        }
         assert_eq!(
-            parse_github_release(r#"{"tag_name":"v1","html_url":"https:\/\/x"}"#)
-                .unwrap()
-                .url,
-            "https://x"
+            parse_github_release(
+                r#"{"tag_name":"v1","html_url":"https:\/\/github.com\/NukuHack\/ModForge\/releases\/tag\/v1"}"#
+            )
+            .unwrap()
+            .url,
+            "https://github.com/NukuHack/ModForge/releases/tag/v1"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

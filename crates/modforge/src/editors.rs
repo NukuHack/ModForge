@@ -83,6 +83,18 @@ impl StormEditor {
 
 impl App {
     pub fn open_item_editor(&mut self, item: ModItem, source: Option<usize>) {
+        // Opening overwrites the same-kind editor; a dirty one
+        // must be confirmed away first. (A dirty editor of the
+        // other kind is retained, not lost, so it doesn't prompt.)
+        let overwrites_dirty = if item.is_storm() {
+            self.storm_editor.as_ref().is_some_and(|e| e.dirty)
+        } else {
+            self.item_editor.as_ref().is_some_and(|e| e.dirty)
+        };
+        if overwrites_dirty {
+            self.confirm_discard(crate::app::PendingDiscard::OpenItemEditor(item, source));
+            return;
+        }
         if item.is_storm() {
             self.storm_editor = Some(StormEditor {
                 item,
@@ -105,6 +117,10 @@ impl App {
     }
 
     pub fn open_lang_editor_item(&mut self, item: &ModItem) {
+        if self.lang_editor.as_ref().is_some_and(|e| e.dirty) {
+            self.confirm_discard(crate::app::PendingDiscard::OpenLangEditorItem(item.clone()));
+            return;
+        }
         let language = self.lang_choice;
         let entries = item
             .lang_attributes()
@@ -128,6 +144,12 @@ impl App {
     }
 
     pub fn open_lang_editor_standalone(&mut self, key: String, value: String) {
+        if self.lang_editor.as_ref().is_some_and(|e| e.dirty) {
+            self.confirm_discard(crate::app::PendingDiscard::OpenLangEditorStandalone(
+                key, value,
+            ));
+            return;
+        }
         self.lang_editor = Some(LangEditor {
             entries: vec![LangEntry {
                 attr: None,

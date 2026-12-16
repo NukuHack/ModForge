@@ -354,6 +354,52 @@ pub fn datetime_string() -> String {
     )
 }
 
+/// Total size + file count under `root`, recursively. Symlinks are
+/// counted as files and never followed (a planted link must not make
+/// the walk escape, or loop). Missing/unreadable entries count as 0,
+/// so a not-yet-created Trash/Backups dir reports `(0, 0)`.
+#[must_use]
+pub fn dir_usage(root: &Path) -> (u64, usize) {
+    fn walk(dir: &Path, bytes: &mut u64, files: &mut usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            // DirEntry::metadata does not follow symlinks.
+            if meta.is_dir() {
+                walk(&entry.path(), bytes, files);
+            } else {
+                *bytes = bytes.saturating_add(meta.len());
+                *files += 1;
+            }
+        }
+    }
+    let mut usage = (0u64, 0usize);
+    walk(root, &mut usage.0, &mut usage.1);
+    usage
+}
+
+/// Human-readable byte size for Settings (`512 B`, `1.5 KiB`,
+/// `23.4 MiB`, `1.2 GiB`).
+#[must_use]
+pub fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
 /// Unique temp dir for one test (pid + counter, so parallel tests
 /// and repeated calls never collide), created empty.
 #[cfg(test)]
@@ -401,5 +447,22 @@ mod tests {
         assert!(x.contains("<c />"), "{x}");
         assert!(x.starts_with(XML_HEADER));
         assert_eq!(random_string(8).len(), 8);
+    }
+
+    #[test]
+    fn dir_usage_and_human_bytes() {
+        let dir = temp_dir("usage");
+        assert_eq!(dir_usage(&dir.join("missing")), (0, 0));
+        std::fs::write(dir.join("a.bin"), [0u8; 100]).unwrap();
+        std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
+        std::fs::write(dir.join("sub/b.bin"), [0u8; 23]).unwrap();
+        std::fs::write(dir.join("sub/deep/c.bin"), [0u8; 1]).unwrap();
+        assert_eq!(dir_usage(&dir), (124, 3));
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(1536), "1.5 KiB");
+        assert_eq!(human_bytes(23 * 1024 * 1024), "23.0 MiB");
+        assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0 GiB");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

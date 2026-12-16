@@ -1,0 +1,63 @@
+name: fuzz-nightly
+
+# Deep-seed run of the seeded parser fuzz tests: 100x the plain-CI
+# iteration count with a fresh seed every day. This gets most of
+# cargo-fuzz's benefit (new random inputs exploring the parsers,
+# archive extractors, PAK reader and texture decoders) with no
+# nightly toolchain and no corpus to maintain. Plain CI stays fast
+# and deterministic; a failure here logs the seed, and the same
+# MODFORGE_FUZZ_SEED + MODFORGE_FUZZ_ITERS reproduce it locally:
+#   MODFORGE_FUZZ_SEED=<seed> MODFORGE_FUZZ_ITERS=100 \
+#     cargo test --locked -p modforge-core --test fuzz_parsers
+on:
+  schedule:
+    - cron: "17 3 * * *" # daily 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Fuzz seed (decimal; empty = derive from run id + date)"
+        required: false
+        type: string
+      iters:
+        description: "Iteration multiplier"
+        required: false
+        default: "100"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with: { toolchain: stable }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-fuzz-nightly-${{ hashFiles('Cargo.lock') }}
+      - name: deep-seed fuzz tests
+        shell: bash
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_ITERS: ${{ inputs.iters }}
+        run: |
+          set -euo pipefail
+          SEED="${INPUT_SEED:-}"
+          if [ -z "$SEED" ]; then
+            # Fresh seed daily: run id mixed with the date, so even a
+            # re-run of the same scheduled workflow explores new inputs.
+            SEED=$(( GITHUB_RUN_ID * 1000003 + $(date -u +%Y%m%d) ))
+          fi
+          ITERS="${INPUT_ITERS:-100}"
+          echo "MODFORGE_FUZZ_SEED=$SEED"
+          echo "MODFORGE_FUZZ_ITERS=$ITERS"
+          echo "Reproduce: MODFORGE_FUZZ_SEED=$SEED MODFORGE_FUZZ_ITERS=$ITERS cargo test --locked -p modforge-core --test fuzz_parsers"
+          MODFORGE_FUZZ_SEED="$SEED" MODFORGE_FUZZ_ITERS="$ITERS" \
+            cargo test --locked -p modforge-core --test fuzz_parsers -- --nocapture

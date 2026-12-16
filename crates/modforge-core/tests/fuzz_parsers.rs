@@ -10,6 +10,12 @@
 //! deterministic pseudo-random generator with fixed seeds (no new
 //! dependency, failures reproduce exactly). Invariants: parsers never
 //! panic on arbitrary input, and parse -> render -> parse is stable.
+//!
+//! Deep-seed runs: `MODFORGE_FUZZ_ITERS` multiplies every loop count
+//! and `MODFORGE_FUZZ_SEED` (decimal or `0x…`) is XORed into each
+//! test's base seed. Defaults (unset) are exactly the plain-CI
+//! behaviour; the nightly workflow sets 100x + a fresh seed daily
+//! and logs both, so a failure reproduces with the same env vars.
 
 use modforge_core::cfg::CfgDocument;
 use modforge_core::lua::{completions, load_script_refs, syntax_problems};
@@ -17,6 +23,40 @@ use modforge_core::model::Attribute;
 use modforge_core::services::scan_all_paks;
 use modforge_core::tex::codec::decode_dds;
 use modforge_core::xml;
+
+/// Iteration multiplier from `MODFORGE_FUZZ_ITERS` (default 1,
+/// clamped so a typo can't hang CI forever).
+fn iters(base: usize) -> usize {
+    static MULT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let mult = *MULT.get_or_init(|| {
+        std::env::var("MODFORGE_FUZZ_ITERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(1)
+            .clamp(1, 1_000)
+    });
+    base.saturating_mul(mult)
+}
+
+/// Seed for one test: its fixed base, XORed with
+/// `MODFORGE_FUZZ_SEED` when set (decimal or `0x…` hex).
+fn seed(base: u64) -> u64 {
+    static EXTRA: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let extra = *EXTRA.get_or_init(|| {
+        let parsed = std::env::var("MODFORGE_FUZZ_SEED").ok().and_then(|v| {
+            let v = v.trim();
+            match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+                Some(hex) => u64::from_str_radix(hex, 16).ok(),
+                None => v.parse::<u64>().ok(),
+            }
+        });
+        if let Some(seed) = parsed {
+            eprintln!("fuzz deep-seed run: MODFORGE_FUZZ_SEED={seed} (0x{seed:X})");
+        }
+        parsed.unwrap_or(0)
+    });
+    base ^ extra
+}
 
 /// xorshift64* — tiny, deterministic, good enough to shake parsers.
 struct Rng(u64);
@@ -60,8 +100,8 @@ const SOUP: &[char] = &[
 
 #[test]
 fn xml_random_input_never_panics_and_rerenders_stably() {
-    let mut rng = Rng::new(0xC0FF_EE01);
-    for _ in 0..4_000 {
+    let mut rng = Rng::new(seed(0xC0FF_EE01));
+    for _ in 0..iters(4_000) {
         let node = match rng.below(3) {
             0 => xml::parse(&rng.bytes(256)),
             1 => xml::parse_str(&rng.text(SOUP, 256)),
@@ -83,7 +123,7 @@ fn xml_random_input_never_panics_and_rerenders_stably() {
 
 #[test]
 fn xml_generated_documents_round_trip() {
-    let mut rng = Rng::new(0xC0FF_EE02);
+    let mut rng = Rng::new(seed(0xC0FF_EE02));
     let tags = ["root", "item", "a-b", "x.y", "ns:tag"];
     let values = [
         "plain",
@@ -96,7 +136,7 @@ fn xml_generated_documents_round_trip() {
         "",
         "  padded  ",
     ];
-    for _ in 0..500 {
+    for _ in 0..iters(500) {
         let mut node = xml::XmlNode::new(*rng.pick(&tags));
         for i in 0..rng.below(4) {
             node.attrs
@@ -121,7 +161,7 @@ fn xml_generated_documents_round_trip() {
 
 #[test]
 fn cfg_random_lines_never_panic_and_rerender_stably() {
-    let mut rng = Rng::new(0xC0FF_EE03);
+    let mut rng = Rng::new(seed(0xC0FF_EE03));
     let fragments = [
         "r_Width = 1920",
         "bind f5 \"save\"",
@@ -142,7 +182,7 @@ fn cfg_random_lines_never_panic_and_rerender_stably() {
         "   ",
         "sys_spec 3",
     ];
-    for _ in 0..2_000 {
+    for _ in 0..iters(2_000) {
         let text = if rng.below(2) == 0 {
             rng.text(SOUP, 512)
         } else {
@@ -169,7 +209,7 @@ fn cfg_random_lines_never_panic_and_rerender_stably() {
 
 #[test]
 fn lua_random_text_never_panics() {
-    let mut rng = Rng::new(0xC0FF_EE04);
+    let mut rng = Rng::new(seed(0xC0FF_EE04));
     let fragments = [
         "function f() end",
         "if x then",
@@ -184,7 +224,7 @@ fn lua_random_text_never_panics() {
         "System.LogAlways(\"é🦀\")",
         "end end end",
     ];
-    for _ in 0..3_000 {
+    for _ in 0..iters(3_000) {
         let text = if rng.below(2) == 0 {
             rng.text(SOUP, 384)
         } else {
@@ -203,7 +243,7 @@ fn lua_random_text_never_panics() {
 
 #[test]
 fn scan_classify_random_files_never_panics() {
-    let mut rng = Rng::new(0xC0FF_EE05);
+    let mut rng = Rng::new(seed(0xC0FF_EE05));
     let dir = std::env::temp_dir().join(format!("modforge-fuzz-scan-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -212,7 +252,7 @@ fn scan_classify_random_files_never_panics() {
         "bin", "XML", "weird", "",
     ];
     let mut count = 0;
-    for i in 0..240 {
+    for i in 0..iters(240) {
         let ext = rng.pick(&exts);
         let name = if ext.is_empty() {
             format!("f{i}")
@@ -238,7 +278,7 @@ fn scan_classify_random_files_never_panics() {
 
 #[test]
 fn attribute_create_serialize_is_idempotent() {
-    let mut rng = Rng::new(0xC0FF_EE06);
+    let mut rng = Rng::new(seed(0xC0FF_EE06));
     // Names include unicode and the suffixes inference keys on
     // (class/Names/List/enum-seeded): byte-slicing a name must not
     // panic on a multi-byte boundary.
@@ -276,7 +316,7 @@ fn attribute_create_serialize_is_idempotent() {
         "  spaced  ",
         "strength+5,agility-2",
     ];
-    for _ in 0..3_000 {
+    for _ in 0..iters(3_000) {
         let name = rng.pick(&names);
         let raw: String = if rng.below(2) == 0 {
             rng.pick(&values).to_string()
@@ -294,8 +334,8 @@ fn attribute_create_serialize_is_idempotent() {
 
 #[test]
 fn dds_random_and_truncated_never_panics() {
-    let mut rng = Rng::new(0xC0FF_EE07);
-    for _ in 0..3_000 {
+    let mut rng = Rng::new(seed(0xC0FF_EE07));
+    for _ in 0..iters(3_000) {
         let mut data = match rng.below(3) {
             0 => rng.bytes(256),
             1 => {
@@ -468,7 +508,7 @@ fn valid_gzip(data: &[u8]) -> Vec<u8> {
 
 #[test]
 fn archive_random_and_mutated_never_panics_or_escapes() {
-    let mut rng = Rng::new(0xC0FF_EE08);
+    let mut rng = Rng::new(seed(0xC0FF_EE08));
     let root = sandbox("archive");
     let manifest = b"<kcd_mod><info><modid>fuzz_mod</modid></info></kcd_mod>";
     let seeds: Vec<Vec<u8>> = vec![
@@ -486,7 +526,7 @@ fn archive_random_and_mutated_never_panics_or_escapes() {
         b"Rar!\x1A\x07\x00",
         b"Rar!\x1A\x07\x01\x00",
     ];
-    for i in 0..600 {
+    for i in 0..iters(600) {
         // Fresh Mods/ per case so a placed mod can't mask an escape;
         // the archive itself sits beside it, inside the sandbox.
         let mods = root.join("Mods");
@@ -524,7 +564,7 @@ fn archive_random_and_mutated_never_panics_or_escapes() {
 
 #[test]
 fn pak_random_and_mutated_never_panics() {
-    let mut rng = Rng::new(0xC0FF_EE09);
+    let mut rng = Rng::new(seed(0xC0FF_EE09));
     let root = sandbox("pak");
     let seed_path = root.join("seed.pak");
     modforge_core::pak::write_pak(
@@ -538,7 +578,7 @@ fn pak_random_and_mutated_never_panics() {
     .unwrap();
     let seed = std::fs::read(&seed_path).unwrap();
     let case = root.join("case.pak");
-    for _ in 0..600 {
+    for _ in 0..iters(600) {
         let data = match rng.below(3) {
             0 => mutate(&mut rng, &seed),
             1 => {
@@ -579,7 +619,7 @@ fn pak_random_and_mutated_never_panics() {
 #[test]
 fn storm_random_and_fragment_never_panics_and_rerenders_stably() {
     use modforge_core::storm::Storm;
-    let mut rng = Rng::new(0xC0FF_EE0A);
+    let mut rng = Rng::new(seed(0xC0FF_EE0A));
     let fragments = [
         "<storm category=\"combat\">",
         "</storm>",
@@ -597,7 +637,7 @@ fn storm_random_and_fragment_never_panics_and_rerenders_stably() {
         "plain text",
         "<source>path/in/text.xml</source>",
     ];
-    for _ in 0..3_000 {
+    for _ in 0..iters(3_000) {
         let text = match rng.below(3) {
             0 => rng.text(SOUP, 384),
             1 => (0..rng.below(10))
@@ -633,7 +673,7 @@ fn storm_random_and_fragment_never_panics_and_rerenders_stably() {
 fn texture_random_and_mutated_never_panics_or_escapes() {
     use modforge_core::image::import_texture;
     use modforge_core::tex::convert::{convert, import, Options, Output};
-    let mut rng = Rng::new(0xC0FF_EE0B);
+    let mut rng = Rng::new(seed(0xC0FF_EE0B));
     let root = sandbox("texture");
     let out_dir = root.join("out");
     std::fs::create_dir_all(&out_dir).unwrap();
@@ -668,7 +708,7 @@ fn texture_random_and_mutated_never_panics_or_escapes() {
         true,
     )
     .unwrap();
-    for i in 0..500 {
+    for i in 0..iters(500) {
         let (name, data) = match rng.below(5) {
             0 => ("fuzz_diff.dds", {
                 let mut d = b"DDS ".to_vec();

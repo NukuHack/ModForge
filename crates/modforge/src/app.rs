@@ -163,7 +163,12 @@ pub enum ConfirmAction {
     },
     DeleteStormRule(usize),
     DiscardAndGo(Page),
+    /// Discard the dirty state blocking `App::pending_discard`
+    /// and then perform that pending open/reload/switch.
+    DiscardPending,
     QuitAnyway,
+    EmptyTrash,
+    ClearBackups,
 }
 
 /// Successful export job result.
@@ -188,6 +193,83 @@ pub enum JobMsg {
     /// Converter log either way; Err marks failure for the toast.
     KcdDone(Result<Vec<String>, Vec<String>>),
     Reloaded(Box<Forge>),
+    /// A worker thread panicked. Without this the channel just
+    /// went silent: `busy` stayed set forever and the UI waited
+    /// on a job that would never report back.
+    Failed(JobFailure),
+}
+
+/// What the poll handler must do about a panicked worker.
+pub struct JobFailure {
+    /// Human-readable job name for the error toast.
+    pub job: String,
+    /// Panic payload text.
+    pub message: String,
+    /// This job owned the `busy` label, so clear it. Boot and
+    /// update-check run beside busy jobs and must not clear theirs.
+    pub clears_busy: bool,
+    /// Boot/reload took the `Forge` with them; if it never came
+    /// back, install a minimal one so the UI is not stuck on the
+    /// splash screen forever.
+    pub restore_forge: bool,
+}
+
+/// Whether a panicked job must restore a minimal `Forge`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JobRecovery {
+    None,
+    RestoreForge,
+}
+
+/// Panic payload as text (same shapes the panic hook handles).
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_owned()
+    }
+}
+
+/// Run `job`, converting a panic into a `JobMsg::Failed` on the
+/// same channel its result would have used. The panic hook still
+/// logs the crash (with recovery dump); this is what un-sticks
+/// the UI. Channel-disconnect monitoring cannot do this job:
+/// `App` holds its own `tx` clone, so `rx` never disconnects.
+fn run_job_catching(
+    tx: &Sender<JobMsg>,
+    job_name: String,
+    clears_busy: bool,
+    recovery: JobRecovery,
+    job: impl FnOnce(Sender<JobMsg>),
+) {
+    let tx_job = tx.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || job(tx_job)));
+    if let Err(payload) = result {
+        let _ = tx.send(JobMsg::Failed(JobFailure {
+            job: job_name,
+            message: panic_message(&*payload),
+            clears_busy,
+            restore_forge: recovery == JobRecovery::RestoreForge,
+        }));
+    }
+}
+
+/// An open/reload/switch that would overwrite dirty state,
+/// parked while the discard-confirm modal is up. The payload
+/// lives here (not in `ConfirmAction`) because it can carry a
+/// whole item; cancelling the modal clears it.
+pub enum PendingDiscard {
+    OpenItemEditor(ModItem, Option<usize>),
+    OpenLangEditorItem(ModItem),
+    OpenLangEditorStandalone(String, String),
+    OpenScript(usize),
+    ReloadScripts,
+    SwitchScriptsSource(Option<usize>),
+    OpenModEdit(usize),
+    OpenSettings,
+    NewMod,
 }
 
 /// Window-close lifecycle: unsaved-changes guard, then confirmed close.
@@ -256,6 +338,7 @@ pub struct App {
     pub source_page: Page,
     pub toasts: Vec<Toast>,
     pub modal: Option<Modal>,
+    pub pending_discard: Option<PendingDiscard>,
     pub tx: Sender<JobMsg>,
     pub rx: Receiver<JobMsg>,
     pub busy: Option<String>,
@@ -322,6 +405,13 @@ pub struct App {
     pub lang_cache: Option<(LangCacheKey, LangRows)>,
     // settings form
     pub settings: crate::pages::SettingsForm,
+    /// Update-check opt-out as last read/written (`None` = not read
+    /// yet; settings page loads it once, toggle persists at once).
+    pub update_check_enabled: Option<bool>,
+    /// Cached (Trash, Backups) disk usage `(bytes, files)` for the
+    /// settings page; computed on first show, refreshed after an
+    /// empty/clear or via its Refresh button — never walked per frame.
+    pub settings_usage: Option<((u64, usize), (u64, usize))>,
     pub audio: crate::pages::AudioState,
     pub skin: crate::pages::SkinState,
     pub merge: crate::pages::MergeState,
@@ -391,9 +481,17 @@ impl App {
         let tx2 = tx.clone();
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let mut forge = Forge::new(modforge_core::paths::config_dir());
-            forge.init();
-            let _ = tx2.send(JobMsg::ForgeReady(Box::new(forge)));
+            run_job_catching(
+                &tx2,
+                "Loading game data".to_owned(),
+                false,
+                JobRecovery::RestoreForge,
+                move |tx| {
+                    let mut forge = Forge::new(modforge_core::paths::config_dir());
+                    forge.init();
+                    let _ = tx.send(JobMsg::ForgeReady(Box::new(forge)));
+                },
+            );
             ctx2.request_repaint();
         });
         let config_dir = modforge_core::paths::config_dir();
@@ -409,6 +507,7 @@ impl App {
             source_page: Page::Home,
             toasts: Vec::new(),
             modal: None,
+            pending_discard: None,
             tx,
             rx,
             busy: None,
@@ -444,6 +543,8 @@ impl App {
             lang_selected: None,
             lang_cache: None,
             settings: Default::default(),
+            update_check_enabled: None,
+            settings_usage: None,
             audio: crate::pages::AudioState::default(),
             skin: crate::pages::SkinState::default(),
             merge: crate::pages::MergeState::default(),
@@ -541,11 +642,35 @@ impl App {
     toast_methods!();
 
     /// Set the busy label and run `job` on a thread with a sender
-    /// for its result message.
-    pub fn spawn_job(&mut self, busy_key: &str, job: impl FnOnce(Sender<JobMsg>) + Send + 'static) {
-        self.busy = Some(self.t(busy_key));
+    /// for its result message. Single-flight: while a job is
+    /// busy, further jobs are refused (`false`) instead of
+    /// overwriting the label and having the first finisher clear
+    /// it under the second. Callers with side effects before the
+    /// spawn (taking the forge, clearing a log) must check
+    /// `busy` themselves first. A panic in `job` comes back as
+    /// `JobMsg::Failed`, which clears `busy` and toasts.
+    pub fn spawn_job(
+        &mut self,
+        busy_key: &str,
+        job: impl FnOnce(Sender<JobMsg>) + Send + 'static,
+    ) -> bool {
+        self.spawn_job_with_recovery(busy_key, JobRecovery::None, job)
+    }
+
+    pub fn spawn_job_with_recovery(
+        &mut self,
+        busy_key: &str,
+        recovery: JobRecovery,
+        job: impl FnOnce(Sender<JobMsg>) + Send + 'static,
+    ) -> bool {
+        if self.busy.is_some() {
+            return false;
+        }
+        let label = self.t(busy_key);
+        self.busy = Some(label.clone());
         let tx = self.tx.clone();
-        std::thread::spawn(move || job(tx));
+        std::thread::spawn(move || run_job_catching(&tx, label, true, recovery, job));
+        true
     }
 
     /// Configured game dir, or warn (loadout wording) and None.
@@ -710,8 +835,23 @@ impl App {
         out
     }
 
+    /// Park `pending` and ask before discarding the dirty state
+    /// it would overwrite. Confirm runs it (see `run_confirm`);
+    /// cancelling the modal clears it.
+    pub fn confirm_discard(&mut self, pending: PendingDiscard) {
+        self.pending_discard = Some(pending);
+        let title = self.t("ui_unsaved_changes_title");
+        let body = self.t("ui_discard_changes_confirm");
+        self.confirm(title, body, ConfirmAction::DiscardPending);
+    }
+
     pub fn has_unsaved(&self) -> bool {
-        !self.unexported.is_empty() || self.editors_dirty()
+        !self.unexported.is_empty()
+            || self.editors_dirty()
+            || self.scripts.dirty
+            || self.config_dirty
+            || self.mod_form_dirty()
+            || self.settings_dirty()
     }
 
     pub fn mark_unexported(&mut self, mod_index: usize) {
@@ -1029,14 +1169,22 @@ impl App {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            if let Some(release) = modforge_core::update::check(
-                &state,
-                modforge_core::update::app_version(),
-                &modforge_core::update::fetch_latest,
-            ) {
-                let _ = tx.send(JobMsg::UpdateAvailable(release));
-                ctx.request_repaint();
-            }
+            run_job_catching(
+                &tx,
+                "Update check".to_owned(),
+                false,
+                JobRecovery::None,
+                move |tx| {
+                    if let Some(release) = modforge_core::update::check(
+                        &state,
+                        modforge_core::update::app_version(),
+                        &modforge_core::update::fetch_latest,
+                    ) {
+                        let _ = tx.send(JobMsg::UpdateAvailable(release));
+                    }
+                },
+            );
+            ctx.request_repaint();
         });
     }
 
@@ -1048,7 +1196,10 @@ impl App {
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
-            if !matches!(msg, JobMsg::ForgeReady(_) | JobMsg::UpdateAvailable(_)) {
+            if !matches!(
+                msg,
+                JobMsg::ForgeReady(_) | JobMsg::UpdateAvailable(_) | JobMsg::Failed(_)
+            ) {
                 self.busy = None;
             }
             match msg {
@@ -1124,6 +1275,26 @@ impl App {
                         Err(text) => (self.t("ui_archive_error_title"), text),
                     };
                     self.modal = Some(Modal::Message { title, body });
+                }
+                JobMsg::Failed(failure) => {
+                    if failure.clears_busy {
+                        self.busy = None;
+                    }
+                    if failure.restore_forge && self.forge.is_none() {
+                        // Boot/reload died with the only Forge:
+                        // install a minimal one (config only, no
+                        // game data) so the user can fix settings
+                        // and reload instead of staring at splash.
+                        let forge = Forge::new(modforge_core::paths::config_dir());
+                        self.on_forge_ready(forge, ctx);
+                    }
+                    // Error toast mirrors into the bug-report log;
+                    // the panic hook already logged the crash with
+                    // location + recovery dump.
+                    self.error(format!(
+                        "Background job failed ({}): {}",
+                        failure.job, failure.message
+                    ));
                 }
                 JobMsg::KcdDone(result) => {
                     let ok = result.is_ok();
@@ -1225,6 +1396,10 @@ impl eframe::App for App {
         }
         if self.forge.is_none() {
             splash(ui);
+            // Toasts must show here too: a boot-job failure and
+            // the recovery-dump notice both land before any page
+            // renders, and toasts expire after a few seconds.
+            self.toasts_ui(&ctx);
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
@@ -1330,8 +1505,7 @@ impl App {
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             if self.nav_button(ui, Settings) {
-                self.settings = crate::pages::SettingsForm::from_config(&self.forge().user_config);
-                self.navigate(Settings);
+                self.open_settings();
             }
             ui.label(
                 egui::RichText::new(format!("v{}", modforge_core::update::app_version()))
@@ -1558,6 +1732,7 @@ impl App {
             return;
         }
         if !confirmed {
+            self.pending_discard = None;
             return;
         }
         match modal {
@@ -1595,6 +1770,27 @@ impl App {
         }
     }
 
+    /// Delete every entry inside `config_dir/<name>` (Trash or
+    /// Backups), keeping the directory itself. Only ever called
+    /// with those two fixed names from the confirm modal.
+    fn clear_config_subdir(&mut self, name: &str, done_key: &str) {
+        let dir = self.forge().config_dir.join(name);
+        let mut failed = 0usize;
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if modforge_core::pak::delete_recursively(&entry.path()).is_err() {
+                    failed += 1;
+                }
+            }
+        }
+        self.settings_usage = None; // recompute on next settings show
+        if failed == 0 {
+            self.success_key(done_key, &[]);
+        } else {
+            self.error(format!("{failed} item(s) in {name} could not be deleted"));
+        }
+    }
+
     fn run_confirm(&mut self, action: ConfirmAction) {
         match action {
             ConfirmAction::DeleteMod(index) => self.delete_mod(index),
@@ -1619,6 +1815,54 @@ impl App {
                 self.lang_editor = None;
                 self.storm_editor = None;
                 self.navigate(page);
+            }
+            ConfirmAction::EmptyTrash => self.clear_config_subdir("Trash", "ui_trash_emptied"),
+            ConfirmAction::ClearBackups => {
+                self.clear_config_subdir("Backups", "ui_backups_cleared");
+            }
+            ConfirmAction::DiscardPending => {
+                // Clear the dirty flags the pending action would
+                // overwrite, then run it through the normal entry
+                // points (their guards now see clean state).
+                if let Some(editor) = &mut self.item_editor {
+                    editor.dirty = false;
+                }
+                if let Some(editor) = &mut self.lang_editor {
+                    editor.dirty = false;
+                }
+                if let Some(editor) = &mut self.storm_editor {
+                    editor.dirty = false;
+                }
+                self.scripts.dirty = false;
+                // Reset forms to their saved state so the pending
+                // open's own dirty guard does not prompt again.
+                if let Some(m) = self.edit_mod.and_then(|i| self.forge.as_ref()?.mods.get(i)) {
+                    self.mod_form = crate::pages::ModForm::from_mod(m);
+                }
+                if let Some(forge) = &self.forge {
+                    self.settings = crate::pages::SettingsForm::from_config(&forge.user_config);
+                }
+                match self.pending_discard.take() {
+                    Some(PendingDiscard::OpenItemEditor(item, source)) => {
+                        self.open_item_editor(item, source);
+                    }
+                    Some(PendingDiscard::OpenLangEditorItem(item)) => {
+                        self.open_lang_editor_item(&item);
+                    }
+                    Some(PendingDiscard::OpenLangEditorStandalone(key, value)) => {
+                        self.open_lang_editor_standalone(key, value);
+                    }
+                    Some(PendingDiscard::OpenScript(index)) => self.scripts_open(index),
+                    Some(PendingDiscard::ReloadScripts) => self.scripts_reload(),
+                    Some(PendingDiscard::SwitchScriptsSource(selector)) => {
+                        self.scripts.source = crate::pages::ScriptsSource::from_mod_index(selector);
+                        self.scripts_reload();
+                    }
+                    Some(PendingDiscard::OpenModEdit(index)) => self.open_mod_edit(index),
+                    Some(PendingDiscard::OpenSettings) => self.open_settings(),
+                    Some(PendingDiscard::NewMod) => self.new_mod(),
+                    None => {}
+                }
             }
             ConfirmAction::QuitAnyway => {
                 // ctx not available here; the Closing state is acted on
@@ -1866,4 +2110,43 @@ pub fn open_in_browser(url: &str) {
     spawn("open", &[url]);
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     spawn("xdg-open", &[url]);
+}
+
+#[cfg(test)]
+mod job_panic_tests {
+    use super::*;
+
+    #[test]
+    fn panicking_job_reports_failed_instead_of_silence() {
+        let (tx, rx) = channel();
+        run_job_catching(
+            &tx,
+            "test job".to_owned(),
+            true,
+            JobRecovery::RestoreForge,
+            |_tx| panic!("boom {}", 42),
+        );
+        match rx.try_recv() {
+            Ok(JobMsg::Failed(failure)) => {
+                assert_eq!(failure.job, "test job");
+                assert_eq!(failure.message, "boom 42");
+                assert!(failure.clears_busy);
+                assert!(failure.restore_forge);
+            }
+            _ => panic!("expected JobMsg::Failed"),
+        }
+    }
+
+    #[test]
+    fn successful_job_sends_only_its_own_message() {
+        let (tx, rx) = channel();
+        run_job_catching(&tx, "test job".to_owned(), true, JobRecovery::None, |tx| {
+            let _ = tx.send(JobMsg::ArchiveDone(Ok("done".to_owned())));
+        });
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(JobMsg::ArchiveDone(Ok(text))) if text == "done"
+        ));
+        assert!(rx.try_recv().is_err(), "no spurious failure message");
+    }
 }

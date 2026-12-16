@@ -62,6 +62,17 @@ ModForge tex import path/to/Edited -r -o out/
 ModForge tex info rock_dif.dds
 ```
 
+## Privacy
+
+No telemetry, no accounts, no tracking. The only network call ModForge
+makes is an optional update check against the GitHub releases API for
+this repository — it only notifies, never downloads or installs
+anything. Turn it off in **Settings**, with `enabled=false` in
+`update-check.properties`, or with `MODFORGE_NO_UPDATE_CHECK=1`.
+Everything else (your game folder, mods, settings, log) stays on your
+machine; the log file in the config folder below is only ever shared
+if you attach it to a bug report yourself.
+
 ## Where ModForge keeps its files
 
 Windows `%APPDATA%\ModForge` · macOS `~/Library/Application Support/ModForge` ·

@@ -19,7 +19,7 @@ use modforge_core::services::{
 };
 use std::path::PathBuf;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub struct ModForm {
     pub id: String,
     pub name: String,
@@ -32,7 +32,7 @@ pub struct ModForm {
 }
 
 impl ModForm {
-    fn from_mod(m: &ModData) -> Self {
+    pub(crate) fn from_mod(m: &ModData) -> Self {
         ModForm {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -183,7 +183,7 @@ pub struct ScriptsState {
     pub new_entity_script: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SettingsForm {
     pub game_dir: String,
     pub user_name: String,
@@ -938,8 +938,7 @@ impl App {
                 self.navigate(Page::Items);
             }
             if sized_button(ui, btn, self.t("ui_settings")) {
-                self.settings = SettingsForm::from_config(&self.forge().user_config);
-                self.navigate(Page::Settings);
+                self.open_settings();
             }
             // recently opened mods (roadmap): indices only, names
             // borrowed at render time instead of cloned per frame
@@ -1100,7 +1099,11 @@ impl App {
         }
     }
 
-    fn new_mod(&mut self) {
+    pub(crate) fn new_mod(&mut self) {
+        if self.mod_form_dirty() {
+            self.confirm_discard(crate::app::PendingDiscard::NewMod);
+            return;
+        }
         let forge = self.forge_mut();
         let id = generate_mod_id("new_mod", 8);
         let mut m = ModData::new(
@@ -1210,7 +1213,37 @@ impl App {
         }
     }
 
+    /// Mod form differs from the stored mod it was opened from.
+    pub fn mod_form_dirty(&self) -> bool {
+        self.edit_mod
+            .and_then(|i| self.forge.as_ref()?.mods.get(i))
+            .is_some_and(|m| ModForm::from_mod(m) != self.mod_form)
+    }
+
+    /// Settings form differs from the saved config. (Before the
+    /// forge loads there is nothing to compare; not dirty.)
+    pub fn settings_dirty(&self) -> bool {
+        self.forge
+            .as_ref()
+            .is_some_and(|f| SettingsForm::from_config(&f.user_config) != self.settings)
+    }
+
+    /// Open Settings, resetting the form from config — guarded
+    /// when that reset would discard unsaved settings edits.
+    pub fn open_settings(&mut self) {
+        if self.page != Page::Settings && self.settings_dirty() {
+            self.confirm_discard(crate::app::PendingDiscard::OpenSettings);
+            return;
+        }
+        self.settings = SettingsForm::from_config(&self.forge().user_config);
+        self.navigate(Page::Settings);
+    }
+
     pub fn open_mod_edit(&mut self, index: usize) {
+        if self.edit_mod != Some(index) && self.mod_form_dirty() {
+            self.confirm_discard(crate::app::PendingDiscard::OpenModEdit(index));
+            return;
+        }
         if let Some(m) = self.forge.as_ref().and_then(|f| f.mods.get(index)) {
             self.mod_form = ModForm::from_mod(m);
             self.edit_mod = Some(index);
@@ -2702,6 +2735,9 @@ impl App {
     }
 
     fn run_archive(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
         let state = self.archive.clone();
         self.archive.done_output = Some(PathBuf::from(&state.output));
         let success_text = self.tf(
@@ -2870,6 +2906,9 @@ impl App {
     }
 
     fn run_kcd_convert(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
         let prefs_path = self.forge().config_dir.join("kcd-converter.properties");
         let _ = self.kcd.save(&prefs_path);
         if self.kcd.input.trim().is_empty() || self.kcd.output.trim().is_empty() {
@@ -3240,7 +3279,13 @@ impl App {
         ui.horizontal(|ui| {
             let lookup_label = self.t("ui_conflicts_lookup_names");
             ui.checkbox(&mut self.conflict_prefs.lookup_workshop_names, lookup_label);
-            if primary_button(ui, &self.t("ui_conflicts_scan")).clicked() {
+            if ui
+                .add_enabled(
+                    self.busy.is_none(),
+                    egui::Button::new(self.t("ui_conflicts_scan")),
+                )
+                .clicked()
+            {
                 self.start_conflict_scan();
             }
             let has_scan = self.conflict_scan.is_some();
@@ -3309,6 +3354,9 @@ impl App {
     }
 
     fn start_conflict_scan(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
         let config_dir = self.forge().config_dir.clone();
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
@@ -3507,6 +3555,74 @@ impl App {
                 self.success("Log path copied".to_owned());
             }
         });
+        ui.add_space(12.0);
+        self.settings_update_and_usage(ui);
+    }
+
+    /// Update-check opt-out + Trash/Backups disk usage. Both read
+    /// from disk once and cache in `App` (the usage walk must not
+    /// run per frame over what can be gigabytes of paks).
+    fn settings_update_and_usage(&mut self, ui: &mut egui::Ui) {
+        let config_dir = self.forge().config_dir.clone();
+        let state_file = config_dir.join("update-check.properties");
+        let enabled = *self
+            .update_check_enabled
+            .get_or_insert_with(|| modforge_core::update::enabled(&state_file));
+        let env_off = modforge_core::update::env_disabled();
+        ui.horizontal(|ui| {
+            let mut checked = enabled && !env_off;
+            let resp = ui.add_enabled(
+                !env_off,
+                egui::Checkbox::new(&mut checked, self.t("ui_update_check")),
+            );
+            if resp.changed() {
+                match modforge_core::update::set_enabled(&state_file, checked) {
+                    Ok(()) => self.update_check_enabled = Some(checked),
+                    Err(e) => self.error(e.to_string()),
+                }
+            }
+            if env_off {
+                muted_label(ui, self.t("ui_update_check_env"));
+            }
+        });
+        let (trash, backups) = *self.settings_usage.get_or_insert_with(|| {
+            (
+                modforge_core::util::dir_usage(&config_dir.join("Trash")),
+                modforge_core::util::dir_usage(&config_dir.join("Backups")),
+            )
+        });
+        let usage = |u: (u64, usize)| {
+            format!(
+                "{} ({} file(s))",
+                modforge_core::util::human_bytes(u.0),
+                u.1
+            )
+        };
+        ui.horizontal(|ui| {
+            ui.label(self.tf("ui_trash_usage", &[&usage(trash)]));
+            if ui
+                .add_enabled(trash.1 > 0, egui::Button::new(self.t("ui_empty_trash")))
+                .clicked()
+            {
+                let title = self.t("ui_empty_trash");
+                let body = self.t("ui_empty_trash_confirm");
+                self.confirm(title, body, ConfirmAction::EmptyTrash);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(self.tf("ui_backups_usage", &[&usage(backups)]));
+            if ui
+                .add_enabled(backups.1 > 0, egui::Button::new(self.t("ui_clear_backups")))
+                .clicked()
+            {
+                let title = self.t("ui_clear_backups");
+                let body = self.t("ui_clear_backups_confirm");
+                self.confirm(title, body, ConfirmAction::ClearBackups);
+            }
+            if ui.button(self.t("ui_refresh")).clicked() {
+                self.settings_usage = None;
+            }
+        });
     }
 
     fn save_settings(&mut self) {
@@ -3552,12 +3668,21 @@ impl App {
     }
 
     fn reload_all(&mut self) {
-        // take the forge out, reload on a thread, swap back
+        if self.busy.is_some() {
+            return;
+        }
+        // take the forge out, reload on a thread, swap back;
+        // RestoreForge so a panic mid-reload installs a minimal
+        // forge instead of leaving the splash up forever
         if let Some(mut forge) = self.forge.take() {
-            self.spawn_job("ui_loading", move |tx| {
-                forge.reload();
-                let _ = tx.send(JobMsg::Reloaded(Box::new(forge)));
-            });
+            self.spawn_job_with_recovery(
+                "ui_loading",
+                crate::app::JobRecovery::RestoreForge,
+                move |tx| {
+                    forge.reload();
+                    let _ = tx.send(JobMsg::Reloaded(Box::new(forge)));
+                },
+            );
         }
     }
 
@@ -5712,7 +5837,11 @@ impl App {
                 Some("scripts_search"),
             );
             if ui.button("Reload").clicked() {
-                self.scripts_reload();
+                if self.scripts.dirty {
+                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+                } else {
+                    self.scripts_reload();
+                }
             }
             if self.scripts.tab == ScriptsTab::Scripts && selector.is_some() {
                 ui.separator();
@@ -5723,8 +5852,14 @@ impl App {
         });
         ui.add_space(8.0);
         if selector != self.scripts.source.mod_index() {
-            self.scripts.source = ScriptsSource::from_mod_index(selector);
-            self.scripts_reload();
+            if self.scripts.dirty {
+                // Not applying the selector reverts the combo next
+                // frame; confirm runs the switch for real.
+                self.confirm_discard(crate::app::PendingDiscard::SwitchScriptsSource(selector));
+            } else {
+                self.scripts.source = ScriptsSource::from_mod_index(selector);
+                self.scripts_reload();
+            }
         }
         let is_base = self.scripts.source == ScriptsSource::BaseGame;
         {
@@ -6301,6 +6436,13 @@ impl App {
     }
 
     fn entity_save(&mut self, mod_id: &str) {
+        if self.scripts.dirty {
+            self.warn(
+                "Unsaved script changes: save the script before entity changes reload it."
+                    .to_owned(),
+            );
+            return;
+        }
         use modforge_core::entities::{entity_name_valid, normalize_script_path};
         let Some(selected) = self.scripts.entity_selected else {
             return;
@@ -6343,6 +6485,13 @@ impl App {
     }
 
     fn entity_create(&mut self, mod_id: &str) {
+        if self.scripts.dirty {
+            self.warn(
+                "Unsaved script changes: save the script before entity changes reload it."
+                    .to_owned(),
+            );
+            return;
+        }
         use modforge_core::entities::{
             default_script_path, entity_name_valid, normalize_script_path, EntityDef,
         };
@@ -6395,6 +6544,12 @@ impl App {
     /// Create the selected entity's Lua from the entity template and
     /// open it in the script editor immediately.
     fn entity_create_script(&mut self, mod_id: &str) {
+        if self.scripts.dirty {
+            self.warn(
+                "Unsaved script changes: save the script before creating another.".to_owned(),
+            );
+            return;
+        }
         use modforge_core::entities::{entity_script_template, normalize_script_path};
         let Some(script) = normalize_script_path(&self.scripts.entity_script) else {
             self.warn("No script path to create".to_owned());
@@ -6461,7 +6616,7 @@ impl App {
         }
     }
 
-    fn scripts_reload(&mut self) {
+    pub(crate) fn scripts_reload(&mut self) {
         let Some(folder) = self.scripts_folder() else {
             return;
         };
@@ -6560,7 +6715,11 @@ impl App {
     }
 
     /// Open a script in the editor by index into `scripts.scripts`.
-    fn scripts_open(&mut self, index: usize) {
+    pub(crate) fn scripts_open(&mut self, index: usize) {
+        if self.scripts.dirty && self.scripts.selected != Some(index) {
+            self.confirm_discard(crate::app::PendingDiscard::OpenScript(index));
+            return;
+        }
         let Some(result) = self.scripts.scripts.get(index).map(|s| s.read()) else {
             return;
         };
@@ -6594,6 +6753,13 @@ impl App {
     }
 
     fn scripts_new_entry(&mut self) {
+        if self.scripts.dirty {
+            self.warn(
+                "Unsaved script changes: save the script before creating the entry point."
+                    .to_owned(),
+            );
+            return;
+        }
         let Some(index) = self.scripts.source.mod_index() else {
             return;
         };

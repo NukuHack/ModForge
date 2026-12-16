@@ -254,10 +254,14 @@ pub fn entry_names(path: &Path) -> Result<Vec<String>> {
 }
 
 fn zip_options() -> zip::write::SimpleFileOptions {
+    // Every field that could vary is pinned (method, level, ZIP-epoch
+    // timestamp, permissions) so identical input packs to identical
+    // bytes: diffs, conflict checks and bug reports stay meaningful.
     zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .compression_level(Some(9))
         .last_modified_time(zip::DateTime::default())
+        .unix_permissions(0o644)
 }
 
 /// Streaming media the official tool stores uncompressed (the game
@@ -274,6 +278,7 @@ fn zip_options_for(name: &str) -> zip::write::SimpleFileOptions {
         zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored)
             .last_modified_time(zip::DateTime::default())
+            .unix_permissions(0o644)
     } else {
         zip_options()
     }
@@ -284,6 +289,86 @@ pub fn ensure_parent(path: &Path) -> Result<()> {
         Some(parent) => Ok(std::fs::create_dir_all(parent)?),
         None => Ok(()),
     }
+}
+
+fn fnv1a(data: &[u8]) -> u64 {
+    fnv1a_update(0xcbf2_9ce4_8422_2325, data)
+}
+
+fn fnv1a_update(mut hash: u64, data: &[u8]) -> u64 {
+    for byte in data {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Entries in canonical write order: normalized (`/` separators)
+/// names, sorted. Shared by the writer and read-back verification
+/// so both agree on what a correct pak contains.
+fn canonical_entries(entries: &[(String, Vec<u8>)]) -> Vec<(String, &[u8])> {
+    let mut sorted: Vec<(String, &[u8])> = entries
+        .iter()
+        .map(|(name, data)| (name.replace('\\', "/"), data.as_slice()))
+        .collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    sorted
+}
+
+/// Reopen a just-written pak and check it against the staged
+/// entries: same entry list (names, in order), same sizes, same
+/// content hash per entry (streamed, so verification never holds a
+/// second copy of the pak in RAM). Catches truncated/corrupt output
+/// before it replaces the previous pak or reaches the game.
+/// Decompression also validates each entry's CRC.
+pub fn verify_pak(path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
+    let expected = canonical_entries(entries);
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)
+        .map_err(|e| Error::msg(format!("pak verification failed: cannot reopen: {e}")))?;
+    if zip.len() != expected.len() {
+        return Err(Error::msg(format!(
+            "pak verification failed: {} entries written, {} staged",
+            zip.len(),
+            expected.len()
+        )));
+    }
+    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+    for (i, (name, data)) in expected.iter().enumerate() {
+        let mut entry = zip.by_index(i).map_err(|e| {
+            Error::msg(format!(
+                "pak verification failed: entry {name} unreadable: {e}"
+            ))
+        })?;
+        let raw_name = entry.name()?;
+        if entry.is_dir() || normalized(&raw_name) != name.as_str() {
+            return Err(Error::msg(format!(
+                "pak verification failed: entry {i} is {raw_name}, expected {name}"
+            )));
+        }
+        if entry.size() != data.len() as u64 {
+            return Err(Error::msg(format!(
+                "pak verification failed: {name} is {} bytes, staged {}",
+                entry.size(),
+                data.len()
+            )));
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        loop {
+            let read = entry.read(&mut buf).map_err(|e| {
+                Error::msg(format!("pak verification failed: {name} decompress: {e}"))
+            })?;
+            if read == 0 {
+                break;
+            }
+            hash = fnv1a_update(hash, &buf[..read]);
+        }
+        if hash != fnv1a(data) {
+            return Err(Error::msg(format!(
+                "pak verification failed: {name} content hash mismatch"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
@@ -311,21 +396,22 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     let result = (|| -> Result<()> {
         let file = std::fs::File::create(&tmp)?;
         let mut zip = zip::ZipWriter::new(file);
-        let mut sorted: Vec<&(String, Vec<u8>)> = entries.iter().collect();
-        sorted.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, data) in sorted {
-            zip.start_file(name.replace('\\', "/"), zip_options_for(name))?;
+        for (name, data) in canonical_entries(entries) {
+            zip.start_file(&name, zip_options_for(&name))?;
             zip.write_all(data)?;
         }
-        zip.finish()?;
-        Ok(())
+        let file = zip.finish()?;
+        file.sync_all()?;
+        // Read back and verify before the atomic replace: a
+        // truncated/corrupt pak must never become the final file
+        // (the previous pak stays untouched on failure).
+        verify_pak(&tmp, entries)?;
+        crate::props::replace_file(&tmp, dest)
     })();
-    result
-        .inspect_err(|_| {
-            // Cleanup only; the pack error is already propagating.
-            let _ = std::fs::remove_file(&tmp);
-        })
-        .and_then(|()| crate::props::replace_file(&tmp, dest))
+    result.inspect_err(|_| {
+        // Cleanup only; the pack error is already propagating.
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// Pack a folder into a pak. `filter` receives the path relative to `src`
@@ -604,6 +690,85 @@ mod tests {
             assert!(safe_join(base, good).is_some(), "{good} must be allowed");
         }
     }
+    #[test]
+    fn write_pak_is_deterministic() {
+        let dir = crate::util::temp_dir("pak-determinism");
+        let entries: Vec<(String, Vec<u8>)> = vec![
+            ("Libs/Tables/perk.xml".into(), b"<perk/>".repeat(500)),
+            (
+                "audio/voice.ogg".into(),
+                (0u8..=255).cycle().take(4096).collect(),
+            ),
+            ("Scripts/main.lua".into(), b"print('hi')".to_vec()),
+            ("empty.txt".into(), Vec::new()),
+        ];
+        let a = dir.join("a.pak");
+        let b = dir.join("b.pak");
+        let c = dir.join("c.pak");
+        write_pak(&a, &entries).unwrap();
+        // Shuffled input order and backslash separators: same bytes.
+        let shuffled: Vec<(String, Vec<u8>)> = vec![
+            entries[2].clone(),
+            ("audio\\voice.ogg".into(), entries[1].1.clone()),
+            entries[3].clone(),
+            entries[0].clone(),
+        ];
+        write_pak(&b, &shuffled).unwrap();
+        write_pak(&c, &entries).unwrap();
+        let bytes_a = std::fs::read(&a).unwrap();
+        assert_eq!(bytes_a, std::fs::read(&b).unwrap(), "order/separators");
+        assert_eq!(bytes_a, std::fs::read(&c).unwrap(), "repeat write");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_pak_catches_mismatch_and_corruption() {
+        let dir = crate::util::temp_dir("pak-verify");
+        let entries: Vec<(String, Vec<u8>)> = vec![
+            ("a.txt".into(), b"alpha".to_vec()),
+            // Stored (uncompressed) so a flipped byte is a content
+            // change, not a decompression error.
+            ("audio/voice.ogg".into(), b"VOICEDATA-0123456789".to_vec()),
+        ];
+        let pak = dir.join("out.pak");
+        write_pak(&pak, &entries).unwrap();
+        verify_pak(&pak, &entries).unwrap();
+
+        // Staged content differs from what is in the pak.
+        let mut altered = entries.clone();
+        altered[0].1 = b"omega".to_vec();
+        assert!(verify_pak(&pak, &altered).is_err(), "content mismatch");
+        assert!(verify_pak(&pak, &entries[..1]).is_err(), "missing entry");
+        let mut extra = entries.clone();
+        extra.push(("z.txt".into(), b"z".to_vec()));
+        assert!(verify_pak(&pak, &extra).is_err(), "extra entry");
+
+        // Flip a byte inside the stored entry's payload.
+        let mut bytes = std::fs::read(&pak).unwrap();
+        let at = bytes
+            .windows(9)
+            .position(|w| w == b"VOICEDATA")
+            .expect("stored payload present verbatim");
+        bytes[at] ^= 0xFF;
+        let corrupt = dir.join("corrupt.pak");
+        std::fs::write(&corrupt, &bytes).unwrap();
+        assert!(verify_pak(&corrupt, &entries).is_err(), "flipped byte");
+
+        // Truncated pak cannot verify.
+        let truncated = dir.join("truncated.pak");
+        std::fs::write(&truncated, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(verify_pak(&truncated, &entries).is_err(), "truncated");
+
+        // A failed write leaves the previous pak untouched.
+        let before = std::fs::read(&pak).unwrap();
+        let dup = vec![
+            ("a.txt".into(), b"1".to_vec()),
+            ("A.TXT".into(), b"2".to_vec()),
+        ];
+        assert!(write_pak(&pak, &dup).is_err());
+        assert_eq!(std::fs::read(&pak).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 // ── Pak merging with conflict resolution ─────────────────────────────────
@@ -626,15 +791,6 @@ pub struct MergePlan {
     pub entries: std::collections::BTreeMap<String, Vec<MergeCandidate>>,
     /// original casing per lowercased key
     pub display_names: std::collections::BTreeMap<String, String>,
-}
-
-fn fnv1a(data: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in data {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
