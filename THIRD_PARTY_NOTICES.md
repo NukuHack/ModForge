@@ -342,8 +342,8 @@ ModForge is written in Rust and bundles the following crates. Each is used under
 | unicode-properties | 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-segmentation | 1.14.0 | MIT OR Apache-2.0 |
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 |
-| unrar | 0.5.8 | MIT OR Apache-2.0 |
-| unrar_sys | 0.5.8 | MIT OR Apache-2.0 |
+| unrar | 0.5.8 | MIT OR Apache-2.0 (bundles UnRAR sources, see note below) |
+| unrar_sys | 0.5.8 | MIT OR Apache-2.0 (bundles UnRAR sources, see note below) |
 | untrusted | 0.9.0 | ISC |
 | ureq | 3.6.0 | MIT OR Apache-2.0 |
 | ureq-proto | 0.7.2 | MIT OR Apache-2.0 |

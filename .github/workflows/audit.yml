@@ -46,7 +46,10 @@ jobs:
           EXISTING=$(gh issue list --state open --search "\"$TITLE\" in:title" \
             --json number,title \
             --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
-          HASH=$(sha256sum audit.txt | cut -d' ' -f1)
+          # Hash only the advisory IDs: the full output includes database
+          # counts/fetch lines that change as the DB grows, which would
+          # defeat the dedupe and bring back weekly comment spam.
+          HASH=$(grep -o 'RUSTSEC-[0-9-]*' audit.txt | sort -u | sha256sum | cut -d' ' -f1)
           echo "<!-- audit-hash: $HASH -->" >> issue-body.md
           if [ -n "$EXISTING" ]; then
             LAST=$(gh issue view "$EXISTING" --json body,comments \
