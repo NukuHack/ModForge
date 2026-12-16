@@ -6,7 +6,7 @@ Ideas that are not implemented yet (pull requests welcome).
 - Parse more file types: `.adb` (animation database), BehaviorTrees, `.gfx`, `.bk2`. (`.mtl` material XML and `SurfaceTypes` already parse; a full `--scan-paks` of the game data shows no text/XML/JSON format left unparsed, only binary payload.)
 - Derive more editors from the game's `.xsd` schemas.
 - Checker: schema validation for more `.xsd` files beyond item.xsd (structural checks beyond `Libs/Tables` are done).
-- Files page: for files inside paks, allow overriding base-game data with a 0-byte `.tbl`.
+- Files page: browse files inside paks (0-byte `.tbl` override packing into `data.pak` is done; in-game honouring needs validation on a real install).
 
 **Mods**
 - Write binary `.tbl` tables (currently read/parsed, not written).

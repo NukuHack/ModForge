@@ -115,18 +115,9 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
     // Loose Data/ files pack into data.pak.
     let data = mod_data_dir(game_dir, &mod_data.id);
     if data.is_dir() {
-        let loose = |rel: &str| {
-            let starts_ci = |prefix: &str| {
-                rel.get(..prefix.len())
-                    .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-            };
-            !starts_ci("_stage/")
-                && !crate::util::ends_with_ignore_case(rel, ".pak")
-                && !starts_ci("libs/tables/")
-        };
         if any_file(&data, |f| {
             f.strip_prefix(&data)
-                .is_ok_and(|r| loose(&r.to_string_lossy().replace('\\', "/")))
+                .is_ok_and(|r| loose_data_included(&data, &r.to_string_lossy().replace('\\', "/")))
         }) {
             writes.push(data.join("data.pak"));
         }
@@ -418,28 +409,44 @@ fn pack_voiceovers(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
 /// Official-tool parity: loose non-table files under the mod's `Data/`
 /// pack into `Data/data.pak` (tables excluded, existing paks/staging
 /// left alone).
+/// Loose `Data/` file included in `data.pak`: everything except
+/// staging, existing paks and table XML (staged separately) —
+/// plus 0-byte `.tbl` files under `Libs/Tables`, the override
+/// trick for disabling a base-game binary table. Non-empty
+/// `.tbl` stays excluded so real tables never pack by accident.
+fn loose_data_included(data: &Path, rel: &str) -> bool {
+    let starts_ci = |prefix: &str| {
+        rel.get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    };
+    if starts_ci("_stage/") || crate::util::ends_with_ignore_case(rel, ".pak") {
+        return false;
+    }
+    if starts_ci("libs/tables/") {
+        return crate::util::ends_with_ignore_case(rel, ".tbl")
+            && std::fs::metadata(data.join(rel)).is_ok_and(|m| m.len() == 0);
+    }
+    true
+}
+
 fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     let data = mod_data_dir(game_dir, &mod_data.id);
     if !data.is_dir() {
         return Ok(Vec::new());
     }
-    let loose = |rel: &str| {
-        let starts_ci = |prefix: &str| {
-            rel.get(..prefix.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-        };
-        !starts_ci("_stage/")
-            && !crate::util::ends_with_ignore_case(rel, ".pak")
-            && !starts_ci("libs/tables/")
-    };
     let has_loose = any_file(&data, |f| {
         f.strip_prefix(&data)
-            .is_ok_and(|r| loose(&r.to_string_lossy().replace('\\', "/")))
+            .is_ok_and(|r| loose_data_included(&data, &r.to_string_lossy().replace('\\', "/")))
     });
     if !has_loose {
         return Ok(Vec::new());
     }
     let mut exported = Vec::new();
-    pack_recorded(&data, data.join("data.pak"), loose, &mut exported)?;
+    pack_recorded(
+        &data,
+        data.join("data.pak"),
+        |rel| loose_data_included(&data, rel),
+        &mut exported,
+    )?;
     Ok(exported)
 }

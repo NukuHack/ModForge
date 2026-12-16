@@ -348,6 +348,30 @@ mod tests {
     }
 
     #[test]
+    fn zero_byte_tbl_override_packs_into_data_pak() {
+        let (dir, game) = game_fixture("tbl-override");
+        let config = dir.join("config");
+        let tables = game.join("Mods/my_mod/Data/Libs/Tables");
+        std::fs::create_dir_all(&tables).unwrap();
+        std::fs::write(tables.join("perk.tbl"), b"").unwrap();
+        std::fs::write(tables.join("real.tbl"), b"not empty").unwrap();
+        let m = my_mod();
+        let plan = export_plan(&m, game.to_str().unwrap(), &config);
+        assert!(
+            plan.writes
+                .contains(&game.join("Mods/my_mod/Data/data.pak")),
+            "{:?}",
+            plan.writes
+        );
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        let entries = read_entries(&game.join("Mods/my_mod/Data/data.pak")).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"Libs/Tables/perk.tbl"), "{names:?}");
+        assert!(!names.contains(&"Libs/Tables/real.tbl"), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn export_backup_failure_warns_but_exports() {
         let (dir, game) = game_fixture("export-backup-fail");
         let config = dir.join("config");
