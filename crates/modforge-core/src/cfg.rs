@@ -27,7 +27,13 @@ enum CommentMarker {
 /// it was). A `//` glued to the value (`http://…`, paths) is not a
 /// comment — it needs whitespace before it, like CryEngine's own parser.
 /// Markers inside quotes are part of the value.
-fn split_comment(s: &str) -> (&str, Option<(&str, CommentMarker)>) {
+/// `leading_marker_is_comment`: false for the substring after
+/// `=` in `key=value`, where a value may itself start with
+/// `--`/`//` (`key=--x`); true elsewhere (`key -- note`).
+fn split_comment(
+    s: &str,
+    leading_marker_is_comment: bool,
+) -> (&str, Option<(&str, CommentMarker)>) {
     let bytes = s.as_bytes();
     let mut in_single = false;
     let mut in_double = false;
@@ -43,7 +49,8 @@ fn split_comment(s: &str) -> (&str, Option<(&str, CommentMarker)>) {
                 if !in_single
                     && !in_double
                     && bytes.get(i + 1) == Some(&bytes[i])
-                    && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t')) =>
+                    && ((i == 0 && leading_marker_is_comment)
+                        || (i > 0 && matches!(bytes[i - 1], b' ' | b'\t'))) =>
             {
                 let marker = if bytes[i] == b'/' {
                     CommentMarker::Slashes
@@ -60,12 +67,21 @@ fn split_comment(s: &str) -> (&str, Option<(&str, CommentMarker)>) {
 }
 
 fn comment_text(s: &str) -> Option<String> {
-    split_comment(s).1.and_then(|(c, marker)| {
+    split_comment(s, true).1.and_then(|(c, marker)| {
         let c = c.trim();
         match (c.is_empty(), marker) {
             (true, _) => None,
             (_, CommentMarker::Slashes) => Some(format!("// {c}")),
             (_, CommentMarker::Dashes) => Some(format!("-- {c}")),
+            // `;--note` renders as `--note`, which re-parses as
+            // a dashes comment (`-- note`); normalize now so
+            // rendering is a fixpoint.
+            (_, CommentMarker::Semicolon) if c.starts_with("--") => {
+                Some(format!("-- {}", c[2..].trim()))
+            }
+            (_, CommentMarker::Semicolon) if c.starts_with("//") => {
+                Some(format!("// {}", c[2..].trim()))
+            }
             (_, CommentMarker::Semicolon) => Some(c.to_owned()),
         }
     })
@@ -97,7 +113,7 @@ fn parse_setting(line: &str) -> Option<(String, String)> {
         if !valid_key(key) {
             return None;
         }
-        let value = split_comment(rest).0.trim();
+        let value = split_comment(rest, false).0.trim();
         return Some((key.to_owned(), value.to_owned()));
     }
     let (key, rest) = s.split_once(char::is_whitespace)?;
@@ -105,7 +121,7 @@ fn parse_setting(line: &str) -> Option<(String, String)> {
     if !valid_key(key) || cvar_info(key).is_none() {
         return None;
     }
-    let value = split_comment(rest.trim()).0.trim();
+    let value = split_comment(rest.trim(), true).0.trim();
     if value.is_empty() {
         return None;
     }
@@ -121,7 +137,7 @@ fn parse_bind(line: &str) -> Option<(String, String)> {
     let rest = s
         .strip_prefix("bind")
         .filter(|r| r.starts_with(char::is_whitespace))?;
-    let rest = split_comment(rest.trim()).0.trim();
+    let rest = split_comment(rest.trim(), true).0.trim();
     let (key, command) = rest.split_once(char::is_whitespace)?;
     let command = command.trim();
     if key.is_empty() || command.is_empty() {
@@ -270,6 +286,20 @@ fn parse_comments(path: &Path) -> IndexMap<String, Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_starting_with_dashes_survives_rerender() {
+        // Fuzz-nightly 2026-12-17: `key=\r--x ; note` rendered
+        // `key=--x ; note`, which re-parsed with the value eaten
+        // as a comment. A leading -- after `=` is the value.
+        let doc = CfgDocument::parse("key=\r--x ; note\n");
+        let rendered = doc.to_string();
+        assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
+        assert!(rendered.contains("--x"), "{rendered}");
+        let doc = CfgDocument::parse("key=val;--note\n");
+        let rendered = doc.to_string();
+        assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
+    }
 
     #[test]
     fn parse_and_save() {
