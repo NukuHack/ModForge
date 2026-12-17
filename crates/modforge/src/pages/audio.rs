@@ -14,6 +14,17 @@ use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 
 impl App {
     pub(super) fn audio_page(&mut self, ui: &mut egui::Ui) {
+        // Natural end: sink drains, clear playing so the row
+        // button returns to the play triangle. Repaint while
+        // playing so this is noticed without input.
+        if self.audio.playing.is_some() {
+            if self.audio.sink.as_ref().is_none_or(rodio::Sink::empty) {
+                self.audio.playing = None;
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
         header(ui, &self.t("ui_audio"));
         muted_label(ui, "Browse and play .ogg/.wav audio. Export packs Localization/Dialog into <Language>.pak.");
         ui.horizontal(|ui| {
@@ -36,13 +47,6 @@ impl App {
                 let label = file.display().to_string();
                 self.load_audio_from(file, label);
             }
-            if self.audio.sink.as_ref().is_some_and(|s| !s.empty()) && ui.button("⏹ Stop").clicked()
-            {
-                if let Some(sink) = &self.audio.sink {
-                    sink.stop();
-                }
-                self.audio.playing = None;
-            }
             search_field(
                 ui,
                 &mut self.audio.search,
@@ -50,6 +54,18 @@ impl App {
                 220.0,
                 Some("audio_search"),
             );
+            // Right of search, always allocated (disabled when
+            // idle) so the search field never moves.
+            let playing = self.audio.sink.as_ref().is_some_and(|s| !s.empty());
+            if ui
+                .add_enabled(playing, egui::Button::new("■ Stop"))
+                .clicked()
+            {
+                if let Some(sink) = &self.audio.sink {
+                    sink.stop();
+                }
+                self.audio.playing = None;
+            }
         });
         if !self.audio.source_label.is_empty() {
             muted_small(
@@ -131,7 +147,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 let is_playing =
                                     playing.as_deref() == Some(entry.location().as_str());
-                                if ui.button(if is_playing { "⏸" } else { "▶" }).clicked() {
+                                if ui.button(if is_playing { "♪" } else { "▶" }).clicked() {
                                     play = Some(idx);
                                 }
                                 if ui
@@ -216,7 +232,7 @@ impl App {
             let is_playing = self.audio.playing.as_deref() == Some(entry.location().as_str());
             if ui
                 .button(if is_playing {
-                    "⏸ Playing"
+                    "♪ Playing"
                 } else {
                     "▶ Play"
                 })
@@ -224,7 +240,10 @@ impl App {
             {
                 *play = Some(selected);
             }
-            if self.audio.sink.as_ref().is_some_and(|s| !s.empty()) && ui.button("⏹ Stop").clicked()
+            let playing = self.audio.sink.as_ref().is_some_and(|s| !s.empty());
+            if ui
+                .add_enabled(playing, egui::Button::new("■ Stop"))
+                .clicked()
             {
                 action = Some(AudioAction::Stop);
             }
