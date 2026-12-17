@@ -202,7 +202,7 @@ impl BlendSpace {
                 "ExampleList" => &["Example"],
                 "Blendable" => &["Face"],
                 "BlendSpaces" => &["BlendSpace"],
-                "VEGPARAMS" => &[],
+                "VEGPARAMS" | "JointList" | "ExamplePseudo" | "VGrid" => &[],
                 other => {
                     out.insert(format!("unknown blend space section <{other}>"));
                     continue;
@@ -230,6 +230,14 @@ impl BlendSpace {
                             "ParaScale",
                             "locked",
                             "deltaextraction",
+                            "scale",
+                            "ChooseBlendSpace",
+                            "SKey",
+                            "EKey",
+                            "JointName",
+                            "ekey",
+                            "skey",
+                            "Locked",
                         ]
                         .contains(&name.as_str()),
                         "Example" => {
@@ -237,7 +245,8 @@ impl BlendSpace {
                                 || name == "PlaybackScale"
                                 || name.starts_with("SetPara")
                         }
-                        "Face" => ["p0", "p1", "p2", "p3"].contains(&name.as_str()),
+                        "Face" => ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]
+                            .contains(&name.as_str()),
                         "BlendSpace" => name == "AName",
                         _ => true,
                     };
@@ -345,6 +354,10 @@ impl Prefab {
                             "SoundData",
                             "CollisionFiltering",
                             "Mesh",
+                            "DofParams",
+                            "FlowGraph",
+                            "Advanced",
+                            "Rope",
                         ]
                         .contains(&grandchild.tag.as_str())
                         {
@@ -1055,11 +1068,39 @@ impl SkaldDatabase {
 
 static SKALD_SECTIONS: &[(&str, &[&str])] = &[
     (
-        "Dialog",
+        "ActivityCollection",
         &[
             "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "Nodes",
+            "Ports",
+            "Text",
+            "Types",
+        ],
+    ),
+    (
+        "ActivityType",
+        &[
+            "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "Nodes",
+            "Notes",
+            "Ports",
+            "Text",
+            "Types",
+        ],
+    ),
+    (
+        "Dialog",
+        &[
+            "Comments",
             "Dialogue",
             "Elements",
+            "MapVizLocation",
             "Ports",
             "ReviewNotesConcept",
             "ReviewNotesStylistic",
@@ -1070,26 +1111,58 @@ static SKALD_SECTIONS: &[(&str, &[&str])] = &[
         "DialogWrapper",
         &[
             "Assets",
+            "Comments",
             "Definitions",
             "EdgeVertices",
             "Elements",
             "MapVizLocation",
             "Nodes",
+            "Notes",
             "Ports",
+            "ReviewNotesConcept",
+            "Types",
         ],
     ),
-    ("FaderDialog", &["Dialogue", "Elements", "Ports", "Text"]),
-    ("ForcedDialog", &["Dialogue", "Elements", "Ports", "Text"]),
+    (
+        "FaderDialog",
+        &[
+            "Comments",
+            "Dialogue",
+            "Elements",
+            "MapVizLocation",
+            "Ports",
+            "ReviewNotesConcept",
+            "ReviewNotesStylistic",
+            "Text",
+        ],
+    ),
+    (
+        "ForcedDialog",
+        &[
+            "Comments",
+            "Dialogue",
+            "Elements",
+            "MapVizLocation",
+            "Ports",
+            "ReviewNotesConcept",
+            "ReviewNotesStylistic",
+            "Text",
+        ],
+    ),
     (
         "Gameplay",
         &[
             "Assets",
+            "Comments",
             "Definitions",
             "EdgeVertices",
             "Elements",
+            "MapVizLocation",
             "Nodes",
             "Notes",
+            "NotesScript",
             "Ports",
+            "ReviewNotesConcept",
             "ReviewNotesStylistic",
             "Text",
             "Types",
@@ -1098,15 +1171,17 @@ static SKALD_SECTIONS: &[(&str, &[&str])] = &[
     ("GenericRandomEvent", &["Definitions", "Nodes", "Text"]),
     (
         "GenericRandomEventVariant",
-        &["Definitions", "Nodes", "Text"],
+        &["EventInitiatedFastTravelData", "Text"],
     ),
     (
         "Level",
         &[
             "Assets",
             "Definitions",
+            "EdgeVertices",
             "Elements",
             "Nodes",
+            "Notes",
             "Ports",
             "Text",
             "Types",
@@ -1125,7 +1200,10 @@ static SKALD_SECTIONS: &[(&str, &[&str])] = &[
             "Types",
         ],
     ),
-    ("ManualRandomEvent", &["Definitions", "Nodes", "Text"]),
+    (
+        "ManualRandomEvent",
+        &["Definitions", "EdgeVertices", "Nodes", "Ports", "Text"],
+    ),
     (
         "Module",
         &[
@@ -1141,47 +1219,87 @@ static SKALD_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "Project",
-        &[
-            "Assets",
-            "Definitions",
-            "EdgeVertices",
-            "Elements",
-            "Nodes",
-            "Notes",
-            "ObjectiveValueTypes",
-            "Text",
-            "Types",
-        ],
-    ),
-    (
         "Quest",
         &[
             "Assets",
+            "Comments",
             "Definitions",
             "EdgeVertices",
             "Elements",
+            "MapVizLocation",
             "Nodes",
             "Notes",
             "Objectives",
             "Ports",
             "QuestDescription",
             "QuestName",
+            "ReviewNotesConcept",
+            "ReviewNotesStylistic",
             "Text",
             "Types",
         ],
     ),
     (
         "RandomEvent",
-        &["Definitions", "Nodes", "Ports", "Tags", "Text", "include"],
+        &[
+            "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "Nodes",
+            "Notes",
+            "Ports",
+            "Tags",
+            "Text",
+            "Types",
+            "include",
+        ],
     ),
     (
         "RandomEventPlace",
-        &["EventCache", "Nodes", "Ports", "Text"],
+        &[
+            "EdgeVertices",
+            "EventsCache",
+            "MapVizLocation",
+            "Nodes",
+            "Ports",
+            "Text",
+        ],
     ),
-    ("RandomEventVariant", &["Text"]),
+    (
+        "RandomEventVariant",
+        &[
+            "Assets",
+            "Comments",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "EventInitiatedFastTravelData",
+            "Nodes",
+            "Notes",
+            "NpcGroups",
+            "PlayerInitiatedFastTravelData",
+            "Ports",
+            "Tags",
+            "Text",
+            "Types",
+        ],
+    ),
     (
         "Scene",
-        &["Definitions", "Elements", "Nodes", "Ports", "Text"],
+        &[
+            "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "MapVizLocation",
+            "Nodes",
+            "Notes",
+            "Ports",
+            "ReviewNotesStylistic",
+            "Text",
+            "Types",
+        ],
     ),
+    ("SceneWrapper", &["Assets", "Definitions", "Nodes", "Ports"]),
 ];
