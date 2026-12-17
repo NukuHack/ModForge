@@ -388,11 +388,13 @@ impl App {
                 }
             }
             ConfirmAction::OverwriteFile => {
-                // Files and ADB pages park writes separately.
+                // Files, ADB and Audio pages park writes separately.
                 if self.files.pending_write.is_some() {
                     self.run_pending_file_write();
-                } else {
+                } else if self.adb.pending_write.is_some() {
                     self.run_pending_adb_write();
+                } else {
+                    self.run_pending_audio_write();
                 }
             }
             ConfirmAction::ExportAnyway(index) => {

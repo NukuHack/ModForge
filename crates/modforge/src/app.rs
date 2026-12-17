@@ -950,6 +950,7 @@ impl App {
         self.files.pending_write = None;
         self.adb.pending_source = None;
         self.adb.pending_write = None;
+        self.audio.pending_write = None;
     }
 
     pub fn mark_unexported(&mut self, mod_index: usize) {
@@ -996,6 +997,12 @@ impl App {
             self.adb.source = crate::pages::AdbSource::Mod(index);
         } else if self.adb.source.mod_index().is_some() {
             self.adb.source = crate::pages::AdbSource::BaseGame;
+        }
+        self.audio.clone_mod = remap(self.audio.clone_mod);
+        if let Some(index) = remap(self.audio.source.mod_index()) {
+            self.audio.source = crate::pages::AudioSource::Mod(index);
+        } else if self.audio.source.mod_index().is_some() {
+            self.audio.source = crate::pages::AudioSource::BaseGame;
         }
         self.item_source = remap(self.item_source);
         self.lang_source = remap(self.lang_source);
@@ -1450,11 +1457,17 @@ impl App {
                     Err(e) => self.error_core(&e),
                 },
                 JobMsg::MergeSourcesFound(files) => self.merge_add_sources(files),
-                JobMsg::AudioScanDone(dir, files) => {
-                    self.audio.files = files;
-                    self.audio.selected = None;
+                JobMsg::AudioLoaded(label, entries, skipped) => {
+                    if skipped > 0 {
+                        self.warn(format!(
+                            "{skipped} pak(s) unreadable and skipped in the audio collect."
+                        ));
+                    }
+                    self.audio.entries = entries;
+                    self.audio.selected = (!self.audio.entries.is_empty()).then_some(0);
                     self.audio.filter_cache = None;
-                    self.audio.dir = Some(dir);
+                    self.audio.source_label = label;
+                    self.audio.loaded_source = Some(self.audio.source);
                 }
                 JobMsg::MaterialsLoaded(label, entries, skipped) => {
                     if skipped > 0 {
@@ -1977,6 +1990,19 @@ mod smoke_tests {
         app.adb.selected = Some(0);
         app.adb.loaded_source = Some(crate::pages::AdbSource::BaseGame);
         app.adb.source_label = "smoke".to_owned();
+        // Populated Audio page: one pak entry selected.
+        app.audio
+            .entries
+            .push(modforge_core::audio::CollectedAudio {
+                inner: "Localization/Dialog/smoke.ogg".to_owned(),
+                source: "English.pak".to_owned(),
+                pak: Some(PathBuf::from("English.pak")),
+                loose: None,
+                size: 2048,
+            });
+        app.audio.selected = Some(0);
+        app.audio.loaded_source = Some(crate::pages::AudioSource::BaseGame);
+        app.audio.source_label = "smoke".to_owned();
         app
     }
 

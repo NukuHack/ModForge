@@ -95,14 +95,22 @@ impl ModForm {
 
 #[derive(Default)]
 pub struct AudioState {
-    pub files: Vec<PathBuf>,
+    pub source: AudioSource,
+    /// Source the current entries were loaded from; selector
+    /// changes only move `source`, loading is a button click.
+    pub loaded_source: Option<AudioSource>,
+    pub entries: Vec<modforge_core::audio::CollectedAudio>,
     /// Filtered row indices, keyed by search text; cleared when
-    /// the file list is replaced.
+    /// the entry list is replaced.
     pub filter_cache: Option<(String, Vec<usize>)>,
-    pub dir: Option<PathBuf>,
+    pub source_label: String,
     pub selected: Option<usize>,
     pub search: String,
-    pub playing: Option<PathBuf>,
+    /// Clone destination mod (None = not chosen yet).
+    pub clone_mod: Option<usize>,
+    pub pending_write: Option<PendingFileWrite>,
+    /// Location (`source:inner`) of the file playing now.
+    pub playing: Option<String>,
     pub stream: Option<rodio::OutputStream>,
     pub sink: Option<rodio::Sink>,
 }
@@ -169,9 +177,9 @@ impl MaterialEntryState {
     }
 }
 
-/// Source for the Materials/Files/ADB pages: base game Data or
-/// one mod's folder. One type, three aliases — they were three
-/// identical enums with identical impls.
+/// Source for the Materials/Files/ADB/Audio pages: base game
+/// Data or one mod's folder. One type, four aliases — they
+/// were identical enums with identical impls.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum PageSource {
     #[default]
@@ -197,6 +205,7 @@ impl PageSource {
 pub type MaterialsSource = PageSource;
 pub type FilesSource = PageSource;
 pub type AdbSource = PageSource;
+pub type AudioSource = PageSource;
 
 #[derive(Default)]
 pub struct MaterialsState {

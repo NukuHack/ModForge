@@ -187,12 +187,20 @@ real game files can settle: whether BC5 `_ddna` normals are UNORM or SNORM —
 `ModForge tex info` on a real file answers it.
 
 ### Audio
-Browse a folder, filter, play/stop `.ogg`/`.wav` (list + detail pane, like
-Items; **Load audio at startup** in Settings pre-scans the game Data folder).
-Opening the page loads nothing.
-For checking voiceover
-and sound files before packing them (export packs `Localization/Dialog/**.ogg`
-into the right language pak automatically).
+The **Mod:** selector picks the source — base game (every `.ogg`/`.wav` in
+the game paks, indexed by name+size from central directories, collected in
+parallel across paks) or one mod's folder (loose files and its paks) — list +
+detail pane like Files; or open a folder / single pak / file. Picking a
+source does not load it: click **Load audio** where the list would be.
+Search matches inner path and source pak. The detail pane plays/stops
+(pak entries decode from memory, loose files stream from disk), copies the
+inner path, and **Clone into mod** / **Extract to…** copy the file
+preserving its inner path, confirming before overwrite. **Load audio at
+startup** in Settings does the game-Data collect automatically; opening the
+page loads nothing. For checking voiceover and sound files before packing
+them (export packs `Localization/Dialog/**.ogg` into the right language pak
+automatically). Only `.ogg`/`.wav` are listed — what the player can decode;
+`.bank`/`.fsb` stay on the Files page.
 
 ### Materials
 The **Mod:** selector picks the source — base game (every `.mtl` in the game
@@ -482,7 +490,7 @@ tried by hand; the logic underneath is tested.
 | Update notification once per version, opt-out (Settings toggle, env, properties; `--no-default-features` removes it) | Tested |
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
-| Audio | Browse/play .ogg/.wav (rodio) |
+| Audio | Browse/play .ogg/.wav from game Data paks, mod folders, folders or single paks: search path/source, clone into mod / extract preserving inner path with overwrite confirm | Tested (collect), Manual (page) |
 | Files | Browse/search all pak files (names+sizes index), preview text/XML/JSON/Lua or hex, structured XML tree edit, clone into mod / extract preserving inner path with overwrite confirm | Tested (core), Manual (page) |
 | ADB | Browse/edit `.adb` animation databases from game Data paks, folders or single paks: search path/group/animation, edit root/group/fragment/layer/blend attributes, clone into mod; loose files save in place, pak entries Save as… a loose copy | Tested (parser/collect), Manual (page) |
 | Materials | Browse/edit `.mtl` from game Data paks, folders or single paks: search path/shader/surface/textures, edit attributes, textures/TexMod, PublicParams and sub-materials; loose files save in place, pak entries Save as… a loose copy | Tested (parser), Manual (page) |

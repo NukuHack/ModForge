@@ -213,16 +213,8 @@ impl App {
                 }
             }
             Some(LoadNow::Audio) => {
-                let game_dir = self
-                    .forge
-                    .as_ref()
-                    .map(|f| f.user_config.game_dir.clone())
-                    .unwrap_or_default();
-                if game_dir.trim().is_empty() {
-                    self.warn("No game directory configured (Settings).".to_owned());
-                } else {
-                    self.scan_audio_dir(std::path::PathBuf::from(&game_dir).join("Data"));
-                }
+                let source = self.audio.source;
+                self.load_audio_source(source);
             }
             None => {}
         }
@@ -440,18 +432,11 @@ impl App {
             if load_adb {
                 let (entries, skipped) = modforge_core::adb::collect_adbs(&data);
                 let entries = entries.into_iter().map(super::AdbEntryState::new).collect();
-                let _ = tx.send(JobMsg::AdbLoaded(label, entries, skipped));
+                let _ = tx.send(JobMsg::AdbLoaded(label.clone(), entries, skipped));
             }
             if load_audio {
-                let mut files = Vec::new();
-                modforge_core::pak::collect_files(&data, &mut files);
-                files.retain(|f| {
-                    f.extension().is_some_and(|e| {
-                        e.eq_ignore_ascii_case("ogg") || e.eq_ignore_ascii_case("wav")
-                    })
-                });
-                files.sort();
-                let _ = tx.send(JobMsg::AudioScanDone(data, files));
+                let (entries, skipped) = modforge_core::audio::collect_audio(&data);
+                let _ = tx.send(JobMsg::AudioLoaded(label, entries, skipped));
             }
         });
     }

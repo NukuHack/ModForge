@@ -19,6 +19,7 @@
 
 pub mod adb;
 pub mod archive;
+pub mod audio;
 pub mod catalog;
 pub mod cfg;
 pub mod conflicts;

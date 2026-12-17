@@ -42,8 +42,8 @@ pub enum JobMsg {
     MergeDone(PathBuf, Result<MergeReport, Error>),
     /// Merge page: .pak files found under a picked folder.
     MergeSourcesFound(Vec<PathBuf>),
-    /// Audio page: recursive folder scan done.
-    AudioScanDone(PathBuf, Vec<PathBuf>),
+    /// Audio page: collect .ogg/.wav from a folder/pak/game Data.
+    AudioLoaded(String, Vec<modforge_core::audio::CollectedAudio>, usize),
     /// Materials page: collect .mtl from a folder/pak/game Data.
     MaterialsLoaded(String, Vec<crate::pages::MaterialEntryState>, usize),
     /// Files page: index of a source (names+sizes only).
