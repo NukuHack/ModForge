@@ -15,6 +15,8 @@ macOS, x64 and ARM.
 Get the package for your system from the
 [latest release](https://github.com/NukuHack/ModForge/releases/latest) — the release
 page explains which file to pick and the first-start warnings on Windows/macOS.
+Verify a download against `SHA256SUMS.txt` on the release page, or its build
+provenance with `gh attestation verify <file> --repo NukuHack/ModForge`.
 
 On first start open **Settings** and select your Kingdom Come: Deliverance II folder
 (the one containing `Data`, `Localization` and `Mods`), or use **Detect via Steam**.

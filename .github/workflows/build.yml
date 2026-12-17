@@ -41,6 +41,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-lint-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-lint-
       - name: linux gui build dependencies
         run: |
           sudo apt-get update
@@ -116,6 +117,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-msrv-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-msrv-
       - name: linux gui build dependencies
         run: |
           sudo apt-get update
@@ -146,6 +148,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-test-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-test-${{ matrix.os }}-
       - name: core tests
         shell: bash
         run: |
@@ -219,6 +222,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-${{ matrix.os }}-${{ matrix.plat }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ matrix.os }}-${{ matrix.plat }}-
       - name: linux gui build dependencies
         if: runner.os == 'Linux'
         run: |

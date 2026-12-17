@@ -71,8 +71,10 @@ scripts/                repository checks
 The UI texts live as plain XML in `assets/localization/<Language>.xml` (one `Row` =
 key, unused cell, text) and are embedded into the binary at compile time. A missing
 key falls back to English. `python3 scripts/check-localization.py` (also run by CI)
-fails on malformed files, duplicate keys and keys that the code uses but
-`English.xml` does not define.
+fails on malformed files, duplicate keys, placeholder mismatches and keys
+that the code uses but `English.xml` does not define. It also prints a
+per-language coverage summary (% of English keys present); missing keys
+fall back to English, so low coverage warns but never fails.
 
 ## CI and releases
 
@@ -102,8 +104,29 @@ a tracking issue and fails until advisories are resolved; deny checks
 licenses, bans, sources), weekly coverage, and a nightly deep-seed fuzz run
 (100x iterations, seed logged for reproduction). Linux packages are built on
 Ubuntu 22.04 so they run on glibc 2.35+. Nothing needs secrets: the release
-uses the workflow's own `GITHUB_TOKEN`. Dependabot proposes GitHub Actions
-and Cargo updates monthly.
+uses the workflow's own `GITHUB_TOKEN`. Dependabot proposes GitHub Actions updates monthly and Cargo updates
+weekly (archive/TLS crates parse untrusted input).
+
+## After a KCD2 game patch
+
+1. Snapshot the new game data and diff against the pre-patch snapshot
+   (exit 1 = new parse failures to investigate):
+
+   ```sh
+   ModForge --scan-paks --diff pre-patch.json   # compare first
+   ModForge --scan-paks --snapshot pre-patch.json  # then re-baseline
+   ```
+
+2. Audit for accepted-but-unused data / novel shapes:
+
+   ```sh
+   ModForge --scan-paks --audit-unused > audit.txt
+   ```
+
+   Expected: only the two vanilla-malformed CommandExecutor files.
+3. Widen the known-shape registries (`.adb`/`.mtl`/game-XML/Skald in
+   `crates/modforge-core/src/formats.rs`, `adb.rs`, `material.rs`) from
+   any new findings, rerun the audit until clean, and add tests.
 
 ## Code style
 
