@@ -388,6 +388,9 @@ pub struct App {
     pub lang_filtered: Option<(String, Vec<usize>)>,
     // settings form
     pub settings: crate::pages::SettingsForm,
+    /// Materials/Audio startup auto-load already triggered
+    /// (on_forge_ready also runs on reload; only auto-load once).
+    pub startup_autoload_done: bool,
     /// Update-check opt-out as last read/written (`None` = not read
     /// yet; settings page loads it once, toggle persists at once).
     pub update_check_enabled: Option<bool>,
@@ -515,6 +518,7 @@ impl App {
             lang_cache: None,
             lang_filtered: None,
             settings: Default::default(),
+            startup_autoload_done: false,
             update_check_enabled: None,
             settings_usage: None,
             audio: crate::pages::AudioState::default(),
@@ -1212,6 +1216,10 @@ impl App {
         let state = dir.join("update-check.properties");
         self.forge = Some(forge);
         self.load_item_history();
+        if !self.startup_autoload_done {
+            self.startup_autoload_done = true;
+            self.autoload_materials_audio();
+        }
         // update check in background
         let tx = self.tx.clone();
         let ctx = ctx.clone();

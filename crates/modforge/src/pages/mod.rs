@@ -294,6 +294,8 @@ pub struct SettingsForm {
     pub language: Language,
     pub auto_load: bool,
     pub load_all_icons: bool,
+    pub load_materials: bool,
+    pub load_audio: bool,
 }
 
 impl Default for SettingsForm {
@@ -307,6 +309,8 @@ impl Default for SettingsForm {
             language: Language::default(),
             auto_load: true,
             load_all_icons: true,
+            load_materials: false,
+            load_audio: false,
         }
     }
 }
@@ -320,6 +324,8 @@ impl SettingsForm {
             language: c.language,
             auto_load: c.auto_load_game_data,
             load_all_icons: c.load_all_icons,
+            load_materials: c.load_materials,
+            load_audio: c.load_audio,
         }
     }
 }

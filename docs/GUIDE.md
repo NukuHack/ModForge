@@ -182,17 +182,22 @@ real game files can settle: whether BC5 `_ddna` normals are UNORM or SNORM —
 `ModForge tex info` on a real file answers it.
 
 ### Audio
-Browse a folder, filter, play/stop `.ogg`/`.wav`. For checking voiceover
+Browse a folder, filter, play/stop `.ogg`/`.wav` (list + detail pane, like
+Items; **Load audio at startup** in Settings pre-scans the game Data folder).
+For checking voiceover
 and sound files before packing them (export packs `Localization/Dialog/**.ogg`
 into the right language pak automatically).
 
 ### Materials
-**Load game Data** collects every `.mtl` in the game paks (or open a folder /
+**Load game Data** collects every `.mtl` in the game paks — in parallel,
+list + detail pane like Items — or open a folder /
 single pak / file). Search matches path, shader, surface type, sub-material
 names and texture files. The detail pane edits material attributes, texture
 `Map`/`File` and `TexMod` rows, and `PublicParams` — including sub-materials
 of multi-materials. Pak entries are read-only in place: **Save as…** writes a
-loose `.mtl` copy for your mod; loose files save in place (Ctrl+S). Shapes
+loose `.mtl` copy for your mod; loose files save in place (Ctrl+S).
+**Load materials at startup** in Settings does the game-Data collect
+automatically. Shapes
 outside the known vanilla set are flagged on the selected material.
 
 *Technical:* typed `.mtl` parser in core (attributes verbatim and
@@ -235,7 +240,8 @@ editor autocompletes as you type: API tables and their functions (`System.` list
 them with signatures), method names after `entity:`, Lua keywords and standard
 library, and identifiers defined in the current file. Arrow keys select,
 Tab/Enter accepts (functions get `()` with the cursor inside), Esc dismisses.
-No completion inside strings or comments.
+No completion inside strings or comments. Long scripts scroll inside the
+editor, not the page.
 
 The *Entities (.ent)* tab lists entity class definitions
 (`Data/Entities/<Name>.ent`, loose or in a pak) and edits their `Name`,
@@ -309,7 +315,9 @@ console/config documentation, with per-row cleanup.cfg/community-guide sources.
 
 ### Settings
 Game directory (or mods-only folder, see above), author name, UI language,
-auto-load game data on startup, Nexus mods folder, refresh. **Load all
+auto-load game data on startup, Nexus mods folder, refresh. **Load
+materials/audio at startup** pre-load those pages from the game Data folder
+and work even when auto-load game data is off. **Load all
 icons** scans every UI texture out of the game/mod paks and keeps it in RAM
 for the items list; turn it off to save memory/startup time, and only the
 placeholder fallback icon (the searching bunny shown for `0`/`replaceme`

@@ -49,6 +49,12 @@ pub struct UserConfig {
     /// Scan and keep every UI icon texture in RAM. Off loads only
     /// the placeholder fallback icon.
     pub load_all_icons: bool,
+    /// Load game-Data materials at startup (Materials page),
+    /// independent of `auto_load_game_data`.
+    pub load_materials: bool,
+    /// Scan game-Data audio at startup (Audio page),
+    /// independent of `auto_load_game_data`.
+    pub load_audio: bool,
 }
 
 impl Default for UserConfig {
@@ -60,6 +66,8 @@ impl Default for UserConfig {
             language: Language::ENGLISH,
             auto_load_game_data: true,
             load_all_icons: true,
+            load_materials: false,
+            load_audio: false,
         }
     }
 }
@@ -120,6 +128,12 @@ impl UserConfig {
         if let Some(b) = obj.get("loadAllIcons").and_then(|v| v.as_bool()) {
             cfg.load_all_icons = b;
         }
+        if let Some(b) = obj.get("loadMaterials").and_then(|v| v.as_bool()) {
+            cfg.load_materials = b;
+        }
+        if let Some(b) = obj.get("loadAudio").and_then(|v| v.as_bool()) {
+            cfg.load_audio = b;
+        }
         cfg
     }
 
@@ -134,6 +148,8 @@ impl UserConfig {
         obj.insert("language".into(), self.language.iso_code().into());
         obj.insert("autoLoadGameData".into(), self.auto_load_game_data.into());
         obj.insert("loadAllIcons".into(), self.load_all_icons.into());
+        obj.insert("loadMaterials".into(), self.load_materials.into());
+        obj.insert("loadAudio".into(), self.load_audio.into());
         serde_json::Value::Object(obj).to_string()
     }
 
@@ -146,6 +162,8 @@ impl UserConfig {
         ("language", "ISO code or name, e.g. en, hu, English"),
         ("autoLoadGameData", "true/false"),
         ("loadAllIcons", "true/false"),
+        ("loadMaterials", "true/false"),
+        ("loadAudio", "true/false"),
     ];
 
     /// Current settings as (key, value) pairs, in file order.
@@ -158,6 +176,8 @@ impl UserConfig {
             ("language", self.language.iso_code().to_owned()),
             ("autoLoadGameData", self.auto_load_game_data.to_string()),
             ("loadAllIcons", self.load_all_icons.to_string()),
+            ("loadMaterials", self.load_materials.to_string()),
+            ("loadAudio", self.load_audio.to_string()),
         ]
     }
 
@@ -213,6 +233,14 @@ impl UserConfig {
                 self.load_all_icons = parse_bool(value)?;
                 "loadAllIcons"
             }
+            "loadmaterials" => {
+                self.load_materials = parse_bool(value)?;
+                "loadMaterials"
+            }
+            "loadaudio" => {
+                self.load_audio = parse_bool(value)?;
+                "loadAudio"
+            }
             _ => {
                 return Err(SetSettingError::UnknownKey {
                     key: key.to_owned(),
@@ -254,6 +282,8 @@ mod tests {
             language: Language::from_iso_code("hu").unwrap(),
             auto_load_game_data: false,
             load_all_icons: false,
+            load_materials: true,
+            load_audio: true,
             ..Default::default()
         };
         cfg.save(&path).unwrap();
