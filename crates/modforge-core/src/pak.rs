@@ -81,6 +81,34 @@ fn normalized(name: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Read a single entry by inner path (case-insensitive, `\\`
+/// normalized). Exact-name lookup first, so opening one script
+/// out of Scripts.pak does not walk all 26k central-directory
+/// entries allocating names; the fallback scan only compares
+/// raw names and decompresses the one match.
+pub fn read_entry(path: &Path, inner: &str) -> Result<Option<Vec<u8>>> {
+    let mut zip = open_pak(path)?;
+    if let Ok(mut entry) = zip.by_name(inner) {
+        return read_capped(&mut entry);
+    }
+    for i in 0..zip.len() {
+        let matches = zip
+            .by_index_raw(i)
+            .ok()
+            .and_then(|e| {
+                e.name()
+                    .ok()
+                    .map(|n| normalized(&n).eq_ignore_ascii_case(inner))
+            })
+            .unwrap_or(false);
+        if matches {
+            let mut entry = zip.by_index(i)?;
+            return read_capped(&mut entry);
+        }
+    }
+    Ok(None)
+}
+
 pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
     let mut zip = open_pak(path)?;
     let mut out = Vec::new();

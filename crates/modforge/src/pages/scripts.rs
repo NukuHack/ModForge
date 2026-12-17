@@ -274,8 +274,29 @@ impl App {
             }
         }
 
+        // Highlight once per text version, not per layout call:
+        // egui relayouts on scroll/resize/cursor blink, and
+        // re-tokenizing a long script each time was the open lag.
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.scripts.text.hash(&mut hasher);
+        let highlight_key = (hasher.finish(), self.scripts.text.len());
+        let mut highlight_cache = self.scripts.highlight_cache.take();
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-            let mut job = lua_highlight(text.as_str());
+            let fresh = highlight_cache
+                .as_ref()
+                .is_some_and(|(hash, len, _)| (*hash, *len) == highlight_key);
+            if !fresh {
+                highlight_cache = Some((
+                    highlight_key.0,
+                    highlight_key.1,
+                    lua_highlight(text.as_str()),
+                ));
+            }
+            let mut job = highlight_cache
+                .as_ref()
+                .map(|(_, _, job)| job.clone())
+                .unwrap_or_default();
             job.wrap.max_width = wrap_width;
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -292,14 +313,27 @@ impl App {
                 .map(|s| s.inner.clone())
                 .unwrap_or_default(),
         );
-        let mut output = egui::TextEdit::multiline(&mut self.scripts.text)
-            .id_salt(editor_id)
-            .hint_text("Lua script")
-            .code_editor()
-            .desired_width(ui.available_width())
-            .desired_rows(28)
-            .layouter(&mut layouter)
-            .show(ui);
+        // The editor scrolls internally: without its own
+        // ScrollArea a long script grew the whole page (the
+        // page-level scroll area) instead of the editor.
+        let editor_height = self.page_list_height(300.0);
+        let mut output = egui::ScrollArea::vertical()
+            .id_salt("script_editor_scroll")
+            .auto_shrink([false, false])
+            .max_height(editor_height)
+            .min_scrolled_height(editor_height)
+            .show(ui, |ui| {
+                egui::TextEdit::multiline(&mut self.scripts.text)
+                    .id_salt(editor_id)
+                    .hint_text("Lua script")
+                    .code_editor()
+                    .desired_width(ui.available_width())
+                    .desired_rows(28)
+                    .layouter(&mut layouter)
+                    .show(ui)
+            })
+            .inner;
+        self.scripts.highlight_cache = highlight_cache;
         if output.response.changed() {
             // Derived, not sticky: undo back to the saved text
             // is clean again.
@@ -837,6 +871,7 @@ impl App {
         self.scripts.completion_dismissed = None;
         self.scripts.filtered_cache = None;
         self.scripts.syntax_cache = None;
+        self.scripts.highlight_cache = None;
         // Entities are lazy: only collected when the Entities tab
         // is actually shown (or a reselect needs them).
         self.scripts.entities.clear();

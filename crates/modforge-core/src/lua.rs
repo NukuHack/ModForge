@@ -24,14 +24,11 @@ impl LuaScript {
         if let Some(path) = &self.loose {
             return std::fs::read_to_string(path);
         }
-        if let Some(pak) = &self.pak {
-            let entries = crate::pak::read_entries_filtered(pak, |name| {
-                name.eq_ignore_ascii_case(&self.inner)
-            })
-            .map_err(std::io::Error::other)?;
-            if let Some(entry) = entries.into_iter().next() {
-                return Ok(String::from_utf8_lossy(&entry.data).into_owned());
-            }
+        if let Some(pak) = &self.pak
+            && let Some(data) =
+                crate::pak::read_entry(pak, &self.inner).map_err(std::io::Error::other)?
+        {
+            return Ok(String::from_utf8_lossy(&data).into_owned());
         }
         Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,

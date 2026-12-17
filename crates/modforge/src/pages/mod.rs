@@ -235,6 +235,10 @@ pub struct ScriptsState {
     /// Syntax problems cached by (text hash, text len): the check
     /// ran over the whole editor buffer every frame.
     pub syntax_cache: Option<(u64, usize, Vec<String>)>,
+    /// Highlighted layout job cached by (text hash, text len):
+    /// re-highlighting a long script on every layout call made
+    /// opening/scrolling it crawl.
+    pub highlight_cache: Option<(u64, usize, egui::text::LayoutJob)>,
     /// Lowercased script paths, computed on reload for the
     /// entities tab's known-script checks.
     pub known_scripts: std::collections::HashSet<String>,
