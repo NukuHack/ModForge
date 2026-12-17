@@ -125,6 +125,7 @@ pub fn enum_constant(enum_name: &str, value: i64) -> Option<&'static str> {
 /// Attribute names whose values are localization keys.
 pub const LANG_ATTR_HINTS: &[&str] = &[
     "UIName",
+    "UIDesc",
     "Desc",
     "UIInfo",
     "perk_ui_lore_desc",

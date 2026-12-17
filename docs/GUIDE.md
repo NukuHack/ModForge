@@ -322,7 +322,9 @@ auto-load game data on startup, Nexus mods folder, refresh. **Load
 materials/audio/LUA at startup** pre-load those pages from the game Data folder
 and work even when auto-load game data is off; each startup toggle has a
 **Load now** button beside it (game data, mods, materials, LUA, audio) — the
-pages themselves no longer carry load/reload buttons. **Load mods at startup**
+pages themselves no longer carry load/reload buttons. Opening a page never loads its data by itself:
+without a startup toggle it shows an empty state until you Load now here,
+change its source selector, or open a folder/file on the page. **Load mods at startup**
 (on by default) scans the Mods folder; off starts with no mods loaded until
 Load now / Refresh all. **Load all
 icons** scans every UI texture out of the game/mod paks and keeps it in RAM

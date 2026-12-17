@@ -10,8 +10,10 @@ impl App {
     pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_scripts"));
         if self.scripts.source == ScriptsSource::Unchosen {
+            // Pick a default source but do not load: opening the
+            // page is not a load request. Startup toggle / Load
+            // now in Settings, or changing the selector, loads.
             self.scripts.source = ScriptsSource::from_mod_index(self.edit_mod);
-            self.scripts_reload();
         }
         let mut selector = self.scripts.source.mod_index();
         ui.horizontal(|ui| {
@@ -87,7 +89,13 @@ impl App {
             self.scripts.mod_id = mod_id;
             return;
         }
-        if !is_base && self.scripts.entry_index.is_none() {
+        if !self.scripts.loaded {
+            muted_label(
+                ui,
+                "No scripts loaded yet — enable Load LUA at startup or Load now in Settings, or pick a source above.",
+            );
+        }
+        if self.scripts.loaded && !is_base && self.scripts.entry_index.is_none() {
             ui.label(
                 egui::RichText::new(format!(
                     "No entry point Scripts/Mods/{mod_id}.lua — Lua code will not run"
@@ -128,7 +136,7 @@ impl App {
             let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
-                if self.scripts.scripts.is_empty() {
+                if self.scripts.loaded && self.scripts.scripts.is_empty() {
                     muted_label(ui, "No .lua scripts in this mod");
                 }
                 vscroll_min("scripts_list", 320.0, self.page_list_height(190.0)).show_rows(
@@ -858,6 +866,7 @@ impl App {
         let Some(folder) = self.scripts_folder() else {
             return;
         };
+        self.scripts.loaded = true;
         self.scripts.scripts = modforge_core::lua::collect_scripts(&folder);
         self.scripts.selected = None;
         self.scripts.text.clear();
@@ -901,7 +910,7 @@ impl App {
 
     /// Collect entities on first need after a reload.
     pub(super) fn ensure_entities_loaded(&mut self) {
-        if self.scripts.entities_loaded {
+        if self.scripts.entities_loaded || !self.scripts.loaded {
             return;
         }
         self.scripts.entities_loaded = true;

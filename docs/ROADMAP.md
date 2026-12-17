@@ -19,11 +19,7 @@ Implemented features and their verification status live in
   batch storing with Ready/Incomplete status, live XML previews per
   output file, and a build-all validation pass. Derive the ingredient
   catalogue and templates from vanilla game data, not from that tool's
-  bundled JSON (no licence, and already stale). Prerequisite fix:
-  relations don't recognise `Document.BlacksmithRecipeId` (non-UUID
-  `r_*` ids) or a recipe's `UIName`/`UIDesc` `StringName` localisation
-  keys as references, so Related/bundle-clone can miss the sketch and
-  its localisation. (Deferred: every table is already editable
+  bundled JSON (no licence, and already stale). (Deferred: every table is already editable
   individually; this is guided UX on top, and the generated bundle
   needs in-game validation before it can be called done.)
 - `.adb` browser/editor on top of the typed parser; Skald quest/dialog

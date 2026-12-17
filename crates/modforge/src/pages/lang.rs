@@ -9,18 +9,21 @@ impl App {
     // ── Localization browser ──────────────────────────────────────────────
 
     pub(super) fn lang_page(&mut self, ui: &mut egui::Ui) {
-        // Languages other than configured+English load on demand.
-        if self.lang_source.is_none()
-            && let Some(forge) = &mut self.forge
-        {
-            forge.ensure_game_language(self.lang_choice);
-        }
         header(ui, &self.t("ui_local_loaded"));
         ui.horizontal(|ui| {
             let mut source = self.lang_source;
             self.mod_selector(ui, "lang_mod", &mut source, true);
             self.lang_source = source;
+            let prev_lang = self.lang_choice;
             language_selector(ui, "lang_choice", &self.t("ui_lang"), &mut self.lang_choice);
+            if self.lang_choice != prev_lang
+                && self.lang_source.is_none()
+                && let Some(forge) = &mut self.forge
+            {
+                // Deliberate language pick loads that language;
+                // opening the page does not.
+                forge.ensure_game_language(self.lang_choice);
+            }
             let type_label = ui.label(self.t("ui_type"));
             egui::ComboBox::from_id_salt("lang_type")
                 .selected_text(self.lang_type_filter.label())

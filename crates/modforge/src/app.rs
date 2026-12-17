@@ -1816,13 +1816,7 @@ mod smoke_tests {
 
     #[test]
     fn pages_render_populated() {
-        for page in [
-            Page::Home,
-            Page::Mods,
-            Page::Items,
-            Page::Lang,
-            Page::Loadouts,
-        ] {
+        for page in Page::ALL {
             let mut app = populated_app();
             app.page = page;
             render(app);

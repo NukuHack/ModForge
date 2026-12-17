@@ -255,6 +255,10 @@ pub enum ScriptsTab {
 #[derive(Default)]
 pub struct ScriptsState {
     pub source: ScriptsSource,
+    /// Scripts for `source` were deliberately loaded (startup
+    /// toggle, Settings Load now, or selector change). Opening
+    /// the page alone never loads.
+    pub loaded: bool,
     /// Cached id of the source mod (empty for base game),
     /// refreshed when it no longer matches the forge.
     pub mod_id: String,

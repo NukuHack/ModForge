@@ -18,6 +18,11 @@ const REF_ATTRS: &[&str] = &[
     "item_id",
     "parent_id",
     "owner_id",
+    // Document sketch -> BlacksmithRecipe (non-UUID r_* ids) and
+    // recipe localisation keys.
+    "BlacksmithRecipeId",
+    "UIName",
+    "UIDesc",
 ];
 
 #[must_use]
@@ -52,7 +57,7 @@ fn referenced_ids(item: &ModItem) -> Vec<&str> {
 
 fn collect_node_refs<'a>(node: &'a crate::xml::XmlNode, out: &mut Vec<&'a str>) {
     for (name, value) in &node.attrs {
-        if (matches!(name.as_str(), "Name" | "Id" | "id")
+        if (matches!(name.as_str(), "Name" | "Id" | "id" | "StringName")
             || name.ends_with("Id")
             || name.ends_with("_id"))
             && !value.trim().is_empty()
@@ -251,7 +256,16 @@ impl RelationIndex {
             .into_iter()
             .flatten()
             .copied();
-        forward.chain(backward)
+        // Rows referencing the same id/key (e.g. two recipes
+        // sharing a UIName localisation key, which is no row's
+        // own id) are neighbours too.
+        let shared = self
+            .refs
+            .get(pos)
+            .into_iter()
+            .flatten()
+            .flat_map(|target| self.referrers.get(target).into_iter().flatten().copied());
+        forward.chain(backward).chain(shared)
     }
 
     /// One layer around `start`: itself plus rows it directly
@@ -500,6 +514,51 @@ mod tests {
             Some("Enthusiast_copy")
         );
     }
+    #[test]
+    fn blacksmith_sketch_and_recipe_lang_keys_join_bundle() {
+        // Document.BlacksmithRecipeId is a non-UUID r_* id and
+        // recipe UIName/UIDesc are localisation StringName keys:
+        // both must count as references so Related/bundle-clone
+        // include the sketch and rows sharing the lang keys.
+        let pool = vec![
+            item(
+                "Document",
+                "doc_sketch",
+                &[("Id", "doc_sketch"), ("BlacksmithRecipeId", "r_sword")],
+            ),
+            item(
+                "BlacksmithRecipe",
+                "r_sword",
+                &[
+                    ("Id", "r_sword"),
+                    ("UIName", "nm_recipe_sword"),
+                    ("UIDesc", "in_recipe_sword"),
+                ],
+            ),
+            item(
+                "BlacksmithRecipe",
+                "r_other",
+                &[("Id", "r_other"), ("UIName", "nm_recipe_sword")],
+            ),
+            item("Document", "doc_unrelated", &[("Id", "doc_unrelated")]),
+        ];
+        let b = bundle(&pool[0], &pool);
+        assert_eq!(b.len(), 3, "sketch + recipe + row sharing UIName key");
+        assert!(b.iter().any(|i| i.id == "r_sword"));
+        // lang_keys recognises UIDesc too (Lang page Related).
+        let lang = pool[1].lang_keys();
+        let keys: Vec<&str> = lang.iter().map(|(_, k)| k.as_str()).collect();
+        assert!(keys.contains(&"nm_recipe_sword") && keys.contains(&"in_recipe_sword"));
+        // Clone rewrites the sketch's recipe reference.
+        let taken: HashSet<&str> = pool.iter().map(|i| i.id.as_str()).collect();
+        let cloned = clone_bundle(&b, &taken);
+        let sketch = cloned.iter().find(|i| i.id == "doc_sketch_copy").unwrap();
+        assert_eq!(
+            sketch.attr_string("BlacksmithRecipeId").as_deref(),
+            Some("r_sword_copy")
+        );
+    }
+
     #[test]
     fn preset_child_refs_join_bundle_and_clone_rewrites_them() {
         // InventoryPreset rows reference other presets/items through

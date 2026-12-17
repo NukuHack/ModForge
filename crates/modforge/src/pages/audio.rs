@@ -88,7 +88,10 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 if files.is_empty() {
-                    muted_label(ui, "No audio loaded yet — open a folder or file.");
+                    muted_label(
+                        ui,
+                        "No audio loaded yet — open a folder/file, or Load now in Settings.",
+                    );
                 }
                 vscroll_min("audio_list", 320.0, list_height).show_rows(
                     ui,
