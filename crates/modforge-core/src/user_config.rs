@@ -94,6 +94,34 @@ impl UserConfig {
         config_dir.join("userconfig.json")
     }
 
+    /// The bool toggles as (JSON key, field) — one table driving
+    /// load/save/settings/--set instead of four hand-synced lists.
+    const fn bool_fields(&self) -> [(&'static str, bool); 8] {
+        [
+            ("autoLoadGameData", self.auto_load_game_data),
+            ("loadAllIcons", self.load_all_icons),
+            ("loadMaterials", self.load_materials),
+            ("loadAudio", self.load_audio),
+            ("loadLua", self.load_lua),
+            ("loadMods", self.load_mods),
+            ("loadFiles", self.load_files),
+            ("loadAdb", self.load_adb),
+        ]
+    }
+
+    const fn bool_fields_mut(&mut self) -> [(&'static str, &mut bool); 8] {
+        [
+            ("autoLoadGameData", &mut self.auto_load_game_data),
+            ("loadAllIcons", &mut self.load_all_icons),
+            ("loadMaterials", &mut self.load_materials),
+            ("loadAudio", &mut self.load_audio),
+            ("loadLua", &mut self.load_lua),
+            ("loadMods", &mut self.load_mods),
+            ("loadFiles", &mut self.load_files),
+            ("loadAdb", &mut self.load_adb),
+        ]
+    }
+
     /// Any failure (missing/corrupt/wrong types) keeps defaults per-field.
     #[must_use]
     pub fn load(path: &Path) -> UserConfig {
@@ -138,35 +166,10 @@ impl UserConfig {
         if let Some(code) = get_str("language") {
             cfg.language = Language::from_iso_code(&code).unwrap_or(Language::ENGLISH);
         }
-        if let Some(b) = obj
-            .get("autoLoadGameData")
-            .and_then(serde_json::Value::as_bool)
-        {
-            cfg.auto_load_game_data = b;
-        }
-        if let Some(b) = obj.get("loadAllIcons").and_then(serde_json::Value::as_bool) {
-            cfg.load_all_icons = b;
-        }
-        if let Some(b) = obj
-            .get("loadMaterials")
-            .and_then(serde_json::Value::as_bool)
-        {
-            cfg.load_materials = b;
-        }
-        if let Some(b) = obj.get("loadAudio").and_then(serde_json::Value::as_bool) {
-            cfg.load_audio = b;
-        }
-        if let Some(b) = obj.get("loadLua").and_then(serde_json::Value::as_bool) {
-            cfg.load_lua = b;
-        }
-        if let Some(b) = obj.get("loadMods").and_then(serde_json::Value::as_bool) {
-            cfg.load_mods = b;
-        }
-        if let Some(b) = obj.get("loadFiles").and_then(serde_json::Value::as_bool) {
-            cfg.load_files = b;
-        }
-        if let Some(b) = obj.get("loadAdb").and_then(serde_json::Value::as_bool) {
-            cfg.load_adb = b;
+        for (key, field) in cfg.bool_fields_mut() {
+            if let Some(b) = obj.get(key).and_then(serde_json::Value::as_bool) {
+                *field = b;
+            }
         }
         cfg
     }
@@ -180,14 +183,9 @@ impl UserConfig {
         obj.insert("userName".into(), self.user_name.clone().into());
         obj.insert("nexusModsDir".into(), self.nexus_mods_dir.clone().into());
         obj.insert("language".into(), self.language.iso_code().into());
-        obj.insert("autoLoadGameData".into(), self.auto_load_game_data.into());
-        obj.insert("loadAllIcons".into(), self.load_all_icons.into());
-        obj.insert("loadMaterials".into(), self.load_materials.into());
-        obj.insert("loadAudio".into(), self.load_audio.into());
-        obj.insert("loadLua".into(), self.load_lua.into());
-        obj.insert("loadMods".into(), self.load_mods.into());
-        obj.insert("loadFiles".into(), self.load_files.into());
-        obj.insert("loadAdb".into(), self.load_adb.into());
+        for (key, value) in self.bool_fields() {
+            obj.insert(key.into(), value.into());
+        }
         serde_json::Value::Object(obj).to_string()
     }
 
@@ -211,20 +209,18 @@ impl UserConfig {
     /// Current settings as (key, value) pairs, in file order.
     #[must_use]
     pub fn settings(&self) -> Vec<(&'static str, String)> {
-        vec![
+        let mut out = vec![
             ("gameDir", self.game_dir.clone()),
             ("userName", self.user_name.clone()),
             ("nexusModsDir", self.nexus_mods_dir.clone()),
             ("language", self.language.iso_code().to_owned()),
-            ("autoLoadGameData", self.auto_load_game_data.to_string()),
-            ("loadAllIcons", self.load_all_icons.to_string()),
-            ("loadMaterials", self.load_materials.to_string()),
-            ("loadAudio", self.load_audio.to_string()),
-            ("loadLua", self.load_lua.to_string()),
-            ("loadMods", self.load_mods.to_string()),
-            ("loadFiles", self.load_files.to_string()),
-            ("loadAdb", self.load_adb.to_string()),
-        ]
+        ];
+        out.extend(
+            self.bool_fields()
+                .into_iter()
+                .map(|(k, v)| (k, v.to_string())),
+        );
+        out
     }
 
     /// Update one setting by key (camelCase, kebab-case and
@@ -271,42 +267,25 @@ impl UserConfig {
                     })?;
                 "language"
             }
-            "autoloadgamedata" => {
-                self.auto_load_game_data = parse_bool(value)?;
-                "autoLoadGameData"
-            }
-            "loadallicons" => {
-                self.load_all_icons = parse_bool(value)?;
-                "loadAllIcons"
-            }
-            "loadmaterials" => {
-                self.load_materials = parse_bool(value)?;
-                "loadMaterials"
-            }
-            "loadaudio" => {
-                self.load_audio = parse_bool(value)?;
-                "loadAudio"
-            }
-            "loadlua" => {
-                self.load_lua = parse_bool(value)?;
-                "loadLua"
-            }
-            "loadmods" => {
-                self.load_mods = parse_bool(value)?;
-                "loadMods"
-            }
-            "loadfiles" => {
-                self.load_files = parse_bool(value)?;
-                "loadFiles"
-            }
-            "loadadb" => {
-                self.load_adb = parse_bool(value)?;
-                "loadAdb"
-            }
             _ => {
-                return Err(SetSettingError::UnknownKey {
-                    key: key.to_owned(),
-                });
+                // Bool toggles via the shared table (normalized
+                // key compare, so kebab/snake spellings work).
+                let mut found = None;
+                for (name, field) in self.bool_fields_mut() {
+                    if name.to_ascii_lowercase() == normalized {
+                        *field = parse_bool(value)?;
+                        found = Some(name);
+                        break;
+                    }
+                }
+                match found {
+                    Some(name) => name,
+                    None => {
+                        return Err(SetSettingError::UnknownKey {
+                            key: key.to_owned(),
+                        });
+                    }
+                }
             }
         };
         // The canonical key was just set, so it is in settings().
@@ -319,6 +298,17 @@ impl UserConfig {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        // A corrupt existing file loaded as defaults; keep its
+        // bytes beside the new one instead of destroying them
+        // (exit/reload saves are automatic and silent).
+        if let Ok(existing) = std::fs::read_to_string(path)
+            && serde_json::from_str::<serde_json::Value>(
+                existing.strip_prefix('\u{feff}').unwrap_or(&existing),
+            )
+            .is_err()
+        {
+            let _ = std::fs::write(path.with_extension("json.bak"), existing);
+        }
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -366,6 +356,23 @@ mod tests {
         assert!(cfg.auto_load_game_data);
         assert!(cfg.load_all_icons);
         assert!(cfg.load_mods, "load mods defaults on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_backs_up_corrupt_existing_config() {
+        let dir = std::env::temp_dir().join(format!("modforge-uc-bak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("userconfig.json");
+        std::fs::write(&path, "{not json").unwrap();
+        UserConfig::default().save(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("userconfig.json.bak")).unwrap(),
+            "{not json"
+        );
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap())
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

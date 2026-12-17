@@ -257,6 +257,20 @@ the current path hurts, then a before/after number.
 
 ## Tier 6 — Code health
 
+### Bug debt found 2026-12-17 (hunt; fix before refactors above)
+
+| Item | Effort | Notes |
+|---|---|---|
+| Reload/rescan discards unexported edits without guard (`settings.rs` reload_all, `app.rs` rescan_mods; also auto after Install/Restore jobs) | M | Confirm-discard gate or preserve dirty mods; reconcile `unexported` |
+| Index remap incomplete after trash/rescan: scripts/modal/pending/icon-cache indices stale, wrong-mod actions, possible panic | M | Route trash through remap with pre-delete ids; remap every index field; verify target before success toast |
+| Materials/Files/ADB load lifecycle: `loaded_source` set before spawn, job results carry no source/token, edits during load overwritten | M | Token in JobMsg, set loaded only on matching success, guard detail while loading (see twin-plumbing item) |
+| Discard-confirm clears all editors/forms regardless of pending action, flags cleared before action succeeds | M | Clear only what the specific PendingDiscard overwrites, after success; drop same-target exemptions |
+| Mod form applied before validation; export with duplicate id writes into other mod; export completion clears edits made during export | M | Validate incl. duplicate id first; dirty-generation snapshot at export start |
+| Related-item/lang jumps don't update `item_source`: edit/delete target wrong mod | S | Lookups return (source, item) |
+| Silent `spawn_job` refusals (empty trash, skin, audio, merge, icon replace) | S | Toast busy or disable buttons while busy |
+| Folder name ≠ manifest `modid` split-brain: export/delete act on manifest-id folder | M | Decide canonical identity; warn/fix on scan |
+| Simplification, big: one `SourceGate` state+load flow for Materials/Files/ADB/Scripts; page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic; four XML renderers → one (below) | M–L | Measured 2026-12-17: PageSource unification −40 LOC, SettingsForm alias −91 LOC in pages/mod.rs; remaining twin plumbing ~85 lines + toolbar/detail patterns per page |
+
 | Item | Effort | Notes |
 |---|---|---|
 | Archive-extraction hardening review: tar/7z symlink/hardlink containment, zip-bomb ratio limits, temp-dir + atomic move | M | Security-relevant; regression test per case. Highest in this tier |
