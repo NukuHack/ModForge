@@ -765,14 +765,13 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     if let Some(cdf) = crate::formats::CharacterDefinition::from_root(&root, true) {
         return novel_outcome(cdf.novel_shapes());
     }
-    if root.tag == "StatsConfig" {
+    if root.tag == "StatsConfig"
+        && let Some(doc) = crate::formats::GameXml::from_root(&root, true)
+    {
         // Network stats config; its <stat> rows only
-        // coincidentally match the game stat registry, so report
-        // it as one unused family instead of unknown rows.
-        return AuditOutcome::Findings(vec![(
-            AuditCategory::XmlUnused,
-            format!(".{ext} root=<StatsConfig> children=[group, category]"),
-        )]);
+        // coincidentally match the game stat registry, so check
+        // it against the game-XML registry before table items.
+        return novel_outcome(doc.novel_shapes());
     }
     // Known-used shapes that yield no table items.
     if root.tag == "kcd_mod"

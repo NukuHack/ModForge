@@ -897,6 +897,7 @@ static GAME_XML_REGISTRY: &[GameXmlShape] = &[
     GameXmlShape { root: "SmartObjectsLibrary", children: &["Class", "Helper", "State"], rows: &[], children_open: false, rows_open: false },
     GameXmlShape { root: "SoulPoolDefinitions", children: &["pools"], rows: &["pools/pool"], children_open: false, rows_open: false },
     GameXmlShape { root: "SplineDistrLibrary", children: &["SplineDistr"], rows: &["SplineDistr/Objects"], children_open: false, rows_open: false },
+    GameXmlShape { root: "StatsConfig", children: &["category", "group"], rows: &["category/value", "group/stat"], children_open: false, rows_open: false },
     GameXmlShape { root: "StaticLinksInfo", children: &["StreamableTargets", "WaitingLinks"], rows: &["StreamableTargets/StreamableTarget", "WaitingLinks/WaitingLink"], children_open: false, rows_open: false },
     GameXmlShape { root: "Substitutions", children: &["Node"], rows: &["Node/InputPort", "Node/OutputPort"], children_open: false, rows_open: false },
     GameXmlShape { root: "SurfaceTypes", children: &["SurfaceType"], rows: &["SurfaceType/AI", "SurfaceType/Barrier", "SurfaceType/Physics"], children_open: false, rows_open: false },
