@@ -106,18 +106,8 @@ auto-applied).
 
 ## Network surface
 
-Two optional network calls, both behind the default-on `update-check`
-cargo feature (`--no-default-features` links no TLS stack at all):
-
-1. GitHub releases API update check — notify only, once per version,
-   opt-out in Settings / `update-check.properties` /
-   `MODFORGE_NO_UPDATE_CHECK=1`. The release URL is only trusted if it
-   is on this repository.
-2. Steam Workshop title lookup for the conflict checker — cached in the
-   config dir, so each title is fetched at most once.
-
-No telemetry, no accounts. Everything else stays on the user's machine;
-`modforge.log` (config dir) is only shared if the user attaches it.
+Two optional calls behind the `update-check` feature; canonical
+description in [SECURITY.md](SECURITY.md#privacy--network-surface).
 
 ## Versioning
 

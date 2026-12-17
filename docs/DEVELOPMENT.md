@@ -1,4 +1,8 @@
-# Development
+# Development and contributing
+
+Bug reports and pull requests are welcome. This file is the canonical
+build/test/CI reference; [ARCHITECTURE.md](ARCHITECTURE.md) covers how
+the pieces fit together.
 
 ## Build from source
 
@@ -46,13 +50,14 @@ crates/modforge-core/   everything except the GUI: data model, XML/PAK services,
                         trash, backups, update check, textures (split-DDS/TIFF),
                         Lua, skin/hiding groups, cfg, audio data
 crates/modforge/        egui GUI (pages + editors) + `tex` CLI
-docs/ARCHITECTURE.md    job/worker model, caches, data flow, versioning
+docs/                   GUIDE (features), ARCHITECTURE, ROADMAP,
+                        SECURITY, THIRD_PARTY_NOTICES, release-notes
 assets/localization/    UI translations (plain XML)
 assets/icons/           app icon (.png/.ico)
 assets/fonts/           embedded font subsets (scripts/subset-fonts.py)
 scripts/                repository checks
 .github/workflows/      CI and releases
-.github/release-notes.md  download/install text prepended to every release
+docs/release-notes.md   download/install text prepended to every release
 ```
 
 ## Translations
@@ -72,7 +77,7 @@ fails on malformed files, duplicate keys and keys that the code uses but
 |---|---|
 | push / PR (default) | `lint`: rustfmt, clippy `-D warnings`, translation check, `cargo test --workspace`; plus MSRV check, core tests + GUI compile check on Windows/macOS, and non-blocking `cargo audit` / `cargo deny` |
 | commit message starts with `[Testing]` | basic lint (no tests — package jobs run them) + `version` + `package` on all 6 platforms (Windows/Linux/macOS × x64/ARM64, tests + binary, zip/tar, macOS as `ModForge.app`) |
-| commit message starts with `[Release]` (master only) | basic lint + `version` + `package` + `release`: tag + GitHub release with all 6 packages, `SHA256SUMS.txt`, and the download notes from `.github/release-notes.md` |
+| commit message starts with `[Release]` (master only) | basic lint + `version` + `package` + `release`: tag + GitHub release with all 6 packages, `SHA256SUMS.txt`, and the download notes from `docs/release-notes.md` |
 | manual `workflow_dispatch` | counts as `[Testing]` |
 
 The tags only match at the very start of the commit message, so mentioning
@@ -91,12 +96,30 @@ Ubuntu 22.04 so they run on glibc 2.35+. Nothing needs secrets: the release uses
 workflow's own `GITHUB_TOKEN`. Dependabot proposes updates for GitHub Actions and
 Cargo once a month.
 
-## Contributing
+## Code style
 
-1. Make the change; new logic comes with a test. Keep the GUI thin and put the
-   testable part in `modforge-core`.
-2. Run what CI runs: `cargo fmt --all -- --check`,
-   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
-   and `python3 scripts/check-localization.py`.
-3. Open a pull request. Ideas that are not implemented yet are in
-   [ROADMAP.md](ROADMAP.md).
+- `rustfmt` formatting, no exceptions (CI checks it); clippy `-D warnings`
+  with the *selective* lint list in the root `Cargo.toml` — lints that catch
+  real bugs, not pedantic/nursery wholesale. Don't add blanket lint groups;
+  argue for a specific lint. Allow a wrong lint locally with a reason
+  (`allow_attributes_without_reason` is on).
+- Type-driven design: impossible states unrepresentable (enums over bool
+  clusters / magic strings / empty-string sentinels), plain references and
+  lifetimes over `Rc`/`Arc` where ownership allows, no clones that don't
+  earn their keep — base-game scale means per-frame/per-row allocations matter.
+- Port functionality, don't port bugs. Small feature changes are fine;
+  removing functionality is not.
+- New logic comes with a test; keep the GUI thin, testable part in
+  `modforge-core`. Parser/writer changes want round-trip tests
+  (parse → write → parse).
+- User-facing documentation says what a feature does, why, and a small
+  technical note on how, in [GUIDE.md](GUIDE.md) in the same batch.
+  Credit sources in the README itself where code or data came from somewhere.
+  Ideas not yet implemented go in [ROADMAP.md](ROADMAP.md).
+
+## Reporting bugs
+
+Use the bug report template — ModForge version, OS, KCD2 version, steps to
+reproduce, and any log or `--scan-paks` output make a report actionable.
+Never attach game files you don't have the rights to share; a small
+reproducing mod or the relevant excerpt is enough.

@@ -257,7 +257,7 @@ jobs:
               mkdir -p "build/app/ModForge.app/Contents/MacOS" "build/app/ModForge.app/Contents/Resources"
               cp target/release/ModForge "build/app/ModForge.app/Contents/MacOS/"
               cp build/modforge.icns "build/app/ModForge.app/Contents/Resources/"
-              cp LICENSE THIRD_PARTY_NOTICES.md README.md "build/app/ModForge.app/Contents/Resources/"
+              cp LICENSE docs/THIRD_PARTY_NOTICES.md README.md "build/app/ModForge.app/Contents/Resources/"
               cat > "build/app/ModForge.app/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -278,11 +278,11 @@ jobs:
               ditto -c -k --keepParent build/app/ModForge.app "out/${APP}.zip" ;;
             zip)
               cp "target/release/ModForge.exe" build/app/
-              cp LICENSE THIRD_PARTY_NOTICES.md README.md build/app/
+              cp LICENSE docs/THIRD_PARTY_NOTICES.md README.md build/app/
               pwsh -NoProfile -Command "Compress-Archive -Path 'build/app/*' -DestinationPath 'out/${APP}.zip'" ;;
             tgz)
               cp target/release/ModForge build/app/
-              cp LICENSE THIRD_PARTY_NOTICES.md README.md assets/icons/modforge.png build/app/
+              cp LICENSE docs/THIRD_PARTY_NOTICES.md README.md assets/icons/modforge.png build/app/
               tar -C build/app -czf "out/${APP}.tar.gz" . ;;
           esac
           ls -lh out
@@ -350,6 +350,6 @@ jobs:
           gh release create "$TAG" release/* \
             --target "$GITHUB_SHA" \
             --title "ModForge $TAG" \
-            --notes-file .github/release-notes.md \
+            --notes-file docs/release-notes.md \
             --generate-notes \
             --latest

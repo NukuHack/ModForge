@@ -5,7 +5,7 @@
 # Note on unrar/unrar_sys: the Rust crates are MIT OR Apache-2.0, which
 # is what cargo-deny sees. They bundle the UnRAR C++ sources under the
 # separate UnRAR licence (decompression only; may not be used to
-# recreate RAR compression) — see THIRD_PARTY_NOTICES.md. That licence
+# recreate RAR compression) — see docs/THIRD_PARTY_NOTICES.md. That licence
 # is not in crate metadata, so no allow/exception entry can express it;
 # ModForge only extracts RAR archives, the permitted use.
 

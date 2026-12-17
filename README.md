@@ -21,36 +21,14 @@ On first start open **Settings** and select your Kingdom Come: Deliverance II fo
 
 ## What it does
 
-- **Mods** – create, edit, import, delete (recoverable Trash), export as `.pak`;
-  install from `.zip`/`.7z`/`.rar`/`.tar`/`.tar.gz` by button or drag & drop
-  (RAR extraction runs in an isolated child process). Export shows a
-  "files that will change" preview first.
-  Related rows (e.g. Perk + PerkBuff + Buff) copy together as a bundle, with fresh
-  non-colliding ids if you want.
-- **Items, perks, buffs, localisation (16 languages), STORM rules, Lua scripts** –
-  editors with validation against the game's own `item.xsd` and vanilla value ranges,
-  undo/redo (buttons + Ctrl+Z) and Ctrl+S save. **Copy Console Command** gives
-  you the in-game command to grant an item/perk/buff to Henry for testing.
-  Base-game rows load in parallel and stay searchable/filterable at full size.
-- **Loadouts** – mod list per save file (`Mods/mod_order.txt`), summed buff preview,
-  conflict warning.
-- **Conflict checker** – files shipped by more than one mod (Mods folder *and* Steam
-  Workshop), whitelist + report. **Merge Paks** resolves duplicate entries git-style.
-- **Textures & models** – split DDS (`x.dds`, `x.dds.1…N`, `x.dds.a`) to TIFF/PNG or one
-  complete DDS, and back (Texture Importer), normal Z reconstruction/packing,
-  gloss merge/separate, icon import, and a Skin / Hiding Groups editor.
-  Batch, recursive, drag & drop.
-- **Materials** – browse/edit `.mtl` materials from the game paks (attributes,
-  textures, PublicParams, sub-materials); Save as… a loose copy for your mod.
-- **Audio & config** – play `.ogg`/`.wav`; edit `user.cfg`/`autoexec.cfg`/`mod.cfg`
-  preserving comments and binds, with English cvar details, red duplicate/already-present
-  highlighting, clear-duplicates, and DumpCommandsVars import. Voiceover `.ogg` files pack
-  into the right localisation paks.
-- **Safety** – rollback copy of previous `.pak` files on every export (newest 5),
-  game mod-id rules enforced, archives cannot write outside the Mods folder.
+Mods (create/import/export `.pak`, install archives, Trash, rollback copies),
+item/perk/buff/localisation/STORM/Lua editors with validation and undo,
+loadouts, conflict checker + Merge Paks, texture export/import, Materials
+(`.mtl`) editor, audio player, and a comment-preserving config editor.
 
-Page-by-page guide: [docs/GUIDE.md](docs/GUIDE.md). Full list: [docs/FEATURES.md](docs/FEATURES.md). Ideas not yet implemented:
-[docs/ROADMAP.md](docs/ROADMAP.md).
+Page-by-page guide and verification status: [docs/GUIDE.md](docs/GUIDE.md).
+Ideas not yet implemented: [docs/ROADMAP.md](docs/ROADMAP.md).
+All docs: [docs/](docs/README.md).
 
 ## Command line
 
@@ -78,17 +56,9 @@ ModForge tex info rock_dif.dds
 
 ## Privacy
 
-No telemetry, no accounts, no tracking. ModForge makes two optional
-network calls: an update check against the GitHub releases API for
-this repository (notify only, never downloads or installs; turn it off
-in **Settings**, with `enabled=false` in `update-check.properties`, or
-with `MODFORGE_NO_UPDATE_CHECK=1`), and a Steam Workshop title lookup
-for the conflict checker, cached locally so each title is fetched at
-most once. Building from source with `--no-default-features` removes
-both (and the TLS stack) entirely.
-Everything else (your game folder, mods, settings, log) stays on your
-machine; the log file in the config folder below is only ever shared
-if you attach it to a bug report yourself.
+No telemetry, no accounts, no tracking; two optional network calls
+(update check, Steam Workshop titles), both removable. Details:
+[docs/SECURITY.md](docs/SECURITY.md).
 
 ## Where ModForge keeps its files
 
@@ -98,16 +68,7 @@ whitelist, `Trash/` and `Backups/`.
 
 ## Build from source
 
-Rust 1.95+ (plus a C/C++ compiler for the bundled UnRAR sources; Linux also needs the
-GUI dev libraries listed in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)):
-
-```sh
-git clone https://github.com/NukuHack/ModForge.git && cd ModForge
-cargo test --workspace
-cargo run --release -p modforge
-```
-
-Contributing, project layout, translations and how CI/releases work:
+Rust 1.95+; full setup, contributing, translations and CI/releases:
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). How the pieces fit together:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -127,7 +88,7 @@ Contributing, project layout, translations and how CI/releases work:
   — thanks to the Warhorse developers for documenting the mod format, and to the
   KCD/KCD2 modding community for everything learned by taking the game apart.
 - Texture codecs: [rusty_dds](https://github.com/Remade-With-Rust/rusty_dds).
-  All bundled dependencies: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+  All bundled dependencies: [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
 
 ## License
 
