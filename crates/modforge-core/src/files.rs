@@ -111,48 +111,33 @@ fn extension_of(inner: &str) -> &str {
 }
 
 fn kind_of(inner: &str) -> &'static str {
+    // Lowercase the short extension into a stack buffer and
+    // match once, instead of scanning option lists with
+    // case-insensitive compares per row (~1M rows at load).
     let ext = extension_of(inner);
-    // Case-insensitive match on the borrowed extension.
-    let is = |options: &[&str]| options.iter().any(|o| ext.eq_ignore_ascii_case(o));
-    if is(&[
-        "xml",
-        "ent",
-        "mtl",
-        "adb",
-        "manifest",
-        "ui",
-        "bspace",
-        "comb",
-        "chrparams",
-        "cdf",
-        "animevents",
-        "xsd",
-    ]) {
-        "XML"
-    } else if is(&["lua"]) {
-        "Lua"
-    } else if is(&["json"]) {
-        "JSON"
-    } else if is(&["txt", "cfg", "md", "properties", "csv", "ini", "log"]) {
-        "Text"
-    } else if is(&[
-        "dds", "dds.*", "png", "jpg", "jpeg", "tga", "bmp", "tif", "tiff",
-    ]) {
-        "Texture/Image"
-    } else if is(&["ogg", "wav", "mp3", "fsb", "bank"]) {
-        "Audio"
-    } else if is(&["bk2", "mp4", "webm", "usm"]) {
-        "Video"
-    } else if is(&["cgf", "cgfm", "cga", "cax", "chr", "skin", "mesh"]) {
-        "Mesh"
-    } else if is(&["anm", "caf", "dba"]) {
-        "Animation"
-    } else if is(&["tbl"]) {
-        "Binary table"
-    } else if is(&["pak", "zip", "rar", "7z"]) {
-        "Archive"
-    } else {
-        "Binary"
+    let mut buf = [0u8; 16];
+    if ext.len() > buf.len() {
+        return "Binary";
+    }
+    for (dst, src) in buf.iter_mut().zip(ext.bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    match std::str::from_utf8(&buf[..ext.len()]).unwrap_or("") {
+        "xml" | "ent" | "mtl" | "adb" | "manifest" | "ui" | "bspace" | "comb" | "chrparams"
+        | "cdf" | "animevents" | "xsd" => "XML",
+        "lua" => "Lua",
+        "json" => "JSON",
+        "txt" | "cfg" | "md" | "properties" | "csv" | "ini" | "log" => "Text",
+        "dds" | "dds.*" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "tif" | "tiff" => {
+            "Texture/Image"
+        }
+        "ogg" | "wav" | "mp3" | "fsb" | "bank" => "Audio",
+        "bk2" | "mp4" | "webm" | "usm" => "Video",
+        "cgf" | "cgfm" | "cga" | "cax" | "chr" | "skin" | "mesh" => "Mesh",
+        "anm" | "caf" | "dba" => "Animation",
+        "tbl" => "Binary table",
+        "pak" | "zip" | "rar" | "7z" => "Archive",
+        _ => "Binary",
     }
 }
 
@@ -161,8 +146,12 @@ fn kind_of(inner: &str) -> &'static str {
 /// from the central directory only — nothing is decompressed.
 /// Paks run in parallel across cores, largest first (the
 /// Textures central directories alone are 65k entries).
-/// Returns the index (sorted by source, then inner path) and
-/// how many paks were unreadable.
+/// Returns the index (loose files first, then paks by source,
+/// entries sorted by inner path within each pak) and how many
+/// paks were unreadable. Sorting per pak inside the workers
+/// instead of one global sort over ~1M rows (with two
+/// lowercased key strings allocated per row) was seconds of
+/// the load.
 pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
     if root.is_file() {
         if crate::util::ends_with_ignore_case(&root.to_string_lossy(), ".pak")
@@ -228,22 +217,30 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
             ));
         }
     }
-    paks.sort_by_key(|(size, _, _)| std::cmp::Reverse(*size));
+    // Process largest first, but emit in source order: slot
+    // indices keep the output deterministic without a global
+    // sort over every row.
+    let mut order: Vec<usize> = (0..paks.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(paks[i].0));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(paks.len().max(1));
-    let results: Vec<(Vec<IndexedFile>, usize)> = std::thread::scope(|scope| {
+    let mut results: Vec<Option<(Vec<IndexedFile>, usize)>> =
+        (0..paks.len()).map(|_| None).collect();
+    let partials: Vec<Vec<(usize, Vec<IndexedFile>, usize)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|_| {
                 scope.spawn(|| {
                     let mut mine = Vec::new();
                     loop {
-                        let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((_, pak, source)) = paks.get(slot) else {
+                        let pos = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&slot) = order.get(pos) else {
                             break;
                         };
-                        mine.push(index_pak(pak, source));
+                        let (_, pak, source) = &paks[slot];
+                        let (entries, skipped) = index_pak(pak, source);
+                        mine.push((slot, entries, skipped));
                     }
                     mine
                 })
@@ -251,15 +248,18 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
             .collect();
         handles
             .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
+            .map(|h| h.join().unwrap_or_default())
             .collect()
     });
+    for (slot, entries, pak_skipped) in partials.into_iter().flatten() {
+        results[slot] = Some((entries, pak_skipped));
+    }
     let mut skipped = 0usize;
-    for (entries, pak_skipped) in results {
+    // `files` was sorted, so paks are already in source order.
+    for (entries, pak_skipped) in results.into_iter().flatten() {
         out.extend(entries);
         skipped += pak_skipped;
     }
-    out.sort_by_cached_key(|f| (f.source.to_ascii_lowercase(), f.inner.to_ascii_lowercase()));
     (out, skipped)
 }
 
@@ -269,21 +269,28 @@ fn index_pak(pak: &Path, source: &str) -> (Vec<IndexedFile>, usize) {
             // Shared per pak, not cloned per row.
             let pak = Arc::new(pak.to_path_buf());
             let source: Arc<str> = Arc::from(source);
-            (
-                entries
-                    .into_iter()
-                    .map(|(inner, size)| {
-                        IndexedFile::new(
-                            Some(Arc::clone(&pak)),
-                            Arc::clone(&source),
-                            inner,
-                            size,
-                            None,
-                        )
-                    })
-                    .collect(),
-                0,
-            )
+            let mut entries: Vec<IndexedFile> = entries
+                .into_iter()
+                .map(|(inner, size)| {
+                    IndexedFile::new(
+                        Some(Arc::clone(&pak)),
+                        Arc::clone(&source),
+                        inner,
+                        size,
+                        None,
+                    )
+                })
+                .collect();
+            // Alloc-free case-insensitive sort, in the worker:
+            // central-directory order is usually sorted already,
+            // so this is near-linear in practice.
+            entries.sort_by(|a, b| {
+                a.inner
+                    .bytes()
+                    .map(|c| c.to_ascii_lowercase())
+                    .cmp(b.inner.bytes().map(|c| c.to_ascii_lowercase()))
+            });
+            (entries, 0)
         }
         Err(_) => (Vec::new(), 1),
     }
@@ -300,6 +307,28 @@ pub fn read_indexed(file: &IndexedFile) -> Result<Vec<u8>> {
         return Err(Error::msg(format!("no source for {}", file.inner)));
     };
     crate::pak::read_entry(pak, &file.inner)?.ok_or_else(|| {
+        Error::msg(format!(
+            "{} not readable in {} (missing or over the size cap)",
+            file.inner, file.source
+        ))
+    })
+}
+
+/// First `limit` bytes of one indexed file (hex preview
+/// paging without reading the whole file).
+pub fn read_indexed_prefix(file: &IndexedFile, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    if let Some(path) = &file.loose {
+        let mut data = Vec::new();
+        std::fs::File::open(path)?
+            .take(limit)
+            .read_to_end(&mut data)?;
+        return Ok(data);
+    }
+    let Some(pak) = &file.pak else {
+        return Err(Error::msg(format!("no source for {}", file.inner)));
+    };
+    crate::pak::read_entry_prefix(pak, &file.inner, limit)?.ok_or_else(|| {
         Error::msg(format!(
             "{} not readable in {} (missing or over the size cap)",
             file.inner, file.source

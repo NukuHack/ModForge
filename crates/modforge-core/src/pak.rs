@@ -56,20 +56,29 @@ fn open_pak(path: &Path) -> Result<zip::ZipArchive<std::fs::File>> {
 /// caller words the error / skip); zero-size entries never touch the
 /// deflate stream (some shipped ones are incomplete).
 fn read_capped(entry: &mut zip::read::ZipFile<'_, std::fs::File>) -> Result<Option<Vec<u8>>> {
+    read_capped_limit(entry, None)
+}
+
+fn read_capped_limit(
+    entry: &mut zip::read::ZipFile<'_, std::fs::File>,
+    limit: Option<u64>,
+) -> Result<Option<Vec<u8>>> {
     if entry.size() == 0 {
         return Ok(Some(Vec::new()));
     }
-    if entry.size() > MAX_PAK_ENTRY_BYTES {
+    if limit.is_none() && entry.size() > MAX_PAK_ENTRY_BYTES {
         return Ok(None);
     }
+    let cap = limit.unwrap_or(MAX_PAK_ENTRY_BYTES);
     // Reserve the declared size (capped): starting at 1 MiB made
     // every big table/texture regrow several times. The 512 MiB
     // cap above bounds a lying header; 64 MiB bounds the reserve.
-    let mut data = Vec::with_capacity((entry.size() as usize).min(64 << 20));
-    let read = entry
-        .by_ref()
-        .take(MAX_PAK_ENTRY_BYTES + 1)
-        .read_to_end(&mut data)?;
+    let mut data = Vec::with_capacity((entry.size().min(cap) as usize).min(64 << 20));
+    let read = entry.by_ref().take(cap + 1).read_to_end(&mut data)?;
+    if limit.is_some() {
+        data.truncate(cap as usize);
+        return Ok(Some(data));
+    }
     Ok((read as u64 <= MAX_PAK_ENTRY_BYTES).then_some(data))
 }
 
@@ -97,13 +106,23 @@ pub fn entry_count(path: &Path) -> Result<usize> {
 /// entries allocating names; the fallback scan only compares
 /// raw names and decompresses the one match.
 pub fn read_entry(path: &Path, inner: &str) -> Result<Option<Vec<u8>>> {
+    read_entry_limited(path, inner, None)
+}
+
+/// First `limit` bytes of one entry (binary hex preview paging:
+/// loading more must not decompress a whole texture).
+pub fn read_entry_prefix(path: &Path, inner: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+    read_entry_limited(path, inner, Some(limit))
+}
+
+fn read_entry_limited(path: &Path, inner: &str, limit: Option<u64>) -> Result<Option<Vec<u8>>> {
     let mut zip = open_pak(path)?;
     if let Ok(mut entry) = zip.by_name(inner) {
-        return read_capped(&mut entry);
+        return read_capped_limit(&mut entry, limit);
     }
     for i in 0..zip.len() {
         let matches = zip
-            .by_index_raw(i)
+            .by_index_data(i)
             .ok()
             .and_then(|e| {
                 e.name()
@@ -113,7 +132,7 @@ pub fn read_entry(path: &Path, inner: &str) -> Result<Option<Vec<u8>>> {
             .unwrap_or(false);
         if matches {
             let mut entry = zip.by_index(i)?;
-            return read_capped(&mut entry);
+            return read_capped_limit(&mut entry, limit);
         }
     }
     Ok(None)
@@ -121,14 +140,14 @@ pub fn read_entry(path: &Path, inner: &str) -> Result<Option<Vec<u8>>> {
 
 pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
     let mut zip = open_pak(path)?;
-    // Two phases: scan names via by_index_raw (central directory
+    // Two phases: scan names via by_index_data (central directory only; by_index_raw would seek to every local header
     // only, no seek per entry), then read just the wanted
     // entries. by_index on every entry seeks to each local
     // header — over a 65k-entry Textures pak that walk, repeated
     // per pak, dominated filtered loads.
     let mut wanted: Vec<(usize, String)> = Vec::new();
     for i in 0..zip.len() {
-        let Ok(entry) = zip.by_index_raw(i) else {
+        let Ok(entry) = zip.by_index_data(i) else {
             continue;
         };
         if entry.is_dir() {
@@ -190,12 +209,12 @@ where
     T: Send,
     F: Fn(&str, &[u8]) -> T + Sync,
 {
-    let Ok(mut zip) = open_pak(path) else {
+    let Ok(zip) = open_pak(path) else {
         return Vec::new();
     };
     let mut wanted: Vec<(usize, String)> = Vec::with_capacity(zip.len().min(8192));
     for i in 0..zip.len() {
-        let Ok(entry) = zip.by_index_raw(i) else {
+        let Ok(entry) = zip.by_index_data(i) else {
             continue;
         };
         if entry.is_dir() {
@@ -317,10 +336,10 @@ pub fn read_entries(path: &Path) -> Result<Vec<PakEntry>> {
 /// Entry names + uncompressed sizes from the central
 /// directory only — nothing is decompressed (Files page index).
 pub fn entry_index(path: &Path) -> Result<Vec<(String, u64)>> {
-    let mut zip = open_pak(path)?;
+    let zip = open_pak(path)?;
     let mut out = Vec::with_capacity(zip.len());
     for i in 0..zip.len() {
-        let Ok(entry) = zip.by_index_raw(i) else {
+        let Ok(entry) = zip.by_index_data(i) else {
             continue;
         };
         if entry.is_dir() {

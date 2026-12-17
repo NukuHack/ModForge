@@ -1084,26 +1084,6 @@ impl CollectedMaterial {
             format!("{}:{}", self.source, self.inner)
         }
     }
-    /// Search haystack: path, shader, surface type, sub-material
-    /// names and texture files, lowercased once at load.
-    #[must_use]
-    pub fn search_text(&self) -> String {
-        let mut out = self.location().to_lowercase();
-        for material in self.file.materials() {
-            for value in [material.name(), material.shader(), material.surface_type()]
-                .into_iter()
-                .flatten()
-            {
-                out.push(' ');
-                out.push_str(&value.to_lowercase());
-            }
-        }
-        for texture in self.file.texture_files() {
-            out.push(' ');
-            out.push_str(&texture.to_lowercase());
-        }
-        out
-    }
 }
 
 fn is_mtl(name: &str) -> bool {
@@ -1135,12 +1115,23 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                 });
             }
         } else {
-            skipped += collect_from_pak(root, &mut out, true);
+            skipped += collect_from_pak(root, &mut out, usize::MAX);
         }
         if out.is_empty() && skipped == 0 {
             skipped = 1;
         }
-        out.sort_by_cached_key(|m| m.location().to_lowercase());
+        out.sort_by(|a, b| {
+            a.source
+                .bytes()
+                .map(|c| c.to_ascii_lowercase())
+                .cmp(b.source.bytes().map(|c| c.to_ascii_lowercase()))
+                .then_with(|| {
+                    a.inner
+                        .bytes()
+                        .map(|c| c.to_ascii_lowercase())
+                        .cmp(b.inner.bytes().map(|c| c.to_ascii_lowercase()))
+                })
+        });
         return (out, skipped);
     }
     let mut files = Vec::new();
@@ -1169,9 +1160,14 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
     tasks.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
     let root = root.to_path_buf();
     let next = std::sync::atomic::AtomicUsize::new(0);
+    // Paks in parallel across cores, entries sequential per
+    // pak: entry-parallel workers each re-open the pak and
+    // re-parse its central directory, which measured far
+    // slower than the decompress+parse it parallelized.
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(tasks.len().max(1));
+    let entry_budget = 1;
     let results: Vec<(Vec<CollectedMaterial>, usize)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
             .map(|_| {
@@ -1184,7 +1180,7 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                         };
                         let mut entries = Vec::new();
                         let skipped = match task {
-                            Task::Pak(path) => collect_from_pak(path, &mut entries, false),
+                            Task::Pak(path) => collect_from_pak(path, &mut entries, entry_budget),
                             Task::Loose(path) => {
                                 let parsed = std::fs::read(path)
                                     .ok()
@@ -1222,56 +1218,69 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
         out.extend(entries);
         skipped += task_skipped;
     }
-    out.sort_by_cached_key(|m| m.location().to_lowercase());
+    out.sort_by(|a, b| {
+        a.source
+            .bytes()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.source.bytes().map(|c| c.to_ascii_lowercase()))
+            .then_with(|| {
+                a.inner
+                    .bytes()
+                    .map(|c| c.to_ascii_lowercase())
+                    .cmp(b.inner.bytes().map(|c| c.to_ascii_lowercase()))
+            })
+    });
     (out, skipped)
 }
 
-/// Collect one pak's materials. `parallel_entries` for a lone
-/// pak (single-file open); when paks already run in parallel,
-/// entries are read in one sequential pass — spawning a thread
-/// pool per pak made every worker re-open and re-walk the
-/// central directory.
+/// Collect one pak's materials, decompressing+parsing entries
+/// with a worker budget (see `collect_materials`).
 fn collect_from_pak(
     pak: &std::path::Path,
     out: &mut Vec<CollectedMaterial>,
-    parallel_entries: bool,
+    entry_budget: usize,
 ) -> usize {
     let source = pak
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    if parallel_entries {
-        if crate::pak::entry_count(pak).is_err() {
+    if entry_budget <= 1 {
+        let Ok(entries) = crate::pak::read_entries_filtered(pak, is_mtl) else {
             return 1;
+        };
+        let mut skipped = 0;
+        for entry in entries {
+            match MaterialFile::parse(&entry.data) {
+                Some(file) => out.push(CollectedMaterial {
+                    inner: entry.name,
+                    source: source.clone(),
+                    loose: None,
+                    file,
+                }),
+                None => skipped += 1,
+            }
         }
-        let parsed = crate::pak::map_entries_parallel(pak, is_mtl, |name, data| {
+        return skipped;
+    }
+    if crate::pak::entry_count(pak).is_err() {
+        return 1;
+    }
+    let parsed = crate::pak::map_entries_parallel_budget(
+        pak,
+        is_mtl,
+        |name, data| {
             MaterialFile::parse(data).map(|file| CollectedMaterial {
                 inner: name.to_owned(),
                 source: source.clone(),
                 loose: None,
                 file,
             })
-        });
-        let mut skipped = 0;
-        for entry in parsed {
-            match entry {
-                Some(material) => out.push(material),
-                None => skipped += 1,
-            }
-        }
-        return skipped;
-    }
-    let Ok(entries) = crate::pak::read_entries_filtered(pak, is_mtl) else {
-        return 1;
-    };
+        },
+        entry_budget,
+    );
     let mut skipped = 0;
-    for entry in entries {
-        match MaterialFile::parse(&entry.data) {
-            Some(file) => out.push(CollectedMaterial {
-                inner: entry.name,
-                source: source.clone(),
-                loose: None,
-                file,
-            }),
+    for entry in parsed {
+        match entry {
+            Some(material) => out.push(material),
             None => skipped += 1,
         }
     }
