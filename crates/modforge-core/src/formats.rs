@@ -1097,6 +1097,7 @@ static SKALD_SECTIONS: &[(&str, &[&str])] = &[
     (
         "Dialog",
         &[
+            "Assets",
             "Comments",
             "Dialogue",
             "Elements",
@@ -1171,7 +1172,12 @@ static SKALD_SECTIONS: &[(&str, &[&str])] = &[
     ("GenericRandomEvent", &["Definitions", "Nodes", "Text"]),
     (
         "GenericRandomEventVariant",
-        &["EventInitiatedFastTravelData", "Text"],
+        &[
+            "Definitions",
+            "EventInitiatedFastTravelData",
+            "Nodes",
+            "Text",
+        ],
     ),
     (
         "Level",
@@ -1219,6 +1225,20 @@ static SKALD_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Project",
+        &[
+            "Assets",
+            "Definitions",
+            "EdgeVertices",
+            "Elements",
+            "Nodes",
+            "Notes",
+            "ObjectiveValueTypes",
+            "Text",
+            "Types",
+        ],
+    ),
+    (
         "Quest",
         &[
             "Assets",
@@ -1259,6 +1279,7 @@ static SKALD_SECTIONS: &[(&str, &[&str])] = &[
         "RandomEventPlace",
         &[
             "EdgeVertices",
+            "EventCache",
             "EventsCache",
             "MapVizLocation",
             "Nodes",
