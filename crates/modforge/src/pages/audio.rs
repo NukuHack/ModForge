@@ -447,3 +447,19 @@ enum AudioAction {
     Clone,
     Extract,
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn vorbis_ogg_decodes() {
+        // Regression: rodio's feature is `vorbis` (enabling the
+        // lewton dependency alone compiles no decoder, so every
+        // .ogg failed with "Unrecognized format").
+        use rodio::Source as _;
+        let bytes = include_bytes!("../../tests/fixtures/tone.ogg");
+        let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes.to_vec()))
+            .expect("ogg vorbis fixture decodes");
+        assert_eq!(decoder.channels(), 1);
+        assert!(decoder.count() > 0, "fixture yields samples");
+    }
+}
