@@ -72,17 +72,25 @@ const fn rar_is_symlink(file_attr: u32) -> bool {
 /// a trailing space/dot only from characters that already were).
 fn collision_key(normalized_path: &str) -> String {
     use unicode_normalization::UnicodeNormalization as _;
-    normalized_path
-        .trim_end_matches('/')
-        .split('/')
-        .map(|part| {
-            part.trim_end_matches(['.', ' '])
-                .nfc()
-                .collect::<String>()
-                .to_lowercase()
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+    // Resolve `.`/`..`/empty components the way safe_join
+    // does, or `a/./b` and `a//b` bypass the duplicate guard
+    // and overwrite `a/b`.
+    let mut parts: Vec<String> = Vec::new();
+    for part in normalized_path.trim_end_matches('/').split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(
+                part.trim_end_matches(['.', ' '])
+                    .nfc()
+                    .collect::<String>()
+                    .to_lowercase(),
+            ),
+        }
+    }
+    parts.join("/")
 }
 
 impl Guard {
@@ -1041,6 +1049,22 @@ mod tests {
         assert_eq!(collision_key("a /b "), collision_key("A/B"));
         assert_eq!(collision_key("x.../y.."), "x/y");
         assert_ne!(collision_key("a/b"), collision_key("a/c"));
+    }
+
+    #[test]
+    fn collision_key_resolves_dot_components() {
+        assert_eq!(
+            collision_key("mod/Data/./a.txt"),
+            collision_key("mod/Data/a.txt")
+        );
+        assert_eq!(
+            collision_key("mod/Data//a.txt"),
+            collision_key("mod/Data/a.txt")
+        );
+        assert_eq!(
+            collision_key("mod/x/../Data/a.txt"),
+            collision_key("mod/Data/a.txt")
+        );
     }
 
     #[test]

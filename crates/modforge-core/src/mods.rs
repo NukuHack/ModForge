@@ -326,7 +326,13 @@ pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<PathBuf> {
             _ => Ok(target),
         };
     }
-    let existing = std::fs::read_to_string(&target).unwrap_or_default();
+    // Non-UTF8/unreadable existing file must not read as empty:
+    // rewriting would silently truncate the user's load order.
+    let existing = match std::fs::read_to_string(&target) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
     let mut lines: Vec<String> = Vec::new();
     // comments first, then the loadout, then everything else that was there
     for line in existing.lines() {
@@ -357,7 +363,7 @@ pub fn enable_in_mod_order(mods_dir: &Path, id: &str) -> Result<()> {
     if !target.exists() {
         return Ok(());
     }
-    let existing = std::fs::read_to_string(&target).unwrap_or_default();
+    let existing = std::fs::read_to_string(&target)?;
     if existing.lines().any(|l| l.trim() == id) {
         return Ok(());
     }
@@ -743,6 +749,19 @@ mod tests {
         for _ in 0..200 {
             assert!(mod_id_valid(&generate_mod_id("new_mod", 8)));
         }
+    }
+
+    #[test]
+    fn mod_order_non_utf8_is_not_truncated() {
+        let dir = temp("mod-order-utf8");
+        std::fs::write(dir.join("mod_order.txt"), [0xE9, b'\n']).unwrap();
+        enable_in_mod_order(&dir, "new_mod").unwrap_err();
+        write_mod_order(&dir, &["new_mod".into()]).unwrap_err();
+        assert_eq!(
+            std::fs::read(dir.join("mod_order.txt")).unwrap(),
+            [0xE9, b'\n']
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

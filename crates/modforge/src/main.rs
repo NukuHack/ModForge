@@ -142,11 +142,12 @@ fn main() -> std::process::ExitCode {
             );
             return std::process::ExitCode::SUCCESS;
         }
-        Some(other) if other.starts_with('-') => {
-            eprintln!("unknown option: {other} (try --help)");
+        Some(other) => {
+            // A typo'd subcommand must not silently start the GUI.
+            eprintln!("unknown argument: {other} (try --help)");
             return std::process::ExitCode::from(2);
         }
-        _ => {}
+        None => {}
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ModForge")

@@ -278,12 +278,18 @@ pub fn parse_str(text: &str) -> Option<XmlNode> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
+                if stack.is_empty() && root.is_some() {
+                    return None; // second root: not one document
+                }
                 if stack.len() > 256 {
                     return None; // render/clone/drop are recursive
                 }
                 stack.push(node_from(&e)?);
             }
             Ok(Event::Empty(e)) => {
+                if stack.is_empty() && root.is_some() {
+                    return None;
+                }
                 let node = node_from(&e)?;
                 attach(&mut stack, &mut root, node);
             }
@@ -381,6 +387,11 @@ mod tests {
         assert!(out.contains("<c />"), "{out}");
         assert!(parse_str("<a><b></a>").is_none());
         assert!(parse_str("not xml").is_none());
+        assert!(
+            parse_str("<a/><b/>").is_none(),
+            "second root dropped silently"
+        );
+        assert!(parse_str("<a></a><b></b>").is_none());
     }
 
     #[test]

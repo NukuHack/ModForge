@@ -269,6 +269,23 @@ the current path hurts, then a before/after number.
 | Related-item/lang jumps don't update `item_source`: edit/delete target wrong mod | S | Lookups return (source, item) |
 | Silent `spawn_job` refusals (empty trash, skin, audio, merge, icon replace) | S | Toast busy or disable buttons while busy |
 | Folder name ≠ manifest `modid` split-brain: export/delete act on manifest-id folder | M | Decide canonical identity; warn/fix on scan |
+| Incomplete mod load silent, export prune deletes previously-good pak (`pak.rs` map_entries, `services/items.rs`, export prune) | M | Load diagnostics; export refuses/confirms on incomplete load; sequential vs parallel completeness must match |
+| Export destination collisions overwrite earlier paks (`data.pak` staged vs loose, bare vs `English/` Dialog voiceovers, sanitized-stem collisions) | M | Detect duplicate destinations across phases, error or merge deliberately |
+| Starting-inventory-only export is a silent no-op and prunes old pak | S | Pack staging whenever preset table written |
+| Failed staging cleanup resurrects deleted rows (table merge into leftover staging) | S | Propagate cleanup failure or write tables fresh |
+| Multi-mod archive install partial + same-modid roots overwrite (see archive atomicity below) | S–M | Validate/dedupe before placing |
+| Merge execute trusts stale plan: missing entries vanish, bad winner index panics, FNV-only identical check | S | Re-validate at execute, size+hash |
+| Manifest save drops unknown fields; corrupt manifest resets to defaults then overwrites | M | Preserve tree, patch known fields; surface parse failure |
+| Failed export leaves unrecorded paks never pruned; localization export deletes user files in `<Lang>_xml/` | S | Record exported-so-far; delete only generated files |
+| `save_mod_config` drops bind/command/comment lines, `;` in value truncates | M | Preserve via CfgDocument (empty-save clearing fixed 2026-12-17) |
+| Bundle clone: id collisions across classes, rewrites unrelated text, 50-cap silent truncation | M | Remap per (class,id), reference attrs only, surface truncation |
+| cfg parser: `key = --flag` eaten (spacing-dependent), apostrophe swallows comment, case-variant merge, BOM/non-UTF8 | M | Position-based marker rule, paired-quote only, lossy decode |
+| Numeric attrs silently change (`1e-400`→0, `-0`→0, buff `5e999`→inf→1.0, junk dropped) | S | Reject non-finite/underflow, full-segment match |
+| Scan misreports: rootless command fragments = parse failed, lua/cfg unchecked, mid-pak error discards partials, nonexistent root = success | M | Fragment fallback, syntax check, keep partials, error on missing root |
+| CLI arg inconsistencies: extra args ignored (`--settings`/`--version`/`tex info`), audit filters ignored + exit 0, tex exit 2 vs 1 | S | Arg-matrix tests, unify exit codes (positional typo fixed 2026-12-17) |
+| Parallel/collect silent failures: panicking chunk rows vanish, nonexistent collect root = empty success | S | Propagate/count skipped |
+| Lua entry template injection (unescaped mod id/name), LoadScript refs match comments/strings | S | Escape/validate, scan outside strings/comments |
+| Unknown config keys/version downgrade on save (corrupt-file backup done 2026-12-17; unknown keys still dropped) | S | Preserve unknown keys verbatim |
 | Simplification, big: one `SourceGate` state+load flow for Materials/Files/ADB/Scripts; page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic; four XML renderers → one (below) | M–L | Measured 2026-12-17: PageSource unification −40 LOC, SettingsForm alias −91 LOC in pages/mod.rs; remaining twin plumbing ~85 lines + toolbar/detail patterns per page |
 
 | Item | Effort | Notes |

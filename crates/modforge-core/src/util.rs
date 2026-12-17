@@ -61,7 +61,18 @@ pub fn capital_start(s: &str) -> String {
 #[must_use]
 pub fn remove_blank_lines(inp: &str) -> String {
     let mut out = String::with_capacity(inp.len());
-    for line in inp.lines().filter(|l| !l.trim().is_empty()) {
+    let mut in_cdata = false;
+    for line in inp.lines().filter(|l| {
+        // Blank lines inside CDATA are content, not formatting.
+        let keep = in_cdata || !l.trim().is_empty();
+        if l.contains("<![CDATA[") {
+            in_cdata = true;
+        }
+        if l.contains("]]>") {
+            in_cdata = false;
+        }
+        keep
+    }) {
         if !out.is_empty() {
             out.push('\n');
         }
@@ -154,7 +165,7 @@ pub fn mod_xml_file(file_name: &str, mod_id: &str, naming: XmlFileNaming) -> Str
 pub fn normalize_xml(inp: &str) -> String {
     let body = remove_blank_lines(inp);
     let mut out = String::with_capacity(body.len() + 64);
-    if !body.starts_with(XML_HEADER) {
+    if !body.trim_start().starts_with("<?xml") {
         out.push_str(XML_HEADER);
         out.push('\n');
     }
@@ -481,6 +492,14 @@ mod tests {
         assert!(!contains_ignore_case("abc", "d"));
         assert!(contains_ignore_case("Magyar", "MAGYAR"));
         assert!(contains_ignore_case("Čeština", "češ"));
+    }
+
+    #[test]
+    fn normalize_xml_keeps_existing_declaration_and_cdata_blanks() {
+        let doc = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a><![CDATA[x\n\ny]]></a>";
+        let out = normalize_xml(doc);
+        assert_eq!(out.matches("<?xml").count(), 1, "{out}");
+        assert!(out.contains("x\n\ny"), "CDATA blank line is content: {out}");
     }
 
     #[test]
