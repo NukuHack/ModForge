@@ -36,13 +36,13 @@ enum EditorKind {
 /// focused — this history is the structural/whole-buffer one,
 /// driven by the Undo/Redo buttons and Ctrl+Z/Y when no text
 /// field has focus.
-pub struct History<T: Clone + PartialEq> {
+pub struct History<T: Clone> {
     past: Vec<T>,
     future: Vec<T>,
     last: Option<std::time::Instant>,
 }
 
-impl<T: Clone + PartialEq> Default for History<T> {
+impl<T: Clone> Default for History<T> {
     fn default() -> Self {
         History {
             past: Vec::new(),
@@ -52,7 +52,7 @@ impl<T: Clone + PartialEq> Default for History<T> {
     }
 }
 
-impl<T: Clone + PartialEq> History<T> {
+impl<T: Clone> History<T> {
     const CAP: usize = 100;
 
     pub fn new(initial: T) -> Self {
@@ -66,8 +66,8 @@ impl<T: Clone + PartialEq> History<T> {
     /// Record `state` after a change. Coalesced checkpoints
     /// replace the top instead of pushing, so a typing burst is
     /// one undo step; `force` always pushes (structural ops).
-    pub fn checkpoint(&mut self, state: &T, force: bool) {
-        if self.past.last() == Some(state) {
+    pub fn checkpoint(&mut self, state: &T, force: bool, eq: impl Fn(&T, &T) -> bool) {
+        if self.past.last().is_some_and(|last| eq(last, state)) {
             return;
         }
         let now = std::time::Instant::now();
@@ -469,10 +469,12 @@ impl App {
             });
         });
         if changed {
-            editor.dirty = editor.item != editor.original;
+            editor.dirty = !editor.item.same_content(&editor.original);
             editor.preview = None;
             let snapshot = editor.item.clone();
-            editor.history.checkpoint(&snapshot, false);
+            editor
+                .history
+                .checkpoint(&snapshot, false, ModItem::same_content);
         }
         if editor.preview.is_none() {
             editor.preview = Some(editor.item.details());
@@ -561,7 +563,7 @@ impl App {
                         if let Some(item) = state {
                             editor.item = item;
                             editor.preview = None;
-                            editor.dirty = editor.item != editor.original;
+                            editor.dirty = !editor.item.same_content(&editor.original);
                         }
                     }
                 }
@@ -743,7 +745,7 @@ impl App {
         if changed && let Some(editor) = &mut self.lang_editor {
             editor.dirty = true;
             let snapshot = editor.entries.clone();
-            editor.history.checkpoint(&snapshot, false);
+            editor.history.checkpoint(&snapshot, false, |a, b| a == b);
         }
         self.edit_status_and_buttons(ui, EditorKind::Lang);
     }
@@ -819,7 +821,9 @@ impl App {
                 editor.dirty = true;
                 editor.preview = None;
                 let snapshot = editor.item.clone();
-                editor.history.checkpoint(&snapshot, true);
+                editor
+                    .history
+                    .checkpoint(&snapshot, true, ModItem::same_content);
             }
             let label = format!("✎ {}", self.t("ui_save_to_mod"));
             let target = self.storm_editor.as_ref().and_then(|e| e.target_mod);
@@ -956,7 +960,9 @@ impl App {
             editor.dirty = true;
             editor.preview = None;
             let snapshot = editor.item.clone();
-            editor.history.checkpoint(&snapshot, false);
+            editor
+                .history
+                .checkpoint(&snapshot, false, ModItem::same_content);
         }
         if let Some(editor) = &mut self.storm_editor
             && editor.preview.is_none()
@@ -1500,14 +1506,14 @@ mod history_tests {
     fn undo_redo_and_branch() {
         let mut h = History::new(0);
         assert!(!h.can_undo());
-        h.checkpoint(&1, true);
-        h.checkpoint(&2, true);
+        h.checkpoint(&1, true, PartialEq::eq);
+        h.checkpoint(&2, true, PartialEq::eq);
         assert_eq!(h.undo(), Some(1));
         assert_eq!(h.undo(), Some(0));
         assert_eq!(h.undo(), None);
         assert_eq!(h.redo(), Some(1));
         // New checkpoint clears the redo branch.
-        h.checkpoint(&5, true);
+        h.checkpoint(&5, true, PartialEq::eq);
         assert!(!h.can_redo());
         assert_eq!(h.undo(), Some(1));
     }
@@ -1515,13 +1521,13 @@ mod history_tests {
     #[test]
     fn coalescing_and_cap() {
         let mut h = History::new(0);
-        h.checkpoint(&1, false);
+        h.checkpoint(&1, false, PartialEq::eq);
         // Within 800 ms and past the initial state: replaces top.
-        h.checkpoint(&2, false);
+        h.checkpoint(&2, false, PartialEq::eq);
         assert_eq!(h.undo(), Some(0));
         let mut h = History::new(0);
         for i in 1..=150 {
-            h.checkpoint(&i, true);
+            h.checkpoint(&i, true, PartialEq::eq);
         }
         let mut steps = 0;
         while h.undo().is_some() {

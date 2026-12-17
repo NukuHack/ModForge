@@ -3,7 +3,7 @@
 
 use crate::data_tables::FIELD_INFO;
 use crate::error::{Error, Result};
-use crate::pak::read_entries;
+use crate::pak::read_entries_filtered;
 use crate::util::parse_double;
 use crate::xml::parse;
 use indexmap::IndexMap;
@@ -93,7 +93,6 @@ impl ItemCatalog {
                 game_dir.display()
             )));
         }
-        let entries = read_entries(&pak_path)?;
         // Case/slash-insensitive path compare without allocating a
         // normalized copy of every entry name in the pak.
         let path_eq = |n: &str, target: &str| {
@@ -102,6 +101,26 @@ impl ItemCatalog {
                     .zip(target.bytes())
                     .all(|(a, b)| a == b'\\' && b == b'/' || a.eq_ignore_ascii_case(&b))
         };
+        let is_item_table = |n: &str| {
+            const PREFIX: &str = "libs/tables/item/";
+            if n.len() <= PREFIX.len()
+                || !path_eq(&n[..PREFIX.len()], PREFIX)
+                || !crate::util::ends_with_ignore_case(n, ".xml")
+            {
+                return false;
+            }
+            let file = n.rsplit(['/', '\\']).next().unwrap_or("");
+            let stem = &file[..file.len() - 4];
+            stem.eq_ignore_ascii_case("item")
+                || stem
+                    .get(..6)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("item__"))
+        };
+        // Only the xsd + item tables are decompressed, not all
+        // of Tables.pak.
+        let entries = read_entries_filtered(&pak_path, |n| {
+            path_eq(n, "libs/tables/item/item.xsd") || is_item_table(n)
+        })?;
         let xsd = entries
             .iter()
             .find(|e| path_eq(&e.name, "libs/tables/item/item.xsd"))
@@ -109,25 +128,8 @@ impl ItemCatalog {
         let mut catalog = ItemCatalog::default();
         catalog.parse_xsd(&xsd.data)?;
 
-        let mut tables: Vec<&crate::pak::PakEntry> = entries
-            .iter()
-            .filter(|e| {
-                let n = &e.name;
-                const PREFIX: &str = "libs/tables/item/";
-                if n.len() <= PREFIX.len()
-                    || !path_eq(&n[..PREFIX.len()], PREFIX)
-                    || !crate::util::ends_with_ignore_case(n, ".xml")
-                {
-                    return false;
-                }
-                let file = n.rsplit(['/', '\\']).next().unwrap_or("");
-                let stem = &file[..file.len() - 4];
-                stem.eq_ignore_ascii_case("item")
-                    || stem
-                        .get(..6)
-                        .is_some_and(|p| p.eq_ignore_ascii_case("item__"))
-            })
-            .collect();
+        let mut tables: Vec<&crate::pak::PakEntry> =
+            entries.iter().filter(|e| is_item_table(&e.name)).collect();
         tables.sort_by(|a, b| a.name.cmp(&b.name));
         for table in tables {
             catalog.parse_table(table);

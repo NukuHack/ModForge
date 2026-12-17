@@ -589,7 +589,7 @@ impl Attribute {
 /// What an item *is*: a table row with attributes, or a STORM document.
 /// A storm item has no attributes and a table row has no storm — the
 /// enum makes the invalid combinations unrepresentable.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ItemBody {
     Attributes(Vec<Attribute>),
     Storm(crate::storm::Storm),
@@ -696,6 +696,14 @@ impl PartialEq for ModItem {
 }
 
 impl ModItem {
+    /// Deep equality incl. attributes/body. `PartialEq` is
+    /// identity only (class+id+path, Java semantics) — dirty
+    /// checks and undo must use this, or attribute edits look
+    /// like no change at all.
+    #[must_use]
+    pub fn same_content(&self, other: &Self) -> bool {
+        self == other && self.body == other.body
+    }
     pub fn new(
         entry: &'static ItemEntry,
         id: impl Into<String>,
@@ -1096,6 +1104,22 @@ mod tests {
         let loose = ItemPath::parse("Libs/Tables/item.xml");
         assert_eq!(loose.pak(), None);
         assert_eq!(loose.to_string(), "Libs/Tables/item.xml");
+    }
+
+    #[test]
+    fn same_content_sees_attribute_edits_identity_eq_does_not() {
+        let perk = ItemEntry::by_class("Perk").unwrap();
+        let a = ModItem::with_attributes(
+            perk,
+            "p",
+            "x.pak:a.xml",
+            vec![Attribute::create("Name", "one")],
+        );
+        let mut b = a.clone();
+        assert!(a.same_content(&b));
+        b.attributes_mut().unwrap()[0] = Attribute::create("Name", "two");
+        assert_eq!(a, b, "identity equality ignores attributes");
+        assert!(!a.same_content(&b), "dirty/undo compare must not");
     }
 
     #[test]

@@ -940,6 +940,18 @@ impl App {
             || self.settings_dirty()
     }
 
+    /// Drop state parked behind a modal (discard target, page
+    /// source, overwrite write) when that modal is cancelled —
+    /// otherwise a later unrelated confirm runs the stale action.
+    pub fn clear_parked_pending(&mut self) {
+        self.pending_discard = None;
+        self.materials.pending_source = None;
+        self.files.pending_source = None;
+        self.files.pending_write = None;
+        self.adb.pending_source = None;
+        self.adb.pending_write = None;
+    }
+
     pub fn mark_unexported(&mut self, mod_index: usize) {
         self.items_generation = self.items_generation.wrapping_add(1);
         if let Some(id) = self
@@ -1258,7 +1270,7 @@ impl App {
         self.items_generation = self.items_generation.wrapping_add(1);
         self.icon_cache.clear();
         self.lang_choice = forge.user_config.language;
-        self.settings = crate::pages::SettingsForm::from_config(&forge.user_config);
+        self.settings = forge.user_config.clone();
         let dir = &forge.config_dir;
         self.kcd = KcdPrefs::load(&dir.join("kcd-converter.properties"));
         self.loadouts = Loadouts::load(&dir.join("loadouts.properties"));
@@ -1413,7 +1425,12 @@ impl App {
                         Ok(text) => (self.t("ui_archive_done_title"), text),
                         Err(e) => (self.t("ui_archive_error_title"), e.to_string()),
                     };
-                    self.modal = Some(Modal::Message { title, body });
+                    // Never clobber an open confirm: toast instead.
+                    if self.modal.is_some() {
+                        self.success(format!("{title}: {body}"));
+                    } else {
+                        self.modal = Some(Modal::Message { title, body });
+                    }
                 }
                 JobMsg::MergePlanDone(result) => match result {
                     Ok(plan) => {
@@ -1497,10 +1514,11 @@ impl App {
                             );
                             m.icons.retain(|i| i.path != path);
                             m.icons.push(modforge_core::model::Icon { data: dds, path });
-                            if let Some(by_id) = self.icon_cache.get_mut(&self.item_source) {
+                            if let Some(by_id) = self.icon_cache.get_mut(&Some(mod_index)) {
                                 by_id.remove(&icon_id);
                                 by_id.remove(&icon_id.to_lowercase());
                             }
+                            self.mark_unexported(mod_index);
                             self.success_key("ui_icon_replaced", &[&icon_id]);
                         }
                     }
@@ -1662,7 +1680,7 @@ impl App {
         if esc && self.modal.is_some() {
             // Esc cancels the modal (never confirms it).
             self.modal = None;
-            self.pending_discard = None;
+            self.clear_parked_pending();
         } else if esc && self.page != Page::Home {
             self.navigate_back();
         }
@@ -1885,8 +1903,7 @@ mod smoke_tests {
         // same frame rendered the rest of Settings via forge().
         let mut app = test_app();
         app.page = Page::Settings;
-        app.settings =
-            crate::pages::SettingsForm::from_config(&app.forge.as_ref().unwrap().user_config);
+        app.settings = app.forge.as_ref().unwrap().user_config.clone();
         app.settings.user_name = "tester".to_owned();
         // Icons toggle alone triggers reload_all on save.
         app.settings.load_all_icons = !app.forge.as_ref().unwrap().user_config.load_all_icons;

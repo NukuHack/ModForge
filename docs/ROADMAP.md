@@ -203,8 +203,6 @@ Open questions / validation owed before calling any stage done:
 | Screenshots/GIF in README | S | 🖥️ Needs a real desktop session |
 | Code signing / notarisation (SignPath.io free-for-OSS Windows, Apple Developer ID macOS; first-start instructions stay on release page until then) | M | External accounts/approval; CI wiring after |
 | Accessibility pass: keyboard navigation, contrast both themes, CJK/symbol font fallback (accesskit already enabled) | M | 🖥️ Visual check |
-| Translation contribution flow: locales are 100% (259/259) and checker warns on missing keys — document how to contribute a locale/fix in DEVELOPMENT, maybe a `--check-localization` CLI alias | S | Docs only; keeps 100% from rotting |
-| Release-notes automation: draft notes from commits since last tag into `docs/release-notes.md` for review | S | Human edits before release; never auto-publish |
 | Game-patch re-audit automation: one command/script running `--diff` → `--audit-unused` → summary vs expected (2 vanilla-malformed), per DEVELOPMENT checklist | S | 🎮 Needs updated game data to prove |
 
 ## Tier 5 — Performance (profiling-gated)
@@ -228,9 +226,8 @@ the current path hurts, then a before/after number.
   level 6 ~2× faster (213 vs 442 ms) but +5.8% size; mod exports
   are small, size wins.
 - Concrete hot spots found by audit (2026-12-17), each 📊 before/after:
-  `ItemCatalog::load` decompresses all Tables.pak for xsd+item XML
-  (`catalog.rs:96`, use `read_entries_filtered`; also per-attr linear
-  spec scans `catalog.rs:207,518,541`); pak write/pack/unpack/merge
+  per-attr linear spec scans in catalog
+  (`catalog.rs:207,518,541`); pak write/pack/unpack/merge
   all-RAM by signature (`pak.rs:509,565,600,1160,1255` — streaming
   variants exist in-file); scan/audit `by_index` local-header seek per
   entry incl. ~546k skipped binaries (`pak.rs:291`), typed deep-clone
@@ -270,8 +267,8 @@ the current path hurts, then a before/after number.
 | Full typed error kinds replacing `Error::Msg(String)` catch-all | M | Only when a caller needs to match on kinds |
 | Export plan shares discovery with export: `export_plan` re-derives stems/localization/voiceover/loose inclusion (`services/export.rs:41-156` vs pack fns), honesty test covers only items+localization (`services/mod.rs:316-355`) | M | One `export_sources()` both consume; extend plan-match fixture (voice+loose+icon+starting inventory). Dry-run lying is worse than none |
 | Dirty-state single source: `has_unsaved` vs `recovery_dirty` disagree (materials/files excluded from recovery, `app.rs:825-935`), discard-clearing hand-rolled (`app/modal.rs:316-368`) | M | One `dirty_sources()` driving quit-guard/recovery/discard + test matrix; data-loss surface |
-| Settings toggle boilerplate: one bool touches ~13 sites; `SettingsForm` is a renamed `UserConfig` clone (`user_config.rs:45-292`, `pages/mod.rs:434-483`, `pages/settings.rs:98-163,340-365`) | S–M | Form wraps cloned `UserConfig`; field-table macro (precedent `image.rs:322-335`); settings rows as table (precedent `pages/textures.rs:95-120`) |
-| Materials/Files twin plumbing: identical source enums, load-source, pending gate, save toasts, toolbars (`pages/mod.rs:172-251`, `materials.rs:462-576`, `files.rs:432-666`) | M | ~85 lines; enum+resolve+toast mechanical first, pending gate last (selector semantics) |
+| Settings toggle boilerplate: one bool still touches config load/save/`--set`/settings row/autoload sites (`user_config.rs`, `pages/settings.rs`) | S–M | `SettingsForm` is now a `UserConfig` alias; remaining win is a field-table macro (precedent `image.rs:322-335`) + settings rows as table (precedent `pages/textures.rs:95-120`) |
+| Materials/Files/ADB twin plumbing: load-source, pending gate, save toasts, toolbars (`materials.rs`, `files.rs`, `adb.rs`) | M | Source enums unified into `PageSource` 2026-12-17; remaining ~85 lines: resolve+toast mechanical first, pending gate last (selector semantics). Load lifecycle needs a source/generation token in job messages (stale results misattribute entries) |
 | Four XML renderers → one: `xml.rs:182`, `formats.rs:62`, byte-identical `material.rs:494`/`adb.rs:889`; `Element`≡`XmlNode` deep-clone conversions, `clean_node` ×3, typed `serialize()` clones tree before rendering | M | `render_into(indent, skip_underscore, mixed_text)` + `escape_xml_into`; byte-output fixtures per format first |
 | CLI dispatch testable: `ScanFilter` in binary crate, 0 tests, duplicated ext extraction (`main.rs:204-250,238-240,425-433`); `--settings`/`--export-plan` ignore extra args | S–M | Pure `parse_args -> Command` + integration tests like `tests/tex_cli.rs` |
 | Core `Forge` owns GUI strings: every headless `Forge::new` parses 17 locale files (~469 KB) + creates config dir (`services/forge.rs:16-40`, `localization.rs:130-195`) | S–M | Move `UiStrings` to GUI `App` or lazy-load; only real core→GUI leak |

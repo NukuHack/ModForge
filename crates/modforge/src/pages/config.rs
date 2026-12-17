@@ -633,7 +633,8 @@ impl App {
             self.config_dirty = true;
             if let Some(doc) = &self.config_doc {
                 let snapshot = doc.clone();
-                self.config_history.checkpoint(&snapshot, false);
+                self.config_history
+                    .checkpoint(&snapshot, false, |a, b| a == b);
             }
         }
         match action {
@@ -1109,7 +1110,8 @@ impl App {
             if merged_keys > 0 {
                 self.config_dirty = true;
                 let snapshot = doc.clone();
-                self.config_history.checkpoint(&snapshot, true);
+                self.config_history
+                    .checkpoint(&snapshot, true, |a, b| a == b);
                 self.config_selected = None;
                 self.config_clear_merge();
                 self.success(format!(

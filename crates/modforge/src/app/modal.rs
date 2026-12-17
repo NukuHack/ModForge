@@ -219,7 +219,7 @@ impl App {
             return;
         }
         if !confirmed {
-            self.pending_discard = None;
+            self.clear_parked_pending();
             return;
         }
         match modal {
@@ -287,11 +287,26 @@ impl App {
         match action {
             ConfirmAction::DeleteMod(index) => self.delete_mod(index),
             ConfirmAction::DeleteItem { mod_index, item } => {
-                if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
-                    m.items.retain(|i| i != &*item);
+                // Remove exactly one row: identity equality would
+                // retain-delete every duplicate. Marking unexported
+                // bumps the generation the filter caches key on.
+                let removed = self
+                    .forge
+                    .as_mut()
+                    .and_then(|f| f.mods.get_mut(mod_index))
+                    .and_then(|m| {
+                        let pos = m.items.iter().position(|i| i == &*item)?;
+                        m.items.remove(pos);
+                        Some(())
+                    })
+                    .is_some();
+                if removed {
+                    self.mark_unexported(mod_index);
+                    self.selected_item = None;
+                    self.success_key("ui_item_deleted", &[&item.id]);
+                } else {
+                    self.error(format!("item {} no longer exists", item.id));
                 }
-                self.selected_item = None;
-                self.success_key("ui_item_deleted", &[&item.id]);
             }
             ConfirmAction::DeleteStormRule(index) => {
                 if let Some(editor) = &mut self.storm_editor
@@ -332,7 +347,7 @@ impl App {
                     self.mod_form = crate::pages::ModForm::from_mod(m);
                 }
                 if let Some(forge) = &self.forge {
-                    self.settings = crate::pages::SettingsForm::from_config(&forge.user_config);
+                    self.settings = forge.user_config.clone();
                 }
                 match self.pending_discard.take() {
                     Some(PendingDiscard::OpenItemEditor(item, source)) => {

@@ -76,6 +76,15 @@ mismatches, keys the code uses but `English.xml` does not define, English
 keys nothing uses. A language missing a key is a warning, not a
 failure: 100% coverage in all 16 locales is the goal, not a gate.
 
+To fix or improve a translation: edit the text cell of the key's
+`Row` in that language's XML (keep `{0}`-style placeholders exactly
+as in English, keep `Storm` and other proper names untranslated),
+run the checker, and open a PR with just that file. To add a new
+language: copy `English.xml` to `<Language>.xml`, translate the
+text cells, and wire the language into `language.rs` +
+`localization.rs` (the checker picks the file up automatically
+and warns per missing key while you work).
+
 ## CI and releases
 
 `.github/workflows/build.yml` runs on every push and pull request. By default it is
@@ -87,6 +96,11 @@ failure: 100% coverage in all 16 locales is the goal, not a gate.
 | commit message starts with `[Testing]` | basic lint (no tests — package jobs run them) + `version` + `package` on all 6 platforms (Windows/Linux/macOS × x64/ARM64, tests + binary, zip/tar, macOS as `ModForge.app`) |
 | commit message starts with `[Release]` (master only) | basic lint + `version` + `package` + `release`: tag + GitHub release with all 6 packages, `SHA256SUMS.txt`, and the download notes from `docs/release-notes.md` |
 | manual `workflow_dispatch` | counts as `[Testing]` |
+
+Draft the changelog part of a release with
+`python3 scripts/draft-release-notes.py` (commits since the last
+tag, release/bump/merge noise filtered); a human edits it into
+`docs/release-notes.md` before releasing — it never publishes.
 
 The tags only match at the very start of the commit message, so mentioning
 them mid-message (e.g. in a commit explaining this convention) is safe.

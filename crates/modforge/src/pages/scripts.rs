@@ -998,17 +998,25 @@ impl App {
         else {
             return;
         };
-        self.scripts.selected = Some(index);
         self.scripts.tab = ScriptsTab::Scripts;
         match result {
             Ok(text) => {
+                self.scripts.selected = Some(index);
                 self.scripts.saved_text.clone_from(&text);
                 self.scripts.text = text;
                 self.scripts.dirty = false;
                 self.scripts.editor_cursor = None;
                 self.scripts.completion_dismissed = None;
             }
-            Err(e) => self.error(e.to_string()),
+            Err(e) => {
+                // Keep no stale text under a new selection: Save
+                // would write the previous script over this file.
+                self.scripts.selected = None;
+                self.scripts.text.clear();
+                self.scripts.saved_text.clear();
+                self.scripts.dirty = false;
+                self.error(e.to_string());
+            }
         }
     }
 
@@ -1057,6 +1065,12 @@ impl App {
     }
 
     pub(crate) fn scripts_save(&mut self, mod_id: &str) {
+        // The list/editor belong to loaded_source; after a
+        // selector switch they must not save into the new mod.
+        if self.scripts.loaded_source != Some(self.scripts.source) {
+            self.warn("Load this source before saving".to_owned());
+            return;
+        }
         let Some(selected) = self.scripts.selected else {
             return;
         };

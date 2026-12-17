@@ -97,7 +97,7 @@ impl App {
                         },
                     );
                     ui.label("");
-                    ui.checkbox(&mut self.settings.auto_load, &auto_label);
+                    ui.checkbox(&mut self.settings.auto_load_game_data, &auto_label);
                     if ui.button("Load now").clicked() {
                         load_now = Some(LoadNow::GameData);
                     }
@@ -172,12 +172,12 @@ impl App {
                     }
                     ui.end_row();
                     ui.label(self.t("ui_nexus_dir"));
-                    wide_text(ui, &mut self.settings.nexus_dir, &nexus_hint);
+                    wide_text(ui, &mut self.settings.nexus_mods_dir, &nexus_hint);
                     let browse_label = self.t("ui_browse");
                     path_pick_button(
                         ui,
                         &browse_label,
-                        &mut self.settings.nexus_dir,
+                        &mut self.settings.nexus_mods_dir,
                         PathPick::Folder,
                     );
                     ui.end_row();
@@ -366,27 +366,14 @@ impl App {
         let Some(forge) = self.forge.as_mut() else {
             return;
         };
-        self.settings
-            .game_dir
-            .trim()
-            .clone_into(&mut forge.user_config.game_dir);
-        self.settings
-            .user_name
-            .trim()
-            .clone_into(&mut forge.user_config.user_name);
-        self.settings
-            .nexus_dir
-            .trim()
-            .clone_into(&mut forge.user_config.nexus_mods_dir);
-        forge.user_config.language = self.settings.language;
-        forge.user_config.auto_load_game_data = self.settings.auto_load;
-        forge.user_config.load_all_icons = self.settings.load_all_icons;
-        forge.user_config.load_materials = self.settings.load_materials;
-        forge.user_config.load_audio = self.settings.load_audio;
-        forge.user_config.load_lua = self.settings.load_lua;
-        forge.user_config.load_mods = self.settings.load_mods;
-        forge.user_config.load_files = self.settings.load_files;
-        forge.user_config.load_adb = self.settings.load_adb;
+        for field in [
+            &mut self.settings.game_dir,
+            &mut self.settings.user_name,
+            &mut self.settings.nexus_mods_dir,
+        ] {
+            *field = field.trim().to_owned();
+        }
+        forge.user_config = self.settings.clone();
         let save_result = forge.save_user_config();
         self.lang_choice = self.settings.language;
         match save_result {

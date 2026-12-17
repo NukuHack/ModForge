@@ -169,28 +169,34 @@ impl MaterialEntryState {
     }
 }
 
-/// Materials page source: base game Data or one mod's folder.
+/// Source for the Materials/Files/ADB pages: base game Data or
+/// one mod's folder. One type, three aliases — they were three
+/// identical enums with identical impls.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub enum MaterialsSource {
+pub enum PageSource {
     #[default]
     BaseGame,
     Mod(usize),
 }
 
-impl MaterialsSource {
+impl PageSource {
     pub const fn mod_index(self) -> Option<usize> {
         match self {
-            MaterialsSource::BaseGame => None,
-            MaterialsSource::Mod(index) => Some(index),
+            PageSource::BaseGame => None,
+            PageSource::Mod(index) => Some(index),
         }
     }
     pub const fn from_mod_index(index: Option<usize>) -> Self {
         match index {
-            Some(index) => MaterialsSource::Mod(index),
-            None => MaterialsSource::BaseGame,
+            Some(index) => PageSource::Mod(index),
+            None => PageSource::BaseGame,
         }
     }
 }
+
+pub type MaterialsSource = PageSource;
+pub type FilesSource = PageSource;
+pub type AdbSource = PageSource;
 
 #[derive(Default)]
 pub struct MaterialsState {
@@ -221,29 +227,6 @@ pub struct MaterialsState {
 impl MaterialsState {
     pub fn refresh_dirty(&mut self) {
         self.dirty = self.entries.iter().any(|e| e.cached_dirty);
-    }
-}
-
-/// Files page source: base game Data or one mod's folder.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub enum FilesSource {
-    #[default]
-    BaseGame,
-    Mod(usize),
-}
-
-impl FilesSource {
-    pub const fn mod_index(self) -> Option<usize> {
-        match self {
-            FilesSource::BaseGame => None,
-            FilesSource::Mod(index) => Some(index),
-        }
-    }
-    pub const fn from_mod_index(index: Option<usize>) -> Self {
-        match index {
-            Some(index) => FilesSource::Mod(index),
-            None => FilesSource::BaseGame,
-        }
     }
 }
 
@@ -305,29 +288,6 @@ pub struct FilesState {
 impl FilesState {
     pub fn dirty(&self) -> bool {
         self.detail.as_ref().is_some_and(|d| d.dirty)
-    }
-}
-
-/// ADB page source: base game Data or one mod's folder.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub enum AdbSource {
-    #[default]
-    BaseGame,
-    Mod(usize),
-}
-
-impl AdbSource {
-    pub const fn mod_index(self) -> Option<usize> {
-        match self {
-            AdbSource::BaseGame => None,
-            AdbSource::Mod(index) => Some(index),
-        }
-    }
-    pub const fn from_mod_index(index: Option<usize>) -> Self {
-        match index {
-            Some(index) => AdbSource::Mod(index),
-            None => AdbSource::BaseGame,
-        }
     }
 }
 
@@ -529,61 +489,10 @@ pub struct ScriptsState {
     pub new_entity_script: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct SettingsForm {
-    pub game_dir: String,
-    pub user_name: String,
-    pub nexus_dir: String,
-    pub language: Language,
-    pub auto_load: bool,
-    pub load_all_icons: bool,
-    pub load_materials: bool,
-    pub load_audio: bool,
-    pub load_lua: bool,
-    pub load_mods: bool,
-    pub load_files: bool,
-    pub load_adb: bool,
-}
-
-impl Default for SettingsForm {
-    fn default() -> Self {
-        // mirror UserConfig defaults so an untouched form never
-        // silently flips a toggle off
-        SettingsForm {
-            game_dir: String::new(),
-            user_name: String::new(),
-            nexus_dir: String::new(),
-            language: Language::default(),
-            auto_load: true,
-            load_all_icons: true,
-            load_materials: false,
-            load_audio: false,
-            load_lua: false,
-            load_mods: true,
-            load_files: false,
-            load_adb: false,
-        }
-    }
-}
-
-impl SettingsForm {
-    pub fn from_config(c: &modforge_core::user_config::UserConfig) -> Self {
-        SettingsForm {
-            game_dir: c.game_dir.clone(),
-            user_name: c.user_name.clone(),
-            nexus_dir: c.nexus_mods_dir.clone(),
-            language: c.language,
-            auto_load: c.auto_load_game_data,
-            load_all_icons: c.load_all_icons,
-            load_materials: c.load_materials,
-            load_audio: c.load_audio,
-            load_lua: c.load_lua,
-            load_mods: c.load_mods,
-            load_files: c.load_files,
-            load_adb: c.load_adb,
-        }
-    }
-}
+/// The settings form is just an editable clone of the config;
+/// it used to be a field-for-field renamed copy with manual
+/// conversion both ways.
+pub type SettingsForm = modforge_core::user_config::UserConfig;
 
 /// Archive page mode (was a bare `compress: bool`).
 #[derive(Default, Clone, Copy, PartialEq, Eq)]

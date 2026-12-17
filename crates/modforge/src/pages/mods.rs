@@ -6,7 +6,7 @@ use super::{
     mod_id_valid, mods_dir, muted_label, muted_small, open_in_file_manager, pak_fingerprint,
     primary_button, search_field, section_label, trash_list, trash_move, trash_restore,
     write_manifest, App, ConfirmAction, GameRunningGate, JobMsg, ModData, ModForm, ModItem, Modal,
-    Page, PathBuf, SettingsForm, SUCCESS, TITLEBAR, WARNING,
+    Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -252,7 +252,7 @@ impl App {
     pub fn settings_dirty(&self) -> bool {
         self.forge
             .as_ref()
-            .is_some_and(|f| SettingsForm::from_config(&f.user_config) != self.settings)
+            .is_some_and(|f| f.user_config.clone() != self.settings)
     }
 
     /// Open Settings, resetting the form from config — guarded
@@ -262,7 +262,7 @@ impl App {
             self.confirm_discard(crate::app::PendingDiscard::OpenSettings);
             return;
         }
-        self.settings = SettingsForm::from_config(&self.forge().user_config);
+        self.settings = self.forge().user_config.clone();
         self.navigate(Page::Settings);
     }
 
