@@ -21,34 +21,14 @@
 		<Cell>Kategória:</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_comment</Cell>
-		<Cell/>
-		<Cell>Megjegyzés</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_comment_placeholder</Cell>
-		<Cell/>
-		<Cell>Opcionális leírás</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_go</Cell>
 		<Cell/>
-		<Cell>UGRÁS</Cell>
+		<Cell>MEHET</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_id</Cell>
 		<Cell/>
 		<Cell>ID:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_instruction</Cell>
-		<Cell/>
-		<Cell>Válasszon ki egy fájlt, mappát vagy archívumot (.pak / .zip) a konvertáláshoz.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert</Cell>
-		<Cell/>
-		<Cell>Képkonvertálás</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_items</Cell>
@@ -68,22 +48,12 @@
 	<Row>
 		<Cell>ui_storm</Cell>
 		<Cell/>
-		<Cell>Vihar</Cell>
+		<Cell>Storm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_loaded</Cell>
+		<Cell>ui_items_tbl_note</Cell>
 		<Cell/>
-		<Cell>Betöltött tárgyak</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mods_loaded</Cell>
-		<Cell/>
-		<Cell>Betöltött modok</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert_window</Cell>
-		<Cell/>
-		<Cell>KDC2 Kép</Cell>
+		<Cell>A táblamódosítások XML-táblafelülírásként exportálódnak; a bináris .tbl-írás még nem támogatott.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_lang</Cell>
@@ -98,7 +68,7 @@
 	<Row>
 		<Cell>ui_local_not_found</Cell>
 		<Cell/>
-		<Cell>Nem találhatók lokalizációs kulcsok ehhez.</Cell>
+		<Cell>Ehhez nem találhatók lokalizációs kulcsok.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod</Cell>
@@ -173,7 +143,7 @@
 	<Row>
 		<Cell>ui_navigate_page</Cell>
 		<Cell/>
-		<Cell>Navigálva ide: {0}</Cell>
+		<Cell>Átváltás ide: {0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_no_item</Cell>
@@ -181,14 +151,9 @@
 		<Cell>Nincs kiválasztott tárgy.</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_open_dir</Cell>
-		<Cell/>
-		<Cell>Könyvtár megnyitása</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_open_game_dir</Cell>
 		<Cell/>
-		<Cell>Játék könyvtár megnyitása</Cell>
+		<Cell>Játékkönyvtár megnyitása</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_open_items</Cell>
@@ -221,16 +186,6 @@
 		<Cell>Adatok frissítve</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_rule_name</Cell>
-		<Cell/>
-		<Cell>Szabály neve *</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_rule_name_placeholder</Cell>
-		<Cell/>
-		<Cell>pl. cool_ppl</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_save_changes</Cell>
 		<Cell/>
 		<Cell>Változtatások mentése</Cell>
@@ -238,7 +193,7 @@
 	<Row>
 		<Cell>ui_save_to_mod</Cell>
 		<Cell/>
-		<Cell>Mentés a modba</Cell>
+		<Cell>Mentés modba</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_search_all</Cell>
@@ -261,6 +216,56 @@
 		<Cell>Beállítások mentve</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_update_check</Cell>
+		<Cell/>
+		<Cell>Frissítések keresése indításkor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_check_env</Cell>
+		<Cell/>
+		<Cell>(a MODFORGE_NO_UPDATE_CHECK letiltotta)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_usage</Cell>
+		<Cell/>
+		<Cell>Lomtár (törölt modok): {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_usage</Cell>
+		<Cell/>
+		<Cell>Exportálási biztonsági mentések: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash</Cell>
+		<Cell/>
+		<Cell>Lomtár ürítése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups</Cell>
+		<Cell/>
+		<Cell>Biztonsági mentések törlése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash_confirm</Cell>
+		<Cell/>
+		<Cell>Végleg törlöd a Lomtár teljes tartalmát? Az ott lévő törölt modok utána nem állíthatók vissza.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups_confirm</Cell>
+		<Cell/>
+		<Cell>Végleg törlöd az összes exportálási biztonsági mentést? A korábbi exportálásokra való visszaállás ezután nem lesz lehetséges.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_emptied</Cell>
+		<Cell/>
+		<Cell>Lomtár kiürítve</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_cleared</Cell>
+		<Cell/>
+		<Cell>Exportálási biztonsági mentések törölve</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_type</Cell>
 		<Cell/>
 		<Cell>Típus:</Cell>
@@ -268,12 +273,7 @@
 	<Row>
 		<Cell>ui_username_placeholder</Cell>
 		<Cell/>
-		<Cell>Az Ön neve (mod szerzőjeként használatos)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_back_to_items</Cell>
-		<Cell/>
-		<Cell>Vissza a tárgyakhoz</Cell>
+		<Cell>A neved (mod szerzőjeként használatos)</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_unsaved_changes</Cell>
@@ -293,7 +293,7 @@
 	<Row>
 		<Cell>ui_discard_changes_confirm</Cell>
 		<Cell/>
-		<Cell>Nem mentett változtatásai vannak. Eldobja őket?</Cell>
+		<Cell>Nem mentett változtatásaid vannak. Eldobod őket?</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_description</Cell>
@@ -328,12 +328,12 @@
 	<Row>
 		<Cell>ui_manifest_saved</Cell>
 		<Cell/>
-		<Cell>Manifest elmentve ehhez: {0}</Cell>
+		<Cell>Manifest mentve: {0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_manifest_save_failed</Cell>
 		<Cell/>
-		<Cell>Manifest mentése sikertelen</Cell>
+		<Cell>A manifest mentése sikertelen</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_exported</Cell>
@@ -341,14 +341,9 @@
 		<Cell>Mod exportálva PAK-ba: {0}</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_export_failed</Cell>
-		<Cell/>
-		<Cell>Mod exportálása sikertelen</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_delete_mod_confirm</Cell>
 		<Cell/>
-		<Cell>Biztosan törli a(z) &apos;&apos;{0}&apos;&apos; modot?\nEz eltávolítja a mod mappát a játékkönyvtárából.</Cell>
+		<Cell>Biztosan törlöd a(z) ''{0}'' modot?\nEz eltávolítja a mod mappáját a játékkönyvtáradból.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_confirm_delete</Cell>
@@ -356,14 +351,9 @@
 		<Cell>Törlés megerősítése</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_mod_deleted</Cell>
-		<Cell/>
-		<Cell>Mod törölve: {0}</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_delete_failed</Cell>
 		<Cell/>
-		<Cell>Mod törlése sikertelen: {0}</Cell>
+		<Cell>A mod törlése sikertelen: {0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mods_loaded_count</Cell>
@@ -373,7 +363,7 @@
 	<Row>
 		<Cell>ui_select_mod_folder</Cell>
 		<Cell/>
-		<Cell>Válassza ki az importálandó mod mappát</Cell>
+		<Cell>Válaszd ki az importálandó mod mappáját</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_import_failed_mod_null</Cell>
@@ -416,11 +406,6 @@
 		<Cell>Szerző neve</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_no_path_selected</Cell>
-		<Cell/>
-		<Cell>Nincs kijelölt útvonal</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_open_folder</Cell>
 		<Cell/>
 		<Cell>Mappa megnyitása</Cell>
@@ -429,66 +414,6 @@
 		<Cell>ui_loading</Cell>
 		<Cell/>
 		<Cell>...</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_complete</Cell>
-		<Cell/>
-		<Cell>Konvertálás befejezve:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_failed</Cell>
-		<Cell/>
-		<Cell>Konvertálás sikertelen</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_direction</Cell>
-		<Cell/>
-		<Cell>Irány</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_source</Cell>
-		<Cell/>
-		<Cell>Forrás</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_convert_target</Cell>
-		<Cell/>
-		<Cell>Válassza ki a konvertálandó fájlt, mappát vagy archívumot</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_what_to_convert</Cell>
-		<Cell/>
-		<Cell>Válassza ki, mit szeretne konvertálni</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_unknown_error</Cell>
-		<Cell/>
-		<Cell>Ismeretlen hiba — ellenőrizze az alkalmazásnaplót a részletekért.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_output_info</Cell>
-		<Cell/>
-		<Cell>A kimenet a forrás mellé lett írva (az archívumok kapnak egy _converted/ mappát)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_error_title</Cell>
-		<Cell/>
-		<Cell>Konvertálási hiba</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_reason</Cell>
-		<Cell/>
-		<Cell>Ok</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_done_title</Cell>
-		<Cell/>
-		<Cell>Kész</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_convert_images</Cell>
-		<Cell/>
-		<Cell>Képek konvertálása</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
@@ -503,7 +428,7 @@
 	<Row>
 		<Cell>ui_select_entry</Cell>
 		<Cell/>
-		<Cell>Válasszon ki egy bejegyzést a részletek megtekintéséhez.</Cell>
+		<Cell>Válassz ki egy bejegyzést a részletek megtekintéséhez.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_attribute</Cell>
@@ -511,49 +436,14 @@
 		<Cell>attribútum</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_value</Cell>
-		<Cell/>
-		<Cell>érték</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_item_context</Cell>
-		<Cell/>
-		<Cell>TÁRGY KÖRNYEZET</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_path</Cell>
 		<Cell/>
 		<Cell>Elérési út:</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_mod_source_tip</Cell>
-		<Cell/>
-		<Cell>Forrás mod (Alapjáték vagy felhasználói mod)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_language_tip</Cell>
-		<Cell/>
-		<Cell>Megjelenítendő nyelv</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_filter_by_attribute_tip</Cell>
-		<Cell/>
-		<Cell>Szűrés attribútum tipp szerint</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_entries</Cell>
-		<Cell/>
-		<Cell>Bejegyzések</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mods_not_Found</Cell>
 		<Cell/>
-		<Cell>&quot;— nem találhatók modok —&quot;</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_detail</Cell>
-		<Cell/>
-		<Cell>Részletek</Cell>
+		<Cell>"— nem találhatók modok —"</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_copy_key</Cell>
@@ -566,11 +456,6 @@
 		<Cell>Érték másolása</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_go_to_item_edit</Cell>
-		<Cell/>
-		<Cell>Ugrás a tárgy szerkesztéséhez</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_base_game</Cell>
 		<Cell/>
 		<Cell>Alapjáték</Cell>
@@ -580,95 +465,834 @@
 		<Cell/>
 		<Cell>kulcsok vagy értékek keresése…</Cell>
 	</Row>
-
-	<!-- Hungarian -->
-	<Row><Cell>ui_copy_id</Cell><Cell/><Cell>ID másolása</Cell></Row>
-	<Row><Cell>ui_copy_all_details</Cell><Cell/><Cell>Összes részlet másolása</Cell></Row>
-	<Row><Cell>ui_edit_item</Cell><Cell/><Cell>Elem szerkesztése</Cell></Row>
-	<Row><Cell>ui_edit_lang</Cell><Cell/><Cell>Nyelv szerkesztése</Cell></Row>
-	<Row><Cell>ui_add_to_mod</Cell><Cell/><Cell>Hozzáadás a modhoz</Cell></Row>
-	<Row><Cell>ui_add_to_mod_title</Cell><Cell/><Cell>Hozzáadás a modhoz</Cell></Row>
-	<Row><Cell>ui_add_to_mod_prompt</Cell><Cell/><Cell>Válassza ki a modot, amelyhez hozzáadja ezt az elemet:</Cell></Row>
-	<Row><Cell>ui_add</Cell><Cell/><Cell>Hozzáadás</Cell></Row>
-	<Row><Cell>ui_cancel</Cell><Cell/><Cell>Mégse</Cell></Row>
-	<Row><Cell>ui_copied_id</Cell><Cell/><Cell>ID másolva: {0}</Cell></Row>
-	<Row><Cell>ui_copied_all_details</Cell><Cell/><Cell>Minden részlet a vágólapra másolva</Cell></Row>
-	<Row><Cell>ui_copied_key</Cell><Cell/><Cell>Kulcs másolva: {0}</Cell></Row>
-	<Row><Cell>ui_copied_value</Cell><Cell/><Cell>Érték másolva</Cell></Row>
-	<Row><Cell>ui_target_mod</Cell><Cell/><Cell>Cél mod:</Cell></Row>
-	<Row><Cell>ui_attributes</Cell><Cell/><Cell>Attribútumok</Cell></Row>
-	<Row><Cell>ui_linked_items</Cell><Cell/><Cell>Kapcsolt elemek</Cell></Row>
-	<Row><Cell>ui_live_preview</Cell><Cell/><Cell>Élő előnézet</Cell></Row>
-	<Row><Cell>ui_localization_entries</Cell><Cell/><Cell>Lokalizációs bejegyzések</Cell></Row>
-	<Row><Cell>ui_select_item</Cell><Cell/><Cell>Válasszon ki egy elemet</Cell></Row>
-	<Row><Cell>ui_details_appear_here</Cell><Cell/><Cell>A részletek itt jelennek meg.</Cell></Row>
-	<Row><Cell>ui_no_item_selected</Cell><Cell/><Cell>Nincs elem kiválasztva</Cell></Row>
-	<Row><Cell>ui_no_item_selected_hint</Cell><Cell/><Cell>Nincs elem kiválasztva — menjen az Elemekhez, és kattintson jobb gombbal egy bejegyzésre.</Cell></Row>
-	<Row><Cell>ui_select_mod_first</Cell><Cell/><Cell>Kérjük, először válasszon ki egy modot</Cell></Row>
-	<Row><Cell>ui_item_added_to_mod</Cell><Cell/><Cell>Elem hozzáadva a modhoz: {0}</Cell></Row>
-	<Row><Cell>ui_item_changes_saved</Cell><Cell/><Cell>Az elem módosításai elmentve</Cell></Row>
-	<Row><Cell>ui_translation_not_found</Cell><Cell/><Cell>(fordítás nem található)</Cell></Row>
-	<Row><Cell>ui_click_to_copy_key</Cell><Cell/><Cell>Kattintson a kulcs másolásához</Cell></Row>
-	<Row><Cell>ui_lang_edit_empty_preview</Cell><Cell/><Cell>Nincs elem kiválasztva, vagy nem találhatók nyelvi kulcsok.</Cell></Row>
-	<Row><Cell>ui_language</Cell><Cell/><Cell>Nyelv</Cell></Row>
-	<Row><Cell>ui_unknown_language</Cell><Cell/><Cell>Ismeretlen nyelv</Cell></Row>
-	<Row><Cell>ui_no_entries_to_add</Cell><Cell/><Cell>Nincs hozzáadható bejegyzés</Cell></Row>
-	<Row><Cell>ui_entries_added</Cell><Cell/><Cell>{0} bejegyzés hozzáadva</Cell></Row>
-	<Row><Cell>ui_no_localization_data</Cell><Cell/><Cell>Nincs lokalizációs adat ehhez: {0}</Cell></Row>
-	<Row><Cell>ui_localization_loaded</Cell><Cell/><Cell>{0} lokalizációs bejegyzés betöltve</Cell></Row>
-	<Row><Cell>ui_no_items_to_display</Cell><Cell/><Cell>Nincs megjeleníthető elem</Cell></Row>
-	<Row><Cell>ui_showing_items</Cell><Cell/><Cell>{0} elem megjelenítése</Cell></Row>
-	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>KCD Textúra Exportáló</Cell></Row>
-	<Row><Cell>ui_kcd_input_label</Cell><Cell/><Cell>Bemenet (DDS fájl vagy mappa):</Cell></Row>
-	<Row><Cell>ui_kcd_output_label</Cell><Cell/><Cell>Kimenet (TIFF fájl vagy mappa):</Cell></Row>
-	<Row><Cell>ui_kcd_file</Cell><Cell/><Cell>Fájl...</Cell></Row>
-	<Row><Cell>ui_kcd_folder</Cell><Cell/><Cell>Mappa...</Cell></Row>
-	<Row><Cell>ui_kcd_options</Cell><Cell/><Cell>Beállítások</Cell></Row>
-	<Row><Cell>ui_kcd_save_raw</Cell><Cell/><Cell>Nyers DDS mentése</Cell></Row>
-	<Row><Cell>ui_kcd_separate_gloss</Cell><Cell/><Cell>Fényességtérkép szétválasztása</Cell></Row>
-	<Row><Cell>ui_kcd_delete_source</Cell><Cell/><Cell>Forrásfájlok törlése</Cell></Row>
-	<Row><Cell>ui_kcd_recursive</Cell><Cell/><Cell>Almappák feldolgozása</Cell></Row>
-	<Row><Cell>ui_kcd_convert</Cell><Cell/><Cell>Konvertálás</Cell></Row>
-	<Row><Cell>ui_kcd_log</Cell><Cell/><Cell>Napló</Cell></Row>
-	<Row><Cell>ui_kcd_select_dds_file</Cell><Cell/><Cell>DDS fájl kiválasztása</Cell></Row>
-	<Row><Cell>ui_kcd_save_tiff_as</Cell><Cell/><Cell>TIFF fájl mentése másként</Cell></Row>
-	<Row><Cell>ui_kcd_missing_paths</Cell><Cell/><Cell>Kérjük, válassza ki a bemeneti és kimeneti útvonalat is.</Cell></Row>
-	<Row><Cell>ui_kcd_log_starting</Cell><Cell/><Cell>Konvertálás indítása...</Cell></Row>
-	<Row><Cell>ui_kcd_log_input</Cell><Cell/><Cell>Bemenet: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_output</Cell><Cell/><Cell>Kimenet: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_batch</Cell><Cell/><Cell>Kötegelt konvertálás: {0} (rekurzív: {1})</Cell></Row>
-	<Row><Cell>ui_kcd_log_single</Cell><Cell/><Cell>Egyetlen fájl konvertálása: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_invalid_input</Cell><Cell/><Cell>A bemeneti útvonal nem .dds fájl vagy könyvtár: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_done</Cell><Cell/><Cell>A konvertálás sikeresen befejeződött!</Cell></Row>
-	<Row><Cell>ui_kcd_log_error</Cell><Cell/><Cell>HIBA: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_success_message</Cell><Cell/><Cell>Konvertálás kész!</Cell></Row>
-	<Row><Cell>ui_kcd_failed_message</Cell><Cell/><Cell>A konvertálás sikertelen: {0}</Cell></Row>
-	<Row><Cell>ui_generated_id</Cell><Cell/><Cell>Új ID generálva</Cell></Row>
-	<Row><Cell>ui_generate_id</Cell><Cell/><Cell>Új ID generálása</Cell></Row>
-	<Row><Cell>ui_archive_title</Cell><Cell/><Cell>Archívum</Cell></Row>
-	<Row><Cell>ui_archive_description</Cell><Cell/><Cell>Csomagoljon be egy mappát egy .pak / .zip archívumba, vagy csomagoljon ki egy meglévő archívumot egy mappába.</Cell></Row>
-	<Row><Cell>ui_archive_mode_decompress</Cell><Cell/><Cell>Kicsomagolás</Cell></Row>
-	<Row><Cell>ui_archive_mode_compress</Cell><Cell/><Cell>Becsomagolás</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_decompress</Cell><Cell/><Cell>Válasszon ki egy archív fájlt (.pak / .zip) a kicsomagoláshoz.</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_compress</Cell><Cell/><Cell>Válasszon ki egy mappát az archívumba való becsomagoláshoz.</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_decompress</Cell><Cell/><Cell>Válasszon ki egy célmappát a kicsomagolt fájlok számára.</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_compress</Cell><Cell/><Cell>Válassza ki a kimeneti .pak fájl mentési helyét.</Cell></Row>
-	<Row><Cell>ui_archive_input</Cell><Cell/><Cell>Bemenet</Cell></Row>
-	<Row><Cell>ui_archive_output</Cell><Cell/><Cell>Kimenet</Cell></Row>
-	<Row><Cell>ui_archive_no_input</Cell><Cell/><Cell>Nincs bemenet kiválasztva</Cell></Row>
-	<Row><Cell>ui_archive_no_output</Cell><Cell/><Cell>Nincs kimenet kiválasztva</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive</Cell><Cell/><Cell>Archív fájl kiválasztása</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive_desc</Cell><Cell/><Cell>Archív fájlok (.pak, .zip)</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder</Cell><Cell/><Cell>Forrásmappa kiválasztása</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder_desc</Cell><Cell/><Cell>Tömörítendő mappa</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder</Cell><Cell/><Cell>Kimeneti mappa kiválasztása</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder_desc</Cell><Cell/><Cell>Célmappa</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file</Cell><Cell/><Cell>Kimeneti fájl kiválasztása</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file_desc</Cell><Cell/><Cell>Archív kimeneti fájl</Cell></Row>
-	<Row><Cell>ui_archive_not_archive</Cell><Cell/><Cell>A kiválasztott fájl nem érvényes archívum: {0}</Cell></Row>
-	<Row><Cell>ui_archive_success</Cell><Cell/><Cell>{0} sikeresen befejeződött.</Cell></Row>
-	<Row><Cell>ui_archive_failed</Cell><Cell/><Cell>Az archiválási művelet sikertelen</Cell></Row>
-	<Row><Cell>ui_archive_failed_reason</Cell><Cell/><Cell>A részletekért ellenőrizze a naplókat.</Cell></Row>
-	<Row><Cell>ui_archive_error_title</Cell><Cell/><Cell>A művelet sikertelen</Cell></Row>
-	<Row><Cell>ui_archive_done_title</Cell><Cell/><Cell>A művelet befejeződött</Cell></Row>
+	<Row>
+		<Cell>ui_copy_id</Cell>
+		<Cell/>
+		<Cell>ID másolása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_all_details</Cell>
+		<Cell/>
+		<Cell>Összes részlet másolása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_console_command</Cell>
+		<Cell/>
+		<Cell>Konzolparancs másolása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_item</Cell>
+		<Cell/>
+		<Cell>Tárgy szerkesztése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_lang</Cell>
+		<Cell/>
+		<Cell>Nyelv szerkesztése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod</Cell>
+		<Cell/>
+		<Cell>Hozzáadás modhoz</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_title</Cell>
+		<Cell/>
+		<Cell>Hozzáadás modhoz</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_prompt</Cell>
+		<Cell/>
+		<Cell>Válaszd ki a modot, amelyhez hozzáadod ezt a tárgyat:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add</Cell>
+		<Cell/>
+		<Cell>Hozzáadás</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel</Cell>
+		<Cell/>
+		<Cell>Mégse</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_id</Cell>
+		<Cell/>
+		<Cell>ID másolva: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_all_details</Cell>
+		<Cell/>
+		<Cell>Minden részlet a vágólapra másolva</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_console_command</Cell>
+		<Cell/>
+		<Cell>Konzolparancs másolva: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_key</Cell>
+		<Cell/>
+		<Cell>Kulcs másolva: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_value</Cell>
+		<Cell/>
+		<Cell>Érték másolva</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_target_mod</Cell>
+		<Cell/>
+		<Cell>Célmod:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_attributes</Cell>
+		<Cell/>
+		<Cell>Attribútumok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_live_preview</Cell>
+		<Cell/>
+		<Cell>Élő előnézet</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_item</Cell>
+		<Cell/>
+		<Cell>Válassz ki egy tárgyat</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_details_appear_here</Cell>
+		<Cell/>
+		<Cell>A részletek itt jelennek meg.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_mod_first</Cell>
+		<Cell/>
+		<Cell>Előbb válassz ki egy modot</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_added_to_mod</Cell>
+		<Cell/>
+		<Cell>Tárgy hozzáadva a modhoz: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_changes_saved</Cell>
+		<Cell/>
+		<Cell>A tárgy módosításai mentve</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_language</Cell>
+		<Cell/>
+		<Cell>Nyelv</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_to_add</Cell>
+		<Cell/>
+		<Cell>Nincs hozzáadható bejegyzés</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_entries_added</Cell>
+		<Cell/>
+		<Cell>{0} bejegyzés hozzáadva</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_localization_data</Cell>
+		<Cell/>
+		<Cell>Nincs lokalizációs adat ehhez: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_items_to_display</Cell>
+		<Cell/>
+		<Cell>Nincs megjeleníthető tárgy</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_title</Cell>
+		<Cell/>
+		<Cell>KCD textúraexportáló / -importáló</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_label</Cell>
+		<Cell/>
+		<Cell>Bemenet (DDS-fájl vagy mappa):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_exporter</Cell>
+		<Cell/>
+		<Cell>Textúraexportáló</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_importer</Cell>
+		<Cell/>
+		<Cell>Textúraimportáló</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_import_label</Cell>
+		<Cell/>
+		<Cell>Bemenet (TIFF/PNG-fájl vagy mappa):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_import_label</Cell>
+		<Cell/>
+		<Cell>Kimenet (DDS-fájl vagy mappa):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_combined</Cell>
+		<Cell/>
+		<Cell>Egyetlen egyesített DDS írása (nincsenek külön részek)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_label</Cell>
+		<Cell/>
+		<Cell>Kimenet (TIFF-fájl vagy mappa):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_file</Cell>
+		<Cell/>
+		<Cell>Fájl...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_folder</Cell>
+		<Cell/>
+		<Cell>Mappa...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_options</Cell>
+		<Cell/>
+		<Cell>Opciók</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_raw</Cell>
+		<Cell/>
+		<Cell>Nyers DDS mentése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_separate_gloss</Cell>
+		<Cell/>
+		<Cell>Fényességtérkép különválasztása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_delete_source</Cell>
+		<Cell/>
+		<Cell>Forrásfájlok törlése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_recursive</Cell>
+		<Cell/>
+		<Cell>Almappák feldolgozása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_convert</Cell>
+		<Cell/>
+		<Cell>Konvertálás</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log</Cell>
+		<Cell/>
+		<Cell>Napló</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_missing_paths</Cell>
+		<Cell/>
+		<Cell>Válaszd ki a bemeneti és a kimeneti útvonalat is.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_starting</Cell>
+		<Cell/>
+		<Cell>Konvertálás indítása...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_input</Cell>
+		<Cell/>
+		<Cell>Bemenet: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_output</Cell>
+		<Cell/>
+		<Cell>Kimenet: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_done</Cell>
+		<Cell/>
+		<Cell>A konvertálás sikeresen befejeződött!</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_success_message</Cell>
+		<Cell/>
+		<Cell>Konvertálás kész!</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_failed_message</Cell>
+		<Cell/>
+		<Cell>A konvertálás sikertelen: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_generate_id</Cell>
+		<Cell/>
+		<Cell>Új ID generálása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_title</Cell>
+		<Cell/>
+		<Cell>Archívum</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_description</Cell>
+		<Cell/>
+		<Cell>Csomagolj egy mappát .pak / .zip archívumba, vagy csomagolj ki egy meglévő archívumot egy mappába.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_decompress</Cell>
+		<Cell/>
+		<Cell>Kicsomagolás</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_compress</Cell>
+		<Cell/>
+		<Cell>Becsomagolás</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_decompress</Cell>
+		<Cell/>
+		<Cell>Válassz ki egy archív fájlt (.pak / .zip) a kicsomagoláshoz.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_compress</Cell>
+		<Cell/>
+		<Cell>Válassz ki egy mappát az archívumba csomagoláshoz.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_decompress</Cell>
+		<Cell/>
+		<Cell>Válassz célmappát a kicsomagolt fájloknak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_compress</Cell>
+		<Cell/>
+		<Cell>Válaszd ki, hova mentsük a kimeneti .pak fájlt.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_not_archive</Cell>
+		<Cell/>
+		<Cell>A kiválasztott fájl nem érvényes archívum: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_success</Cell>
+		<Cell/>
+		<Cell>{0} sikeresen befejeződött.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed</Cell>
+		<Cell/>
+		<Cell>Az archiválási művelet sikertelen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed_reason</Cell>
+		<Cell/>
+		<Cell>A részletekért nézd meg a naplókat.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_error_title</Cell>
+		<Cell/>
+		<Cell>A művelet sikertelen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_done_title</Cell>
+		<Cell/>
+		<Cell>A művelet befejeződött</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadouts</Cell>
+		<Cell/>
+		<Cell>Összeállítások</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save</Cell>
+		<Cell/>
+		<Cell>Mentés</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply</Cell>
+		<Cell/>
+		<Cell>mod_order.txt írása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_clear</Cell>
+		<Cell/>
+		<Cell>Törlés</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_available</Cell>
+		<Cell/>
+		<Cell>Elérhető modok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_active</Cell>
+		<Cell/>
+		<Cell>Összeállítás (betöltési sorrend)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_buffs</Cell>
+		<Cell/>
+		<Cell>Összevont buffparaméterek</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_add</Cell>
+		<Cell/>
+		<Cell>Hozzáadás →</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_remove</Cell>
+		<Cell/>
+		<Cell>← Eltávolítás</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_up</Cell>
+		<Cell/>
+		<Cell>Mozgatás felfelé</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_down</Cell>
+		<Cell/>
+		<Cell>Mozgatás lefelé</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_saved</Cell>
+		<Cell/>
+		<Cell>Összeállítások mentve</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save_failed</Cell>
+		<Cell/>
+		<Cell>Az összeállítások mentése sikertelen: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_no_gamedir</Cell>
+		<Cell/>
+		<Cell>Előbb állítsd be a játékkönyvtárat a Beállításokban</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_applied</Cell>
+		<Cell/>
+		<Cell>A(z) {0} összeállítás a mod_order.txt fájlba írva</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply_failed</Cell>
+		<Cell/>
+		<Cell>A mod_order.txt írása sikertelen: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install</Cell>
+		<Cell/>
+		<Cell>Archívum telepítése…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_installed</Cell>
+		<Cell/>
+		<Cell>Telepítve: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install_failed</Cell>
+		<Cell/>
+		<Cell>A telepítés sikertelen – {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir</Cell>
+		<Cell/>
+		<Cell>Modletöltési mappa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir_placeholder</Cell>
+		<Cell/>
+		<Cell>Ahol a modarchívumokat letöltöd (nem kötelező)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_invalid</Cell>
+		<Cell/>
+		<Cell>Nem érvényes játékkönyvtár: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_set</Cell>
+		<Cell/>
+		<Cell>Játékkönyvtár beállítva</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_missing</Cell>
+		<Cell/>
+		<Cell>nincs kiválasztott mappa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_data</Cell>
+		<Cell/>
+		<Cell>Hiányzik a Data mappa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_localization</Cell>
+		<Cell/>
+		<Cell>Hiányzik a Localization mappa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_tables</Cell>
+		<Cell/>
+		<Cell>Hiányzik a Data/Tables.pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_remember_paths</Cell>
+		<Cell/>
+		<Cell>Útvonalak megjegyzése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_empty</Cell>
+		<Cell/>
+		<Cell>Névtelen modder? Elfogadhatatlan.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_henry</Cell>
+		<Cell/>
+		<Cell>Nem lehetsz Henry. Ő már azzal van elfoglalva, hogy éhes legyen.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hans</Cell>
+		<Cell/>
+		<Cell>Ó, a Hans bizony gyakori név – de próbálj valami kevésbé... parasztosat, ha kérhetem.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hanush</Cell>
+		<Cell/>
+		<Cell>Hanush mester megtiltja e név használatát itt. Válassz bölcsen, nehogy magadra haragítsd a tudóst.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_radzig</Cell>
+		<Cell/>
+		<Cell>Radzig árnyéka nagyra nő; csak egy Radzig díszítheti ezt a birodalmat. Válassz másik nevet, bátor lélek.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_brabant</Cell>
+		<Cell/>
+		<Cell>Brabant földjei már foglaltak. Használj másik nevet, hacsak nem viszályt keresel.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_divish</Cell>
+		<Cell/>
+		<Cell>Divish lehet a hűséges férj, de pletykák követik azt a nevet. Jobb, ha másikat választasz, mielőtt árnyékként követnének.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_modid_invalid</Cell>
+		<Cell/>
+		<Cell>Érvénytelen mod ID: ''{0}'' – a játék csak kisbetűket és aláhúzásjeleket fogad el (számokat és szóközöket nem).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trashed</Cell>
+		<Cell/>
+		<Cell>{0} a Lomtár mappába került: {1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_title</Cell>
+		<Cell/>
+		<Cell>A Kingdom Come: Deliverance II fut</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_export_confirm</Cell>
+		<Cell/>
+		<Cell>A játék futás közben zárolhatja a modfájlokat, így az exportálás félúton elakadhat. Mégis exportálod?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_install_confirm</Cell>
+		<Cell/>
+		<Cell>A játék futás közben zárolhatja a modfájlokat, így a telepítés félúton elakadhat. Mégis telepíted?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_errors</Cell>
+		<Cell/>
+		<Cell>{0} probléma és {1} figyelmeztetés található a tárgyaidban – mégis exportálod?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_warnings</Cell>
+		<Cell/>
+		<Cell>{1} figyelmeztetés található a tárgyaidban – mégis exportálod?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_toggle</Cell>
+		<Cell/>
+		<Cell>Kapcsoló: Henry kezdő készlete</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_not_in_mod</Cell>
+		<Cell/>
+		<Cell>Előbb add hozzá ezt a tárgyat egy modhoz (és állítsd be a játékkönyvtárat).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_added</Cell>
+		<Cell/>
+		<Cell>{0} Henry kezdő készletében lesz (új játékokban).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_removed</Cell>
+		<Cell/>
+		<Cell>{0} eltávolítva Henry kezdő készletéből.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_invalid_ids</Cell>
+		<Cell/>
+		<Cell>Érvénytelen mod ID-k (a játék figyelmen kívül hagyhatja őket): {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts</Cell>
+		<Cell/>
+		<Cell>Ütközésellenőrző</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scan</Cell>
+		<Cell/>
+		<Cell>Modok vizsgálata</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist</Cell>
+		<Cell/>
+		<Cell>Kivétellista</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_export</Cell>
+		<Cell/>
+		<Cell>Jelentés exportálása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_lookup_names</Cell>
+		<Cell/>
+		<Cell>Workshop-nevek keresése online</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_mods</Cell>
+		<Cell/>
+		<Cell>Vizsgált modok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_found</Cell>
+		<Cell/>
+		<Cell>Ütközések (modok / fájlok)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hidden</Cell>
+		<Cell/>
+		<Cell>Kivétellista által elrejtve (fájlok)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hint</Cell>
+		<Cell/>
+		<Cell>Nyomd meg a ''Modok vizsgálata'' gombot, hogy megkeresd azokat a fájlokat, amelyeket egynél több mod tartalmaz (Mods mappa és Steam Workshop). Az átfedő fájlok csak durva iránymutatást adnak – nem mindig jelentik azt, hogy két mod összeférhetetlen.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scanning</Cell>
+		<Cell/>
+		<Cell>Modarchívumok vizsgálata…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_warnings</Cell>
+		<Cell/>
+		<Cell>Figyelmeztetések:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_exported</Cell>
+		<Cell/>
+		<Cell>Jelentés mentve: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist_help</Cell>
+		<Cell/>
+		<Cell>Válaszd ki azokat a modokat, amelyek átfedéseiről tudod, hogy ártalmatlanok (pl. egy másik modra ráépülő javítások). A kiválasztott modot érintő ütközések rejtve maradnak. Több kijelöléséhez kattints Ctrl/Shift lenyomásával.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_path_prefix</Cell>
+		<Cell/>
+		<Cell>Pak-előtag</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_prefix</Cell>
+		<Cell/>
+		<Cell>Előtag törlése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_prefix</Cell>
+		<Cell/>
+		<Cell>Előtag másolása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_title</Cell>
+		<Cell/>
+		<Cell>Frissítés elérhető</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_available</Cell>
+		<Cell/>
+		<Cell>Elérhető a ModForge {0} (te a(z) {1} verziót futtatod). Megnyitod a letöltési oldalt?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore</Cell>
+		<Cell/>
+		<Cell>Törölt mod visszaállítása…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_pick</Cell>
+		<Cell/>
+		<Cell>Válassz egy törölt modot, amelyet vissza kell tenni a Mods mappába:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trash_empty</Cell>
+		<Cell/>
+		<Cell>A Lomtár mappa üres.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restored</Cell>
+		<Cell/>
+		<Cell>Visszaállítva: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_failed</Cell>
+		<Cell/>
+		<Cell>A mod visszaállítása sikertelen: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_confirm</Cell>
+		<Cell/>
+		<Cell>Törlöd a(z) {0} tárgyat ebből a modból?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_rule</Cell>
+		<Cell/>
+		<Cell>Szabály törlése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_title</Cell>
+		<Cell/>
+		<Cell>Tárgy törlése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_deleted</Cell>
+		<Cell/>
+		<Cell>A(z) {0} tárgy törölve.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recent_mods</Cell>
+		<Cell/>
+		<Cell>Nemrég megnyitva</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_bumped</Cell>
+		<Cell/>
+		<Cell>A verzió {0} értékre emelve (az exportálás megváltozott)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_conflicts</Cell>
+		<Cell/>
+		<Cell>Figyelmeztetés: {0} ütköző fájl ebben az összeállításban</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_replace_icon</Cell>
+		<Cell/>
+		<Cell>Ikon cseréje…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_icon_replaced</Cell>
+		<Cell/>
+		<Cell>Ikon cserélve: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_audio</Cell>
+		<Cell/>
+		<Cell>Hang</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_config</Cell>
+		<Cell/>
+		<Cell>Konfiguráció (.cfg)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_materials</Cell>
+		<Cell/>
+		<Cell>Anyagok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_files</Cell>
+		<Cell/>
+		<Cell>Fájlok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skin</Cell>
+		<Cell/>
+		<Cell>Skin / Rejtési csoportok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge</Cell>
+		<Cell/>
+		<Cell>Pakok egyesítése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scripts</Cell>
+		<Cell/>
+		<Cell>Szkriptek (Lua)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_disk_space</Cell>
+		<Cell/>
+		<Cell>Nincs elég lemezterület ehhez: {0} – szükséges: {1}, csak {2} szabad itt: {3}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_unsafe_path</Cell>
+		<Cell/>
+		<Cell>Letiltott nem biztonságos bejegyzés: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_limit</Cell>
+		<Cell/>
+		<Cell>Korlát túllépve: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_parse</Cell>
+		<Cell/>
+		<Cell>Nem sikerült feldolgozni: {0}: {1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_title</Cell>
+		<Cell/>
+		<Cell>Exportálási előnézet — megváltozó fájlok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_write</Cell>
+		<Cell/>
+		<Cell>Írás:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_prune</Cell>
+		<Cell/>
+		<Cell>Elavult törlése:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_backup</Cell>
+		<Cell/>
+		<Cell>Visszaállítási biztonsági mentés:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_none</Cell>
+		<Cell/>
+		<Cell>Nem íródnak pak fájlok.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export</Cell>
+		<Cell/>
+		<Cell>Exportálás</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo</Cell>
+		<Cell/>
+		<Cell>Visszavonás</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_redo</Cell>
+		<Cell/>
+		<Cell>Újra</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo_hint</Cell>
+		<Cell/>
+		<Cell>Ctrl+Z / Ctrl+Shift+Z, ha nincs szövegmező fókuszban</Cell>
+	</Row>
 </Table>

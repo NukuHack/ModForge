@@ -70,11 +70,11 @@ scripts/                repository checks
 
 The UI texts live as plain XML in `assets/localization/<Language>.xml` (one `Row` =
 key, unused cell, text) and are embedded into the binary at compile time. A missing
-key falls back to English. `python3 scripts/check-localization.py` (also run by CI)
-fails on malformed files, duplicate keys, placeholder mismatches and keys
-that the code uses but `English.xml` does not define. It also prints a
-per-language coverage summary (% of English keys present); missing keys
-fall back to English, so low coverage warns but never fails.
+key falls back to English at runtime. `python3 scripts/check-localization.py`
+(also run by CI) fails on malformed files, duplicate keys, placeholder
+mismatches, keys the code uses but `English.xml` does not define, English
+keys nothing uses. A language missing a key is a warning, not a
+failure: 100% coverage in all 16 locales is the goal, not a gate.
 
 ## CI and releases
 

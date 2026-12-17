@@ -3,7 +3,7 @@
 	<Row>
 		<Cell>ui_home</Cell>
 		<Cell/>
-		<Cell>Start</Cell>
+		<Cell>Startseite</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_back</Cell>
@@ -21,16 +21,6 @@
 		<Cell>Kategorie:</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_comment</Cell>
-		<Cell/>
-		<Cell>Kommentar</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_comment_placeholder</Cell>
-		<Cell/>
-		<Cell>Optionale Beschreibung</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_go</Cell>
 		<Cell/>
 		<Cell>LOS</Cell>
@@ -39,16 +29,6 @@
 		<Cell>ui_id</Cell>
 		<Cell/>
 		<Cell>ID:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_instruction</Cell>
-		<Cell/>
-		<Cell>Wählen Sie eine Datei, einen Ordner oder ein Archiv (.pak / .zip) zum Konvertieren aus.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert</Cell>
-		<Cell/>
-		<Cell>Bildkonvertierung</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_items</Cell>
@@ -71,19 +51,9 @@
 		<Cell>Sturm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_loaded</Cell>
+		<Cell>ui_items_tbl_note</Cell>
 		<Cell/>
-		<Cell>Geladene Gegenstände</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mods_loaded</Cell>
-		<Cell/>
-		<Cell>Geladene Mods</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert_window</Cell>
-		<Cell/>
-		<Cell>KDC2 Bild</Cell>
+		<Cell>Tabellenänderungen werden als XML-Tabellen-Overrides exportiert; das Schreiben binärer .tbl-Dateien wird noch nicht unterstützt.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_lang</Cell>
@@ -98,7 +68,7 @@
 	<Row>
 		<Cell>ui_local_not_found</Cell>
 		<Cell/>
-		<Cell>Keine Lokalisierungsschlüssel dafür gefunden.</Cell>
+		<Cell>Keine Lokalisierungsschlüssel hierfür gefunden.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod</Cell>
@@ -173,17 +143,12 @@
 	<Row>
 		<Cell>ui_navigate_page</Cell>
 		<Cell/>
-		<Cell>Navigiert zu {0}</Cell>
+		<Cell>Zu {0} gewechselt</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_no_item</Cell>
 		<Cell/>
 		<Cell>Kein Gegenstand ausgewählt.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_open_dir</Cell>
-		<Cell/>
-		<Cell>Verzeichnis öffnen</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_open_game_dir</Cell>
@@ -221,16 +186,6 @@
 		<Cell>Daten aktualisiert</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_rule_name</Cell>
-		<Cell/>
-		<Cell>Regelname *</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_rule_name_placeholder</Cell>
-		<Cell/>
-		<Cell>z.B. cool_ppl</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_save_changes</Cell>
 		<Cell/>
 		<Cell>Änderungen speichern</Cell>
@@ -261,6 +216,56 @@
 		<Cell>Einstellungen gespeichert</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_update_check</Cell>
+		<Cell/>
+		<Cell>Beim Start auf Updates prüfen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_check_env</Cell>
+		<Cell/>
+		<Cell>(durch MODFORGE_NO_UPDATE_CHECK deaktiviert)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_usage</Cell>
+		<Cell/>
+		<Cell>Papierkorb (gelöschte Mods): {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_usage</Cell>
+		<Cell/>
+		<Cell>Export-Backups: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash</Cell>
+		<Cell/>
+		<Cell>Papierkorb leeren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups</Cell>
+		<Cell/>
+		<Cell>Backups löschen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash_confirm</Cell>
+		<Cell/>
+		<Cell>Alles im Papierkorb endgültig löschen? Gelöschte Mods darin können danach nicht wiederhergestellt werden.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups_confirm</Cell>
+		<Cell/>
+		<Cell>Alle Export-Backups endgültig löschen? Eine Rückkehr zu früheren Exporten ist dann nicht mehr möglich.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_emptied</Cell>
+		<Cell/>
+		<Cell>Papierkorb geleert</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_cleared</Cell>
+		<Cell/>
+		<Cell>Export-Backups gelöscht</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_type</Cell>
 		<Cell/>
 		<Cell>Typ:</Cell>
@@ -269,11 +274,6 @@
 		<Cell>ui_username_placeholder</Cell>
 		<Cell/>
 		<Cell>Ihr Name (wird als Mod-Autor verwendet)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_back_to_items</Cell>
-		<Cell/>
-		<Cell>Zurück zu den Gegenständen</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_unsaved_changes</Cell>
@@ -303,7 +303,7 @@
 	<Row>
 		<Cell>ui_mod_modifies_level</Cell>
 		<Cell/>
-		<Cell>Verändert Level</Cell>
+		<Cell>Verändert das Level</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_supported_versions</Cell>
@@ -328,7 +328,7 @@
 	<Row>
 		<Cell>ui_manifest_saved</Cell>
 		<Cell/>
-		<Cell>Manifest gespeichert für {0}</Cell>
+		<Cell>Manifest für {0} gespeichert</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_manifest_save_failed</Cell>
@@ -341,24 +341,14 @@
 		<Cell>Mod als PAK exportiert: {0}</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_export_failed</Cell>
-		<Cell/>
-		<Cell>Export des Mods fehlgeschlagen</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_delete_mod_confirm</Cell>
 		<Cell/>
-		<Cell>Sind Sie sicher, dass Sie den Mod &apos;&apos;{0}&apos;&apos; löschen möchten?\nDadurch wird der Mod-Ordner aus Ihrem Spielverzeichnis entfernt.</Cell>
+		<Cell>Sind Sie sicher, dass Sie den Mod ''{0}'' löschen möchten?\nDadurch wird der Mod-Ordner aus Ihrem Spielverzeichnis entfernt.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_confirm_delete</Cell>
 		<Cell/>
 		<Cell>Löschen bestätigen</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mod_deleted</Cell>
-		<Cell/>
-		<Cell>Mod gelöscht: {0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_delete_failed</Cell>
@@ -416,11 +406,6 @@
 		<Cell>Name des Autors</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_no_path_selected</Cell>
-		<Cell/>
-		<Cell>Kein Pfad ausgewählt</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_open_folder</Cell>
 		<Cell/>
 		<Cell>Ordner öffnen</Cell>
@@ -431,66 +416,6 @@
 		<Cell>...</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_conversion_complete</Cell>
-		<Cell/>
-		<Cell>Konvertierung abgeschlossen:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_failed</Cell>
-		<Cell/>
-		<Cell>Konvertierung fehlgeschlagen</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_direction</Cell>
-		<Cell/>
-		<Cell>Richtung</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_source</Cell>
-		<Cell/>
-		<Cell>Quelle</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_convert_target</Cell>
-		<Cell/>
-		<Cell>Wählen Sie die zu konvertierende Datei, den Ordner oder das Archiv aus</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_what_to_convert</Cell>
-		<Cell/>
-		<Cell>Wählen Sie aus, was Sie konvertieren möchten</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_unknown_error</Cell>
-		<Cell/>
-		<Cell>Unbekannter Fehler — überprüfen Sie das Anwendungsprotokoll für Details.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_output_info</Cell>
-		<Cell/>
-		<Cell>Ausgabe wurde neben der Quelle geschrieben (Archive erhalten einen _converted/ Ordner)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_error_title</Cell>
-		<Cell/>
-		<Cell>Konvertierungsfehler</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_reason</Cell>
-		<Cell/>
-		<Cell>Grund</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_done_title</Cell>
-		<Cell/>
-		<Cell>Fertig</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_convert_images</Cell>
-		<Cell/>
-		<Cell>Bilder konvertieren</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
 		<Cell/>
 		<Cell>Spieldaten beim Start laden</Cell>
@@ -498,7 +423,7 @@
 	<Row>
 		<Cell>ui_app_subtitle</Cell>
 		<Cell/>
-		<Cell>Kingdom Come: Deliverance II – Mod Tool</Cell>
+		<Cell>Kingdom Come: Deliverance II – Mod-Tool</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_select_entry</Cell>
@@ -511,49 +436,14 @@
 		<Cell>Attribut</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_value</Cell>
-		<Cell/>
-		<Cell>Wert</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_item_context</Cell>
-		<Cell/>
-		<Cell>GEGENSTANDSKONTEXT</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_path</Cell>
 		<Cell/>
 		<Cell>Pfad:</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_mod_source_tip</Cell>
-		<Cell/>
-		<Cell>Quellmod (Basis Spiel oder Benutzermod)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_language_tip</Cell>
-		<Cell/>
-		<Cell>Anzuzeigende Sprache</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_filter_by_attribute_tip</Cell>
-		<Cell/>
-		<Cell>Nach Attributhinweis filtern</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_entries</Cell>
-		<Cell/>
-		<Cell>Einträge</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mods_not_Found</Cell>
 		<Cell/>
-		<Cell>&quot;— keine Mods gefunden —&quot;</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_detail</Cell>
-		<Cell/>
-		<Cell>Detail</Cell>
+		<Cell>"— keine Mods gefunden —"</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_copy_key</Cell>
@@ -566,109 +456,843 @@
 		<Cell>Wert kopieren</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_go_to_item_edit</Cell>
-		<Cell/>
-		<Cell>Zur Gegenstandsbearbeitung</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_base_game</Cell>
 		<Cell/>
-		<Cell>Basis Spiel</Cell>
+		<Cell>Basisspiel</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_search_keys_or_values</Cell>
 		<Cell/>
 		<Cell>Schlüssel oder Werte suchen…</Cell>
 	</Row>
-
-	<!-- German -->
-	<Row><Cell>ui_copy_id</Cell><Cell/><Cell>ID kopieren</Cell></Row>
-	<Row><Cell>ui_copy_all_details</Cell><Cell/><Cell>Alle Details kopieren</Cell></Row>
-	<Row><Cell>ui_edit_item</Cell><Cell/><Cell>Gegenstand bearbeiten</Cell></Row>
-	<Row><Cell>ui_edit_lang</Cell><Cell/><Cell>Sprache bearbeiten</Cell></Row>
-	<Row><Cell>ui_add_to_mod</Cell><Cell/><Cell>Zu Mod hinzufügen</Cell></Row>
-	<Row><Cell>ui_add_to_mod_title</Cell><Cell/><Cell>Zu Mod hinzufügen</Cell></Row>
-	<Row><Cell>ui_add_to_mod_prompt</Cell><Cell/><Cell>Wählen Sie einen Mod aus, zu dem dieser Gegenstand hinzugefügt werden soll:</Cell></Row>
-	<Row><Cell>ui_add</Cell><Cell/><Cell>Hinzufügen</Cell></Row>
-	<Row><Cell>ui_cancel</Cell><Cell/><Cell>Abbrechen</Cell></Row>
-	<Row><Cell>ui_copied_id</Cell><Cell/><Cell>ID kopiert: {0}</Cell></Row>
-	<Row><Cell>ui_copied_all_details</Cell><Cell/><Cell>Alle Details in die Zwischenablage kopiert</Cell></Row>
-	<Row><Cell>ui_copied_key</Cell><Cell/><Cell>Schlüssel kopiert: {0}</Cell></Row>
-	<Row><Cell>ui_copied_value</Cell><Cell/><Cell>Wert kopiert</Cell></Row>
-	<Row><Cell>ui_target_mod</Cell><Cell/><Cell>Ziel-Mod:</Cell></Row>
-	<Row><Cell>ui_attributes</Cell><Cell/><Cell>Attribute</Cell></Row>
-	<Row><Cell>ui_linked_items</Cell><Cell/><Cell>Verknüpfte Gegenstände</Cell></Row>
-	<Row><Cell>ui_live_preview</Cell><Cell/><Cell>Live-Vorschau</Cell></Row>
-	<Row><Cell>ui_localization_entries</Cell><Cell/><Cell>Lokalisierungseinträge</Cell></Row>
-	<Row><Cell>ui_select_item</Cell><Cell/><Cell>Wählen Sie einen Gegenstand</Cell></Row>
-	<Row><Cell>ui_details_appear_here</Cell><Cell/><Cell>Details erscheinen hier.</Cell></Row>
-	<Row><Cell>ui_no_item_selected</Cell><Cell/><Cell>Kein Gegenstand ausgewählt</Cell></Row>
-	<Row><Cell>ui_no_item_selected_hint</Cell><Cell/><Cell>Kein Gegenstand ausgewählt — gehen Sie zu Gegenstände und klicken Sie mit der rechten Maustaste auf einen Eintrag.</Cell></Row>
-	<Row><Cell>ui_select_mod_first</Cell><Cell/><Cell>Bitte wählen Sie zuerst einen Mod aus</Cell></Row>
-	<Row><Cell>ui_item_added_to_mod</Cell><Cell/><Cell>Gegenstand zu Mod hinzugefügt: {0}</Cell></Row>
-	<Row><Cell>ui_item_changes_saved</Cell><Cell/><Cell>Änderungen am Gegenstand gespeichert</Cell></Row>
-	<Row><Cell>ui_translation_not_found</Cell><Cell/><Cell>(Übersetzung nicht gefunden)</Cell></Row>
-	<Row><Cell>ui_click_to_copy_key</Cell><Cell/><Cell>Klicken, um Schlüssel zu kopieren</Cell></Row>
-	<Row><Cell>ui_lang_edit_empty_preview</Cell><Cell/><Cell>Kein Gegenstand ausgewählt oder keine Sprachschlüssel gefunden.</Cell></Row>
-	<Row><Cell>ui_language</Cell><Cell/><Cell>Sprache</Cell></Row>
-	<Row><Cell>ui_unknown_language</Cell><Cell/><Cell>Unbekannte Sprache</Cell></Row>
-	<Row><Cell>ui_no_entries_to_add</Cell><Cell/><Cell>Keine Einträge zum Hinzufügen</Cell></Row>
-	<Row><Cell>ui_entries_added</Cell><Cell/><Cell>{0} Einträge hinzugefügt</Cell></Row>
-	<Row><Cell>ui_no_localization_data</Cell><Cell/><Cell>Keine Lokalisierungsdaten für {0}</Cell></Row>
-	<Row><Cell>ui_localization_loaded</Cell><Cell/><Cell>{0} Lokalisierungseinträge geladen</Cell></Row>
-	<Row><Cell>ui_no_items_to_display</Cell><Cell/><Cell>Keine Gegenstände anzuzeigen</Cell></Row>
-	<Row><Cell>ui_showing_items</Cell><Cell/><Cell>Zeige {0} Gegenstände</Cell></Row>
-	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>KCD Textur-Exporteur</Cell></Row>
-	<Row><Cell>ui_kcd_input_label</Cell><Cell/><Cell>Eingabe (DDS-Datei oder Ordner):</Cell></Row>
-	<Row><Cell>ui_kcd_output_label</Cell><Cell/><Cell>Ausgabe (TIFF-Datei oder Ordner):</Cell></Row>
-	<Row><Cell>ui_kcd_file</Cell><Cell/><Cell>Datei...</Cell></Row>
-	<Row><Cell>ui_kcd_folder</Cell><Cell/><Cell>Ordner...</Cell></Row>
-	<Row><Cell>ui_kcd_options</Cell><Cell/><Cell>Optionen</Cell></Row>
-	<Row><Cell>ui_kcd_save_raw</Cell><Cell/><Cell>Rohe DDS speichern</Cell></Row>
-	<Row><Cell>ui_kcd_separate_gloss</Cell><Cell/><Cell>Glanz-Map trennen</Cell></Row>
-	<Row><Cell>ui_kcd_delete_source</Cell><Cell/><Cell>Quelldateien löschen</Cell></Row>
-	<Row><Cell>ui_kcd_recursive</Cell><Cell/><Cell>Unterordner verarbeiten</Cell></Row>
-	<Row><Cell>ui_kcd_convert</Cell><Cell/><Cell>Konvertieren</Cell></Row>
-	<Row><Cell>ui_kcd_log</Cell><Cell/><Cell>Protokoll</Cell></Row>
-	<Row><Cell>ui_kcd_select_dds_file</Cell><Cell/><Cell>DDS-Datei auswählen</Cell></Row>
-	<Row><Cell>ui_kcd_save_tiff_as</Cell><Cell/><Cell>TIFF-Datei speichern unter</Cell></Row>
-	<Row><Cell>ui_kcd_missing_paths</Cell><Cell/><Cell>Bitte wählen Sie sowohl Eingabe- als auch Ausgabepfad.</Cell></Row>
-	<Row><Cell>ui_kcd_log_starting</Cell><Cell/><Cell>Konvertierung wird gestartet...</Cell></Row>
-	<Row><Cell>ui_kcd_log_input</Cell><Cell/><Cell>Eingabe: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_output</Cell><Cell/><Cell>Ausgabe: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_batch</Cell><Cell/><Cell>Stapelkonvertierung von {0} (rekursiv: {1})</Cell></Row>
-	<Row><Cell>ui_kcd_log_single</Cell><Cell/><Cell>Konvertiere einzelne Datei: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_invalid_input</Cell><Cell/><Cell>Eingabepfad ist keine .dds-Datei oder ein Verzeichnis: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_done</Cell><Cell/><Cell>Konvertierung erfolgreich abgeschlossen!</Cell></Row>
-	<Row><Cell>ui_kcd_log_error</Cell><Cell/><Cell>FEHLER: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_success_message</Cell><Cell/><Cell>Konvertierung abgeschlossen!</Cell></Row>
-	<Row><Cell>ui_kcd_failed_message</Cell><Cell/><Cell>Konvertierung fehlgeschlagen: {0}</Cell></Row>
-	<Row><Cell>ui_generated_id</Cell><Cell/><Cell>Neue ID generiert</Cell></Row>
-	<Row><Cell>ui_generate_id</Cell><Cell/><Cell>Neue ID generieren</Cell></Row>
-	<Row><Cell>ui_archive_title</Cell><Cell/><Cell>Archiv</Cell></Row>
-	<Row><Cell>ui_archive_description</Cell><Cell/><Cell>Packen Sie einen Ordner in ein .pak- / .zip-Archiv oder entpacken Sie ein vorhandenes Archiv in einen Ordner.</Cell></Row>
-	<Row><Cell>ui_archive_mode_decompress</Cell><Cell/><Cell>Dekomprimieren</Cell></Row>
-	<Row><Cell>ui_archive_mode_compress</Cell><Cell/><Cell>Komprimieren</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_decompress</Cell><Cell/><Cell>Wählen Sie eine Archivdatei (.pak / .zip) zum Extrahieren aus.</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_compress</Cell><Cell/><Cell>Wählen Sie einen Ordner, der in ein Archiv gepackt werden soll.</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_decompress</Cell><Cell/><Cell>Wählen Sie einen Zielordner für die extrahierten Dateien.</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_compress</Cell><Cell/><Cell>Wählen Sie den Speicherort für die Ausgabe-.pak-Datei.</Cell></Row>
-	<Row><Cell>ui_archive_input</Cell><Cell/><Cell>Eingabe</Cell></Row>
-	<Row><Cell>ui_archive_output</Cell><Cell/><Cell>Ausgabe</Cell></Row>
-	<Row><Cell>ui_archive_no_input</Cell><Cell/><Cell>Keine Eingabe ausgewählt</Cell></Row>
-	<Row><Cell>ui_archive_no_output</Cell><Cell/><Cell>Keine Ausgabe ausgewählt</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive</Cell><Cell/><Cell>Archivdatei auswählen</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive_desc</Cell><Cell/><Cell>Archivdateien (.pak, .zip)</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder</Cell><Cell/><Cell>Quellordner auswählen</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder_desc</Cell><Cell/><Cell>Zu komprimierender Ordner</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder</Cell><Cell/><Cell>Ausgabeordner auswählen</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder_desc</Cell><Cell/><Cell>Zielordner</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file</Cell><Cell/><Cell>Ausgabedatei auswählen</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file_desc</Cell><Cell/><Cell>Archiv-Ausgabedatei</Cell></Row>
-	<Row><Cell>ui_archive_not_archive</Cell><Cell/><Cell>Die ausgewählte Datei ist kein gültiges Archiv: {0}</Cell></Row>
-	<Row><Cell>ui_archive_success</Cell><Cell/><Cell>{0} erfolgreich abgeschlossen.</Cell></Row>
-	<Row><Cell>ui_archive_failed</Cell><Cell/><Cell>Archivvorgang fehlgeschlagen</Cell></Row>
-	<Row><Cell>ui_archive_failed_reason</Cell><Cell/><Cell>Überprüfen Sie die Protokolle für Details.</Cell></Row>
-	<Row><Cell>ui_archive_error_title</Cell><Cell/><Cell>Vorgang fehlgeschlagen</Cell></Row>
-	<Row><Cell>ui_archive_done_title</Cell><Cell/><Cell>Vorgang abgeschlossen</Cell></Row>
+	<Row>
+		<Cell>ui_copy_id</Cell>
+		<Cell/>
+		<Cell>ID kopieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_all_details</Cell>
+		<Cell/>
+		<Cell>Alle Details kopieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_console_command</Cell>
+		<Cell/>
+		<Cell>Konsolenbefehl kopieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_item</Cell>
+		<Cell/>
+		<Cell>Gegenstand bearbeiten</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_lang</Cell>
+		<Cell/>
+		<Cell>Sprache bearbeiten</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod</Cell>
+		<Cell/>
+		<Cell>Zum Mod hinzufügen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_title</Cell>
+		<Cell/>
+		<Cell>Zum Mod hinzufügen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_prompt</Cell>
+		<Cell/>
+		<Cell>Wählen Sie einen Mod aus, zu dem dieser Gegenstand hinzugefügt werden soll:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add</Cell>
+		<Cell/>
+		<Cell>Hinzufügen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel</Cell>
+		<Cell/>
+		<Cell>Abbrechen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_id</Cell>
+		<Cell/>
+		<Cell>ID kopiert: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_all_details</Cell>
+		<Cell/>
+		<Cell>Alle Details in die Zwischenablage kopiert</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_console_command</Cell>
+		<Cell/>
+		<Cell>Konsolenbefehl kopiert: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_key</Cell>
+		<Cell/>
+		<Cell>Schlüssel kopiert: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_value</Cell>
+		<Cell/>
+		<Cell>Wert kopiert</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_target_mod</Cell>
+		<Cell/>
+		<Cell>Ziel-Mod:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_attributes</Cell>
+		<Cell/>
+		<Cell>Attribute</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_live_preview</Cell>
+		<Cell/>
+		<Cell>Live-Vorschau</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_item</Cell>
+		<Cell/>
+		<Cell>Wählen Sie einen Gegenstand aus</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_details_appear_here</Cell>
+		<Cell/>
+		<Cell>Details erscheinen hier.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_mod_first</Cell>
+		<Cell/>
+		<Cell>Bitte wählen Sie zuerst einen Mod aus</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_added_to_mod</Cell>
+		<Cell/>
+		<Cell>Gegenstand zum Mod hinzugefügt: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_changes_saved</Cell>
+		<Cell/>
+		<Cell>Änderungen am Gegenstand gespeichert</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_language</Cell>
+		<Cell/>
+		<Cell>Sprache</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_to_add</Cell>
+		<Cell/>
+		<Cell>Keine Einträge zum Hinzufügen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_entries_added</Cell>
+		<Cell/>
+		<Cell>{0} Einträge hinzugefügt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_localization_data</Cell>
+		<Cell/>
+		<Cell>Keine Lokalisierungsdaten für {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_items_to_display</Cell>
+		<Cell/>
+		<Cell>Keine Gegenstände zum Anzeigen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_title</Cell>
+		<Cell/>
+		<Cell>KCD-Textur-Exporter / -Importer</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_label</Cell>
+		<Cell/>
+		<Cell>Eingabe (DDS-Datei oder Ordner):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_exporter</Cell>
+		<Cell/>
+		<Cell>Textur-Exporter</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_importer</Cell>
+		<Cell/>
+		<Cell>Textur-Importer</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_import_label</Cell>
+		<Cell/>
+		<Cell>Eingabe (TIFF/PNG-Datei oder Ordner):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_import_label</Cell>
+		<Cell/>
+		<Cell>Ausgabe (DDS-Datei oder Ordner):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_combined</Cell>
+		<Cell/>
+		<Cell>Eine kombinierte DDS schreiben (keine aufgeteilten Teile)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_label</Cell>
+		<Cell/>
+		<Cell>Ausgabe (TIFF-Datei oder Ordner):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_file</Cell>
+		<Cell/>
+		<Cell>Datei...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_folder</Cell>
+		<Cell/>
+		<Cell>Ordner...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_options</Cell>
+		<Cell/>
+		<Cell>Optionen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_raw</Cell>
+		<Cell/>
+		<Cell>Rohes DDS speichern</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_separate_gloss</Cell>
+		<Cell/>
+		<Cell>Separate Glanz-Map</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_delete_source</Cell>
+		<Cell/>
+		<Cell>Quelldateien löschen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_recursive</Cell>
+		<Cell/>
+		<Cell>Unterordner verarbeiten</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_convert</Cell>
+		<Cell/>
+		<Cell>Konvertieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log</Cell>
+		<Cell/>
+		<Cell>Protokoll</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_missing_paths</Cell>
+		<Cell/>
+		<Cell>Bitte wählen Sie sowohl Eingabe- als auch Ausgabepfad.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_starting</Cell>
+		<Cell/>
+		<Cell>Konvertierung wird gestartet...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_input</Cell>
+		<Cell/>
+		<Cell>Eingabe: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_output</Cell>
+		<Cell/>
+		<Cell>Ausgabe: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_done</Cell>
+		<Cell/>
+		<Cell>Konvertierung erfolgreich abgeschlossen!</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_success_message</Cell>
+		<Cell/>
+		<Cell>Konvertierung abgeschlossen!</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_failed_message</Cell>
+		<Cell/>
+		<Cell>Konvertierung fehlgeschlagen: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_generate_id</Cell>
+		<Cell/>
+		<Cell>Neue ID generieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_title</Cell>
+		<Cell/>
+		<Cell>Archiv</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_description</Cell>
+		<Cell/>
+		<Cell>Packen Sie einen Ordner in ein .pak- / .zip-Archiv oder entpacken Sie ein vorhandenes Archiv in einen Ordner.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_decompress</Cell>
+		<Cell/>
+		<Cell>Entpacken</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_compress</Cell>
+		<Cell/>
+		<Cell>Packen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_decompress</Cell>
+		<Cell/>
+		<Cell>Wählen Sie eine Archivdatei (.pak / .zip) zum Extrahieren aus.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_compress</Cell>
+		<Cell/>
+		<Cell>Wählen Sie einen Ordner, der in ein Archiv gepackt werden soll.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_decompress</Cell>
+		<Cell/>
+		<Cell>Wählen Sie einen Zielordner für die extrahierten Dateien.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_compress</Cell>
+		<Cell/>
+		<Cell>Wählen Sie den Speicherort für die Ausgabe-.pak-Datei.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_not_archive</Cell>
+		<Cell/>
+		<Cell>Die ausgewählte Datei ist kein gültiges Archiv: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_success</Cell>
+		<Cell/>
+		<Cell>{0} erfolgreich abgeschlossen.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed</Cell>
+		<Cell/>
+		<Cell>Archivvorgang fehlgeschlagen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed_reason</Cell>
+		<Cell/>
+		<Cell>Sehen Sie im Protokoll nach.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_error_title</Cell>
+		<Cell/>
+		<Cell>Vorgang fehlgeschlagen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_done_title</Cell>
+		<Cell/>
+		<Cell>Vorgang abgeschlossen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadouts</Cell>
+		<Cell/>
+		<Cell>Loadouts</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save</Cell>
+		<Cell/>
+		<Cell>Speichern</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply</Cell>
+		<Cell/>
+		<Cell>mod_order.txt schreiben</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_clear</Cell>
+		<Cell/>
+		<Cell>Leeren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_available</Cell>
+		<Cell/>
+		<Cell>Verfügbare Mods</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_active</Cell>
+		<Cell/>
+		<Cell>Loadout (Ladereihenfolge)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_buffs</Cell>
+		<Cell/>
+		<Cell>Kombinierte Buff-Parameter</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_add</Cell>
+		<Cell/>
+		<Cell>Hinzufügen →</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_remove</Cell>
+		<Cell/>
+		<Cell>← Entfernen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_up</Cell>
+		<Cell/>
+		<Cell>Nach oben</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_down</Cell>
+		<Cell/>
+		<Cell>Nach unten</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_saved</Cell>
+		<Cell/>
+		<Cell>Loadouts gespeichert</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save_failed</Cell>
+		<Cell/>
+		<Cell>Loadouts konnten nicht gespeichert werden: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_no_gamedir</Cell>
+		<Cell/>
+		<Cell>Legen Sie zuerst das Spielverzeichnis in den Einstellungen fest</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_applied</Cell>
+		<Cell/>
+		<Cell>Loadout {0} in mod_order.txt geschrieben</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply_failed</Cell>
+		<Cell/>
+		<Cell>mod_order.txt konnte nicht geschrieben werden: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install</Cell>
+		<Cell/>
+		<Cell>Archiv installieren…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_installed</Cell>
+		<Cell/>
+		<Cell>Installiert: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install_failed</Cell>
+		<Cell/>
+		<Cell>Installation fehlgeschlagen – {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir</Cell>
+		<Cell/>
+		<Cell>Ordner für Mod-Downloads</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir_placeholder</Cell>
+		<Cell/>
+		<Cell>Wo Sie Mod-Archive herunterladen (optional)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_invalid</Cell>
+		<Cell/>
+		<Cell>Kein gültiger Spielordner: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_set</Cell>
+		<Cell/>
+		<Cell>Spielverzeichnis festgelegt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_missing</Cell>
+		<Cell/>
+		<Cell>kein Ordner ausgewählt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_data</Cell>
+		<Cell/>
+		<Cell>Data-Ordner fehlt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_localization</Cell>
+		<Cell/>
+		<Cell>Localization-Ordner fehlt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_tables</Cell>
+		<Cell/>
+		<Cell>Data/Tables.pak fehlt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_remember_paths</Cell>
+		<Cell/>
+		<Cell>Pfade merken</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_empty</Cell>
+		<Cell/>
+		<Cell>Ein namenloser Modder? Inakzeptabel.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_henry</Cell>
+		<Cell/>
+		<Cell>Sie können nicht Henry sein. Er ist schon damit beschäftigt, hungrig zu werden.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hans</Cell>
+		<Cell/>
+		<Cell>Ach, Hans ist wahrlich ein häufiger Name – aber versuchen Sie doch etwas weniger... Bäuerliches, wenn ich bitten darf.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hanush</Cell>
+		<Cell/>
+		<Cell>Meister Hanush verbietet die Verwendung dieses Namens hier. Wählen Sie weise, sonst erzürnen Sie den Gelehrten.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_radzig</Cell>
+		<Cell/>
+		<Cell>Radzigs Schatten ist groß; nur ein Radzig darf dieses Reich zieren. Wählen Sie einen anderen Namen, tapfere Seele.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_brabant</Cell>
+		<Cell/>
+		<Cell>Brabants Ländereien sind bereits vergeben. Verwenden Sie einen anderen Namen, es sei denn, Sie suchen eine Fehde.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_divish</Cell>
+		<Cell/>
+		<Cell>Divish mag der treue Ehemann sein, aber Gerüchte folgen diesem Namen. Wählen Sie lieber einen anderen, bevor sie Ihnen wie ein Schatten folgen.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_modid_invalid</Cell>
+		<Cell/>
+		<Cell>Ungültige Mod-ID ''{0}'': Das Spiel akzeptiert nur Kleinbuchstaben und Unterstriche (keine Ziffern oder Leerzeichen).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trashed</Cell>
+		<Cell/>
+		<Cell>{0} wurde in den Papierkorb-Ordner verschoben: {1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_title</Cell>
+		<Cell/>
+		<Cell>Kingdom Come: Deliverance II läuft</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_export_confirm</Cell>
+		<Cell/>
+		<Cell>Das Spiel kann Mod-Dateien sperren, während es läuft, sodass der Export mittendrin fehlschlagen könnte. Trotzdem exportieren?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_install_confirm</Cell>
+		<Cell/>
+		<Cell>Das Spiel kann Mod-Dateien sperren, während es läuft, sodass die Installation mittendrin fehlschlagen könnte. Trotzdem installieren?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_errors</Cell>
+		<Cell/>
+		<Cell>{0} Problem(e) und {1} Warnung(en) in Ihren Gegenständen gefunden – trotzdem exportieren?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_warnings</Cell>
+		<Cell/>
+		<Cell>{1} Warnung(en) in Ihren Gegenständen gefunden – trotzdem exportieren?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_toggle</Cell>
+		<Cell/>
+		<Cell>Umschalten: Henrys Startinventar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_not_in_mod</Cell>
+		<Cell/>
+		<Cell>Fügen Sie diesen Gegenstand zuerst zu einem Mod hinzu (und legen Sie das Spielverzeichnis fest).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_added</Cell>
+		<Cell/>
+		<Cell>{0} befindet sich in Henrys Startinventar (bei neuen Spielen).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_removed</Cell>
+		<Cell/>
+		<Cell>{0} aus Henrys Startinventar entfernt.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_invalid_ids</Cell>
+		<Cell/>
+		<Cell>Ungültige Mod-IDs (das Spiel ignoriert sie möglicherweise): {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts</Cell>
+		<Cell/>
+		<Cell>Konfliktprüfung</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scan</Cell>
+		<Cell/>
+		<Cell>Mods scannen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist</Cell>
+		<Cell/>
+		<Cell>Whitelist</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_export</Cell>
+		<Cell/>
+		<Cell>Bericht exportieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_lookup_names</Cell>
+		<Cell/>
+		<Cell>Workshop-Namen online nachschlagen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_mods</Cell>
+		<Cell/>
+		<Cell>Gescannte Mods</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_found</Cell>
+		<Cell/>
+		<Cell>Konflikte (Mods / Dateien)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hidden</Cell>
+		<Cell/>
+		<Cell>Durch Whitelist ausgeblendet (Dateien)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hint</Cell>
+		<Cell/>
+		<Cell>Klicken Sie auf ''Mods scannen'', um nach Dateien zu suchen, die mehr als ein Mod mitbringt (Mods-Ordner und Steam Workshop). Überschneidende Dateien sind nur ein grober Anhaltspunkt – sie bedeuten nicht immer, dass zwei Mods inkompatibel sind.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scanning</Cell>
+		<Cell/>
+		<Cell>Mod-Archive werden gescannt…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_warnings</Cell>
+		<Cell/>
+		<Cell>Warnungen:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_exported</Cell>
+		<Cell/>
+		<Cell>Bericht gespeichert: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist_help</Cell>
+		<Cell/>
+		<Cell>Wählen Sie Mods aus, deren Überschneidungen Sie als harmlos kennen (z. B. Patches, die einen anderen Mod überlagern sollen). Konflikte mit einem ausgewählten Mod werden ausgeblendet. Strg-/Umschalt-Klick, um mehrere auszuwählen.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_path_prefix</Cell>
+		<Cell/>
+		<Cell>Pak-Präfix</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_prefix</Cell>
+		<Cell/>
+		<Cell>Präfix löschen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_prefix</Cell>
+		<Cell/>
+		<Cell>Präfix kopieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_title</Cell>
+		<Cell/>
+		<Cell>Update verfügbar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_available</Cell>
+		<Cell/>
+		<Cell>ModForge {0} ist verfügbar (Sie verwenden {1}). Downloadseite öffnen?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore</Cell>
+		<Cell/>
+		<Cell>Gelöschten Mod wiederherstellen…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_pick</Cell>
+		<Cell/>
+		<Cell>Wählen Sie einen gelöschten Mod, der in den Mods-Ordner zurückgelegt werden soll:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trash_empty</Cell>
+		<Cell/>
+		<Cell>Der Papierkorb-Ordner ist leer.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restored</Cell>
+		<Cell/>
+		<Cell>Wiederhergestellt: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_failed</Cell>
+		<Cell/>
+		<Cell>Der Mod konnte nicht wiederhergestellt werden: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_confirm</Cell>
+		<Cell/>
+		<Cell>Gegenstand {0} aus diesem Mod löschen?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_rule</Cell>
+		<Cell/>
+		<Cell>Regel löschen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_title</Cell>
+		<Cell/>
+		<Cell>Gegenstand löschen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_deleted</Cell>
+		<Cell/>
+		<Cell>Gegenstand {0} gelöscht.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recent_mods</Cell>
+		<Cell/>
+		<Cell>Zuletzt geöffnet</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_bumped</Cell>
+		<Cell/>
+		<Cell>Version auf {0} erhöht (Export geändert)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_conflicts</Cell>
+		<Cell/>
+		<Cell>Warnung: {0} konfligierende Datei(en) in diesem Loadout</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_replace_icon</Cell>
+		<Cell/>
+		<Cell>Symbol ersetzen…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_icon_replaced</Cell>
+		<Cell/>
+		<Cell>Symbol für {0} ersetzt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_audio</Cell>
+		<Cell/>
+		<Cell>Audio</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_config</Cell>
+		<Cell/>
+		<Cell>Konfiguration (.cfg)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_materials</Cell>
+		<Cell/>
+		<Cell>Materialien</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_files</Cell>
+		<Cell/>
+		<Cell>Dateien</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skin</Cell>
+		<Cell/>
+		<Cell>Skin / Ausblendgruppen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge</Cell>
+		<Cell/>
+		<Cell>Paks zusammenführen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scripts</Cell>
+		<Cell/>
+		<Cell>Skripte (Lua)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_disk_space</Cell>
+		<Cell/>
+		<Cell>Nicht genug Speicherplatz für {0}: benötigt {1}, nur {2} frei auf {3}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_unsafe_path</Cell>
+		<Cell/>
+		<Cell>Unsicherer Eintrag blockiert: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_limit</Cell>
+		<Cell/>
+		<Cell>Limit überschritten: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_parse</Cell>
+		<Cell/>
+		<Cell>{0} konnte nicht geparst werden: {1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_title</Cell>
+		<Cell/>
+		<Cell>Exportvorschau — Dateien, die sich ändern werden</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_write</Cell>
+		<Cell/>
+		<Cell>Schreiben:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_prune</Cell>
+		<Cell/>
+		<Cell>Veraltete löschen:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_backup</Cell>
+		<Cell/>
+		<Cell>Rollback-Backup:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_none</Cell>
+		<Cell/>
+		<Cell>Es werden keine Pak-Dateien geschrieben.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export</Cell>
+		<Cell/>
+		<Cell>Exportieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo</Cell>
+		<Cell/>
+		<Cell>Rückgängig</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_redo</Cell>
+		<Cell/>
+		<Cell>Wiederholen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo_hint</Cell>
+		<Cell/>
+		<Cell>Strg+Z / Strg+Umschalt+Z, wenn kein Textfeld fokussiert ist</Cell>
+	</Row>
 </Table>

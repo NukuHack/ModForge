@@ -21,34 +21,14 @@
 		<Cell>Категорія:</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_comment</Cell>
-		<Cell/>
-		<Cell>Коментар</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_comment_placeholder</Cell>
-		<Cell/>
-		<Cell>Необов&apos;язковий опис</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_go</Cell>
 		<Cell/>
-		<Cell>ВПЕРЕД</Cell>
+		<Cell>ПЕРЕЙТИ</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_id</Cell>
 		<Cell/>
 		<Cell>ID:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_instruction</Cell>
-		<Cell/>
-		<Cell>Виберіть файл, папку або архів (.pak / .zip) для конвертації.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert</Cell>
-		<Cell/>
-		<Cell>Конвертація зображень</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_items</Cell>
@@ -68,22 +48,12 @@
 	<Row>
 		<Cell>ui_storm</Cell>
 		<Cell/>
-		<Cell>Шторм</Cell>
+		<Cell>Storm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_loaded</Cell>
+		<Cell>ui_items_tbl_note</Cell>
 		<Cell/>
-		<Cell>Завантажені предмети</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mods_loaded</Cell>
-		<Cell/>
-		<Cell>Завантажені моди</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert_window</Cell>
-		<Cell/>
-		<Cell>Зображення KDC2</Cell>
+		<Cell>Правки таблиць експортуються як XML-перевизначення таблиць; запис бінарних .tbl поки не підтримується.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_lang</Cell>
@@ -98,7 +68,7 @@
 	<Row>
 		<Cell>ui_local_not_found</Cell>
 		<Cell/>
-		<Cell>Ключів локалізації для цього не знайдено.</Cell>
+		<Cell>Для цього ключів локалізації не знайдено.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod</Cell>
@@ -118,7 +88,7 @@
 	<Row>
 		<Cell>ui_mod_creation</Cell>
 		<Cell/>
-		<Cell>Створено</Cell>
+		<Cell>Дата створення</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_delete</Cell>
@@ -138,12 +108,12 @@
 	<Row>
 		<Cell>ui_mod_id</Cell>
 		<Cell/>
-		<Cell>ID мода</Cell>
+		<Cell>ID моду</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_import</Cell>
 		<Cell/>
-		<Cell>Імпорт мода</Cell>
+		<Cell>Імпорт моду</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_name</Cell>
@@ -173,17 +143,12 @@
 	<Row>
 		<Cell>ui_navigate_page</Cell>
 		<Cell/>
-		<Cell>Перейшли до {0}</Cell>
+		<Cell>Відкрито: {0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_no_item</Cell>
 		<Cell/>
 		<Cell>Предмет не вибрано.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_open_dir</Cell>
-		<Cell/>
-		<Cell>Відкрити теку</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_open_game_dir</Cell>
@@ -213,22 +178,12 @@
 	<Row>
 		<Cell>ui_rule_new</Cell>
 		<Cell/>
-		<Cell>+Додати правило</Cell>
+		<Cell>+ Додати правило</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_refresh_success</Cell>
 		<Cell/>
 		<Cell>Дані оновлено</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_rule_name</Cell>
-		<Cell/>
-		<Cell>Назва правила *</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_rule_name_placeholder</Cell>
-		<Cell/>
-		<Cell>напр. cool_ppl</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_save_changes</Cell>
@@ -243,7 +198,7 @@
 	<Row>
 		<Cell>ui_search_all</Cell>
 		<Cell/>
-		<Cell>Пошук ключів або значень…</Cell>
+		<Cell>Пошук за ключами або значеннями…</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_settings</Cell>
@@ -261,6 +216,56 @@
 		<Cell>Налаштування збережено</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_update_check</Cell>
+		<Cell/>
+		<Cell>Перевіряти оновлення під час запуску</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_check_env</Cell>
+		<Cell/>
+		<Cell>(вимкнено змінною MODFORGE_NO_UPDATE_CHECK)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_usage</Cell>
+		<Cell/>
+		<Cell>Кошик (видалені моди): {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_usage</Cell>
+		<Cell/>
+		<Cell>Резервні копії експорту: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash</Cell>
+		<Cell/>
+		<Cell>Очистити кошик</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups</Cell>
+		<Cell/>
+		<Cell>Видалити резервні копії</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash_confirm</Cell>
+		<Cell/>
+		<Cell>Назавжди видалити все з кошика? Видалені моди звідти потім не можна буде відновити.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups_confirm</Cell>
+		<Cell/>
+		<Cell>Назавжди видалити всі резервні копії експорту? Відкат до попередніх експортів стане неможливим.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_emptied</Cell>
+		<Cell/>
+		<Cell>Кошик очищено</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_cleared</Cell>
+		<Cell/>
+		<Cell>Резервні копії експорту видалено</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_type</Cell>
 		<Cell/>
 		<Cell>Тип:</Cell>
@@ -268,12 +273,7 @@
 	<Row>
 		<Cell>ui_username_placeholder</Cell>
 		<Cell/>
-		<Cell>Ваше ім&apos;я (використовується як автор мода)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_back_to_items</Cell>
-		<Cell/>
-		<Cell>Назад до предметів</Cell>
+		<Cell>Ваше ім''я (вказується як автор моду)</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_unsaved_changes</Cell>
@@ -283,7 +283,7 @@
 	<Row>
 		<Cell>ui_no_pending_changes</Cell>
 		<Cell/>
-		<Cell>✓ Немає очікуваних змін</Cell>
+		<Cell>✓ Очікуваних змін немає</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_unsaved_changes_title</Cell>
@@ -293,7 +293,7 @@
 	<Row>
 		<Cell>ui_discard_changes_confirm</Cell>
 		<Cell/>
-		<Cell>У вас є незбережені зміни. Скасувати їх?</Cell>
+		<Cell>У вас є незбережені зміни. Відкинути їх?</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_description</Cell>
@@ -318,17 +318,17 @@
 	<Row>
 		<Cell>ui_error_mod_name_required</Cell>
 		<Cell/>
-		<Cell>Назва моду обов&apos;язкова</Cell>
+		<Cell>Назва моду обов''язкова</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_error_mod_version_required</Cell>
 		<Cell/>
-		<Cell>Версія моду обов&apos;язкова</Cell>
+		<Cell>Версія моду обов''язкова</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_manifest_saved</Cell>
 		<Cell/>
-		<Cell>Маніфест збережено для {0}</Cell>
+		<Cell>Маніфест для {0} збережено</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_manifest_save_failed</Cell>
@@ -341,24 +341,14 @@
 		<Cell>Мод експортовано в PAK: {0}</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_export_failed</Cell>
-		<Cell/>
-		<Cell>Не вдалося експортувати мод</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_delete_mod_confirm</Cell>
 		<Cell/>
-		<Cell>Ви впевнені, що хочете видалити мод &apos;&apos;{0}&apos;&apos;?\nЦе видалить теку моду з вашої директорії гри.</Cell>
+		<Cell>Ви впевнені, що хочете видалити мод ''{0}''?\nЦе видалить теку моду з теки гри.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_confirm_delete</Cell>
 		<Cell/>
 		<Cell>Підтвердити видалення</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mod_deleted</Cell>
-		<Cell/>
-		<Cell>Мод видалено: {0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_delete_failed</Cell>
@@ -378,7 +368,7 @@
 	<Row>
 		<Cell>ui_import_failed_mod_null</Cell>
 		<Cell/>
-		<Cell>Імпорт не вдався, мод не може бути null</Cell>
+		<Cell>Імпорт не вдався: мод не задано (null)</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_already_exists</Cell>
@@ -388,7 +378,7 @@
 	<Row>
 		<Cell>ui_mod_imported</Cell>
 		<Cell/>
-		<Cell>Імпортовано мод: {0}</Cell>
+		<Cell>Мод імпортовано: {0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_unknown</Cell>
@@ -413,12 +403,7 @@
 	<Row>
 		<Cell>ui_author_name</Cell>
 		<Cell/>
-		<Cell>Ім&apos;я автора</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_no_path_selected</Cell>
-		<Cell/>
-		<Cell>Шлях не вибрано</Cell>
+		<Cell>Ім''я автора</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_open_folder</Cell>
@@ -431,66 +416,6 @@
 		<Cell>...</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_conversion_complete</Cell>
-		<Cell/>
-		<Cell>Конвертацію завершено:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_failed</Cell>
-		<Cell/>
-		<Cell>Конвертація не вдалася</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_direction</Cell>
-		<Cell/>
-		<Cell>Напрямок</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_source</Cell>
-		<Cell/>
-		<Cell>Джерело</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_convert_target</Cell>
-		<Cell/>
-		<Cell>Виберіть файл, папку або архів для конвертації</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_what_to_convert</Cell>
-		<Cell/>
-		<Cell>Виберіть, що ви хочете конвертувати</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_unknown_error</Cell>
-		<Cell/>
-		<Cell>Невідома помилка — перевірте журнал додатку для деталей.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_output_info</Cell>
-		<Cell/>
-		<Cell>Вивід записано поруч із джерелом (архіви отримують папку _converted/)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_error_title</Cell>
-		<Cell/>
-		<Cell>Помилка конвертації</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_reason</Cell>
-		<Cell/>
-		<Cell>Причина</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_done_title</Cell>
-		<Cell/>
-		<Cell>Готово</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_convert_images</Cell>
-		<Cell/>
-		<Cell>Конвертувати зображення</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
 		<Cell/>
 		<Cell>Завантажувати дані гри під час запуску</Cell>
@@ -498,12 +423,12 @@
 	<Row>
 		<Cell>ui_app_subtitle</Cell>
 		<Cell/>
-		<Cell>Kingdom Come: Deliverance II – Інструмент для модів</Cell>
+		<Cell>Kingdom Come: Deliverance II – інструмент для модів</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_select_entry</Cell>
 		<Cell/>
-		<Cell>Виберіть запис, щоб переглянути його деталі.</Cell>
+		<Cell>Виберіть запис, щоб побачити подробиці.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_attribute</Cell>
@@ -511,49 +436,14 @@
 		<Cell>атрибут</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_value</Cell>
-		<Cell/>
-		<Cell>значення</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_item_context</Cell>
-		<Cell/>
-		<Cell>КОНТЕКСТ ПРЕДМЕТА</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_path</Cell>
 		<Cell/>
 		<Cell>Шлях:</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_mod_source_tip</Cell>
-		<Cell/>
-		<Cell>Вихідний мод (Базова гра або користувацький мод)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_language_tip</Cell>
-		<Cell/>
-		<Cell>Мова для відображення</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_filter_by_attribute_tip</Cell>
-		<Cell/>
-		<Cell>Фільтрувати за підказкою атрибута</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_entries</Cell>
-		<Cell/>
-		<Cell>Записи</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mods_not_Found</Cell>
 		<Cell/>
-		<Cell>&quot;— моди не знайдено —&quot;</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_detail</Cell>
-		<Cell/>
-		<Cell>Деталь</Cell>
+		<Cell>"— моди не знайдено —"</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_copy_key</Cell>
@@ -566,11 +456,6 @@
 		<Cell>Копіювати значення</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_go_to_item_edit</Cell>
-		<Cell/>
-		<Cell>Перейти до редагування предмета</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_base_game</Cell>
 		<Cell/>
 		<Cell>Базова гра</Cell>
@@ -578,97 +463,836 @@
 	<Row>
 		<Cell>ui_search_keys_or_values</Cell>
 		<Cell/>
-		<Cell>пошук ключів або значень…</Cell>
+		<Cell>пошук за ключами або значеннями…</Cell>
 	</Row>
-
-	<!-- Ukrainian -->
-	<Row><Cell>ui_copy_id</Cell><Cell/><Cell>Копіювати ID</Cell></Row>
-	<Row><Cell>ui_copy_all_details</Cell><Cell/><Cell>Копіювати всі деталі</Cell></Row>
-	<Row><Cell>ui_edit_item</Cell><Cell/><Cell>Редагувати предмет</Cell></Row>
-	<Row><Cell>ui_edit_lang</Cell><Cell/><Cell>Редагувати мову</Cell></Row>
-	<Row><Cell>ui_add_to_mod</Cell><Cell/><Cell>Додати до моду</Cell></Row>
-	<Row><Cell>ui_add_to_mod_title</Cell><Cell/><Cell>Додати до моду</Cell></Row>
-	<Row><Cell>ui_add_to_mod_prompt</Cell><Cell/><Cell>Виберіть мод, до якого додати цей предмет:</Cell></Row>
-	<Row><Cell>ui_add</Cell><Cell/><Cell>Додати</Cell></Row>
-	<Row><Cell>ui_cancel</Cell><Cell/><Cell>Скасувати</Cell></Row>
-	<Row><Cell>ui_copied_id</Cell><Cell/><Cell>ID скопійовано: {0}</Cell></Row>
-	<Row><Cell>ui_copied_all_details</Cell><Cell/><Cell>Усі деталі скопійовано в буфер обміну</Cell></Row>
-	<Row><Cell>ui_copied_key</Cell><Cell/><Cell>Ключ скопійовано: {0}</Cell></Row>
-	<Row><Cell>ui_copied_value</Cell><Cell/><Cell>Значення скопійовано</Cell></Row>
-	<Row><Cell>ui_target_mod</Cell><Cell/><Cell>Цільовий мод:</Cell></Row>
-	<Row><Cell>ui_attributes</Cell><Cell/><Cell>Атрибути</Cell></Row>
-	<Row><Cell>ui_linked_items</Cell><Cell/><Cell>Пов'язані предмети</Cell></Row>
-	<Row><Cell>ui_live_preview</Cell><Cell/><Cell>Попередній перегляд</Cell></Row>
-	<Row><Cell>ui_localization_entries</Cell><Cell/><Cell>Записи локалізації</Cell></Row>
-	<Row><Cell>ui_select_item</Cell><Cell/><Cell>Виберіть предмет</Cell></Row>
-	<Row><Cell>ui_details_appear_here</Cell><Cell/><Cell>Деталі з'являться тут.</Cell></Row>
-	<Row><Cell>ui_no_item_selected</Cell><Cell/><Cell>Предмет не вибрано</Cell></Row>
-	<Row><Cell>ui_no_item_selected_hint</Cell><Cell/><Cell>Предмет не вибрано — перейдіть до «Предмети» та клацніть правою кнопкою миші по запису.</Cell></Row>
-	<Row><Cell>ui_select_mod_first</Cell><Cell/><Cell>Спочатку виберіть мод</Cell></Row>
-	<Row><Cell>ui_item_added_to_mod</Cell><Cell/><Cell>Предмет додано до моду: {0}</Cell></Row>
-	<Row><Cell>ui_item_changes_saved</Cell><Cell/><Cell>Зміни предмета збережено</Cell></Row>
-	<Row><Cell>ui_translation_not_found</Cell><Cell/><Cell>(переклад не знайдено)</Cell></Row>
-	<Row><Cell>ui_click_to_copy_key</Cell><Cell/><Cell>Натисніть, щоб скопіювати ключ</Cell></Row>
-	<Row><Cell>ui_lang_edit_empty_preview</Cell><Cell/><Cell>Предмет не вибрано або ключі мови не знайдено.</Cell></Row>
-	<Row><Cell>ui_language</Cell><Cell/><Cell>Мова</Cell></Row>
-	<Row><Cell>ui_unknown_language</Cell><Cell/><Cell>Невідома мова</Cell></Row>
-	<Row><Cell>ui_no_entries_to_add</Cell><Cell/><Cell>Немає записів для додавання</Cell></Row>
-	<Row><Cell>ui_entries_added</Cell><Cell/><Cell>Додано записів: {0}</Cell></Row>
-	<Row><Cell>ui_no_localization_data</Cell><Cell/><Cell>Немає даних локалізації для {0}</Cell></Row>
-	<Row><Cell>ui_localization_loaded</Cell><Cell/><Cell>Завантажено записів локалізації: {0}</Cell></Row>
-	<Row><Cell>ui_no_items_to_display</Cell><Cell/><Cell>Немає предметів для відображення</Cell></Row>
-	<Row><Cell>ui_showing_items</Cell><Cell/><Cell>Показано предметів: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>Експортер текстур KCD</Cell></Row>
-	<Row><Cell>ui_kcd_input_label</Cell><Cell/><Cell>Ввід (файл або папка DDS):</Cell></Row>
-	<Row><Cell>ui_kcd_output_label</Cell><Cell/><Cell>Вивід (файл або папка TIFF):</Cell></Row>
-	<Row><Cell>ui_kcd_file</Cell><Cell/><Cell>Файл...</Cell></Row>
-	<Row><Cell>ui_kcd_folder</Cell><Cell/><Cell>Папка...</Cell></Row>
-	<Row><Cell>ui_kcd_options</Cell><Cell/><Cell>Параметри</Cell></Row>
-	<Row><Cell>ui_kcd_save_raw</Cell><Cell/><Cell>Зберегти необроблений DDS</Cell></Row>
-	<Row><Cell>ui_kcd_separate_gloss</Cell><Cell/><Cell>Відокремити карту блиску</Cell></Row>
-	<Row><Cell>ui_kcd_delete_source</Cell><Cell/><Cell>Видалити вихідні файли</Cell></Row>
-	<Row><Cell>ui_kcd_recursive</Cell><Cell/><Cell>Обробляти підпапки</Cell></Row>
-	<Row><Cell>ui_kcd_convert</Cell><Cell/><Cell>Конвертувати</Cell></Row>
-	<Row><Cell>ui_kcd_log</Cell><Cell/><Cell>Журнал</Cell></Row>
-	<Row><Cell>ui_kcd_select_dds_file</Cell><Cell/><Cell>Вибрати файл DDS</Cell></Row>
-	<Row><Cell>ui_kcd_save_tiff_as</Cell><Cell/><Cell>Зберегти файл TIFF як</Cell></Row>
-	<Row><Cell>ui_kcd_missing_paths</Cell><Cell/><Cell>Будь ласка, виберіть шляхи вводу та виводу.</Cell></Row>
-	<Row><Cell>ui_kcd_log_starting</Cell><Cell/><Cell>Початок конвертації...</Cell></Row>
-	<Row><Cell>ui_kcd_log_input</Cell><Cell/><Cell>Ввід: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_output</Cell><Cell/><Cell>Вивід: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_batch</Cell><Cell/><Cell>Пакетна конвертація {0} (рекурсивно: {1})</Cell></Row>
-	<Row><Cell>ui_kcd_log_single</Cell><Cell/><Cell>Конвертація одного файлу: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_invalid_input</Cell><Cell/><Cell>Шлях вводу не є файлом .dds або каталогом: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_done</Cell><Cell/><Cell>Конвертацію успішно завершено!</Cell></Row>
-	<Row><Cell>ui_kcd_log_error</Cell><Cell/><Cell>ПОМИЛКА: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_success_message</Cell><Cell/><Cell>Конвертацію завершено!</Cell></Row>
-	<Row><Cell>ui_kcd_failed_message</Cell><Cell/><Cell>Конвертація не вдалася: {0}</Cell></Row>
-	<Row><Cell>ui_generated_id</Cell><Cell/><Cell>Згенеровано новий ID</Cell></Row>
-	<Row><Cell>ui_generate_id</Cell><Cell/><Cell>Згенерувати новий ID</Cell></Row>
-	<Row><Cell>ui_archive_title</Cell><Cell/><Cell>Архів</Cell></Row>
-	<Row><Cell>ui_archive_description</Cell><Cell/><Cell>Запакуйте папку в архів .pak / .zip або розпакуйте існуючий архів у папку.</Cell></Row>
-	<Row><Cell>ui_archive_mode_decompress</Cell><Cell/><Cell>Розпакувати</Cell></Row>
-	<Row><Cell>ui_archive_mode_compress</Cell><Cell/><Cell>Запакувати</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_decompress</Cell><Cell/><Cell>Виберіть файл архіву (.pak / .zip) для вилучення.</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_compress</Cell><Cell/><Cell>Виберіть папку для пакування в архів.</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_decompress</Cell><Cell/><Cell>Виберіть папку призначення для вилучених файлів.</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_compress</Cell><Cell/><Cell>Виберіть місце для збереження вихідного файлу .pak.</Cell></Row>
-	<Row><Cell>ui_archive_input</Cell><Cell/><Cell>Ввід</Cell></Row>
-	<Row><Cell>ui_archive_output</Cell><Cell/><Cell>Вивід</Cell></Row>
-	<Row><Cell>ui_archive_no_input</Cell><Cell/><Cell>Ввід не вибрано</Cell></Row>
-	<Row><Cell>ui_archive_no_output</Cell><Cell/><Cell>Вивід не вибрано</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive</Cell><Cell/><Cell>Вибрати файл архіву</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive_desc</Cell><Cell/><Cell>Файли архівів (.pak, .zip)</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder</Cell><Cell/><Cell>Вибрати вихідну папку</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder_desc</Cell><Cell/><Cell>Папка для стиснення</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder</Cell><Cell/><Cell>Вибрати вихідну папку</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder_desc</Cell><Cell/><Cell>Папка призначення</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file</Cell><Cell/><Cell>Вибрати вихідний файл</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file_desc</Cell><Cell/><Cell>Вихідний файл архіву</Cell></Row>
-	<Row><Cell>ui_archive_not_archive</Cell><Cell/><Cell>Вибраний файл не є дійсним архівом: {0}</Cell></Row>
-	<Row><Cell>ui_archive_success</Cell><Cell/><Cell>{0} успішно завершено.</Cell></Row>
-	<Row><Cell>ui_archive_failed</Cell><Cell/><Cell>Операція з архівом не вдалася</Cell></Row>
-	<Row><Cell>ui_archive_failed_reason</Cell><Cell/><Cell>Перевірте журнали для отримання деталей.</Cell></Row>
-	<Row><Cell>ui_archive_error_title</Cell><Cell/><Cell>Операція не вдалася</Cell></Row>
-	<Row><Cell>ui_archive_done_title</Cell><Cell/><Cell>Операцію завершено</Cell></Row>
+	<Row>
+		<Cell>ui_copy_id</Cell>
+		<Cell/>
+		<Cell>Копіювати ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_all_details</Cell>
+		<Cell/>
+		<Cell>Копіювати всі подробиці</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_console_command</Cell>
+		<Cell/>
+		<Cell>Копіювати консольну команду</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_item</Cell>
+		<Cell/>
+		<Cell>Редагувати предмет</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_lang</Cell>
+		<Cell/>
+		<Cell>Редагувати переклад</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod</Cell>
+		<Cell/>
+		<Cell>Додати до моду</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_title</Cell>
+		<Cell/>
+		<Cell>Додати до моду</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_prompt</Cell>
+		<Cell/>
+		<Cell>Виберіть мод, до якого додати цей предмет:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add</Cell>
+		<Cell/>
+		<Cell>Додати</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel</Cell>
+		<Cell/>
+		<Cell>Скасувати</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_id</Cell>
+		<Cell/>
+		<Cell>ID скопійовано: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_all_details</Cell>
+		<Cell/>
+		<Cell>Усі подробиці скопійовано в буфер обміну</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_console_command</Cell>
+		<Cell/>
+		<Cell>Консольну команду скопійовано: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_key</Cell>
+		<Cell/>
+		<Cell>Ключ скопійовано: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_value</Cell>
+		<Cell/>
+		<Cell>Значення скопійовано</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_target_mod</Cell>
+		<Cell/>
+		<Cell>Цільовий мод:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_attributes</Cell>
+		<Cell/>
+		<Cell>Атрибути</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_live_preview</Cell>
+		<Cell/>
+		<Cell>Перегляд наживо</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_item</Cell>
+		<Cell/>
+		<Cell>Виберіть предмет</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_details_appear_here</Cell>
+		<Cell/>
+		<Cell>Подробиці з''являться тут.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_mod_first</Cell>
+		<Cell/>
+		<Cell>Спочатку виберіть мод</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_added_to_mod</Cell>
+		<Cell/>
+		<Cell>Предмет додано до моду: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_changes_saved</Cell>
+		<Cell/>
+		<Cell>Зміни предмета збережено</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_language</Cell>
+		<Cell/>
+		<Cell>Мова</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_to_add</Cell>
+		<Cell/>
+		<Cell>Немає записів для додавання</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_entries_added</Cell>
+		<Cell/>
+		<Cell>Додано записів: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_localization_data</Cell>
+		<Cell/>
+		<Cell>Немає даних локалізації для {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_items_to_display</Cell>
+		<Cell/>
+		<Cell>Немає предметів для показу</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_title</Cell>
+		<Cell/>
+		<Cell>Експорт / імпорт текстур KCD</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_label</Cell>
+		<Cell/>
+		<Cell>Вхід (файл DDS або тека):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_exporter</Cell>
+		<Cell/>
+		<Cell>Експорт текстур</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_importer</Cell>
+		<Cell/>
+		<Cell>Імпорт текстур</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_import_label</Cell>
+		<Cell/>
+		<Cell>Вхід (файл TIFF/PNG або тека):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_import_label</Cell>
+		<Cell/>
+		<Cell>Вихід (файл DDS або тека):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_combined</Cell>
+		<Cell/>
+		<Cell>Записати один об''єднаний DDS (без розділених частин)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_label</Cell>
+		<Cell/>
+		<Cell>Вихід (файл TIFF або тека):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_file</Cell>
+		<Cell/>
+		<Cell>Файл...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_folder</Cell>
+		<Cell/>
+		<Cell>Тека...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_options</Cell>
+		<Cell/>
+		<Cell>Параметри</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_raw</Cell>
+		<Cell/>
+		<Cell>Зберегти DDS без обробки</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_separate_gloss</Cell>
+		<Cell/>
+		<Cell>Окрема карта глянцю</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_delete_source</Cell>
+		<Cell/>
+		<Cell>Видалити вихідні файли</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_recursive</Cell>
+		<Cell/>
+		<Cell>Обробляти підтеки</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_convert</Cell>
+		<Cell/>
+		<Cell>Конвертувати</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log</Cell>
+		<Cell/>
+		<Cell>Журнал</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_missing_paths</Cell>
+		<Cell/>
+		<Cell>Виберіть вхідний і вихідний шляхи.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_starting</Cell>
+		<Cell/>
+		<Cell>Початок конвертації...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_input</Cell>
+		<Cell/>
+		<Cell>Вхід: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_output</Cell>
+		<Cell/>
+		<Cell>Вихід: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_done</Cell>
+		<Cell/>
+		<Cell>Конвертацію успішно завершено!</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_success_message</Cell>
+		<Cell/>
+		<Cell>Конвертацію завершено!</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_failed_message</Cell>
+		<Cell/>
+		<Cell>Конвертація не вдалася: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_generate_id</Cell>
+		<Cell/>
+		<Cell>Згенерувати новий ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_title</Cell>
+		<Cell/>
+		<Cell>Архів</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_description</Cell>
+		<Cell/>
+		<Cell>Запакуйте теку в архів .pak / .zip або розпакуйте наявний архів у теку.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_decompress</Cell>
+		<Cell/>
+		<Cell>Розпакувати</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_compress</Cell>
+		<Cell/>
+		<Cell>Запакувати</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_decompress</Cell>
+		<Cell/>
+		<Cell>Виберіть файл архіву (.pak / .zip) для вилучення.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_compress</Cell>
+		<Cell/>
+		<Cell>Виберіть теку для пакування в архів.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_decompress</Cell>
+		<Cell/>
+		<Cell>Виберіть теку призначення для вилучених файлів.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_compress</Cell>
+		<Cell/>
+		<Cell>Виберіть, куди зберегти вихідний файл .pak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_not_archive</Cell>
+		<Cell/>
+		<Cell>Вибраний файл не є коректним архівом: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_success</Cell>
+		<Cell/>
+		<Cell>{0} — успішно завершено.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed</Cell>
+		<Cell/>
+		<Cell>Операція з архівом не вдалася</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed_reason</Cell>
+		<Cell/>
+		<Cell>Подробиці див. у журналі.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_error_title</Cell>
+		<Cell/>
+		<Cell>Операція не вдалася</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_done_title</Cell>
+		<Cell/>
+		<Cell>Операцію завершено</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadouts</Cell>
+		<Cell/>
+		<Cell>Набори модів</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save</Cell>
+		<Cell/>
+		<Cell>Зберегти</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply</Cell>
+		<Cell/>
+		<Cell>Записати mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_clear</Cell>
+		<Cell/>
+		<Cell>Очистити</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_available</Cell>
+		<Cell/>
+		<Cell>Доступні моди</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_active</Cell>
+		<Cell/>
+		<Cell>Набір (порядок завантаження)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_buffs</Cell>
+		<Cell/>
+		<Cell>Сумарні параметри бафів</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_add</Cell>
+		<Cell/>
+		<Cell>Додати →</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_remove</Cell>
+		<Cell/>
+		<Cell>← Прибрати</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_up</Cell>
+		<Cell/>
+		<Cell>Перемістити вгору</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_down</Cell>
+		<Cell/>
+		<Cell>Перемістити вниз</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_saved</Cell>
+		<Cell/>
+		<Cell>Набори модів збережено</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save_failed</Cell>
+		<Cell/>
+		<Cell>Не вдалося зберегти набори модів: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_no_gamedir</Cell>
+		<Cell/>
+		<Cell>Спочатку вкажіть теку гри в налаштуваннях</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_applied</Cell>
+		<Cell/>
+		<Cell>Набір {0} записано в mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply_failed</Cell>
+		<Cell/>
+		<Cell>Не вдалося записати mod_order.txt: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install</Cell>
+		<Cell/>
+		<Cell>Встановити з архіву…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_installed</Cell>
+		<Cell/>
+		<Cell>Встановлено: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install_failed</Cell>
+		<Cell/>
+		<Cell>Встановлення не вдалося – {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir</Cell>
+		<Cell/>
+		<Cell>Тека завантажень модів</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir_placeholder</Cell>
+		<Cell/>
+		<Cell>Куди ви завантажуєте архіви модів (необов''язково)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_invalid</Cell>
+		<Cell/>
+		<Cell>Це не тека гри: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_set</Cell>
+		<Cell/>
+		<Cell>Теку гри задано</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_missing</Cell>
+		<Cell/>
+		<Cell>теку не вибрано</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_data</Cell>
+		<Cell/>
+		<Cell>Тека Data відсутня</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_localization</Cell>
+		<Cell/>
+		<Cell>Тека Localization відсутня</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_tables</Cell>
+		<Cell/>
+		<Cell>Немає Data/Tables.pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_remember_paths</Cell>
+		<Cell/>
+		<Cell>Запам''ятовувати шляхи</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_empty</Cell>
+		<Cell/>
+		<Cell>Моддер без імені? Неприпустимо.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_henry</Cell>
+		<Cell/>
+		<Cell>Ви не можете бути Henry. Він уже зайнятий тим, що зголоднів.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hans</Cell>
+		<Cell/>
+		<Cell>На жаль, Hans — ім''я справді поширене, але спробуйте щось менш… селянське, будь ласка.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hanush</Cell>
+		<Cell/>
+		<Cell>Пан Hanush забороняє використовувати це ім''я тут. Обирайте мудро, щоб не розгнівати вченого.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_radzig</Cell>
+		<Cell/>
+		<Cell>Тінь Radzig велика; лише один Radzig може прикрашати це королівство. Виберіть інше ім''я, сміливцю.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_brabant</Cell>
+		<Cell/>
+		<Cell>Землі Brabant уже зайняті. Використовуйте інше ім''я, якщо не шукаєте ворожнечі.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_divish</Cell>
+		<Cell/>
+		<Cell>Divish, може, і вірний чоловік, але за цим ім''ям тягнуться чутки. Краще виберіть інше, доки вони не пішли за вами тінню.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_modid_invalid</Cell>
+		<Cell/>
+		<Cell>Недопустимий ID моду ''{0}'': гра приймає лише малі літери та підкреслення (без цифр і пробілів).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trashed</Cell>
+		<Cell/>
+		<Cell>Мод {0} переміщено в теку кошика: {1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_title</Cell>
+		<Cell/>
+		<Cell>Kingdom Come: Deliverance II запущена</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_export_confirm</Cell>
+		<Cell/>
+		<Cell>Гра може блокувати файли модів, поки запущена, тож експорт може перерватися на півдорозі. Все одно експортувати?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_install_confirm</Cell>
+		<Cell/>
+		<Cell>Гра може блокувати файли модів, поки запущена, тож встановлення може перерватися на півдорозі. Все одно встановити?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_errors</Cell>
+		<Cell/>
+		<Cell>У ваших предметах знайдено проблем: {0}, попереджень: {1} – все одно експортувати?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_warnings</Cell>
+		<Cell/>
+		<Cell>У ваших предметах знайдено попереджень: {1} – все одно експортувати?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_toggle</Cell>
+		<Cell/>
+		<Cell>Перемкнути: стартовий інвентар Henry</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_not_in_mod</Cell>
+		<Cell/>
+		<Cell>Спочатку додайте цей предмет до моду (і вкажіть теку гри).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_added</Cell>
+		<Cell/>
+		<Cell>{0} буде у стартовому інвентарі Henry (нові ігри).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_removed</Cell>
+		<Cell/>
+		<Cell>{0} — більше не у стартовому інвентарі Henry.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_invalid_ids</Cell>
+		<Cell/>
+		<Cell>Недопустимі ID модів (гра може їх ігнорувати): {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts</Cell>
+		<Cell/>
+		<Cell>Перевірка конфліктів</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scan</Cell>
+		<Cell/>
+		<Cell>Сканувати моди</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist</Cell>
+		<Cell/>
+		<Cell>Білий список</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_export</Cell>
+		<Cell/>
+		<Cell>Експорт звіту</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_lookup_names</Cell>
+		<Cell/>
+		<Cell>Шукати назви з Workshop у мережі</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_mods</Cell>
+		<Cell/>
+		<Cell>Проскановано модів</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_found</Cell>
+		<Cell/>
+		<Cell>Конфлікти (моди / файли)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hidden</Cell>
+		<Cell/>
+		<Cell>Приховано білим списком (файли)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hint</Cell>
+		<Cell/>
+		<Cell>Натисніть ''Сканувати моди'', щоб знайти файли, які постачають кілька модів (тека Mods і Steam Workshop). Файли, що перетинаються, — лише приблизний орієнтир: вони не завжди означають, що два моди несумісні.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scanning</Cell>
+		<Cell/>
+		<Cell>Сканування архівів модів…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_warnings</Cell>
+		<Cell/>
+		<Cell>Попередження:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_exported</Cell>
+		<Cell/>
+		<Cell>Звіт збережено: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist_help</Cell>
+		<Cell/>
+		<Cell>Виберіть моди, перетини яких, як ви знаєте, нешкідливі (наприклад, патчі, призначені для накладання поверх іншого моду). Конфлікти за участю вибраного моду приховуються. Ctrl/Shift+клік — щоб вибрати кілька.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_path_prefix</Cell>
+		<Cell/>
+		<Cell>Префікс у pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_prefix</Cell>
+		<Cell/>
+		<Cell>Скинути префікс</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_prefix</Cell>
+		<Cell/>
+		<Cell>Копіювати префікс</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_title</Cell>
+		<Cell/>
+		<Cell>Доступне оновлення</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_available</Cell>
+		<Cell/>
+		<Cell>Доступна версія ModForge {0} (у вас запущена {1}). Відкрити сторінку завантаження?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore</Cell>
+		<Cell/>
+		<Cell>Відновити видалений мод…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_pick</Cell>
+		<Cell/>
+		<Cell>Виберіть видалений мод, щоб повернути його в теку Mods:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trash_empty</Cell>
+		<Cell/>
+		<Cell>Тека кошика порожня.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restored</Cell>
+		<Cell/>
+		<Cell>Відновлено: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_failed</Cell>
+		<Cell/>
+		<Cell>Не вдалося відновити мод: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_confirm</Cell>
+		<Cell/>
+		<Cell>Видалити предмет {0} з цього моду?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_rule</Cell>
+		<Cell/>
+		<Cell>Видалити правило</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_title</Cell>
+		<Cell/>
+		<Cell>Видалення предмета</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_deleted</Cell>
+		<Cell/>
+		<Cell>Предмет {0} видалено.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recent_mods</Cell>
+		<Cell/>
+		<Cell>Нещодавно відкриті</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_bumped</Cell>
+		<Cell/>
+		<Cell>Версію підвищено до {0} (експорт змінився)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_conflicts</Cell>
+		<Cell/>
+		<Cell>Попередження: у цьому наборі конфліктних файлів: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_replace_icon</Cell>
+		<Cell/>
+		<Cell>Замінити значок…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_icon_replaced</Cell>
+		<Cell/>
+		<Cell>Значок замінено для {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_audio</Cell>
+		<Cell/>
+		<Cell>Аудіо</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_config</Cell>
+		<Cell/>
+		<Cell>Конфіг (.cfg)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_materials</Cell>
+		<Cell/>
+		<Cell>Матеріали</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_files</Cell>
+		<Cell/>
+		<Cell>Файли</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skin</Cell>
+		<Cell/>
+		<Cell>Скін / групи приховування</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge</Cell>
+		<Cell/>
+		<Cell>Об''єднання pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scripts</Cell>
+		<Cell/>
+		<Cell>Скрипти (Lua)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_disk_space</Cell>
+		<Cell/>
+		<Cell>Не вистачає місця на диску для {0}: потрібно {1}, вільно лише {2} на {3}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_unsafe_path</Cell>
+		<Cell/>
+		<Cell>Заблоковано небезпечний запис: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_limit</Cell>
+		<Cell/>
+		<Cell>Перевищено ліміт: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_parse</Cell>
+		<Cell/>
+		<Cell>Не вдалося розібрати {0}: {1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_title</Cell>
+		<Cell/>
+		<Cell>Попередній перегляд експорту — файли, які зміняться</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_write</Cell>
+		<Cell/>
+		<Cell>Записати:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_prune</Cell>
+		<Cell/>
+		<Cell>Видалити застарілі:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_backup</Cell>
+		<Cell/>
+		<Cell>Резервна копія для відкату:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_none</Cell>
+		<Cell/>
+		<Cell>Файлів pak записано не буде.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export</Cell>
+		<Cell/>
+		<Cell>Експорт</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo</Cell>
+		<Cell/>
+		<Cell>Скасувати</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_redo</Cell>
+		<Cell/>
+		<Cell>Повторити</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo_hint</Cell>
+		<Cell/>
+		<Cell>Ctrl+Z / Ctrl+Shift+Z, коли жодне текстове поле не у фокусі</Cell>
+	</Row>
 </Table>

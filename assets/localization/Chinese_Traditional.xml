@@ -21,16 +21,6 @@
 		<Cell>類別：</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_comment</Cell>
-		<Cell/>
-		<Cell>評論</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_comment_placeholder</Cell>
-		<Cell/>
-		<Cell>可選描述</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_go</Cell>
 		<Cell/>
 		<Cell>前往</Cell>
@@ -39,16 +29,6 @@
 		<Cell>ui_id</Cell>
 		<Cell/>
 		<Cell>ID：</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_instruction</Cell>
-		<Cell/>
-		<Cell>選擇要轉換的檔案、資料夾或壓縮檔（.pak / .zip）。</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert</Cell>
-		<Cell/>
-		<Cell>圖像轉換</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_items</Cell>
@@ -68,22 +48,12 @@
 	<Row>
 		<Cell>ui_storm</Cell>
 		<Cell/>
-		<Cell>風暴</Cell>
+		<Cell>Storm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_loaded</Cell>
+		<Cell>ui_items_tbl_note</Cell>
 		<Cell/>
-		<Cell>已載入物品</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mods_loaded</Cell>
-		<Cell/>
-		<Cell>已載入模組</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert_window</Cell>
-		<Cell/>
-		<Cell>KDC2 圖像</Cell>
+		<Cell>表格編輯將匯出為 XML 表格覆寫；尚不支援寫入二進位 .tbl。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_lang</Cell>
@@ -98,7 +68,7 @@
 	<Row>
 		<Cell>ui_local_not_found</Cell>
 		<Cell/>
-		<Cell>找不到與此相關的在地化金鑰。</Cell>
+		<Cell>找不到與此相關的在地化鍵。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod</Cell>
@@ -173,17 +143,12 @@
 	<Row>
 		<Cell>ui_navigate_page</Cell>
 		<Cell/>
-		<Cell>已導航至 {0}</Cell>
+		<Cell>已前往 {0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_no_item</Cell>
 		<Cell/>
 		<Cell>未選擇任何物品。</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_open_dir</Cell>
-		<Cell/>
-		<Cell>開啟目錄</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_open_game_dir</Cell>
@@ -221,16 +186,6 @@
 		<Cell>資料已重新整理</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_rule_name</Cell>
-		<Cell/>
-		<Cell>規則名稱 *</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_rule_name_placeholder</Cell>
-		<Cell/>
-		<Cell>例如 cool_ppl</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_save_changes</Cell>
 		<Cell/>
 		<Cell>儲存變更</Cell>
@@ -243,7 +198,7 @@
 	<Row>
 		<Cell>ui_search_all</Cell>
 		<Cell/>
-		<Cell>搜尋金鑰或值…</Cell>
+		<Cell>搜尋鍵或值…</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_settings</Cell>
@@ -261,6 +216,56 @@
 		<Cell>設定已儲存</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_update_check</Cell>
+		<Cell/>
+		<Cell>啟動時檢查更新</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_check_env</Cell>
+		<Cell/>
+		<Cell>（已由 MODFORGE_NO_UPDATE_CHECK 停用）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_usage</Cell>
+		<Cell/>
+		<Cell>資源回收筒（已刪除的模組）：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_usage</Cell>
+		<Cell/>
+		<Cell>匯出備份：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash</Cell>
+		<Cell/>
+		<Cell>清空資源回收筒</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups</Cell>
+		<Cell/>
+		<Cell>清除備份</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash_confirm</Cell>
+		<Cell/>
+		<Cell>要永久刪除資源回收筒中的全部內容嗎？其中的已刪除模組之後將無法還原。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups_confirm</Cell>
+		<Cell/>
+		<Cell>要永久刪除全部匯出備份嗎？之後將無法回復到之前的匯出。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_emptied</Cell>
+		<Cell/>
+		<Cell>資源回收筒已清空</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_cleared</Cell>
+		<Cell/>
+		<Cell>匯出備份已清除</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_type</Cell>
 		<Cell/>
 		<Cell>類型：</Cell>
@@ -268,12 +273,7 @@
 	<Row>
 		<Cell>ui_username_placeholder</Cell>
 		<Cell/>
-		<Cell>您的姓名（用作模組作者）</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_back_to_items</Cell>
-		<Cell/>
-		<Cell>返回物品</Cell>
+		<Cell>你的名字（用作模組作者）</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_unsaved_changes</Cell>
@@ -283,7 +283,7 @@
 	<Row>
 		<Cell>ui_no_pending_changes</Cell>
 		<Cell/>
-		<Cell>✓ 沒有待處理的變更</Cell>
+		<Cell>✓ 沒有未儲存的變更</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_unsaved_changes_title</Cell>
@@ -328,7 +328,7 @@
 	<Row>
 		<Cell>ui_manifest_saved</Cell>
 		<Cell/>
-		<Cell>已為 {0} 儲存清單</Cell>
+		<Cell>已儲存 {0} 的清單</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_manifest_save_failed</Cell>
@@ -341,24 +341,14 @@
 		<Cell>模組已匯出為 PAK：{0}</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_export_failed</Cell>
-		<Cell/>
-		<Cell>匯出模組失敗</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_delete_mod_confirm</Cell>
 		<Cell/>
-		<Cell>您確定要刪除模組 &apos;&apos;{0}&apos;&apos; 嗎？\n這將從您的遊戲目錄中移除該模組資料夾。</Cell>
+		<Cell>您確定要刪除模組 ''{0}'' 嗎？\n這將從您的遊戲目錄中移除該模組資料夾。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_confirm_delete</Cell>
 		<Cell/>
 		<Cell>確認刪除</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mod_deleted</Cell>
-		<Cell/>
-		<Cell>模組已刪除：{0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_delete_failed</Cell>
@@ -378,7 +368,7 @@
 	<Row>
 		<Cell>ui_import_failed_mod_null</Cell>
 		<Cell/>
-		<Cell>匯入失敗，模組不能為空</Cell>
+		<Cell>匯入失敗，模組不能為 null</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_already_exists</Cell>
@@ -413,12 +403,7 @@
 	<Row>
 		<Cell>ui_author_name</Cell>
 		<Cell/>
-		<Cell>作者姓名</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_no_path_selected</Cell>
-		<Cell/>
-		<Cell>未選擇路徑</Cell>
+		<Cell>作者名稱</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_open_folder</Cell>
@@ -429,66 +414,6 @@
 		<Cell>ui_loading</Cell>
 		<Cell/>
 		<Cell>...</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_complete</Cell>
-		<Cell/>
-		<Cell>轉換完成：</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_failed</Cell>
-		<Cell/>
-		<Cell>轉換失敗</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_direction</Cell>
-		<Cell/>
-		<Cell>方向</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_source</Cell>
-		<Cell/>
-		<Cell>來源</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_convert_target</Cell>
-		<Cell/>
-		<Cell>選擇要轉換的檔案、資料夾或壓縮檔</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_what_to_convert</Cell>
-		<Cell/>
-		<Cell>選擇您要轉換的內容</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_unknown_error</Cell>
-		<Cell/>
-		<Cell>未知錯誤 — 請查看應用程式記錄以獲取詳細資訊。</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_output_info</Cell>
-		<Cell/>
-		<Cell>輸出已寫入來源旁邊（壓縮檔會得到一個 _converted/ 資料夾）</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_error_title</Cell>
-		<Cell/>
-		<Cell>轉換錯誤</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_reason</Cell>
-		<Cell/>
-		<Cell>原因</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_done_title</Cell>
-		<Cell/>
-		<Cell>完成</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_convert_images</Cell>
-		<Cell/>
-		<Cell>轉換圖像</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
@@ -503,7 +428,7 @@
 	<Row>
 		<Cell>ui_select_entry</Cell>
 		<Cell/>
-		<Cell>選擇一個條目以查看其詳細資訊。</Cell>
+		<Cell>選擇一個項目以查看其詳細資訊。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_attribute</Cell>
@@ -511,54 +436,19 @@
 		<Cell>屬性</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_value</Cell>
-		<Cell/>
-		<Cell>值</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_item_context</Cell>
-		<Cell/>
-		<Cell>物品內容</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_path</Cell>
 		<Cell/>
 		<Cell>路徑：</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_mod_source_tip</Cell>
-		<Cell/>
-		<Cell>來源模組（基礎遊戲或使用者模組）</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_language_tip</Cell>
-		<Cell/>
-		<Cell>顯示語言</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_filter_by_attribute_tip</Cell>
-		<Cell/>
-		<Cell>按屬性提示篩選</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_entries</Cell>
-		<Cell/>
-		<Cell>條目</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mods_not_Found</Cell>
 		<Cell/>
-		<Cell>&quot;— 找不到模組 —&quot;</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_detail</Cell>
-		<Cell/>
-		<Cell>詳情</Cell>
+		<Cell>"— 找不到模組 —"</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
-		<Cell>複製金鑰</Cell>
+		<Cell>複製鍵</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_copy_value</Cell>
@@ -566,109 +456,843 @@
 		<Cell>複製值</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_go_to_item_edit</Cell>
-		<Cell/>
-		<Cell>前往物品編輯</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_base_game</Cell>
 		<Cell/>
-		<Cell>基礎遊戲</Cell>
+		<Cell>遊戲本體</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_search_keys_or_values</Cell>
 		<Cell/>
-		<Cell>搜尋金鑰或值…</Cell>
+		<Cell>搜尋鍵或值…</Cell>
 	</Row>
-
-	<!-- Chinese (Traditional) -->
-	<Row><Cell>ui_copy_id</Cell><Cell/><Cell>複製 ID</Cell></Row>
-	<Row><Cell>ui_copy_all_details</Cell><Cell/><Cell>複製全部詳情</Cell></Row>
-	<Row><Cell>ui_edit_item</Cell><Cell/><Cell>編輯物品</Cell></Row>
-	<Row><Cell>ui_edit_lang</Cell><Cell/><Cell>編輯語言</Cell></Row>
-	<Row><Cell>ui_add_to_mod</Cell><Cell/><Cell>新增至模組</Cell></Row>
-	<Row><Cell>ui_add_to_mod_title</Cell><Cell/><Cell>新增至模組</Cell></Row>
-	<Row><Cell>ui_add_to_mod_prompt</Cell><Cell/><Cell>選擇要新增此物品的模組：</Cell></Row>
-	<Row><Cell>ui_add</Cell><Cell/><Cell>新增</Cell></Row>
-	<Row><Cell>ui_cancel</Cell><Cell/><Cell>取消</Cell></Row>
-	<Row><Cell>ui_copied_id</Cell><Cell/><Cell>ID 已複製：{0}</Cell></Row>
-	<Row><Cell>ui_copied_all_details</Cell><Cell/><Cell>所有詳情已複製到剪貼簿</Cell></Row>
-	<Row><Cell>ui_copied_key</Cell><Cell/><Cell>鍵名已複製：{0}</Cell></Row>
-	<Row><Cell>ui_copied_value</Cell><Cell/><Cell>值已複製</Cell></Row>
-	<Row><Cell>ui_target_mod</Cell><Cell/><Cell>目標模組：</Cell></Row>
-	<Row><Cell>ui_attributes</Cell><Cell/><Cell>屬性</Cell></Row>
-	<Row><Cell>ui_linked_items</Cell><Cell/><Cell>關聯物品</Cell></Row>
-	<Row><Cell>ui_live_preview</Cell><Cell/><Cell>即時預覽</Cell></Row>
-	<Row><Cell>ui_localization_entries</Cell><Cell/><Cell>本地化條目</Cell></Row>
-	<Row><Cell>ui_select_item</Cell><Cell/><Cell>選擇一個物品</Cell></Row>
-	<Row><Cell>ui_details_appear_here</Cell><Cell/><Cell>詳情將顯示在此處。</Cell></Row>
-	<Row><Cell>ui_no_item_selected</Cell><Cell/><Cell>未選擇物品</Cell></Row>
-	<Row><Cell>ui_no_item_selected_hint</Cell><Cell/><Cell>未選擇物品 — 前往「物品」並右鍵點擊條目。</Cell></Row>
-	<Row><Cell>ui_select_mod_first</Cell><Cell/><Cell>請先選擇一個模組</Cell></Row>
-	<Row><Cell>ui_item_added_to_mod</Cell><Cell/><Cell>物品已新增至模組：{0}</Cell></Row>
-	<Row><Cell>ui_item_changes_saved</Cell><Cell/><Cell>物品更改已儲存</Cell></Row>
-	<Row><Cell>ui_translation_not_found</Cell><Cell/><Cell>（未找到翻譯）</Cell></Row>
-	<Row><Cell>ui_click_to_copy_key</Cell><Cell/><Cell>點擊複製鍵名</Cell></Row>
-	<Row><Cell>ui_lang_edit_empty_preview</Cell><Cell/><Cell>未選擇物品或未找到語言鍵。</Cell></Row>
-	<Row><Cell>ui_language</Cell><Cell/><Cell>語言</Cell></Row>
-	<Row><Cell>ui_unknown_language</Cell><Cell/><Cell>未知語言</Cell></Row>
-	<Row><Cell>ui_no_entries_to_add</Cell><Cell/><Cell>沒有要新增的條目</Cell></Row>
-	<Row><Cell>ui_entries_added</Cell><Cell/><Cell>已新增 {0} 個條目</Cell></Row>
-	<Row><Cell>ui_no_localization_data</Cell><Cell/><Cell>沒有 {0} 的本地化資料</Cell></Row>
-	<Row><Cell>ui_localization_loaded</Cell><Cell/><Cell>已載入 {0} 個本地化條目</Cell></Row>
-	<Row><Cell>ui_no_items_to_display</Cell><Cell/><Cell>沒有可顯示的物品</Cell></Row>
-	<Row><Cell>ui_showing_items</Cell><Cell/><Cell>顯示 {0} 個物品</Cell></Row>
-	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>KCD 紋理匯出器</Cell></Row>
-	<Row><Cell>ui_kcd_input_label</Cell><Cell/><Cell>輸入（DDS 檔案或資料夾）：</Cell></Row>
-	<Row><Cell>ui_kcd_output_label</Cell><Cell/><Cell>輸出（TIFF 檔案或資料夾）：</Cell></Row>
-	<Row><Cell>ui_kcd_file</Cell><Cell/><Cell>檔案...</Cell></Row>
-	<Row><Cell>ui_kcd_folder</Cell><Cell/><Cell>資料夾...</Cell></Row>
-	<Row><Cell>ui_kcd_options</Cell><Cell/><Cell>選項</Cell></Row>
-	<Row><Cell>ui_kcd_save_raw</Cell><Cell/><Cell>儲存原始 DDS</Cell></Row>
-	<Row><Cell>ui_kcd_separate_gloss</Cell><Cell/><Cell>分離光澤度貼圖</Cell></Row>
-	<Row><Cell>ui_kcd_delete_source</Cell><Cell/><Cell>刪除來源檔案</Cell></Row>
-	<Row><Cell>ui_kcd_recursive</Cell><Cell/><Cell>處理子資料夾</Cell></Row>
-	<Row><Cell>ui_kcd_convert</Cell><Cell/><Cell>轉換</Cell></Row>
-	<Row><Cell>ui_kcd_log</Cell><Cell/><Cell>日誌</Cell></Row>
-	<Row><Cell>ui_kcd_select_dds_file</Cell><Cell/><Cell>選擇 DDS 檔案</Cell></Row>
-	<Row><Cell>ui_kcd_save_tiff_as</Cell><Cell/><Cell>將 TIFF 檔案另存為</Cell></Row>
-	<Row><Cell>ui_kcd_missing_paths</Cell><Cell/><Cell>請選擇輸入和輸出路徑。</Cell></Row>
-	<Row><Cell>ui_kcd_log_starting</Cell><Cell/><Cell>開始轉換...</Cell></Row>
-	<Row><Cell>ui_kcd_log_input</Cell><Cell/><Cell>輸入：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_output</Cell><Cell/><Cell>輸出：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_batch</Cell><Cell/><Cell>批次轉換 {0}（遞迴：{1}）</Cell></Row>
-	<Row><Cell>ui_kcd_log_single</Cell><Cell/><Cell>轉換單一檔案：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_invalid_input</Cell><Cell/><Cell>輸出路徑不是 .dds 檔案或目錄：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_done</Cell><Cell/><Cell>轉換成功完成！</Cell></Row>
-	<Row><Cell>ui_kcd_log_error</Cell><Cell/><Cell>錯誤：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_success_message</Cell><Cell/><Cell>轉換完成！</Cell></Row>
-	<Row><Cell>ui_kcd_failed_message</Cell><Cell/><Cell>轉換失敗：{0}</Cell></Row>
-	<Row><Cell>ui_generated_id</Cell><Cell/><Cell>已產生新 ID</Cell></Row>
-	<Row><Cell>ui_generate_id</Cell><Cell/><Cell>產生新 ID</Cell></Row>
-	<Row><Cell>ui_archive_title</Cell><Cell/><Cell>壓縮檔</Cell></Row>
-	<Row><Cell>ui_archive_description</Cell><Cell/><Cell>將資料夾打包為 .pak / .zip 壓縮檔，或將現有壓縮檔解壓縮到資料夾。</Cell></Row>
-	<Row><Cell>ui_archive_mode_decompress</Cell><Cell/><Cell>解壓縮</Cell></Row>
-	<Row><Cell>ui_archive_mode_compress</Cell><Cell/><Cell>壓縮</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_decompress</Cell><Cell/><Cell>選擇要解壓縮的壓縮檔（.pak / .zip）。</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_compress</Cell><Cell/><Cell>選擇要打包成壓縮檔的資料夾。</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_decompress</Cell><Cell/><Cell>選擇解壓縮檔案的目標資料夾。</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_compress</Cell><Cell/><Cell>選擇輸出 .pak 檔案的儲存位置。</Cell></Row>
-	<Row><Cell>ui_archive_input</Cell><Cell/><Cell>輸入</Cell></Row>
-	<Row><Cell>ui_archive_output</Cell><Cell/><Cell>輸出</Cell></Row>
-	<Row><Cell>ui_archive_no_input</Cell><Cell/><Cell>未選擇輸入</Cell></Row>
-	<Row><Cell>ui_archive_no_output</Cell><Cell/><Cell>未選擇輸出</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive</Cell><Cell/><Cell>選擇壓縮檔</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive_desc</Cell><Cell/><Cell>壓縮檔 (.pak, .zip)</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder</Cell><Cell/><Cell>選擇來源資料夾</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder_desc</Cell><Cell/><Cell>要壓縮的資料夾</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder</Cell><Cell/><Cell>選擇輸出資料夾</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder_desc</Cell><Cell/><Cell>目標資料夾</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file</Cell><Cell/><Cell>選擇輸出檔案</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file_desc</Cell><Cell/><Cell>壓縮檔輸出檔案</Cell></Row>
-	<Row><Cell>ui_archive_not_archive</Cell><Cell/><Cell>所選檔案不是有效的壓縮檔：{0}</Cell></Row>
-	<Row><Cell>ui_archive_success</Cell><Cell/><Cell>{0} 已成功完成。</Cell></Row>
-	<Row><Cell>ui_archive_failed</Cell><Cell/><Cell>壓縮檔操作失敗</Cell></Row>
-	<Row><Cell>ui_archive_failed_reason</Cell><Cell/><Cell>請查看日誌了解詳情。</Cell></Row>
-	<Row><Cell>ui_archive_error_title</Cell><Cell/><Cell>操作失敗</Cell></Row>
-	<Row><Cell>ui_archive_done_title</Cell><Cell/><Cell>操作完成</Cell></Row>
+	<Row>
+		<Cell>ui_copy_id</Cell>
+		<Cell/>
+		<Cell>複製 ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_all_details</Cell>
+		<Cell/>
+		<Cell>複製全部詳情</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_console_command</Cell>
+		<Cell/>
+		<Cell>複製主控台命令</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_item</Cell>
+		<Cell/>
+		<Cell>編輯物品</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_lang</Cell>
+		<Cell/>
+		<Cell>編輯語言</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod</Cell>
+		<Cell/>
+		<Cell>加入模組</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_title</Cell>
+		<Cell/>
+		<Cell>加入模組</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_prompt</Cell>
+		<Cell/>
+		<Cell>選擇要將此物品加入的模組：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add</Cell>
+		<Cell/>
+		<Cell>加入</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel</Cell>
+		<Cell/>
+		<Cell>取消</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_id</Cell>
+		<Cell/>
+		<Cell>ID 已複製：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_all_details</Cell>
+		<Cell/>
+		<Cell>所有詳情已複製到剪貼簿</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_console_command</Cell>
+		<Cell/>
+		<Cell>主控台命令已複製：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_key</Cell>
+		<Cell/>
+		<Cell>鍵已複製：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_value</Cell>
+		<Cell/>
+		<Cell>值已複製</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_target_mod</Cell>
+		<Cell/>
+		<Cell>目標模組：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_attributes</Cell>
+		<Cell/>
+		<Cell>屬性</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_live_preview</Cell>
+		<Cell/>
+		<Cell>即時預覽</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_item</Cell>
+		<Cell/>
+		<Cell>選擇一個物品</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_details_appear_here</Cell>
+		<Cell/>
+		<Cell>詳情將顯示在這裡。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_mod_first</Cell>
+		<Cell/>
+		<Cell>請先選擇一個模組</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_added_to_mod</Cell>
+		<Cell/>
+		<Cell>已將物品加入模組：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_changes_saved</Cell>
+		<Cell/>
+		<Cell>物品更改已儲存</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_language</Cell>
+		<Cell/>
+		<Cell>語言</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_to_add</Cell>
+		<Cell/>
+		<Cell>沒有可加入的項目</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_entries_added</Cell>
+		<Cell/>
+		<Cell>已加入 {0} 個項目</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_localization_data</Cell>
+		<Cell/>
+		<Cell>沒有 {0} 的在地化資料</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_items_to_display</Cell>
+		<Cell/>
+		<Cell>沒有可顯示的物品</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_title</Cell>
+		<Cell/>
+		<Cell>KCD 紋理匯出器 / 匯入器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_label</Cell>
+		<Cell/>
+		<Cell>輸入（DDS 檔案或資料夾）：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_exporter</Cell>
+		<Cell/>
+		<Cell>紋理匯出器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_importer</Cell>
+		<Cell/>
+		<Cell>紋理匯入器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_import_label</Cell>
+		<Cell/>
+		<Cell>輸入（TIFF/PNG 檔案或資料夾）：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_import_label</Cell>
+		<Cell/>
+		<Cell>輸出（DDS 檔案或資料夾）：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_combined</Cell>
+		<Cell/>
+		<Cell>寫入一個合併的 DDS（不拆分）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_label</Cell>
+		<Cell/>
+		<Cell>輸出（TIFF 檔案或資料夾）：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_file</Cell>
+		<Cell/>
+		<Cell>檔案...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_folder</Cell>
+		<Cell/>
+		<Cell>資料夾...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_options</Cell>
+		<Cell/>
+		<Cell>選項</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_raw</Cell>
+		<Cell/>
+		<Cell>儲存原始 DDS</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_separate_gloss</Cell>
+		<Cell/>
+		<Cell>分離光澤貼圖</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_delete_source</Cell>
+		<Cell/>
+		<Cell>刪除來源檔案</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_recursive</Cell>
+		<Cell/>
+		<Cell>處理子資料夾</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_convert</Cell>
+		<Cell/>
+		<Cell>轉換</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log</Cell>
+		<Cell/>
+		<Cell>日誌</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_missing_paths</Cell>
+		<Cell/>
+		<Cell>請選擇輸入和輸出路徑。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_starting</Cell>
+		<Cell/>
+		<Cell>開始轉換...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_input</Cell>
+		<Cell/>
+		<Cell>輸入：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_output</Cell>
+		<Cell/>
+		<Cell>輸出：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_done</Cell>
+		<Cell/>
+		<Cell>轉換成功完成！</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_success_message</Cell>
+		<Cell/>
+		<Cell>轉換完成！</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_failed_message</Cell>
+		<Cell/>
+		<Cell>轉換失敗：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_generate_id</Cell>
+		<Cell/>
+		<Cell>產生新 ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_title</Cell>
+		<Cell/>
+		<Cell>壓縮檔</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_description</Cell>
+		<Cell/>
+		<Cell>將資料夾打包為 .pak / .zip 壓縮檔，或將現有壓縮檔解壓縮到資料夾。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_decompress</Cell>
+		<Cell/>
+		<Cell>解壓縮</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_compress</Cell>
+		<Cell/>
+		<Cell>壓縮</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_decompress</Cell>
+		<Cell/>
+		<Cell>選擇要解壓縮的壓縮檔（.pak / .zip）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_compress</Cell>
+		<Cell/>
+		<Cell>選擇要打包成壓縮檔的資料夾。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_decompress</Cell>
+		<Cell/>
+		<Cell>選擇解壓縮檔案的目標資料夾。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_compress</Cell>
+		<Cell/>
+		<Cell>選擇輸出 .pak 檔案的儲存位置。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_not_archive</Cell>
+		<Cell/>
+		<Cell>所選檔案不是有效的壓縮檔：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_success</Cell>
+		<Cell/>
+		<Cell>{0} 已成功完成。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed</Cell>
+		<Cell/>
+		<Cell>壓縮檔操作失敗</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed_reason</Cell>
+		<Cell/>
+		<Cell>請查看日誌了解詳情。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_error_title</Cell>
+		<Cell/>
+		<Cell>操作失敗</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_done_title</Cell>
+		<Cell/>
+		<Cell>操作完成</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadouts</Cell>
+		<Cell/>
+		<Cell>配置方案</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save</Cell>
+		<Cell/>
+		<Cell>儲存</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply</Cell>
+		<Cell/>
+		<Cell>寫入 mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_clear</Cell>
+		<Cell/>
+		<Cell>清除</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_available</Cell>
+		<Cell/>
+		<Cell>可用模組</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_active</Cell>
+		<Cell/>
+		<Cell>配置方案（載入順序）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_buffs</Cell>
+		<Cell/>
+		<Cell>合併後的增益參數</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_add</Cell>
+		<Cell/>
+		<Cell>加入 →</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_remove</Cell>
+		<Cell/>
+		<Cell>← 移除</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_up</Cell>
+		<Cell/>
+		<Cell>上移</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_down</Cell>
+		<Cell/>
+		<Cell>下移</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_saved</Cell>
+		<Cell/>
+		<Cell>配置方案已儲存</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save_failed</Cell>
+		<Cell/>
+		<Cell>無法儲存配置方案：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_no_gamedir</Cell>
+		<Cell/>
+		<Cell>請先在設定中設定遊戲目錄</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_applied</Cell>
+		<Cell/>
+		<Cell>配置方案 {0} 已寫入 mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply_failed</Cell>
+		<Cell/>
+		<Cell>無法寫入 mod_order.txt：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install</Cell>
+		<Cell/>
+		<Cell>安裝壓縮檔…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_installed</Cell>
+		<Cell/>
+		<Cell>已安裝：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install_failed</Cell>
+		<Cell/>
+		<Cell>安裝失敗 – {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir</Cell>
+		<Cell/>
+		<Cell>模組下載資料夾</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir_placeholder</Cell>
+		<Cell/>
+		<Cell>你下載模組壓縮檔的位置（選填）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_invalid</Cell>
+		<Cell/>
+		<Cell>不是有效的遊戲資料夾：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_set</Cell>
+		<Cell/>
+		<Cell>遊戲目錄已設定</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_missing</Cell>
+		<Cell/>
+		<Cell>未選擇資料夾</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_data</Cell>
+		<Cell/>
+		<Cell>缺少 Data 資料夾</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_localization</Cell>
+		<Cell/>
+		<Cell>缺少 Localization 資料夾</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_tables</Cell>
+		<Cell/>
+		<Cell>缺少 Data/Tables.pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_remember_paths</Cell>
+		<Cell/>
+		<Cell>記住路徑</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_empty</Cell>
+		<Cell/>
+		<Cell>沒有名字的模組作者？不可接受。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_henry</Cell>
+		<Cell/>
+		<Cell>你不能叫 Henry。他已經忙著挨餓了。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hans</Cell>
+		<Cell/>
+		<Cell>唉，Hans 確實是個常見名字——但還請換個不那麼……平民的名字。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hanush</Cell>
+		<Cell/>
+		<Cell>Hanush 大人禁止在此使用這個名字。慎重選擇，以免惹惱這位學者。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_radzig</Cell>
+		<Cell/>
+		<Cell>Radzig 的陰影籠罩甚廣；這片土地只能有一位 Radzig。換個名字吧，勇者。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_brabant</Cell>
+		<Cell/>
+		<Cell>Brabant 的領地已被佔下。換個名字吧，除非你想挑起紛爭。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_divish</Cell>
+		<Cell/>
+		<Cell>Divish 或許是忠誠的丈夫，但這個名字總伴隨著流言。最好換一個，免得流言如影隨形地跟著你。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_modid_invalid</Cell>
+		<Cell/>
+		<Cell>模組 ID ''{0}'' 無效：遊戲僅接受小寫字母和底線（不接受數字或空格）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trashed</Cell>
+		<Cell/>
+		<Cell>{0} 已移至資源回收筒資料夾：{1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_title</Cell>
+		<Cell/>
+		<Cell>《天國降臨：救贖 II》正在執行</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_export_confirm</Cell>
+		<Cell/>
+		<Cell>遊戲執行時可能鎖定模組檔案，匯出可能中途失敗。仍要匯出嗎？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_install_confirm</Cell>
+		<Cell/>
+		<Cell>遊戲執行時可能鎖定模組檔案，安裝可能中途失敗。仍要安裝嗎？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_errors</Cell>
+		<Cell/>
+		<Cell>你的物品中發現 {0} 個問題和 {1} 個警告——仍要匯出嗎？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_warnings</Cell>
+		<Cell/>
+		<Cell>你的物品中發現 {1} 個警告——仍要匯出嗎？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_toggle</Cell>
+		<Cell/>
+		<Cell>切換：Henry 的初始物品欄</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_not_in_mod</Cell>
+		<Cell/>
+		<Cell>請先將此物品加入模組中（並設定遊戲目錄）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_added</Cell>
+		<Cell/>
+		<Cell>{0} 將出現在 Henry 的初始物品欄中（新遊戲）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_removed</Cell>
+		<Cell/>
+		<Cell>已將 {0} 從 Henry 的初始物品欄中移除。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_invalid_ids</Cell>
+		<Cell/>
+		<Cell>無效的模組 ID（遊戲可能會忽略它們）：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts</Cell>
+		<Cell/>
+		<Cell>衝突檢查器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scan</Cell>
+		<Cell/>
+		<Cell>掃描模組</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist</Cell>
+		<Cell/>
+		<Cell>白名單</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_export</Cell>
+		<Cell/>
+		<Cell>匯出報告</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_lookup_names</Cell>
+		<Cell/>
+		<Cell>線上查詢 Workshop 名稱</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_mods</Cell>
+		<Cell/>
+		<Cell>已掃描的模組</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_found</Cell>
+		<Cell/>
+		<Cell>衝突（模組 / 檔案）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hidden</Cell>
+		<Cell/>
+		<Cell>被白名單隱藏（檔案）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hint</Cell>
+		<Cell/>
+		<Cell>按下''掃描模組''，尋找多個模組共同包含的檔案（Mods 資料夾和 Steam Workshop）。檔案重疊僅供粗略參考——並不一定表示兩個模組不相容。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scanning</Cell>
+		<Cell/>
+		<Cell>正在掃描模組壓縮檔…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_warnings</Cell>
+		<Cell/>
+		<Cell>警告：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_exported</Cell>
+		<Cell/>
+		<Cell>報告已儲存：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist_help</Cell>
+		<Cell/>
+		<Cell>選擇你已知其重疊無害的模組（例如旨在覆蓋另一個模組的修補程式）。涉及所選模組的衝突將被隱藏。按住 Ctrl/Shift 點擊可多選。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_path_prefix</Cell>
+		<Cell/>
+		<Cell>Pak 前綴</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_prefix</Cell>
+		<Cell/>
+		<Cell>清除前綴</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_prefix</Cell>
+		<Cell/>
+		<Cell>複製前綴</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_title</Cell>
+		<Cell/>
+		<Cell>有可用更新</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_available</Cell>
+		<Cell/>
+		<Cell>ModForge {0} 已發布（你正在執行 {1}）。要開啟下載頁面嗎？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore</Cell>
+		<Cell/>
+		<Cell>還原已刪除的模組…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_pick</Cell>
+		<Cell/>
+		<Cell>選擇一個已刪除的模組，將其放回 Mods 資料夾：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trash_empty</Cell>
+		<Cell/>
+		<Cell>資源回收筒資料夾是空的。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restored</Cell>
+		<Cell/>
+		<Cell>已還原：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_failed</Cell>
+		<Cell/>
+		<Cell>無法還原該模組：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_confirm</Cell>
+		<Cell/>
+		<Cell>要從此模組中刪除物品 {0} 嗎？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_rule</Cell>
+		<Cell/>
+		<Cell>刪除規則</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_title</Cell>
+		<Cell/>
+		<Cell>刪除物品</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_deleted</Cell>
+		<Cell/>
+		<Cell>物品 {0} 已刪除。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recent_mods</Cell>
+		<Cell/>
+		<Cell>最近開啟</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_bumped</Cell>
+		<Cell/>
+		<Cell>版本已提升至 {0}（匯出已變更）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_conflicts</Cell>
+		<Cell/>
+		<Cell>警告：此配置方案中有 {0} 個衝突檔案</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_replace_icon</Cell>
+		<Cell/>
+		<Cell>取代圖示…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_icon_replaced</Cell>
+		<Cell/>
+		<Cell>已取代 {0} 的圖示</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_audio</Cell>
+		<Cell/>
+		<Cell>音訊</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_config</Cell>
+		<Cell/>
+		<Cell>設定（.cfg）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_materials</Cell>
+		<Cell/>
+		<Cell>材質</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_files</Cell>
+		<Cell/>
+		<Cell>檔案</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skin</Cell>
+		<Cell/>
+		<Cell>皮膚 / 隱藏群組</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge</Cell>
+		<Cell/>
+		<Cell>合併 Pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scripts</Cell>
+		<Cell/>
+		<Cell>腳本（Lua）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_disk_space</Cell>
+		<Cell/>
+		<Cell>{0} 的磁碟空間不足：需要 {1}，{3} 上僅剩 {2} 可用</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_unsafe_path</Cell>
+		<Cell/>
+		<Cell>已封鎖不安全的項目：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_limit</Cell>
+		<Cell/>
+		<Cell>已超出上限：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_parse</Cell>
+		<Cell/>
+		<Cell>無法解析 {0}：{1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_title</Cell>
+		<Cell/>
+		<Cell>匯出預覽 — 將變更的檔案</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_write</Cell>
+		<Cell/>
+		<Cell>寫入：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_prune</Cell>
+		<Cell/>
+		<Cell>刪除過期檔案：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_backup</Cell>
+		<Cell/>
+		<Cell>回復備份：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_none</Cell>
+		<Cell/>
+		<Cell>不會寫入任何 pak 檔案。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export</Cell>
+		<Cell/>
+		<Cell>匯出</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo</Cell>
+		<Cell/>
+		<Cell>復原</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_redo</Cell>
+		<Cell/>
+		<Cell>重做</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo_hint</Cell>
+		<Cell/>
+		<Cell>未聚焦任何文字欄位時使用 Ctrl+Z / Ctrl+Shift+Z</Cell>
+	</Row>
 </Table>

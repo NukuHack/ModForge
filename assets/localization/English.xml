@@ -21,16 +21,6 @@
 		<Cell>Category:</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_comment</Cell>
-		<Cell/>
-		<Cell>Comment</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_comment_placeholder</Cell>
-		<Cell/>
-		<Cell>Optional description</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_go</Cell>
 		<Cell/>
 		<Cell>GO</Cell>
@@ -39,16 +29,6 @@
 		<Cell>ui_id</Cell>
 		<Cell/>
 		<Cell>ID:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_instruction</Cell>
-		<Cell/>
-		<Cell>Select a file, folder, or archive (.pak / .zip) to convert.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert</Cell>
-		<Cell/>
-		<Cell>Image Convert</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_items</Cell>
@@ -74,21 +54,6 @@
 		<Cell>ui_items_tbl_note</Cell>
 		<Cell/>
 		<Cell>Table edits export as XML table overrides; binary .tbl writing is not supported yet.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_items_loaded</Cell>
-		<Cell/>
-		<Cell>Loaded Items</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mods_loaded</Cell>
-		<Cell/>
-		<Cell>Loaded Mods</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert_window</Cell>
-		<Cell/>
-		<Cell>KDC2 Image</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_lang</Cell>
@@ -186,11 +151,6 @@
 		<Cell>No item selected.</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_open_dir</Cell>
-		<Cell/>
-		<Cell>Open Directory</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_open_game_dir</Cell>
 		<Cell/>
 		<Cell>Open Game Directory</Cell>
@@ -224,16 +184,6 @@
 		<Cell>ui_refresh_success</Cell>
 		<Cell/>
 		<Cell>Data refreshed</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_rule_name</Cell>
-		<Cell/>
-		<Cell>Rule Name *</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_rule_name_placeholder</Cell>
-		<Cell/>
-		<Cell>e.g. cool_ppl</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_save_changes</Cell>
@@ -326,11 +276,6 @@
 		<Cell>Your name (used as mod author)</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_back_to_items</Cell>
-		<Cell/>
-		<Cell>Back to Items</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_unsaved_changes</Cell>
 		<Cell/>
 		<Cell>⚠ Unsaved changes</Cell>
@@ -396,24 +341,14 @@
 		<Cell>Mod exported to PAK: {0}</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_export_failed</Cell>
-		<Cell/>
-		<Cell>Failed to export mod</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_delete_mod_confirm</Cell>
 		<Cell/>
-		<Cell>Are you sure you want to delete mod &apos;&apos;{0}&apos;&apos;?\nThis will remove the mod folder from your game directory.</Cell>
+		<Cell>Are you sure you want to delete mod ''{0}''?\nThis will remove the mod folder from your game directory.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_confirm_delete</Cell>
 		<Cell/>
 		<Cell>Confirm Delete</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mod_deleted</Cell>
-		<Cell/>
-		<Cell>Mod deleted: {0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_delete_failed</Cell>
@@ -471,11 +406,6 @@
 		<Cell>Author Name</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_no_path_selected</Cell>
-		<Cell/>
-		<Cell>No path selected</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_open_folder</Cell>
 		<Cell/>
 		<Cell>Open Folder</Cell>
@@ -484,66 +414,6 @@
 		<Cell>ui_loading</Cell>
 		<Cell/>
 		<Cell>...</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_complete</Cell>
-		<Cell/>
-		<Cell>Conversion complete:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_failed</Cell>
-		<Cell/>
-		<Cell>Conversion failed</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_direction</Cell>
-		<Cell/>
-		<Cell>Direction</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_source</Cell>
-		<Cell/>
-		<Cell>Source</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_convert_target</Cell>
-		<Cell/>
-		<Cell>Select file, folder, or archive to convert</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_what_to_convert</Cell>
-		<Cell/>
-		<Cell>Select what you want to convert</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_unknown_error</Cell>
-		<Cell/>
-		<Cell>Unknown error — check the application log for details.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_output_info</Cell>
-		<Cell/>
-		<Cell>Output was written next to the source (archives get a _converted/ folder)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_error_title</Cell>
-		<Cell/>
-		<Cell>Conversion Error</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_reason</Cell>
-		<Cell/>
-		<Cell>Reason</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_done_title</Cell>
-		<Cell/>
-		<Cell>Done</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_convert_images</Cell>
-		<Cell/>
-		<Cell>Convert Images</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
@@ -566,49 +436,14 @@
 		<Cell>attribute</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_value</Cell>
-		<Cell/>
-		<Cell>value</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_item_context</Cell>
-		<Cell/>
-		<Cell>ITEM CONTEXT</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_path</Cell>
 		<Cell/>
 		<Cell>Path:</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_mod_source_tip</Cell>
-		<Cell/>
-		<Cell>Source mod (Base Game or a user mod)</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_language_tip</Cell>
-		<Cell/>
-		<Cell>Language to display</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_filter_by_attribute_tip</Cell>
-		<Cell/>
-		<Cell>Filter by attribute hint</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_entries</Cell>
-		<Cell/>
-		<Cell>Entries</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mods_not_Found</Cell>
 		<Cell/>
-		<Cell>&quot;— no mods found —&quot;</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_detail</Cell>
-		<Cell/>
-		<Cell>Detail</Cell>
+		<Cell>"— no mods found —"</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_copy_key</Cell>
@@ -621,11 +456,6 @@
 		<Cell>Copy Value</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_go_to_item_edit</Cell>
-		<Cell/>
-		<Cell>Go to Item Edit</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_base_game</Cell>
 		<Cell/>
 		<Cell>Base Game</Cell>
@@ -635,104 +465,341 @@
 		<Cell/>
 		<Cell>search keys or values…</Cell>
 	</Row>
-
-	<!-- English -->
-	<Row><Cell>ui_copy_id</Cell><Cell/><Cell>Copy ID</Cell></Row>
-	<Row><Cell>ui_copy_all_details</Cell><Cell/><Cell>Copy All Details</Cell></Row>
-	<Row><Cell>ui_copy_console_command</Cell><Cell/><Cell>Copy Console Command</Cell></Row>
-	<Row><Cell>ui_edit_item</Cell><Cell/><Cell>Edit Item</Cell></Row>
-	<Row><Cell>ui_edit_lang</Cell><Cell/><Cell>Edit Lang</Cell></Row>
-	<Row><Cell>ui_add_to_mod</Cell><Cell/><Cell>Add to Mod</Cell></Row>
-	<Row><Cell>ui_add_to_mod_title</Cell><Cell/><Cell>Add to Mod</Cell></Row>
-	<Row><Cell>ui_add_to_mod_prompt</Cell><Cell/><Cell>Select a mod to add this item to:</Cell></Row>
-	<Row><Cell>ui_add</Cell><Cell/><Cell>Add</Cell></Row>
-	<Row><Cell>ui_cancel</Cell><Cell/><Cell>Cancel</Cell></Row>
-	<Row><Cell>ui_copied_id</Cell><Cell/><Cell>ID copied: {0}</Cell></Row>
-	<Row><Cell>ui_copied_all_details</Cell><Cell/><Cell>All details copied to clipboard</Cell></Row>
-	<Row><Cell>ui_copied_console_command</Cell><Cell/><Cell>Console command copied: {0}</Cell></Row>
-	<Row><Cell>ui_copied_key</Cell><Cell/><Cell>Key copied: {0}</Cell></Row>
-	<Row><Cell>ui_copied_value</Cell><Cell/><Cell>Value copied</Cell></Row>
-	<Row><Cell>ui_target_mod</Cell><Cell/><Cell>Target mod:</Cell></Row>
-	<Row><Cell>ui_attributes</Cell><Cell/><Cell>Attributes</Cell></Row>
-	<Row><Cell>ui_linked_items</Cell><Cell/><Cell>Linked Items</Cell></Row>
-	<Row><Cell>ui_live_preview</Cell><Cell/><Cell>Live Preview</Cell></Row>
-	<Row><Cell>ui_localization_entries</Cell><Cell/><Cell>Localization Entries</Cell></Row>
-	<Row><Cell>ui_select_item</Cell><Cell/><Cell>Select an item</Cell></Row>
-	<Row><Cell>ui_details_appear_here</Cell><Cell/><Cell>Details will appear here.</Cell></Row>
-	<Row><Cell>ui_no_item_selected</Cell><Cell/><Cell>No item selected</Cell></Row>
-	<Row><Cell>ui_no_item_selected_hint</Cell><Cell/><Cell>No item selected — go to Items and right-click an entry.</Cell></Row>
-	<Row><Cell>ui_select_mod_first</Cell><Cell/><Cell>Please select a mod first</Cell></Row>
-	<Row><Cell>ui_item_added_to_mod</Cell><Cell/><Cell>Added item to mod: {0}</Cell></Row>
-	<Row><Cell>ui_item_changes_saved</Cell><Cell/><Cell>Item changes saved</Cell></Row>
-	<Row><Cell>ui_translation_not_found</Cell><Cell/><Cell>(translation not found)</Cell></Row>
-	<Row><Cell>ui_click_to_copy_key</Cell><Cell/><Cell>Click to copy key</Cell></Row>
-	<Row><Cell>ui_lang_edit_empty_preview</Cell><Cell/><Cell>No item selected or no lang keys found.</Cell></Row>
-	<Row><Cell>ui_language</Cell><Cell/><Cell>Language</Cell></Row>
-	<Row><Cell>ui_unknown_language</Cell><Cell/><Cell>Unknown language</Cell></Row>
-	<Row><Cell>ui_no_entries_to_add</Cell><Cell/><Cell>No entries to add</Cell></Row>
-	<Row><Cell>ui_entries_added</Cell><Cell/><Cell>Added {0} entries</Cell></Row>
-	<Row><Cell>ui_no_localization_data</Cell><Cell/><Cell>No localization data for {0}</Cell></Row>
-	<Row><Cell>ui_localization_loaded</Cell><Cell/><Cell>Loaded {0} localization entries</Cell></Row>
-	<Row><Cell>ui_no_items_to_display</Cell><Cell/><Cell>No items to display</Cell></Row>
-	<Row><Cell>ui_showing_items</Cell><Cell/><Cell>Showing {0} items</Cell></Row>
-	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>KCD Texture Exporter / Importer</Cell></Row>
-	<Row><Cell>ui_kcd_input_label</Cell><Cell/><Cell>Input (DDS file or folder):</Cell></Row>
-<Row><Cell>ui_kcd_exporter</Cell><Cell/><Cell>Texture Exporter</Cell></Row>
-<Row><Cell>ui_kcd_importer</Cell><Cell/><Cell>Texture Importer</Cell></Row>
-<Row><Cell>ui_kcd_input_import_label</Cell><Cell/><Cell>Input (TIFF/PNG file or folder):</Cell></Row>
-<Row><Cell>ui_kcd_output_import_label</Cell><Cell/><Cell>Output (DDS file or folder):</Cell></Row>
-<Row><Cell>ui_kcd_save_combined</Cell><Cell/><Cell>Write one combined DDS (no split parts)</Cell></Row>
-	<Row><Cell>ui_kcd_output_label</Cell><Cell/><Cell>Output (TIFF file or folder):</Cell></Row>
-	<Row><Cell>ui_kcd_file</Cell><Cell/><Cell>File...</Cell></Row>
-	<Row><Cell>ui_kcd_folder</Cell><Cell/><Cell>Folder...</Cell></Row>
-	<Row><Cell>ui_kcd_options</Cell><Cell/><Cell>Options</Cell></Row>
-	<Row><Cell>ui_kcd_save_raw</Cell><Cell/><Cell>Save raw DDS</Cell></Row>
-	<Row><Cell>ui_kcd_separate_gloss</Cell><Cell/><Cell>Separate gloss map</Cell></Row>
-	<Row><Cell>ui_kcd_delete_source</Cell><Cell/><Cell>Delete source files</Cell></Row>
-	<Row><Cell>ui_kcd_recursive</Cell><Cell/><Cell>Process subfolders</Cell></Row>
-	<Row><Cell>ui_kcd_convert</Cell><Cell/><Cell>Convert</Cell></Row>
-	<Row><Cell>ui_kcd_log</Cell><Cell/><Cell>Log</Cell></Row>
-	<Row><Cell>ui_kcd_select_dds_file</Cell><Cell/><Cell>Select DDS file</Cell></Row>
-	<Row><Cell>ui_kcd_save_tiff_as</Cell><Cell/><Cell>Save TIFF file as</Cell></Row>
-	<Row><Cell>ui_kcd_missing_paths</Cell><Cell/><Cell>Please select both input and output paths.</Cell></Row>
-	<Row><Cell>ui_kcd_log_starting</Cell><Cell/><Cell>Starting conversion...</Cell></Row>
-	<Row><Cell>ui_kcd_log_input</Cell><Cell/><Cell>Input: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_output</Cell><Cell/><Cell>Output: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_batch</Cell><Cell/><Cell>Batch converting {0} (recursive: {1})</Cell></Row>
-	<Row><Cell>ui_kcd_log_single</Cell><Cell/><Cell>Converting single file: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_invalid_input</Cell><Cell/><Cell>Input path is not a .dds file or a directory: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_done</Cell><Cell/><Cell>Conversion completed successfully!</Cell></Row>
-	<Row><Cell>ui_kcd_log_error</Cell><Cell/><Cell>ERROR: {0}</Cell></Row>
-	<Row><Cell>ui_kcd_success_message</Cell><Cell/><Cell>Conversion completed!</Cell></Row>
-	<Row><Cell>ui_kcd_failed_message</Cell><Cell/><Cell>Conversion failed: {0}</Cell></Row>
-	<Row><Cell>ui_generated_id</Cell><Cell/><Cell>Generated a new ID</Cell></Row>
-	<Row><Cell>ui_generate_id</Cell><Cell/><Cell>Generate a new ID</Cell></Row>
-	<Row><Cell>ui_archive_title</Cell><Cell/><Cell>Archive</Cell></Row>
-	<Row><Cell>ui_archive_description</Cell><Cell/><Cell>Pack a folder into a .pak / .zip archive, or unpack an existing archive into a folder.</Cell></Row>
-	<Row><Cell>ui_archive_mode_decompress</Cell><Cell/><Cell>Decompress</Cell></Row>
-	<Row><Cell>ui_archive_mode_compress</Cell><Cell/><Cell>Compress</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_decompress</Cell><Cell/><Cell>Select an archive file (.pak / .zip) to extract.</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_compress</Cell><Cell/><Cell>Select a folder to pack into an archive.</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_decompress</Cell><Cell/><Cell>Select a destination folder for the extracted files.</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_compress</Cell><Cell/><Cell>Select where to save the output .pak file.</Cell></Row>
-	<Row><Cell>ui_archive_input</Cell><Cell/><Cell>Input</Cell></Row>
-	<Row><Cell>ui_archive_output</Cell><Cell/><Cell>Output</Cell></Row>
-	<Row><Cell>ui_archive_no_input</Cell><Cell/><Cell>No input selected</Cell></Row>
-	<Row><Cell>ui_archive_no_output</Cell><Cell/><Cell>No output selected</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive</Cell><Cell/><Cell>Select Archive File</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive_desc</Cell><Cell/><Cell>Archive files (.pak, .zip)</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder</Cell><Cell/><Cell>Select Source Folder</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder_desc</Cell><Cell/><Cell>Folder to compress</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder</Cell><Cell/><Cell>Select Output Folder</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder_desc</Cell><Cell/><Cell>Destination folder</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file</Cell><Cell/><Cell>Select Output File</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file_desc</Cell><Cell/><Cell>Archive output file</Cell></Row>
-	<Row><Cell>ui_archive_not_archive</Cell><Cell/><Cell>The selected file is not a valid archive: {0}</Cell></Row>
-	<Row><Cell>ui_archive_success</Cell><Cell/><Cell>{0} completed successfully.</Cell></Row>
-	<Row><Cell>ui_archive_failed</Cell><Cell/><Cell>Archive operation failed</Cell></Row>
-	<Row><Cell>ui_archive_failed_reason</Cell><Cell/><Cell>Check the logs for details.</Cell></Row>
-	<Row><Cell>ui_archive_error_title</Cell><Cell/><Cell>Operation Failed</Cell></Row>
-	<Row><Cell>ui_archive_done_title</Cell><Cell/><Cell>Operation Complete</Cell></Row>
+	<Row>
+		<Cell>ui_copy_id</Cell>
+		<Cell/>
+		<Cell>Copy ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_all_details</Cell>
+		<Cell/>
+		<Cell>Copy All Details</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_console_command</Cell>
+		<Cell/>
+		<Cell>Copy Console Command</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_item</Cell>
+		<Cell/>
+		<Cell>Edit Item</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_lang</Cell>
+		<Cell/>
+		<Cell>Edit Lang</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod</Cell>
+		<Cell/>
+		<Cell>Add to Mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_title</Cell>
+		<Cell/>
+		<Cell>Add to Mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_prompt</Cell>
+		<Cell/>
+		<Cell>Select a mod to add this item to:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add</Cell>
+		<Cell/>
+		<Cell>Add</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel</Cell>
+		<Cell/>
+		<Cell>Cancel</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_id</Cell>
+		<Cell/>
+		<Cell>ID copied: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_all_details</Cell>
+		<Cell/>
+		<Cell>All details copied to clipboard</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_console_command</Cell>
+		<Cell/>
+		<Cell>Console command copied: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_key</Cell>
+		<Cell/>
+		<Cell>Key copied: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_value</Cell>
+		<Cell/>
+		<Cell>Value copied</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_target_mod</Cell>
+		<Cell/>
+		<Cell>Target mod:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_attributes</Cell>
+		<Cell/>
+		<Cell>Attributes</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_live_preview</Cell>
+		<Cell/>
+		<Cell>Live Preview</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_item</Cell>
+		<Cell/>
+		<Cell>Select an item</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_details_appear_here</Cell>
+		<Cell/>
+		<Cell>Details will appear here.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_mod_first</Cell>
+		<Cell/>
+		<Cell>Please select a mod first</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_added_to_mod</Cell>
+		<Cell/>
+		<Cell>Added item to mod: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_changes_saved</Cell>
+		<Cell/>
+		<Cell>Item changes saved</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_language</Cell>
+		<Cell/>
+		<Cell>Language</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_to_add</Cell>
+		<Cell/>
+		<Cell>No entries to add</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_entries_added</Cell>
+		<Cell/>
+		<Cell>Added {0} entries</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_localization_data</Cell>
+		<Cell/>
+		<Cell>No localization data for {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_items_to_display</Cell>
+		<Cell/>
+		<Cell>No items to display</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_title</Cell>
+		<Cell/>
+		<Cell>KCD Texture Exporter / Importer</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_label</Cell>
+		<Cell/>
+		<Cell>Input (DDS file or folder):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_exporter</Cell>
+		<Cell/>
+		<Cell>Texture Exporter</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_importer</Cell>
+		<Cell/>
+		<Cell>Texture Importer</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_import_label</Cell>
+		<Cell/>
+		<Cell>Input (TIFF/PNG file or folder):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_import_label</Cell>
+		<Cell/>
+		<Cell>Output (DDS file or folder):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_combined</Cell>
+		<Cell/>
+		<Cell>Write one combined DDS (no split parts)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_label</Cell>
+		<Cell/>
+		<Cell>Output (TIFF file or folder):</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_file</Cell>
+		<Cell/>
+		<Cell>File...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_folder</Cell>
+		<Cell/>
+		<Cell>Folder...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_options</Cell>
+		<Cell/>
+		<Cell>Options</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_raw</Cell>
+		<Cell/>
+		<Cell>Save raw DDS</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_separate_gloss</Cell>
+		<Cell/>
+		<Cell>Separate gloss map</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_delete_source</Cell>
+		<Cell/>
+		<Cell>Delete source files</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_recursive</Cell>
+		<Cell/>
+		<Cell>Process subfolders</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_convert</Cell>
+		<Cell/>
+		<Cell>Convert</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log</Cell>
+		<Cell/>
+		<Cell>Log</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_missing_paths</Cell>
+		<Cell/>
+		<Cell>Please select both input and output paths.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_starting</Cell>
+		<Cell/>
+		<Cell>Starting conversion...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_input</Cell>
+		<Cell/>
+		<Cell>Input: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_output</Cell>
+		<Cell/>
+		<Cell>Output: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_done</Cell>
+		<Cell/>
+		<Cell>Conversion completed successfully!</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_success_message</Cell>
+		<Cell/>
+		<Cell>Conversion completed!</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_failed_message</Cell>
+		<Cell/>
+		<Cell>Conversion failed: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_generate_id</Cell>
+		<Cell/>
+		<Cell>Generate a new ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_title</Cell>
+		<Cell/>
+		<Cell>Archive</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_description</Cell>
+		<Cell/>
+		<Cell>Pack a folder into a .pak / .zip archive, or unpack an existing archive into a folder.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_decompress</Cell>
+		<Cell/>
+		<Cell>Decompress</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_compress</Cell>
+		<Cell/>
+		<Cell>Compress</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_decompress</Cell>
+		<Cell/>
+		<Cell>Select an archive file (.pak / .zip) to extract.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_compress</Cell>
+		<Cell/>
+		<Cell>Select a folder to pack into an archive.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_decompress</Cell>
+		<Cell/>
+		<Cell>Select a destination folder for the extracted files.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_compress</Cell>
+		<Cell/>
+		<Cell>Select where to save the output .pak file.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_not_archive</Cell>
+		<Cell/>
+		<Cell>The selected file is not a valid archive: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_success</Cell>
+		<Cell/>
+		<Cell>{0} completed successfully.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed</Cell>
+		<Cell/>
+		<Cell>Archive operation failed</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed_reason</Cell>
+		<Cell/>
+		<Cell>Check the logs for details.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_error_title</Cell>
+		<Cell/>
+		<Cell>Operation Failed</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_done_title</Cell>
+		<Cell/>
+		<Cell>Operation Complete</Cell>
+	</Row>
 	<Row>
 		<Cell>ui_loadouts</Cell>
 		<Cell/>
@@ -802,11 +869,6 @@
 		<Cell>ui_loadout_no_gamedir</Cell>
 		<Cell/>
 		<Cell>Set the game directory in Settings first</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_loadout_empty</Cell>
-		<Cell/>
-		<Cell>Loadout {0} has no mods</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_loadout_applied</Cell>
@@ -1029,11 +1091,6 @@
 		<Cell>Warnings:</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_conflicts_failed</Cell>
-		<Cell/>
-		<Cell>Conflict check failed: {0}</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_conflicts_exported</Cell>
 		<Cell/>
 		<Cell>Report saved: {0}</Cell>
@@ -1047,11 +1104,6 @@
 		<Cell>ui_path_prefix</Cell>
 		<Cell/>
 		<Cell>Pak prefix</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_path_prefix_tip</Cell>
-		<Cell/>
-		<Cell>Items with the same prefix are exported into their own .pak (named after the prefix). Leave empty to use the mod''s main pak.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_clear_prefix</Cell>
@@ -1119,21 +1171,6 @@
 		<Cell>Item {0} deleted.</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_item_not_in_mod</Cell>
-		<Cell/>
-		<Cell>This item is not part of the selected mod, so it can''t be deleted here.</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_filtering</Cell>
-		<Cell/>
-		<Cell>Filtering…</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_standalone_entry</Cell>
-		<Cell/>
-		<Cell>Standalone entry</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_recent_mods</Cell>
 		<Cell/>
 		<Cell>Recently opened</Cell>
@@ -1147,11 +1184,6 @@
 		<Cell>ui_loadout_conflicts</Cell>
 		<Cell/>
 		<Cell>Warning: {0} conflicting file(s) in this loadout</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_open</Cell>
-		<Cell/>
-		<Cell>Open</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_replace_icon</Cell>

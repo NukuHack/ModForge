@@ -18,37 +18,17 @@
 	<Row>
 		<Cell>ui_category</Cell>
 		<Cell/>
-		<Cell>カテゴリ:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_comment</Cell>
-		<Cell/>
-		<Cell>コメント</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_comment_placeholder</Cell>
-		<Cell/>
-		<Cell>任意の説明</Cell>
+		<Cell>カテゴリ：</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_go</Cell>
 		<Cell/>
-		<Cell>実行</Cell>
+		<Cell>移動</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_id</Cell>
 		<Cell/>
-		<Cell>ID:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_instruction</Cell>
-		<Cell/>
-		<Cell>変換するファイル、フォルダ、またはアーカイブ（.pak / .zip）を選択してください。</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert</Cell>
-		<Cell/>
-		<Cell>画像変換</Cell>
+		<Cell>ID：</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_items</Cell>
@@ -68,27 +48,17 @@
 	<Row>
 		<Cell>ui_storm</Cell>
 		<Cell/>
-		<Cell>嵐</Cell>
+		<Cell>Storm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_loaded</Cell>
+		<Cell>ui_items_tbl_note</Cell>
 		<Cell/>
-		<Cell>読み込まれたアイテム</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mods_loaded</Cell>
-		<Cell/>
-		<Cell>読み込まれたMOD</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_image_convert_window</Cell>
-		<Cell/>
-		<Cell>KDC2 画像</Cell>
+		<Cell>テーブル編集はXMLテーブル上書きとしてエクスポートされます。バイナリ .tbl の書き込みはまだサポートされていません。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_lang</Cell>
 		<Cell/>
-		<Cell>言語:</Cell>
+		<Cell>言語：</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_localization</Cell>
@@ -98,12 +68,12 @@
 	<Row>
 		<Cell>ui_local_not_found</Cell>
 		<Cell/>
-		<Cell>このローカライズキーは見つかりませんでした。</Cell>
+		<Cell>この項目のローカライズキーが見つかりません。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod</Cell>
 		<Cell/>
-		<Cell>MOD:</Cell>
+		<Cell>MOD：</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mods</Cell>
@@ -181,11 +151,6 @@
 		<Cell>アイテムが選択されていません。</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_open_dir</Cell>
-		<Cell/>
-		<Cell>ディレクトリを開く</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_open_game_dir</Cell>
 		<Cell/>
 		<Cell>ゲームディレクトリを開く</Cell>
@@ -203,12 +168,12 @@
 	<Row>
 		<Cell>ui_refresh</Cell>
 		<Cell/>
-		<Cell>更新</Cell>
+		<Cell>再読み込み</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_refresh_all</Cell>
 		<Cell/>
-		<Cell>ゲームとMODデータを更新</Cell>
+		<Cell>ゲームとMODデータを再読み込み</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_rule_new</Cell>
@@ -218,17 +183,7 @@
 	<Row>
 		<Cell>ui_refresh_success</Cell>
 		<Cell/>
-		<Cell>データが更新されました</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_rule_name</Cell>
-		<Cell/>
-		<Cell>ルール名 *</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_rule_name_placeholder</Cell>
-		<Cell/>
-		<Cell>例: cool_ppl</Cell>
+		<Cell>データを再読み込みしました</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_save_changes</Cell>
@@ -261,19 +216,64 @@
 		<Cell>設定が保存されました</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_update_check</Cell>
+		<Cell/>
+		<Cell>起動時に更新を確認する</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_check_env</Cell>
+		<Cell/>
+		<Cell>（MODFORGE_NO_UPDATE_CHECK により無効化されています）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_usage</Cell>
+		<Cell/>
+		<Cell>ゴミ箱（削除済みMOD）：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_usage</Cell>
+		<Cell/>
+		<Cell>エクスポート用バックアップ：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash</Cell>
+		<Cell/>
+		<Cell>ゴミ箱を空にする</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups</Cell>
+		<Cell/>
+		<Cell>バックアップを削除</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_empty_trash_confirm</Cell>
+		<Cell/>
+		<Cell>ゴミ箱の中身をすべて完全に削除しますか？削除済みMODは後から復元できなくなります。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_backups_confirm</Cell>
+		<Cell/>
+		<Cell>エクスポート用バックアップをすべて完全に削除しますか？以前のエクスポートへのロールバックができなくなります。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_trash_emptied</Cell>
+		<Cell/>
+		<Cell>ゴミ箱を空にしました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_backups_cleared</Cell>
+		<Cell/>
+		<Cell>エクスポート用バックアップを削除しました</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_type</Cell>
 		<Cell/>
-		<Cell>タイプ:</Cell>
+		<Cell>タイプ：</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_username_placeholder</Cell>
 		<Cell/>
 		<Cell>あなたの名前（MOD作者として使用されます）</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_back_to_items</Cell>
-		<Cell/>
-		<Cell>アイテムに戻る</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_unsaved_changes</Cell>
@@ -283,7 +283,7 @@
 	<Row>
 		<Cell>ui_no_pending_changes</Cell>
 		<Cell/>
-		<Cell>✓ 保留中の変更はありません</Cell>
+		<Cell>✓ 保存待ちの変更はありません</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_unsaved_changes_title</Cell>
@@ -308,7 +308,7 @@
 	<Row>
 		<Cell>ui_mod_supported_versions</Cell>
 		<Cell/>
-		<Cell>サポートバージョン</Cell>
+		<Cell>対応バージョン</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_add_version</Cell>
@@ -328,7 +328,7 @@
 	<Row>
 		<Cell>ui_manifest_saved</Cell>
 		<Cell/>
-		<Cell>{0} のマニフェストが保存されました</Cell>
+		<Cell>{0} のマニフェストを保存しました</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_manifest_save_failed</Cell>
@@ -338,37 +338,27 @@
 	<Row>
 		<Cell>ui_mod_exported</Cell>
 		<Cell/>
-		<Cell>MODがPAKにエクスポートされました: {0}</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_export_failed</Cell>
-		<Cell/>
-		<Cell>MODのエクスポートに失敗しました</Cell>
+		<Cell>MODをPAKにエクスポートしました：{0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_delete_mod_confirm</Cell>
 		<Cell/>
-		<Cell>MOD &apos;&apos;{0}&apos;&apos; を削除してもよろしいですか？\nゲームディレクトリからMODフォルダが削除されます。</Cell>
+		<Cell>MOD ''{0}'' を削除してもよろしいですか？\nゲームディレクトリからMODフォルダが削除されます。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_confirm_delete</Cell>
 		<Cell/>
-		<Cell>削除の確認</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mod_deleted</Cell>
-		<Cell/>
-		<Cell>MODが削除されました: {0}</Cell>
+		<Cell>削除を確認</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_delete_failed</Cell>
 		<Cell/>
-		<Cell>MODの削除に失敗しました: {0}</Cell>
+		<Cell>MODの削除に失敗しました：{0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mods_loaded_count</Cell>
 		<Cell/>
-		<Cell>読み込まれたMOD: {0}</Cell>
+		<Cell>読み込んだMOD：{0}</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_select_mod_folder</Cell>
@@ -378,7 +368,7 @@
 	<Row>
 		<Cell>ui_import_failed_mod_null</Cell>
 		<Cell/>
-		<Cell>インポートに失敗しました。MODはnullにできません</Cell>
+		<Cell>インポートに失敗しました。MODはnullにできません。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mod_already_exists</Cell>
@@ -416,11 +406,6 @@
 		<Cell>作者名</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_no_path_selected</Cell>
-		<Cell/>
-		<Cell>パスが選択されていません</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_open_folder</Cell>
 		<Cell/>
 		<Cell>フォルダを開く</Cell>
@@ -431,66 +416,6 @@
 		<Cell>...</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_conversion_complete</Cell>
-		<Cell/>
-		<Cell>変換完了:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_failed</Cell>
-		<Cell/>
-		<Cell>変換失敗</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_direction</Cell>
-		<Cell/>
-		<Cell>方向</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_source</Cell>
-		<Cell/>
-		<Cell>ソース</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_convert_target</Cell>
-		<Cell/>
-		<Cell>変換するファイル、フォルダ、またはアーカイブを選択</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_select_what_to_convert</Cell>
-		<Cell/>
-		<Cell>変換するものを選択</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_unknown_error</Cell>
-		<Cell/>
-		<Cell>不明なエラー — 詳細はアプリケーションログを確認してください。</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_output_info</Cell>
-		<Cell/>
-		<Cell>出力はソースの隣に書き込まれました（アーカイブには _converted/ フォルダが作成されます）</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_error_title</Cell>
-		<Cell/>
-		<Cell>変換エラー</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_reason</Cell>
-		<Cell/>
-		<Cell>理由</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_conversion_done_title</Cell>
-		<Cell/>
-		<Cell>完了</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_convert_images</Cell>
-		<Cell/>
-		<Cell>画像を変換</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
 		<Cell/>
 		<Cell>起動時にゲームデータを読み込む</Cell>
@@ -498,7 +423,7 @@
 	<Row>
 		<Cell>ui_app_subtitle</Cell>
 		<Cell/>
-		<Cell>Kingdom Come: Deliverance II – Mod Tool</Cell>
+		<Cell>『キングダムカム・デリバランス II』– MODツール</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_select_entry</Cell>
@@ -511,49 +436,14 @@
 		<Cell>属性</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_value</Cell>
-		<Cell/>
-		<Cell>値</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_item_context</Cell>
-		<Cell/>
-		<Cell>アイテムコンテキスト</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_path</Cell>
 		<Cell/>
-		<Cell>パス:</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_mod_source_tip</Cell>
-		<Cell/>
-		<Cell>ソースMOD（ベースゲームまたはユーザーMOD）</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_language_tip</Cell>
-		<Cell/>
-		<Cell>表示言語</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_filter_by_attribute_tip</Cell>
-		<Cell/>
-		<Cell>属性ヒントでフィルタ</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_entries</Cell>
-		<Cell/>
-		<Cell>エントリ</Cell>
+		<Cell>パス：</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_mods_not_Found</Cell>
 		<Cell/>
-		<Cell>&quot;— MODが見つかりません —&quot;</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_detail</Cell>
-		<Cell/>
-		<Cell>詳細</Cell>
+		<Cell>"— MODが見つかりません —"</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_copy_key</Cell>
@@ -566,11 +456,6 @@
 		<Cell>値をコピー</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_go_to_item_edit</Cell>
-		<Cell/>
-		<Cell>アイテム編集へ</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_base_game</Cell>
 		<Cell/>
 		<Cell>ベースゲーム</Cell>
@@ -580,95 +465,834 @@
 		<Cell/>
 		<Cell>キーまたは値を検索…</Cell>
 	</Row>
-
-	<!-- Japanese -->
-	<Row><Cell>ui_copy_id</Cell><Cell/><Cell>IDをコピー</Cell></Row>
-	<Row><Cell>ui_copy_all_details</Cell><Cell/><Cell>すべての詳細をコピー</Cell></Row>
-	<Row><Cell>ui_edit_item</Cell><Cell/><Cell>アイテムを編集</Cell></Row>
-	<Row><Cell>ui_edit_lang</Cell><Cell/><Cell>言語を編集</Cell></Row>
-	<Row><Cell>ui_add_to_mod</Cell><Cell/><Cell>Modに追加</Cell></Row>
-	<Row><Cell>ui_add_to_mod_title</Cell><Cell/><Cell>Modに追加</Cell></Row>
-	<Row><Cell>ui_add_to_mod_prompt</Cell><Cell/><Cell>このアイテムを追加するModを選択してください：</Cell></Row>
-	<Row><Cell>ui_add</Cell><Cell/><Cell>追加</Cell></Row>
-	<Row><Cell>ui_cancel</Cell><Cell/><Cell>キャンセル</Cell></Row>
-	<Row><Cell>ui_copied_id</Cell><Cell/><Cell>IDがコピーされました：{0}</Cell></Row>
-	<Row><Cell>ui_copied_all_details</Cell><Cell/><Cell>すべての詳細がクリップボードにコピーされました</Cell></Row>
-	<Row><Cell>ui_copied_key</Cell><Cell/><Cell>キーがコピーされました：{0}</Cell></Row>
-	<Row><Cell>ui_copied_value</Cell><Cell/><Cell>値がコピーされました</Cell></Row>
-	<Row><Cell>ui_target_mod</Cell><Cell/><Cell>対象Mod：</Cell></Row>
-	<Row><Cell>ui_attributes</Cell><Cell/><Cell>属性</Cell></Row>
-	<Row><Cell>ui_linked_items</Cell><Cell/><Cell>リンクされたアイテム</Cell></Row>
-	<Row><Cell>ui_live_preview</Cell><Cell/><Cell>ライブプレビュー</Cell></Row>
-	<Row><Cell>ui_localization_entries</Cell><Cell/><Cell>ローカリゼーションエントリ</Cell></Row>
-	<Row><Cell>ui_select_item</Cell><Cell/><Cell>アイテムを選択</Cell></Row>
-	<Row><Cell>ui_details_appear_here</Cell><Cell/><Cell>詳細はここに表示されます。</Cell></Row>
-	<Row><Cell>ui_no_item_selected</Cell><Cell/><Cell>アイテムが選択されていません</Cell></Row>
-	<Row><Cell>ui_no_item_selected_hint</Cell><Cell/><Cell>アイテムが選択されていません — アイテムに移動し、エントリを右クリックしてください。</Cell></Row>
-	<Row><Cell>ui_select_mod_first</Cell><Cell/><Cell>最初にModを選択してください</Cell></Row>
-	<Row><Cell>ui_item_added_to_mod</Cell><Cell/><Cell>アイテムをModに追加しました：{0}</Cell></Row>
-	<Row><Cell>ui_item_changes_saved</Cell><Cell/><Cell>アイテムの変更が保存されました</Cell></Row>
-	<Row><Cell>ui_translation_not_found</Cell><Cell/><Cell>（翻訳が見つかりません）</Cell></Row>
-	<Row><Cell>ui_click_to_copy_key</Cell><Cell/><Cell>クリックしてキーをコピー</Cell></Row>
-	<Row><Cell>ui_lang_edit_empty_preview</Cell><Cell/><Cell>アイテムが選択されていないか、言語キーが見つかりません。</Cell></Row>
-	<Row><Cell>ui_language</Cell><Cell/><Cell>言語</Cell></Row>
-	<Row><Cell>ui_unknown_language</Cell><Cell/><Cell>不明な言語</Cell></Row>
-	<Row><Cell>ui_no_entries_to_add</Cell><Cell/><Cell>追加するエントリがありません</Cell></Row>
-	<Row><Cell>ui_entries_added</Cell><Cell/><Cell>{0} 件のエントリを追加しました</Cell></Row>
-	<Row><Cell>ui_no_localization_data</Cell><Cell/><Cell>{0} のローカリゼーションデータがありません</Cell></Row>
-	<Row><Cell>ui_localization_loaded</Cell><Cell/><Cell>{0} 件のローカリゼーションエントリを読み込みました</Cell></Row>
-	<Row><Cell>ui_no_items_to_display</Cell><Cell/><Cell>表示するアイテムがありません</Cell></Row>
-	<Row><Cell>ui_showing_items</Cell><Cell/><Cell>{0} 件のアイテムを表示中</Cell></Row>
-	<Row><Cell>ui_kcd_title</Cell><Cell/><Cell>KCD テクスチャエクスポーター</Cell></Row>
-	<Row><Cell>ui_kcd_input_label</Cell><Cell/><Cell>入力（DDSファイルまたはフォルダ）：</Cell></Row>
-	<Row><Cell>ui_kcd_output_label</Cell><Cell/><Cell>出力（TIFFファイルまたはフォルダ）：</Cell></Row>
-	<Row><Cell>ui_kcd_file</Cell><Cell/><Cell>ファイル...</Cell></Row>
-	<Row><Cell>ui_kcd_folder</Cell><Cell/><Cell>フォルダ...</Cell></Row>
-	<Row><Cell>ui_kcd_options</Cell><Cell/><Cell>オプション</Cell></Row>
-	<Row><Cell>ui_kcd_save_raw</Cell><Cell/><Cell>生DDSを保存</Cell></Row>
-	<Row><Cell>ui_kcd_separate_gloss</Cell><Cell/><Cell>光沢マップを分離</Cell></Row>
-	<Row><Cell>ui_kcd_delete_source</Cell><Cell/><Cell>ソースファイルを削除</Cell></Row>
-	<Row><Cell>ui_kcd_recursive</Cell><Cell/><Cell>サブフォルダを処理</Cell></Row>
-	<Row><Cell>ui_kcd_convert</Cell><Cell/><Cell>変換</Cell></Row>
-	<Row><Cell>ui_kcd_log</Cell><Cell/><Cell>ログ</Cell></Row>
-	<Row><Cell>ui_kcd_select_dds_file</Cell><Cell/><Cell>DDSファイルを選択</Cell></Row>
-	<Row><Cell>ui_kcd_save_tiff_as</Cell><Cell/><Cell>TIFFファイルを名前を付けて保存</Cell></Row>
-	<Row><Cell>ui_kcd_missing_paths</Cell><Cell/><Cell>入力パスと出力パスの両方を選択してください。</Cell></Row>
-	<Row><Cell>ui_kcd_log_starting</Cell><Cell/><Cell>変換を開始しています...</Cell></Row>
-	<Row><Cell>ui_kcd_log_input</Cell><Cell/><Cell>入力：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_output</Cell><Cell/><Cell>出力：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_batch</Cell><Cell/><Cell>{0} のバッチ変換中（再帰的：{1}）</Cell></Row>
-	<Row><Cell>ui_kcd_log_single</Cell><Cell/><Cell>単一ファイルを変換中：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_invalid_input</Cell><Cell/><Cell>入力パスが .dds ファイルまたはディレクトリではありません：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_log_done</Cell><Cell/><Cell>変換が正常に完了しました！</Cell></Row>
-	<Row><Cell>ui_kcd_log_error</Cell><Cell/><Cell>エラー：{0}</Cell></Row>
-	<Row><Cell>ui_kcd_success_message</Cell><Cell/><Cell>変換が完了しました！</Cell></Row>
-	<Row><Cell>ui_kcd_failed_message</Cell><Cell/><Cell>変換に失敗しました：{0}</Cell></Row>
-	<Row><Cell>ui_generated_id</Cell><Cell/><Cell>新しいIDを生成しました</Cell></Row>
-	<Row><Cell>ui_generate_id</Cell><Cell/><Cell>新しいIDを生成</Cell></Row>
-	<Row><Cell>ui_archive_title</Cell><Cell/><Cell>アーカイブ</Cell></Row>
-	<Row><Cell>ui_archive_description</Cell><Cell/><Cell>フォルダを .pak / .zip アーカイブに圧縮するか、既存のアーカイブをフォルダに解凍します。</Cell></Row>
-	<Row><Cell>ui_archive_mode_decompress</Cell><Cell/><Cell>解凍</Cell></Row>
-	<Row><Cell>ui_archive_mode_compress</Cell><Cell/><Cell>圧縮</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_decompress</Cell><Cell/><Cell>抽出するアーカイブファイル（.pak / .zip）を選択します。</Cell></Row>
-	<Row><Cell>ui_archive_input_hint_compress</Cell><Cell/><Cell>アーカイブに圧縮するフォルダを選択します。</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_decompress</Cell><Cell/><Cell>抽出されたファイルの宛先フォルダを選択します。</Cell></Row>
-	<Row><Cell>ui_archive_output_hint_compress</Cell><Cell/><Cell>出力 .pak ファイルの保存場所を選択します。</Cell></Row>
-	<Row><Cell>ui_archive_input</Cell><Cell/><Cell>入力</Cell></Row>
-	<Row><Cell>ui_archive_output</Cell><Cell/><Cell>出力</Cell></Row>
-	<Row><Cell>ui_archive_no_input</Cell><Cell/><Cell>入力が選択されていません</Cell></Row>
-	<Row><Cell>ui_archive_no_output</Cell><Cell/><Cell>出力が選択されていません</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive</Cell><Cell/><Cell>アーカイブファイルを選択</Cell></Row>
-	<Row><Cell>ui_archive_pick_archive_desc</Cell><Cell/><Cell>アーカイブファイル (.pak, .zip)</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder</Cell><Cell/><Cell>ソースフォルダを選択</Cell></Row>
-	<Row><Cell>ui_archive_pick_folder_desc</Cell><Cell/><Cell>圧縮するフォルダ</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder</Cell><Cell/><Cell>出力フォルダを選択</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_folder_desc</Cell><Cell/><Cell>宛先フォルダ</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file</Cell><Cell/><Cell>出力ファイルを選択</Cell></Row>
-	<Row><Cell>ui_archive_pick_output_file_desc</Cell><Cell/><Cell>アーカイブ出力ファイル</Cell></Row>
-	<Row><Cell>ui_archive_not_archive</Cell><Cell/><Cell>選択されたファイルは有効なアーカイブではありません：{0}</Cell></Row>
-	<Row><Cell>ui_archive_success</Cell><Cell/><Cell>{0} が正常に完了しました。</Cell></Row>
-	<Row><Cell>ui_archive_failed</Cell><Cell/><Cell>アーカイブ操作に失敗しました</Cell></Row>
-	<Row><Cell>ui_archive_failed_reason</Cell><Cell/><Cell>詳細はログを確認してください。</Cell></Row>
-	<Row><Cell>ui_archive_error_title</Cell><Cell/><Cell>操作に失敗しました</Cell></Row>
-	<Row><Cell>ui_archive_done_title</Cell><Cell/><Cell>操作が完了しました</Cell></Row>
+	<Row>
+		<Cell>ui_copy_id</Cell>
+		<Cell/>
+		<Cell>IDをコピー</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_all_details</Cell>
+		<Cell/>
+		<Cell>すべての詳細をコピー</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_console_command</Cell>
+		<Cell/>
+		<Cell>コンソールコマンドをコピー</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_item</Cell>
+		<Cell/>
+		<Cell>アイテムを編集</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_lang</Cell>
+		<Cell/>
+		<Cell>言語を編集</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod</Cell>
+		<Cell/>
+		<Cell>MODに追加</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_title</Cell>
+		<Cell/>
+		<Cell>MODに追加</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add_to_mod_prompt</Cell>
+		<Cell/>
+		<Cell>このアイテムを追加するMODを選択してください：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_add</Cell>
+		<Cell/>
+		<Cell>追加</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel</Cell>
+		<Cell/>
+		<Cell>キャンセル</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_id</Cell>
+		<Cell/>
+		<Cell>IDをコピーしました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_all_details</Cell>
+		<Cell/>
+		<Cell>すべての詳細がクリップボードにコピーされました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_console_command</Cell>
+		<Cell/>
+		<Cell>コンソールコマンドをコピーしました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_key</Cell>
+		<Cell/>
+		<Cell>キーをコピーしました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copied_value</Cell>
+		<Cell/>
+		<Cell>値をコピーしました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_target_mod</Cell>
+		<Cell/>
+		<Cell>対象MOD：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_attributes</Cell>
+		<Cell/>
+		<Cell>属性</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_live_preview</Cell>
+		<Cell/>
+		<Cell>ライブプレビュー</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_item</Cell>
+		<Cell/>
+		<Cell>アイテムを選択</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_details_appear_here</Cell>
+		<Cell/>
+		<Cell>詳細はここに表示されます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_select_mod_first</Cell>
+		<Cell/>
+		<Cell>先にMODを選択してください</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_added_to_mod</Cell>
+		<Cell/>
+		<Cell>アイテムをMODに追加しました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_changes_saved</Cell>
+		<Cell/>
+		<Cell>アイテムの変更が保存されました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_language</Cell>
+		<Cell/>
+		<Cell>言語</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_to_add</Cell>
+		<Cell/>
+		<Cell>追加するエントリがありません</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_entries_added</Cell>
+		<Cell/>
+		<Cell>{0} 件のエントリを追加しました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_localization_data</Cell>
+		<Cell/>
+		<Cell>{0} のローカライズデータがありません</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_items_to_display</Cell>
+		<Cell/>
+		<Cell>表示するアイテムがありません</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_title</Cell>
+		<Cell/>
+		<Cell>KCD テクスチャエクスポーター / インポーター</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_label</Cell>
+		<Cell/>
+		<Cell>入力（DDSファイルまたはフォルダ）：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_exporter</Cell>
+		<Cell/>
+		<Cell>テクスチャエクスポーター</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_importer</Cell>
+		<Cell/>
+		<Cell>テクスチャインポーター</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_input_import_label</Cell>
+		<Cell/>
+		<Cell>入力（TIFF/PNGファイルまたはフォルダ）：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_import_label</Cell>
+		<Cell/>
+		<Cell>出力（DDSファイルまたはフォルダ）：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_combined</Cell>
+		<Cell/>
+		<Cell>結合したDDSを1つ書き込む（分割しない）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_output_label</Cell>
+		<Cell/>
+		<Cell>出力（TIFFファイルまたはフォルダ）：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_file</Cell>
+		<Cell/>
+		<Cell>ファイル...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_folder</Cell>
+		<Cell/>
+		<Cell>フォルダ...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_options</Cell>
+		<Cell/>
+		<Cell>オプション</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_save_raw</Cell>
+		<Cell/>
+		<Cell>DDSをそのまま保存</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_separate_gloss</Cell>
+		<Cell/>
+		<Cell>グロスマップを分離</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_delete_source</Cell>
+		<Cell/>
+		<Cell>ソースファイルを削除</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_recursive</Cell>
+		<Cell/>
+		<Cell>サブフォルダを処理</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_convert</Cell>
+		<Cell/>
+		<Cell>変換</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log</Cell>
+		<Cell/>
+		<Cell>ログ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_missing_paths</Cell>
+		<Cell/>
+		<Cell>入力パスと出力パスの両方を選択してください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_starting</Cell>
+		<Cell/>
+		<Cell>変換を開始しています...</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_input</Cell>
+		<Cell/>
+		<Cell>入力：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_output</Cell>
+		<Cell/>
+		<Cell>出力：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_log_done</Cell>
+		<Cell/>
+		<Cell>変換が正常に完了しました！</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_success_message</Cell>
+		<Cell/>
+		<Cell>変換が完了しました！</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_failed_message</Cell>
+		<Cell/>
+		<Cell>変換に失敗しました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_generate_id</Cell>
+		<Cell/>
+		<Cell>新しいIDを生成</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_title</Cell>
+		<Cell/>
+		<Cell>アーカイブ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_description</Cell>
+		<Cell/>
+		<Cell>フォルダを .pak / .zip アーカイブにパックするか、既存のアーカイブをフォルダに展開します。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_decompress</Cell>
+		<Cell/>
+		<Cell>展開</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_compress</Cell>
+		<Cell/>
+		<Cell>圧縮</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_decompress</Cell>
+		<Cell/>
+		<Cell>展開するアーカイブファイル（.pak / .zip）を選択してください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_compress</Cell>
+		<Cell/>
+		<Cell>アーカイブにパックするフォルダを選択してください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_decompress</Cell>
+		<Cell/>
+		<Cell>展開先フォルダを選択してください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_compress</Cell>
+		<Cell/>
+		<Cell>出力 .pak ファイルの保存先を選択してください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_not_archive</Cell>
+		<Cell/>
+		<Cell>選択したファイルは有効なアーカイブではありません：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_success</Cell>
+		<Cell/>
+		<Cell>{0} が正常に完了しました。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed</Cell>
+		<Cell/>
+		<Cell>アーカイブ操作に失敗しました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_failed_reason</Cell>
+		<Cell/>
+		<Cell>詳細はログを確認してください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_error_title</Cell>
+		<Cell/>
+		<Cell>操作に失敗しました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_done_title</Cell>
+		<Cell/>
+		<Cell>操作が完了しました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadouts</Cell>
+		<Cell/>
+		<Cell>ロードアウト</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save</Cell>
+		<Cell/>
+		<Cell>保存</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply</Cell>
+		<Cell/>
+		<Cell>mod_order.txt を書き込む</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_clear</Cell>
+		<Cell/>
+		<Cell>クリア</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_available</Cell>
+		<Cell/>
+		<Cell>利用可能なMOD</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_active</Cell>
+		<Cell/>
+		<Cell>ロードアウト（読み込み順）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_buffs</Cell>
+		<Cell/>
+		<Cell>合算したバフパラメータ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_add</Cell>
+		<Cell/>
+		<Cell>追加 →</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_remove</Cell>
+		<Cell/>
+		<Cell>← 外す</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_up</Cell>
+		<Cell/>
+		<Cell>上へ移動</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_down</Cell>
+		<Cell/>
+		<Cell>下へ移動</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_saved</Cell>
+		<Cell/>
+		<Cell>ロードアウトを保存しました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_save_failed</Cell>
+		<Cell/>
+		<Cell>ロードアウトを保存できませんでした：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_no_gamedir</Cell>
+		<Cell/>
+		<Cell>先に設定でゲームディレクトリを指定してください</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_applied</Cell>
+		<Cell/>
+		<Cell>ロードアウト {0} を mod_order.txt に書き込みました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_apply_failed</Cell>
+		<Cell/>
+		<Cell>mod_order.txt を書き込めませんでした：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install</Cell>
+		<Cell/>
+		<Cell>アーカイブをインストール…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_installed</Cell>
+		<Cell/>
+		<Cell>インストールしました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_install_failed</Cell>
+		<Cell/>
+		<Cell>インストールに失敗しました – {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir</Cell>
+		<Cell/>
+		<Cell>MODダウンロードフォルダ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_nexus_dir_placeholder</Cell>
+		<Cell/>
+		<Cell>MODアーカイブのダウンロード先（任意）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_invalid</Cell>
+		<Cell/>
+		<Cell>有効なゲームフォルダではありません：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_set</Cell>
+		<Cell/>
+		<Cell>ゲームディレクトリを設定しました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_missing</Cell>
+		<Cell/>
+		<Cell>フォルダが選択されていません</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_data</Cell>
+		<Cell/>
+		<Cell>Dataフォルダがありません</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_localization</Cell>
+		<Cell/>
+		<Cell>Localizationフォルダがありません</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_gamedir_no_tables</Cell>
+		<Cell/>
+		<Cell>Data/Tables.pak がありません</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_kcd_remember_paths</Cell>
+		<Cell/>
+		<Cell>パスを記憶する</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_empty</Cell>
+		<Cell/>
+		<Cell>名前のないMOD作者とは、認められません。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_henry</Cell>
+		<Cell/>
+		<Cell>Henryにはなれません。彼はもう空腹で忙しいのです。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hans</Cell>
+		<Cell/>
+		<Cell>ああ、Hansは確かにありふれた名前ですが……もう少し農民らしくない名前にしていただけますか。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_hanush</Cell>
+		<Cell/>
+		<Cell>Hanush様はここでこの名を使うことを禁じています。学者を怒らせぬよう、賢く選んでください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_radzig</Cell>
+		<Cell/>
+		<Cell>Radzigの影は大きく、この地にRadzigは一人だけです。勇者よ、別の名を選んでください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_brabant</Cell>
+		<Cell/>
+		<Cell>Brabantの領地はすでに占められています。争いを望まないなら、別の名を使ってください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_name_divish</Cell>
+		<Cell/>
+		<Cell>Divishは忠実な夫かもしれませんが、その名には噂がつきまといます。影のように噂に付きまとわれる前に、別の名を選ぶのが賢明です。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_modid_invalid</Cell>
+		<Cell/>
+		<Cell>MOD ID ''{0}'' は無効です：ゲームが受け付けるのは小文字とアンダースコアのみです（数字やスペースは不可）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trashed</Cell>
+		<Cell/>
+		<Cell>{0} をゴミ箱フォルダに移動しました：{1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_title</Cell>
+		<Cell/>
+		<Cell>『キングダムカム・デリバランス II』が実行中です</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_export_confirm</Cell>
+		<Cell/>
+		<Cell>ゲーム実行中はMODファイルがロックされ、エクスポートが途中で失敗する可能性があります。それでもエクスポートしますか？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_game_running_install_confirm</Cell>
+		<Cell/>
+		<Cell>ゲーム実行中はMODファイルがロックされ、インストールが途中で失敗する可能性があります。それでもインストールしますか？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_errors</Cell>
+		<Cell/>
+		<Cell>アイテムに {0} 件の問題と {1} 件の警告が見つかりました – それでもエクスポートしますか？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_check_warnings</Cell>
+		<Cell/>
+		<Cell>アイテムに {1} 件の警告が見つかりました – それでもエクスポートしますか？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_toggle</Cell>
+		<Cell/>
+		<Cell>切り替え：Henryの初期インベントリ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_not_in_mod</Cell>
+		<Cell/>
+		<Cell>先にこのアイテムをMODに追加してください（ゲームディレクトリの設定も必要です）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_added</Cell>
+		<Cell/>
+		<Cell>{0} はHenryの初期インベントリに入ります（新規ゲーム）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_starting_inventory_removed</Cell>
+		<Cell/>
+		<Cell>{0} をHenryの初期インベントリから削除しました。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_invalid_ids</Cell>
+		<Cell/>
+		<Cell>無効なMOD ID（ゲームに無視される可能性があります）：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts</Cell>
+		<Cell/>
+		<Cell>競合チェッカー</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scan</Cell>
+		<Cell/>
+		<Cell>MODをスキャン</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist</Cell>
+		<Cell/>
+		<Cell>ホワイトリスト</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_export</Cell>
+		<Cell/>
+		<Cell>レポートをエクスポート</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_lookup_names</Cell>
+		<Cell/>
+		<Cell>Workshop名をオンラインで検索</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_mods</Cell>
+		<Cell/>
+		<Cell>スキャンしたMOD</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_found</Cell>
+		<Cell/>
+		<Cell>競合（MOD / ファイル）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hidden</Cell>
+		<Cell/>
+		<Cell>ホワイトリストで非表示（ファイル）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_hint</Cell>
+		<Cell/>
+		<Cell>''MODをスキャン''を押すと、複数のMODが含むファイルを探します（ModsフォルダとSteam Workshop）。ファイルの重なりは大まかな目安にすぎず、必ずしも2つのMODが互換でないことを意味しません。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_scanning</Cell>
+		<Cell/>
+		<Cell>MODアーカイブをスキャン中…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_warnings</Cell>
+		<Cell/>
+		<Cell>警告：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_exported</Cell>
+		<Cell/>
+		<Cell>レポートを保存しました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_conflicts_whitelist_help</Cell>
+		<Cell/>
+		<Cell>重なりが無害だと分かっているMODを選択してください（例：別のMODに重ねるためのパッチ）。選択したMODが関係する競合は非表示になります。Ctrl/Shiftクリックで複数選択できます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_path_prefix</Cell>
+		<Cell/>
+		<Cell>Pakプレフィックス</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_clear_prefix</Cell>
+		<Cell/>
+		<Cell>プレフィックスをクリア</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_prefix</Cell>
+		<Cell/>
+		<Cell>プレフィックスをコピー</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_title</Cell>
+		<Cell/>
+		<Cell>更新があります</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_update_available</Cell>
+		<Cell/>
+		<Cell>ModForge {0} が利用可能です（現在 {1} を実行中）。ダウンロードページを開きますか？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore</Cell>
+		<Cell/>
+		<Cell>削除したMODを復元…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_pick</Cell>
+		<Cell/>
+		<Cell>Modsフォルダに戻す削除済みMODを選択してください：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_trash_empty</Cell>
+		<Cell/>
+		<Cell>ゴミ箱フォルダは空です。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restored</Cell>
+		<Cell/>
+		<Cell>復元しました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_mod_restore_failed</Cell>
+		<Cell/>
+		<Cell>MODを復元できませんでした：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_confirm</Cell>
+		<Cell/>
+		<Cell>このMODからアイテム {0} を削除しますか？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_rule</Cell>
+		<Cell/>
+		<Cell>ルールを削除</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_delete_item_title</Cell>
+		<Cell/>
+		<Cell>アイテムを削除</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_item_deleted</Cell>
+		<Cell/>
+		<Cell>アイテム {0} を削除しました。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recent_mods</Cell>
+		<Cell/>
+		<Cell>最近開いたもの</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_bumped</Cell>
+		<Cell/>
+		<Cell>バージョンを {0} に上げました（エクスポート内容が変更されました）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_conflicts</Cell>
+		<Cell/>
+		<Cell>警告：このロードアウトに競合ファイルが {0} 件あります</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_replace_icon</Cell>
+		<Cell/>
+		<Cell>アイコンを置換…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_icon_replaced</Cell>
+		<Cell/>
+		<Cell>{0} のアイコンを置換しました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_audio</Cell>
+		<Cell/>
+		<Cell>オーディオ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_config</Cell>
+		<Cell/>
+		<Cell>設定（.cfg）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_materials</Cell>
+		<Cell/>
+		<Cell>マテリアル</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_files</Cell>
+		<Cell/>
+		<Cell>ファイル</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skin</Cell>
+		<Cell/>
+		<Cell>スキン / 非表示グループ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge</Cell>
+		<Cell/>
+		<Cell>Pakをマージ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scripts</Cell>
+		<Cell/>
+		<Cell>スクリプト（Lua）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_disk_space</Cell>
+		<Cell/>
+		<Cell>{0} のディスク容量が不足しています：{1} が必要ですが、{3} の空きは {2} しかありません</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_unsafe_path</Cell>
+		<Cell/>
+		<Cell>安全でないエントリをブロックしました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_limit</Cell>
+		<Cell/>
+		<Cell>上限を超えました：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_error_parse</Cell>
+		<Cell/>
+		<Cell>{0} を解析できませんでした：{1}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_title</Cell>
+		<Cell/>
+		<Cell>エクスポートプレビュー — 変更されるファイル</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_write</Cell>
+		<Cell/>
+		<Cell>書き込み：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_prune</Cell>
+		<Cell/>
+		<Cell>古いファイルを削除：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_backup</Cell>
+		<Cell/>
+		<Cell>ロールバック用バックアップ：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_preview_none</Cell>
+		<Cell/>
+		<Cell>pakファイルは書き込まれません。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export</Cell>
+		<Cell/>
+		<Cell>エクスポート</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo</Cell>
+		<Cell/>
+		<Cell>元に戻す</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_redo</Cell>
+		<Cell/>
+		<Cell>やり直し</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_undo_hint</Cell>
+		<Cell/>
+		<Cell>テキスト欄にフォーカスがないときに Ctrl+Z / Ctrl+Shift+Z</Cell>
+	</Row>
 </Table>
