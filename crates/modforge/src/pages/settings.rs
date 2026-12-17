@@ -362,9 +362,12 @@ impl App {
         forge.user_config.load_lua = self.settings.load_lua;
         forge.user_config.load_mods = self.settings.load_mods;
         forge.user_config.load_files = self.settings.load_files;
-        let _ = forge.save_user_config();
+        let save_result = forge.save_user_config();
         self.lang_choice = self.settings.language;
-        self.success_key("ui_settings_saved", &[]);
+        match save_result {
+            Ok(()) => self.success_key("ui_settings_saved", &[]),
+            Err(e) => self.error_core(&e),
+        }
         if mods_newly_enabled && !game_dir_changed {
             self.rescan_mods();
         }

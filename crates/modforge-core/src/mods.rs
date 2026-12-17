@@ -97,15 +97,19 @@ pub fn pak_fingerprint(mod_dir: &Path) -> u64 {
         f.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .hash(&mut hasher);
-        if let Ok(bytes) = std::fs::read(&f) {
-            bytes.len().hash(&mut hasher);
-            // sample head/middle/tail so huge paks stay cheap
-            for chunk in [
-                &bytes[..bytes.len().min(4096)],
-                &bytes[bytes.len() / 2..(bytes.len() / 2 + 4096).min(bytes.len())],
-                &bytes[bytes.len().saturating_sub(4096)..],
-            ] {
-                chunk.hash(&mut hasher);
+        // sample head/middle/tail by seeking, so huge paks stay cheap
+        if let Ok(mut file) = std::fs::File::open(&f)
+            && let Ok(len) = file.metadata().map(|m| m.len())
+        {
+            use std::io::{Read as _, Seek as _, SeekFrom};
+            len.hash(&mut hasher);
+            for start in [0, len / 2, len.saturating_sub(4096)] {
+                let mut buf = [0u8; 4096];
+                if file.seek(SeekFrom::Start(start)).is_ok()
+                    && let Ok(n) = file.read(&mut buf)
+                {
+                    buf[..n].hash(&mut hasher);
+                }
             }
         }
     }

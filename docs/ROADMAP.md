@@ -63,6 +63,7 @@ the mod lifecycle doesn't.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
+| Extract one core `export_mod_full` first: GUI currently does manifest/config write, fingerprint, version bump around core packing (`pages/mods.rs:575-612` vs `services/export.rs:154-186`), swallowing errors (`mods.rs:461,591,602`); headless export on core alone would silently differ | M | Pin version-bump semantics by test; GUI keeps game-running gate + jobs |
 | `--export <mod>` silent pack (KCD-Mod-Builder `-silent PresetName` is the reference) | M | Exit code + `--json` report; same output as GUI export |
 | `--validate <mod>`: manifest, table XML, localisation keys, PTF checker findings | M | Depends on Tier 1 checker for full value; usable in CI |
 | `--list-mods` / `--conflicts`: loadout + conflict report as text/`--json` (GUI Conflicts page logic exists) | S | Matches GUI verdicts on same fixture |
@@ -121,6 +122,33 @@ the current path hurts, then a before/after number.
   Deflate stays level 9: measured 23 MB synthetic table XML,
   level 6 ~2× faster (213 vs 442 ms) but +5.8% size; mod exports
   are small, size wins.
+- Concrete hot spots found by audit (2026-12-17), each 📊 before/after:
+  `ItemCatalog::load` decompresses all Tables.pak for xsd+item XML
+  (`catalog.rs:96`, use `read_entries_filtered`; also per-attr linear
+  spec scans `catalog.rs:207,518,541`); pak write/pack/unpack/merge
+  all-RAM by signature (`pak.rs:509,565,600,1160,1255` — streaming
+  variants exist in-file); scan/audit `by_index` local-header seek per
+  entry incl. ~546k skipped binaries (`pak.rs:291`), typed deep-clone
+  just to count (`scan.rs:251-324,724-826`), `unknown_row_shapes`
+  alloc+linear-contains per row (`scan.rs:714-717`); conflict scan
+  retains every file of every mod in BTree+SipHash with `format!` keys
+  (`conflicts.rs:109,215-237`); archive Guard NFC+lowercase+join per
+  entry, no ASCII fast path (`archive.rs:73-131`); cfg O(n²) parse +
+  triple-lowercase analysis (`cfg.rs:198-201,560-618`, plus case-merge
+  correctness note `cfg.rs:221`); `novel_shapes()` formats before
+  deduping, 61 sites (`adb.rs`/`formats.rs`/`material.rs`), registry
+  linear scan (`formats.rs:802`); Lua missing-refs lowercases every
+  Scripts.pak entry (`lua.rs:127`); icon lookup linear + DDS decode per
+  call on render path (`model.rs:1047`, `services/icons.rs:77-90`);
+  GUI per-frame: config doc hashed ≥4×/frame + dump 2×
+  (`pages/config.rs:387,485,1160,1552`), clean-state form rebuild in
+  `has_unsaved` (`pages/mods.rs:244-256`), lang indices cloned/frame
+  (`pages/lang.rs:71-74`), merge conflicts rescanned/frame
+  (`pages/merge.rs:76`), material novel-shapes/sub-names recomputed
+  (`pages/materials.rs:242-275`), entities filter uncached
+  (`pages/scripts.rs:492-533`), completions 3×/frame
+  (`pages/scripts.rs:259,357,364`). Each has an in-repo cached
+  precedent; fix opportunistically, measure the big ones.
 - Binary-size experiment: `opt-level = "s"` vs `3` + fat LTO,
   size against perf timings. Keep `panic = "unwind"`
   (`catch_unwind` job isolation).
@@ -135,6 +163,21 @@ the current path hurts, then a before/after number.
 | Per-page state structs (`PageCtx`); split giant page functions and `scan_paks` CLI module, one page at a time behind egui_kittest smoke tests | M | Pure refactor; do opportunistically when touching a page |
 | Split largest files (`app.rs`, config page, `cfg.rs`, `adb.rs`, `editors.rs`, `scan.rs`) into module directories | M | Pure moves; same opportunistic rule |
 | Full typed error kinds replacing `Error::Msg(String)` catch-all | M | Only when a caller needs to match on kinds |
+| Export plan shares discovery with export: `export_plan` re-derives stems/localization/voiceover/loose inclusion (`services/export.rs:41-156` vs pack fns), honesty test covers only items+localization (`services/mod.rs:316-355`) | M | One `export_sources()` both consume; extend plan-match fixture (voice+loose+icon+starting inventory). Dry-run lying is worse than none |
+| Dirty-state single source: `has_unsaved` vs `recovery_dirty` disagree (materials/files excluded from recovery, `app.rs:825-935`), discard-clearing hand-rolled (`app/modal.rs:316-368`) | M | One `dirty_sources()` driving quit-guard/recovery/discard + test matrix; data-loss surface |
+| Settings toggle boilerplate: one bool touches ~13 sites; `SettingsForm` is a renamed `UserConfig` clone (`user_config.rs:45-292`, `pages/mod.rs:434-483`, `pages/settings.rs:98-163,340-365`) | S–M | Form wraps cloned `UserConfig`; field-table macro (precedent `image.rs:322-335`); settings rows as table (precedent `pages/textures.rs:95-120`) |
+| Materials/Files twin plumbing: identical source enums, load-source, pending gate, save toasts, toolbars (`pages/mod.rs:172-251`, `materials.rs:462-576`, `files.rs:432-666`) | M | ~85 lines; enum+resolve+toast mechanical first, pending gate last (selector semantics) |
+| Four XML renderers → one: `xml.rs:182`, `formats.rs:62`, byte-identical `material.rs:494`/`adb.rs:889`; `Element`≡`XmlNode` deep-clone conversions, `clean_node` ×3, typed `serialize()` clones tree before rendering | M | `render_into(indent, skip_underscore, mixed_text)` + `escape_xml_into`; byte-output fixtures per format first |
+| CLI dispatch testable: `ScanFilter` in binary crate, 0 tests, duplicated ext extraction (`main.rs:204-250,238-240,425-433`); `--settings`/`--export-plan` ignore extra args | S–M | Pure `parse_args -> Command` + integration tests like `tests/tex_cli.rs` |
+| Core `Forge` owns GUI strings: every headless `Forge::new` parses 17 locale files (~469 KB) + creates config dir (`services/forge.rs:16-40`, `localization.rs:130-195`) | S–M | Move `UiStrings` to GUI `App` or lazy-load; only real core→GUI leak |
+| Texture dispatch duplicated GUI/CLI (`pages/textures.rs:142-259` vs `tex_cli.rs:89-185`, two direction enums); audio scan filter ×2 | S–M | One core `tex::run(...)`; GUI/CLI become formatters |
+| Archive install atomicity: roots placed sequentially, partial failure unreported, same-modid roots overwrite, enable step GUI-side + swallowed (`archive.rs:298-380`, `pages/mods.rs:202-207`) | S–M | Validate all roots/dests before placing; enable in core outcome |
+| Fault-injection tests: export mid-sequence failure, install-over-existing swap, dirty-XML clone/extract, save/export error paths | M | Pin behavior before export/install refactors above |
+| GUI widget non-adopters: manual ComboBoxes `combo_value` covers (`pages/items.rs:50-78`, `lang.rs:21-38`, `scripts.rs:21-36`, `config.rs:1520-1540`, `app/modal.rs:51-69`); undo/redo toolbar ×3 (`config.rs:309-345`, `editors.rs:504-570,826-866`); filter-cache ×4; `attr_rows` remove-dance ×7 + dead allocating `id_prefix` (`materials.rs:18-37,298-436`); pre-cloned `labels[N]` arrays ×4 (`editors.rs:347-408` etc.) | S–M each | ~45+55+50+45+30 lines; precedents already in `pages/widgets.rs` |
+| CI YAML dedup: plain-vs-packaging condition ×9, apt deps ×4, cache ×4 (`.github/workflows/build.yml`, `coverage.yml`) | M | Composite setup action + `mode` job; own change with a Testing run, touches release gating |
+| Dead pub API sweep: `adb.rs:419-430`, `formats.rs:751,995-1019`, `material.rs:304` (definition-only, `publish=false` hides from dead_code) | S | Delete, or one test each if deliberate Tier-3 editor API |
+| Constants/helpers bundle: KCD2 app id ×3 (`conflicts.rs:11`, `steam.rs:7`, `pages/mod.rs:676`), FNV-1a ×3 (`pak.rs:429`, `model.rs:1012`, `pages/widgets.rs:5`), `paths::data_dir` bypassed by `join("Data")` ×6 | S | One home each |
+| `Error::msg` prefix helpers (extends typed-errors item): repeated prefixes in archive/pak/mods, `Msg(Cow<'static,str>)` for literal sites, `tex/convert.rs:53-55` discards typed kinds via `to_string()` | S | No new kinds needed |
 | Coverage as trend: weekly job flags core-coverage drop beyond threshold | S | Reporting exists; alerting doesn't |
 | Valid RAR seed fixture for cargo-fuzz archive corpus | S | Needs a real RAR sample |
 

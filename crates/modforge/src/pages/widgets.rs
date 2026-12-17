@@ -383,6 +383,9 @@ pub fn pick_folder() -> Option<PathBuf> {
 /// Paths dropped onto the window this frame.
 pub(in crate::pages) fn dropped_files(ui: &egui::Ui) -> Vec<PathBuf> {
     ui.ctx().input(|i| {
+        if i.raw.dropped_files.is_empty() {
+            return Vec::new();
+        }
         i.raw
             .dropped_files
             .iter()

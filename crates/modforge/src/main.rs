@@ -138,6 +138,10 @@ fn main() -> std::process::ExitCode {
             );
             return std::process::ExitCode::SUCCESS;
         }
+        Some(other) if other.starts_with('-') => {
+            eprintln!("unknown option: {other} (try --help)");
+            return std::process::ExitCode::from(2);
+        }
         _ => {}
     }
     let mut viewport = egui::ViewportBuilder::default()

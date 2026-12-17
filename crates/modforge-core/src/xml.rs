@@ -181,7 +181,7 @@ impl XmlNode {
 
     fn render_into(&self, out: &mut String, depth: usize) {
         fn escaped(out: &mut String, text: &str) {
-            if text.contains(['&', '<', '>', '"', '\'']) {
+            if text.contains(['&', '<', '>', '"', '\'', '\n', '\r', '\t']) {
                 out.push_str(&escape_xml(text));
             } else {
                 out.push_str(text);
