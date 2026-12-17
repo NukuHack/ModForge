@@ -86,19 +86,6 @@ impl App {
             self.scripts.mod_id = mod_id;
             return;
         }
-        if !self.scripts.loaded {
-            if load_button(ui, "Load scripts") {
-                if self.scripts.dirty {
-                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
-                } else {
-                    self.scripts_reload();
-                }
-            }
-            muted_label(
-                ui,
-                "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.",
-            );
-        }
         if self.scripts.loaded && !is_base && self.scripts.entry_index.is_none() {
             ui.label(
                 egui::RichText::new(format!(
@@ -132,6 +119,7 @@ impl App {
             .map(|(_, indices)| indices)
             .unwrap_or_default();
         let mut open: Option<usize> = None;
+        let mut load_clicked = false;
         ui.horizontal_top(|ui| {
             // Left picker column with a bounded width, like the items
             // page: long .pak paths used to expand the scroll area
@@ -141,7 +129,18 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);
-                if self.scripts.loaded && self.scripts.scripts.is_empty() {
+                // Load button in the list area, like
+                // Materials/Files/ADB/Audio — not spanning
+                // both columns.
+                if !self.scripts.loaded {
+                    if load_button(ui, "Load scripts") {
+                        load_clicked = true;
+                    }
+                    muted_label(
+                        ui,
+                        "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.",
+                    );
+                } else if self.scripts.scripts.is_empty() {
                     muted_label(ui, "No .lua scripts in this mod");
                 }
                 vscroll_min("scripts_list", 320.0, self.page_list_height(190.0)).show_rows(
@@ -213,6 +212,13 @@ impl App {
                 });
             });
         });
+        if load_clicked {
+            if self.scripts.dirty {
+                self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+            } else {
+                self.scripts_reload();
+            }
+        }
         // Restore the filtered cache unless a reload cleared it
         // (and the search text still matches what it was built for).
         if self.scripts.filtered_cache.is_none() {
@@ -450,7 +456,19 @@ impl App {
         use modforge_core::entities::{default_script_path, normalize_script_path};
         if !self.scripts.entities_loaded {
             // Tab switch does not load either: explicit click.
-            if load_button(ui, "Load entities") {
+            // Load button in the left list area, like the
+            // Scripts tab and Materials/Files/ADB/Audio.
+            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let mut load_clicked = false;
+            ui.vertical(|ui| {
+                ui.set_width(list_width);
+                ui.set_max_width(list_width);
+                if load_button(ui, "Load entities") {
+                    load_clicked = true;
+                }
+                muted_label(ui, "Nothing loads by itself — Load entities when ready.");
+            });
+            if load_clicked {
                 if !self.scripts.loaded {
                     if self.scripts.dirty {
                         self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
@@ -460,7 +478,6 @@ impl App {
                 }
                 self.ensure_entities_loaded();
             }
-            muted_label(ui, "Nothing loads by itself — Load entities when ready.");
             return;
         }
         let read_only = mod_id.is_empty();
