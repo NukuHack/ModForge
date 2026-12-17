@@ -75,6 +75,11 @@ Implemented features and their verification status live in
   material/tex; consider work-stealing only if profiling shows uneven
   pak sizes idling threads. Clone/allocation audit on hot paths via
   benches + flamegraph on a full-game load, fix only top offenders.
+- Parallel entry compression on export (pre-compress entries across
+  cores, `raw_copy_file` into the pak) for very large mods. Deflate
+  level stays 9: measured on 23 MB synthetic table XML, level 6 was
+  ~2x faster to compress (213 ms vs 442 ms) but +5.8% pak size;
+  mod exports are small enough that size wins.
 - Binary-size experiment: `opt-level = "s"` (or per-crate) vs current
   `3` + fat LTO, size against perf-example timings. Keep
   `panic = "unwind"` (job model depends on `catch_unwind`).

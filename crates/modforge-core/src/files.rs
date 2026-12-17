@@ -8,15 +8,21 @@
 use crate::error::{Error, Result};
 use crate::xml::XmlNode;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// One indexed file: a pak entry or a loose file.
+/// One indexed file: a pak entry or a loose file. Per-row
+/// allocations are kept to `inner` (+ loose path): the pak
+/// path and source label are shared `Arc`s per pak, kind is a
+/// `&'static str` computed once, and there is no lowercased
+/// search haystack copy — matching is alloc-free
+/// case-insensitive contains over `inner`/`source`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexedFile {
     /// Pak the entry lives in; `None` for loose files.
-    pub pak: Option<PathBuf>,
+    pub pak: Option<Arc<PathBuf>>,
     /// Display source: pak path relative to the indexed root
     /// (or its file name), `"loose"` for loose files.
-    pub source: String,
+    pub source: Arc<str>,
     /// Inner path (`Libs/Tables/rpg/perk.xml`), `/`-separated.
     /// Loose files under a mod/game `Data/` are relative to
     /// `Data/`, so clone targets line up with pak entries.
@@ -25,28 +31,25 @@ pub struct IndexedFile {
     pub size: u64,
     /// Loose path on disk; `None` for pak entries.
     pub loose: Option<PathBuf>,
-    /// Lowercased `source + inner` search haystack, built at
-    /// index time (in the worker) so filtering 500k rows per
-    /// keystroke stays a substring scan.
-    pub search_text: String,
+    kind: &'static str,
 }
 
 impl IndexedFile {
     fn new(
-        pak: Option<PathBuf>,
-        source: String,
+        pak: Option<Arc<PathBuf>>,
+        source: Arc<str>,
         inner: String,
         size: u64,
         loose: Option<PathBuf>,
     ) -> Self {
-        let search_text = format!("{source} {inner}").to_lowercase();
+        let kind = kind_of(&inner);
         IndexedFile {
             pak,
             source,
             inner,
             size,
             loose,
-            search_text,
+            kind,
         }
     }
 
@@ -59,45 +62,97 @@ impl IndexedFile {
         }
     }
 
-    /// Lowercased extension without the dot ("" when none).
+    /// Extension without the dot, as written ("" when none).
     /// Split-DDS parts (`x.dds.1`) report `dds.*`.
     #[must_use]
-    pub fn extension(&self) -> String {
-        let file = self.inner.rsplit('/').next().unwrap_or(&self.inner);
-        if file.to_ascii_lowercase().contains(".dds.") {
-            return "dds.*".to_owned();
-        }
-        file.rfind('.')
-            .filter(|&i| i > 0)
-            .map_or_else(String::new, |i| file[i + 1..].to_ascii_lowercase())
+    pub fn extension(&self) -> &str {
+        extension_of(&self.inner)
     }
 
-    /// Coarse kind for the detail pane / type filter.
+    /// Coarse kind for the detail pane / type filter,
+    /// precomputed at index time.
     #[must_use]
-    pub fn kind(&self) -> &'static str {
-        match self.extension().as_str() {
-            "xml" | "ent" | "mtl" | "adb" | "manifest" | "ui" | "bspace" | "comb" | "chrparams"
-            | "cdf" | "animevents" | "xsd" => "XML",
-            "lua" => "Lua",
-            "json" => "JSON",
-            "txt" | "cfg" | "md" | "properties" | "csv" | "ini" | "log" => "Text",
-            "dds" | "dds.*" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "tif" | "tiff" => {
-                "Texture/Image"
-            }
-            "ogg" | "wav" | "mp3" | "fsb" | "bank" => "Audio",
-            "bk2" | "mp4" | "webm" | "usm" => "Video",
-            "cgf" | "cgfm" | "cga" | "cax" | "chr" | "skin" | "mesh" => "Mesh",
-            "anm" | "caf" | "dba" => "Animation",
-            "tbl" => "Binary table",
-            "pak" | "zip" | "rar" | "7z" => "Archive",
-            _ => "Binary",
-        }
+    pub const fn kind(&self) -> &'static str {
+        self.kind
     }
 
     /// Extension suggests XML content worth structured editing.
     #[must_use]
     pub fn is_xml_like(&self) -> bool {
-        self.kind() == "XML"
+        self.kind == "XML"
+    }
+
+    /// Path filter match: case-insensitive substring over the
+    /// inner path or the source label, no allocations.
+    #[must_use]
+    pub fn matches_path(&self, needle: &str) -> bool {
+        needle.is_empty()
+            || crate::util::contains_ignore_case(&self.inner, needle)
+            || crate::util::contains_ignore_case(&self.source, needle)
+    }
+
+    /// Type filter match: extension or kind, case-insensitive.
+    #[must_use]
+    pub fn matches_type(&self, needle: &str) -> bool {
+        needle.is_empty()
+            || self.extension().eq_ignore_ascii_case(needle)
+            || self.kind.eq_ignore_ascii_case(needle)
+    }
+}
+
+fn extension_of(inner: &str) -> &str {
+    let file = inner.rsplit('/').next().unwrap_or(inner);
+    if crate::util::contains_ignore_case(file, ".dds.") {
+        return "dds.*";
+    }
+    file.rfind('.')
+        .filter(|&i| i > 0)
+        .map_or("", |i| &file[i + 1..])
+}
+
+fn kind_of(inner: &str) -> &'static str {
+    let ext = extension_of(inner);
+    // Case-insensitive match on the borrowed extension.
+    let is = |options: &[&str]| options.iter().any(|o| ext.eq_ignore_ascii_case(o));
+    if is(&[
+        "xml",
+        "ent",
+        "mtl",
+        "adb",
+        "manifest",
+        "ui",
+        "bspace",
+        "comb",
+        "chrparams",
+        "cdf",
+        "animevents",
+        "xsd",
+    ]) {
+        "XML"
+    } else if is(&["lua"]) {
+        "Lua"
+    } else if is(&["json"]) {
+        "JSON"
+    } else if is(&["txt", "cfg", "md", "properties", "csv", "ini", "log"]) {
+        "Text"
+    } else if is(&[
+        "dds", "dds.*", "png", "jpg", "jpeg", "tga", "bmp", "tif", "tiff",
+    ]) {
+        "Texture/Image"
+    } else if is(&["ogg", "wav", "mp3", "fsb", "bank"]) {
+        "Audio"
+    } else if is(&["bk2", "mp4", "webm", "usm"]) {
+        "Video"
+    } else if is(&["cgf", "cgfm", "cga", "cax", "chr", "skin", "mesh"]) {
+        "Mesh"
+    } else if is(&["anm", "caf", "dba"]) {
+        "Animation"
+    } else if is(&["tbl"]) {
+        "Binary table"
+    } else if is(&["pak", "zip", "rar", "7z"]) {
+        "Archive"
+    } else {
+        "Binary"
     }
 }
 
@@ -126,7 +181,7 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
         return (
             vec![IndexedFile::new(
                 None,
-                "loose".to_owned(),
+                Arc::from("loose"),
                 inner,
                 size,
                 Some(root.to_path_buf()),
@@ -166,7 +221,7 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
             let size = std::fs::metadata(&path).map_or(0, |m| m.len());
             out.push(IndexedFile::new(
                 None,
-                "loose".to_owned(),
+                Arc::from("loose"),
                 inner,
                 size,
                 Some(path),
@@ -204,27 +259,32 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
         out.extend(entries);
         skipped += pak_skipped;
     }
-    out.sort_by_cached_key(|f| (f.source.to_lowercase(), f.inner.to_lowercase()));
+    out.sort_by_cached_key(|f| (f.source.to_ascii_lowercase(), f.inner.to_ascii_lowercase()));
     (out, skipped)
 }
 
 fn index_pak(pak: &Path, source: &str) -> (Vec<IndexedFile>, usize) {
     match crate::pak::entry_index(pak) {
-        Ok(entries) => (
-            entries
-                .into_iter()
-                .map(|(inner, size)| {
-                    IndexedFile::new(
-                        Some(pak.to_path_buf()),
-                        source.to_owned(),
-                        inner,
-                        size,
-                        None,
-                    )
-                })
-                .collect(),
-            0,
-        ),
+        Ok(entries) => {
+            // Shared per pak, not cloned per row.
+            let pak = Arc::new(pak.to_path_buf());
+            let source: Arc<str> = Arc::from(source);
+            (
+                entries
+                    .into_iter()
+                    .map(|(inner, size)| {
+                        IndexedFile::new(
+                            Some(Arc::clone(&pak)),
+                            Arc::clone(&source),
+                            inner,
+                            size,
+                            None,
+                        )
+                    })
+                    .collect(),
+                0,
+            )
+        }
         Err(_) => (Vec::new(), 1),
     }
 }
@@ -353,7 +413,7 @@ mod tests {
             .iter()
             .find(|f| f.inner.ends_with("/perk.xml"))
             .unwrap();
-        assert_eq!(perk.source, "Data/Tables.pak");
+        assert_eq!(&*perk.source, "Data/Tables.pak");
         assert_eq!(perk.size, 11);
         assert_eq!(perk.kind(), "XML");
         assert_eq!(read_indexed(perk).unwrap(), b"<database/>");
@@ -364,7 +424,7 @@ mod tests {
         let (index, _) = collect_file_index(&data);
         assert!(index
             .iter()
-            .any(|f| f.source == "Tables.pak" && f.inner == "Libs/Tables/rpg/perk.xml"));
+            .any(|f| &*f.source == "Tables.pak" && f.inner == "Libs/Tables/rpg/perk.xml"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -103,6 +103,8 @@ impl App {
         ui.add_space(8.0);
 
         // Filtered indices cached by (search, type filter).
+        // When the new search extends the old one (typing),
+        // rescan only the previous result set.
         let filter_key = (self.files.search.clone(), self.files.type_filter.clone());
         if !self
             .files
@@ -110,21 +112,33 @@ impl App {
             .as_ref()
             .is_some_and(|(key, _)| *key == filter_key)
         {
-            let needle = self.files.search.to_lowercase();
-            let type_needle = self.files.type_filter.trim().to_lowercase();
-            let indices: Vec<usize> = self
-                .files
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| {
-                    (needle.is_empty() || e.search_text.contains(&needle))
-                        && (type_needle.is_empty()
-                            || e.extension() == type_needle
-                            || e.kind().to_lowercase() == type_needle)
-                })
-                .map(|(i, _)| i)
-                .collect();
+            let needle = self.files.search.trim();
+            let type_needle = self.files.type_filter.trim();
+            let reuse: Option<Vec<usize>> =
+                self.files
+                    .filter_cache
+                    .as_ref()
+                    .and_then(|((old_search, old_type), indices)| {
+                        (old_type == &self.files.type_filter
+                            && !old_search.is_empty()
+                            && self.files.search.starts_with(old_search.as_str()))
+                        .then(|| indices.clone())
+                    });
+            let entries = &self.files.entries;
+            let indices: Vec<usize> = match reuse {
+                Some(previous) => previous
+                    .into_iter()
+                    .filter(|&i| {
+                        entries[i].matches_path(needle) && entries[i].matches_type(type_needle)
+                    })
+                    .collect(),
+                None => entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.matches_path(needle) && e.matches_type(type_needle))
+                    .map(|(i, _)| i)
+                    .collect(),
+            };
             self.files.filter_cache = Some((filter_key, indices));
         }
 
