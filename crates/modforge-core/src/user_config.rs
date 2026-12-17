@@ -61,6 +61,9 @@ pub struct UserConfig {
     /// Scan the Mods folder at startup. Off starts with no mods
     /// loaded; explicit reload still scans.
     pub load_mods: bool,
+    /// Index game-Data files at startup (Files page),
+    /// independent of `auto_load_game_data`.
+    pub load_files: bool,
 }
 
 impl Default for UserConfig {
@@ -76,6 +79,7 @@ impl Default for UserConfig {
             load_audio: false,
             load_lua: false,
             load_mods: true,
+            load_files: false,
         }
     }
 }
@@ -148,6 +152,9 @@ impl UserConfig {
         if let Some(b) = obj.get("loadMods").and_then(|v| v.as_bool()) {
             cfg.load_mods = b;
         }
+        if let Some(b) = obj.get("loadFiles").and_then(|v| v.as_bool()) {
+            cfg.load_files = b;
+        }
         cfg
     }
 
@@ -166,6 +173,7 @@ impl UserConfig {
         obj.insert("loadAudio".into(), self.load_audio.into());
         obj.insert("loadLua".into(), self.load_lua.into());
         obj.insert("loadMods".into(), self.load_mods.into());
+        obj.insert("loadFiles".into(), self.load_files.into());
         serde_json::Value::Object(obj).to_string()
     }
 
@@ -182,6 +190,7 @@ impl UserConfig {
         ("loadAudio", "true/false"),
         ("loadLua", "true/false"),
         ("loadMods", "true/false"),
+        ("loadFiles", "true/false"),
     ];
 
     /// Current settings as (key, value) pairs, in file order.
@@ -198,6 +207,7 @@ impl UserConfig {
             ("loadAudio", self.load_audio.to_string()),
             ("loadLua", self.load_lua.to_string()),
             ("loadMods", self.load_mods.to_string()),
+            ("loadFiles", self.load_files.to_string()),
         ]
     }
 
@@ -269,6 +279,10 @@ impl UserConfig {
                 self.load_mods = parse_bool(value)?;
                 "loadMods"
             }
+            "loadfiles" => {
+                self.load_files = parse_bool(value)?;
+                "loadFiles"
+            }
             _ => {
                 return Err(SetSettingError::UnknownKey {
                     key: key.to_owned(),
@@ -314,6 +328,7 @@ mod tests {
             load_audio: true,
             load_lua: true,
             load_mods: false,
+            load_files: true,
             ..Default::default()
         };
         cfg.save(&path).unwrap();

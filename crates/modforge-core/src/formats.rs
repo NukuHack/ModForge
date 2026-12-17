@@ -7,7 +7,7 @@
 
 use crate::xml::XmlNode;
 
-fn clean_node(node: &XmlNode) -> XmlNode {
+pub(crate) fn clean_node(node: &XmlNode) -> XmlNode {
     XmlNode {
         tag: node.tag.clone(),
         attrs: node.attrs.clone(),
@@ -95,7 +95,7 @@ fn render(node: &XmlNode, depth: usize, out: &mut String) {
     out.push('>');
 }
 
-fn serialize_root(root: &XmlNode, declaration: bool) -> String {
+pub(crate) fn serialize_root(root: &XmlNode, declaration: bool) -> String {
     let mut out = String::new();
     if declaration {
         out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");

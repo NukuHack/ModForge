@@ -293,6 +293,48 @@ pub fn read_entries(path: &Path) -> Result<Vec<PakEntry>> {
     read_entries_filtered(path, |_| true)
 }
 
+/// Entry names + uncompressed sizes from the central
+/// directory only — nothing is decompressed (Files page index).
+pub fn entry_index(path: &Path) -> Result<Vec<(String, u64)>> {
+    let mut zip = open_pak(path)?;
+    let mut out = Vec::with_capacity(zip.len());
+    for i in 0..zip.len() {
+        let Ok(entry) = zip.by_index_raw(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        out.push((normalized(&name).into_owned(), entry.size()));
+    }
+    Ok(out)
+}
+
+/// Write `bytes` to `base/<inner>` (path-safety + symlink
+/// checked, directories created, atomic). `Ok(false)` when
+/// the target exists and `overwrite` is false.
+pub fn write_file_under(base: &Path, inner: &str, bytes: &[u8], overwrite: bool) -> Result<bool> {
+    let Some(target) = safe_join(base, inner) else {
+        return Err(Error::UnsafePath {
+            name: inner.to_owned(),
+        });
+    };
+    if target.exists() && !overwrite {
+        return Ok(false);
+    }
+    if has_symlink_component(base, &target) {
+        return Err(Error::UnsafePath {
+            name: target.display().to_string(),
+        });
+    }
+    ensure_parent(&target)?;
+    crate::util::write_atomic(&target, bytes)?;
+    Ok(true)
+}
+
 /// Entry names only (conflict scanning).
 pub fn entry_names(path: &Path) -> Result<Vec<String>> {
     let file = std::fs::File::open(path)?;
