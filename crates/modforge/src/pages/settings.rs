@@ -23,6 +23,7 @@ impl App {
             Materials,
             Lua,
             Audio,
+            Files,
         }
         let mut load_now: Option<LoadNow> = None;
         card(ui, "", |ui| {
@@ -127,6 +128,15 @@ impl App {
                     }
                     ui.end_row();
                     ui.label("");
+                    ui.checkbox(&mut self.settings.load_files, "Load files at startup")
+                        .on_hover_text(
+                            "Index every file in the game Data paks when ModForge                              starts, so the Files page is ready. Works even when                              Load game data at startup is off.",
+                        );
+                    if ui.button("Load now").clicked() {
+                        load_now = Some(LoadNow::Files);
+                    }
+                    ui.end_row();
+                    ui.label("");
                     ui.checkbox(&mut self.settings.load_lua, "Load LUA at startup")
                         .on_hover_text(
                             "Collect base-game Lua scripts when ModForge starts,                              so the Scripts page is ready. Works even when Load                              game data at startup is off.",
@@ -166,6 +176,10 @@ impl App {
             Some(LoadNow::Materials) => {
                 let source = self.materials.source;
                 self.load_materials_source(source);
+            }
+            Some(LoadNow::Files) => {
+                let source = self.files.source;
+                self.load_files_source(source);
             }
             Some(LoadNow::Lua) => {
                 if self.scripts.dirty {
@@ -314,6 +328,7 @@ impl App {
             (self.settings.load_materials && !f.user_config.load_materials)
                 || (self.settings.load_audio && !f.user_config.load_audio)
                 || (self.settings.load_lua && !f.user_config.load_lua)
+                || (self.settings.load_files && !f.user_config.load_files)
         });
         let Some(forge) = self.forge.as_mut() else {
             return;
@@ -328,6 +343,7 @@ impl App {
         forge.user_config.load_audio = self.settings.load_audio;
         forge.user_config.load_lua = self.settings.load_lua;
         forge.user_config.load_mods = self.settings.load_mods;
+        forge.user_config.load_files = self.settings.load_files;
         let _ = forge.save_user_config();
         self.lang_choice = self.settings.language;
         self.success_key("ui_settings_saved", &[]);
@@ -336,7 +352,7 @@ impl App {
         }
         if autoload_newly_enabled && !game_dir_changed {
             // Just switched on: load now instead of next restart.
-            self.autoload_materials_audio();
+            self.autoload_startup_pages();
         }
         if game_dir_changed || icons_changed {
             // loaded mods belong to the old install / icon set is
@@ -345,18 +361,20 @@ impl App {
         }
     }
 
-    /// Startup auto-load for Materials/Audio/Lua (Settings toggles).
-    /// Independent of auto-load-game-data: only needs game_dir.
-    /// One combined job, since spawn_job drops a second job
-    /// while one is busy. No game dir = silently skip.
-    pub(crate) fn autoload_materials_audio(&mut self) {
+    /// Startup auto-load for Materials/Audio/Lua/Files (Settings
+    /// toggles). Independent of auto-load-game-data: only needs
+    /// game_dir. One combined job, since spawn_job drops a
+    /// second job while one is busy. No game dir = silently skip.
+    /// A dirty page is left alone, the others still load.
+    pub(crate) fn autoload_startup_pages(&mut self) {
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
-        let (load_materials, load_audio, load_lua) = (
-            forge.user_config.load_materials,
+        let (load_materials, load_audio, load_lua, load_files) = (
+            forge.user_config.load_materials && !self.materials.dirty,
             forge.user_config.load_audio,
             forge.user_config.load_lua,
+            forge.user_config.load_files && !self.files.dirty(),
         );
         let game_dir = forge.user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
@@ -367,10 +385,7 @@ impl App {
             self.scripts.source = super::ScriptsSource::BaseGame;
             self.scripts_reload();
         }
-        if !load_materials && !load_audio {
-            return;
-        }
-        if load_materials && self.materials.dirty {
+        if !load_materials && !load_audio && !load_files {
             return;
         }
         let data = std::path::PathBuf::from(&game_dir).join("Data");
@@ -382,7 +397,11 @@ impl App {
                     .into_iter()
                     .map(super::MaterialEntryState::new)
                     .collect();
-                let _ = tx.send(JobMsg::MaterialsLoaded(label, entries, skipped));
+                let _ = tx.send(JobMsg::MaterialsLoaded(label.clone(), entries, skipped));
+            }
+            if load_files {
+                let (entries, skipped) = modforge_core::files::collect_file_index(&data);
+                let _ = tx.send(JobMsg::FilesLoaded(label, entries, skipped));
             }
             if load_audio {
                 let mut files = Vec::new();

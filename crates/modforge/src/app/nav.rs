@@ -56,6 +56,7 @@ impl App {
             KcdConverter,
             Audio,
             Materials,
+            Files,
             Skin,
             Merge,
             Scripts,

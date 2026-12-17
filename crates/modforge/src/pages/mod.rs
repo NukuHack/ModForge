@@ -23,6 +23,7 @@ mod archive;
 mod audio;
 mod config;
 mod conflicts;
+mod files;
 mod items;
 mod lang;
 mod loadouts;
@@ -198,6 +199,83 @@ impl MaterialsState {
     }
 }
 
+/// Files page source: base game Data or one mod's folder.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum FilesSource {
+    #[default]
+    BaseGame,
+    Mod(usize),
+}
+
+impl FilesSource {
+    pub const fn mod_index(self) -> Option<usize> {
+        match self {
+            FilesSource::BaseGame => None,
+            FilesSource::Mod(index) => Some(index),
+        }
+    }
+    pub const fn from_mod_index(index: Option<usize>) -> Self {
+        match index {
+            Some(index) => FilesSource::Mod(index),
+            None => FilesSource::BaseGame,
+        }
+    }
+}
+
+/// What the Files detail pane shows for the selected file.
+pub enum FilePreview {
+    /// Decoded text (capped; `truncated` notes the cap).
+    Text { text: String, truncated: bool },
+    /// Binary: hex dump of the first bytes.
+    Hex(String),
+    /// Too large to read for preview, or unreadable.
+    Note(String),
+}
+
+/// Selected-file detail: preview plus, for XML, the editable
+/// document and its dirty baseline.
+pub struct FileDetail {
+    pub preview: FilePreview,
+    pub xml: Option<modforge_core::files::GenericXml>,
+    pub novel: Vec<String>,
+    pub saved_text: Option<String>,
+    pub dirty: bool,
+    pub show_raw: bool,
+}
+
+/// A clone/extract write parked behind the overwrite confirm.
+pub struct PendingFileWrite {
+    pub base: PathBuf,
+    pub inner: String,
+    pub bytes: Vec<u8>,
+    pub done_message: String,
+}
+
+#[derive(Default)]
+pub struct FilesState {
+    pub source: FilesSource,
+    pub pending_source: Option<FilesSource>,
+    pub entries: Vec<modforge_core::files::IndexedFile>,
+    pub selected: Option<usize>,
+    pub search: String,
+    /// Extension/kind filter text (`xml`, `dds`, `XML`, …).
+    pub type_filter: String,
+    pub filter_cache: Option<((String, String), Vec<usize>)>,
+    pub source_label: String,
+    pub detail: Option<FileDetail>,
+    /// Clone destination mod (None = not chosen yet).
+    pub clone_mod: Option<usize>,
+    pub pending_write: Option<PendingFileWrite>,
+    /// Add-attribute / add-element drafts keyed by element path.
+    pub drafts: std::collections::HashMap<String, (String, String)>,
+}
+
+impl FilesState {
+    pub fn dirty(&self) -> bool {
+        self.detail.as_ref().is_some_and(|d| d.dirty)
+    }
+}
+
 #[derive(Default)]
 pub struct SkinState {
     pub input: String,
@@ -330,6 +408,7 @@ pub struct SettingsForm {
     pub load_audio: bool,
     pub load_lua: bool,
     pub load_mods: bool,
+    pub load_files: bool,
 }
 
 impl Default for SettingsForm {
@@ -347,6 +426,7 @@ impl Default for SettingsForm {
             load_audio: false,
             load_lua: false,
             load_mods: true,
+            load_files: false,
         }
     }
 }
@@ -364,6 +444,7 @@ impl SettingsForm {
             load_audio: c.load_audio,
             load_lua: c.load_lua,
             load_mods: c.load_mods,
+            load_files: c.load_files,
         }
     }
 }
@@ -499,6 +580,7 @@ impl App {
             Page::Conflicts => self.conflicts_page(ui),
             Page::Audio => self.audio_page(ui),
             Page::Materials => self.materials_page(ui),
+            Page::Files => self.files_page(ui),
             Page::Skin => self.skin_page(ui),
             Page::Merge => self.merge_page(ui),
             Page::Scripts => self.scripts_page(ui),

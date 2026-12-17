@@ -207,6 +207,28 @@ outside the known vanilla set are flagged on the selected material.
 in file order, unknown elements preserved; semantic round-trip); `--scan-paks` counts materials
 including sub-materials, and `--audit-unused` reports novel `.mtl` shapes.
 
+### Files
+Browse **every** file in the paks: the **Mod:** selector picks base game
+Data or one mod's folder, or open a folder / single pak. The index is pak
+entry names + sizes only (nothing decompressed) plus loose files; search
+filters by path, the type field by extension or kind (`xml`, `dds`, `Lua`).
+Selecting a file reads it (8 MiB preview cap; bigger files still clone/
+extract) and shows metadata plus a preview: text for XML/JSON/Lua/text,
+a hex dump for binary. XML files — the generic game-XML registry roots and
+any other well-formed XML — get a structured tree editor: expand elements,
+edit attributes and text, add/remove attributes and elements; shapes
+outside the known registry are flagged, never rejected. Round-trip is
+semantic (comments and mixed text may move), like the other typed parsers.
+Loose files save in place (Ctrl+S); pak entries **Save as…** or **Clone
+into mod**, which copies to `<mod>/Data/<inner path>` (edited XML clones
+the edited text; table XML then gets its 0-byte `.tbl` shadow on export).
+**Extract to…** writes any file to a folder preserving its inner path.
+Both confirm before overwriting. **Load files at startup** in Settings
+builds the game-Data index ahead of time; opening the page loads nothing.
+
+*Technical:* core `files` module (parallel pak index, path-safe preserving
+writes, `GenericXml` over the game-XML registry).
+
 ### Skin / Hiding Groups
 Pick a `.skin` file (or folder), tick which of the 8 body hiding groups clothing
 should hide, write the patched file(s). Shows the file's current setting on load.
@@ -319,9 +341,9 @@ console/config documentation, with per-row cleanup.cfg/community-guide sources.
 ### Settings
 Game directory (or mods-only folder, see above), author name, UI language,
 auto-load game data on startup, Nexus mods folder, refresh. **Load
-materials/audio/LUA at startup** pre-load those pages from the game Data folder
+materials/audio/LUA/files at startup** pre-load those pages from the game Data folder
 and work even when auto-load game data is off; each startup toggle has a
-**Load now** button beside it (game data, mods, materials, LUA, audio) — the
+**Load now** button beside it (game data, mods, materials, LUA, audio, files) — the
 pages themselves no longer carry load/reload buttons. Opening a page never loads its data by itself:
 without a startup toggle it shows an empty state until you Load now here,
 change its source selector, or open a folder/file on the page. **Load mods at startup**
@@ -430,6 +452,7 @@ tried by hand; the logic underneath is tested.
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
 | Audio | Browse/play .ogg/.wav (rodio) |
+| Files | Browse/search all pak files (names+sizes index), preview text/XML/JSON/Lua or hex, structured XML tree edit, clone into mod / extract preserving inner path with overwrite confirm | Tested (core), Manual (page) |
 | Materials | Browse/edit `.mtl` from game Data paks, folders or single paks: search path/shader/surface/textures, edit attributes, textures/TexMod, PublicParams and sub-materials; loose files save in place, pak entries Save as… a loose copy | Tested (parser), Manual (page) |
 | Config (.cfg) | Comment/bind-preserving editor; English details for 487 bundled cvars, DumpCommandsVars import for the full game list, red duplicate/already-present highlighting, clear-duplicates, documented-vs-suggested value guidance |
 | Skin / Hiding Groups | Patch .skin vertex-color alpha hiding groups, batch folders, generate missing color chunk |

@@ -354,9 +354,22 @@ impl App {
                         self.materials.dirty = false;
                         self.load_materials_from(path, label);
                     }
+                    Some(PendingDiscard::LoadFiles(path, label)) => {
+                        if let Some(detail) = &mut self.files.detail {
+                            detail.dirty = false;
+                        }
+                        self.load_files_from(path, label);
+                    }
+                    Some(PendingDiscard::OpenFile(index)) => {
+                        if let Some(detail) = &mut self.files.detail {
+                            detail.dirty = false;
+                        }
+                        self.open_file(index);
+                    }
                     None => {}
                 }
             }
+            ConfirmAction::OverwriteFile => self.run_pending_file_write(),
             ConfirmAction::ExportAnyway(index) => {
                 self.start_export(index, GameRunningGate::Confirmed);
             }

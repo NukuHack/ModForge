@@ -192,6 +192,7 @@ impl App {
             }
             Page::Config => self.save_config(),
             Page::Materials => self.save_material(),
+            Page::Files => self.save_file_xml(),
             _ => {}
         }
     }

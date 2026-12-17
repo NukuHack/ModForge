@@ -56,12 +56,13 @@ pub enum Page {
     Config,
     Settings,
     Materials,
+    Files,
 }
 
 impl Page {
     /// Every page, in declaration order (smoke tests render each).
     #[cfg(test)]
-    pub const ALL: [Page; 19] = [
+    pub const ALL: [Page; 20] = [
         Page::Home,
         Page::Mods,
         Page::ModEdit,
@@ -81,6 +82,7 @@ impl Page {
         Page::Config,
         Page::Settings,
         Page::Materials,
+        Page::Files,
     ];
 
     pub const fn title_key(self) -> &'static str {
@@ -105,6 +107,7 @@ impl Page {
             "ui_config",
             "ui_settings",
             "ui_materials",
+            "ui_files",
         ][self as usize]
     }
 }
@@ -214,6 +217,9 @@ pub enum ConfirmAction {
     InstallAnyway(Vec<PathBuf>),
     EmptyTrash,
     ClearBackups,
+    /// Files page: clone/extract overwriting an existing file
+    /// (payload parked in `FilesState::pending_write`).
+    OverwriteFile,
 }
 
 /// lives here (not in `ConfirmAction`) because it can carry a
@@ -229,6 +235,8 @@ pub enum PendingDiscard {
     OpenSettings,
     NewMod,
     LoadMaterials(PathBuf, String),
+    LoadFiles(PathBuf, String),
+    OpenFile(usize),
 }
 
 /// Window-close lifecycle: unsaved-changes guard, then confirmed close.
@@ -400,6 +408,7 @@ pub struct App {
     pub settings_usage: Option<((u64, usize), (u64, usize))>,
     pub audio: crate::pages::AudioState,
     pub materials: crate::pages::MaterialsState,
+    pub files: crate::pages::FilesState,
     pub skin: crate::pages::SkinState,
     pub merge: crate::pages::MergeState,
     pub scripts: crate::pages::ScriptsState,
@@ -523,6 +532,7 @@ impl App {
             settings_usage: None,
             audio: crate::pages::AudioState::default(),
             materials: crate::pages::MaterialsState::default(),
+            files: crate::pages::FilesState::default(),
             skin: crate::pages::SkinState::default(),
             merge: crate::pages::MergeState::default(),
             scripts: crate::pages::ScriptsState::default(),
@@ -900,6 +910,7 @@ impl App {
             || self.editors_dirty()
             || self.scripts.dirty
             || self.materials.dirty
+            || self.files.dirty()
             || self.config_dirty
             || self.mod_form_dirty()
             || self.settings_dirty()
@@ -933,6 +944,17 @@ impl App {
             new_ids.iter().position(|n| n == id)
         };
         self.edit_mod = remap(self.edit_mod);
+        self.files.clone_mod = remap(self.files.clone_mod);
+        if let Some(index) = remap(self.files.source.mod_index()) {
+            self.files.source = crate::pages::FilesSource::Mod(index);
+        } else if self.files.source.mod_index().is_some() {
+            self.files.source = crate::pages::FilesSource::BaseGame;
+        }
+        if let Some(index) = remap(self.materials.source.mod_index()) {
+            self.materials.source = crate::pages::MaterialsSource::Mod(index);
+        } else if self.materials.source.mod_index().is_some() {
+            self.materials.source = crate::pages::MaterialsSource::BaseGame;
+        }
         self.item_source = remap(self.item_source);
         self.lang_source = remap(self.lang_source);
         if let Some(e) = &mut self.item_editor {
@@ -1218,7 +1240,7 @@ impl App {
         self.load_item_history();
         if !self.startup_autoload_done {
             self.startup_autoload_done = true;
-            self.autoload_materials_audio();
+            self.autoload_startup_pages();
         }
         // update check in background
         let tx = self.tx.clone();
@@ -1400,6 +1422,18 @@ impl App {
                     self.materials.source_label = label;
                     self.materials.dirty = false;
                 }
+                JobMsg::FilesLoaded(label, entries, skipped) => {
+                    if skipped > 0 {
+                        self.warn(format!(
+                            "{skipped} pak(s) unreadable and skipped in the file index."
+                        ));
+                    }
+                    self.files.entries = entries;
+                    self.files.selected = None;
+                    self.files.detail = None;
+                    self.files.filter_cache = None;
+                    self.files.source_label = label;
+                }
                 JobMsg::SkinPatchDone(result) => match result {
                     Ok(msg) => self.success(msg),
                     Err(e) => self.error_core(&e),
@@ -1568,6 +1602,7 @@ impl App {
                 Page::Scripts => "scripts_search",
                 Page::Audio => "audio_search",
                 Page::Materials => "materials_search",
+                Page::Files => "files_search",
                 _ => "",
             };
             if !id.is_empty() {

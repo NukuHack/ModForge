@@ -1,0 +1,764 @@
+//! Files page: browse/search every file in the game Data paks
+//! (or a mod folder), preview it, edit XML structurally, and
+//! clone/extract it preserving its inner path. Indexing reads
+//! pak central directories only; a file's bytes are read on
+//! selection. Nothing loads on page open — selector change,
+//! Settings Load now, or the startup toggle loads.
+
+use super::{
+    header, mod_folder, muted_label, muted_small, pick_file, pick_folder, search_field,
+    truncate_ellipsis, vscroll_min, App, ConfirmAction, FileDetail, FilePreview, FilesSource,
+    JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
+};
+use modforge_core::files::{collect_file_index, read_indexed, write_preserving, GenericXml};
+use modforge_core::xml::XmlNode;
+
+/// Preview/editor read cap: bigger files show metadata and can
+/// still be cloned/extracted (those read the full bytes).
+const PREVIEW_CAP: u64 = 8 * 1024 * 1024;
+const TEXT_PREVIEW_CHARS: usize = 256 * 1024;
+
+fn hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (row, chunk) in bytes
+        .iter()
+        .take(512)
+        .collect::<Vec<_>>()
+        .chunks(16)
+        .enumerate()
+    {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{:08x}  ", row * 16);
+        for byte in chunk {
+            let _ = write!(out, "{byte:02x} ");
+        }
+        out.push_str(" |");
+        for byte in chunk {
+            out.push(if byte.is_ascii_graphic() || **byte == b' ' {
+                **byte as char
+            } else {
+                '.'
+            });
+        }
+        out.push_str("|\n");
+    }
+    out
+}
+
+impl App {
+    pub(super) fn files_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_files"));
+        muted_label(
+            ui,
+            "Browse every file in the paks. Select to preview; XML edits structurally (semantic round-trip: comments/mixed text may move). Clone copies into a mod at the same inner path.",
+        );
+        ui.horizontal(|ui| {
+            let mut source = self.files.source.mod_index();
+            self.mod_selector(ui, "files_mod", &mut source, true);
+            if source != self.files.source.mod_index() {
+                self.load_files_source(FilesSource::from_mod_index(source));
+            }
+            if ui.button("Open folder…").clicked()
+                && let Some(dir) = pick_folder()
+            {
+                let label = dir.display().to_string();
+                self.load_files_from(dir, label);
+            }
+            if ui.button("Open pak/file…").clicked()
+                && let Some(file) = pick_file("Files", &["pak", "zip"])
+            {
+                let label = file.display().to_string();
+                self.load_files_from(file, label);
+            }
+            search_field(
+                ui,
+                &mut self.files.search,
+                "filter path",
+                240.0,
+                Some("files_search"),
+            );
+            search_field(
+                ui,
+                &mut self.files.type_filter,
+                "type/ext (xml, dds, Lua…)",
+                150.0,
+                None,
+            );
+        });
+        if !self.files.source_label.is_empty() {
+            muted_small(
+                ui,
+                format!(
+                    "{} — {} file(s){}",
+                    self.files.source_label,
+                    self.files.entries.len(),
+                    if self.files.dirty() {
+                        " · unsaved changes"
+                    } else {
+                        ""
+                    }
+                ),
+            );
+        }
+        ui.add_space(8.0);
+
+        // Filtered indices cached by (search, type filter).
+        let filter_key = (self.files.search.clone(), self.files.type_filter.clone());
+        if !self
+            .files
+            .filter_cache
+            .as_ref()
+            .is_some_and(|(key, _)| *key == filter_key)
+        {
+            let needle = self.files.search.to_lowercase();
+            let type_needle = self.files.type_filter.trim().to_lowercase();
+            let indices: Vec<usize> = self
+                .files
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    (needle.is_empty() || e.search_text.contains(&needle))
+                        && (type_needle.is_empty()
+                            || e.extension() == type_needle
+                            || e.kind().to_lowercase() == type_needle)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            self.files.filter_cache = Some((filter_key, indices));
+        }
+
+        let list_height = self.page_list_height(210.0);
+        let mut select: Option<usize> = None;
+        ui.horizontal_top(|ui| {
+            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
+            ui.vertical(|ui| {
+                ui.set_width(list_width);
+                let entries = &self.files.entries;
+                let selected = self.files.selected;
+                let indices: &[usize] = self
+                    .files
+                    .filter_cache
+                    .as_ref()
+                    .map_or(&[], |(_, indices)| indices);
+                if indices.is_empty() {
+                    muted_label(
+                        ui,
+                        "No files indexed yet — pick a source above, open a folder/pak, or Load now in Settings.",
+                    );
+                }
+                vscroll_min("files_list", 300.0, list_height).show_rows(
+                    ui,
+                    24.0,
+                    indices.len(),
+                    |ui, range| {
+                        for &idx in &indices[range] {
+                            let entry = &entries[idx];
+                            ui.horizontal(|ui| {
+                                let full = entry.location();
+                                if ui
+                                    .selectable_label(
+                                        selected == Some(idx),
+                                        truncate_ellipsis(
+                                            entry.inner.clone(),
+                                            label_chars,
+                                            label_chars,
+                                        ),
+                                    )
+                                    .on_hover_text(full)
+                                    .clicked()
+                                {
+                                    select = Some(idx);
+                                }
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} · {}",
+                                        entry.source,
+                                        modforge_core::util::human_bytes(entry.size)
+                                    ))
+                                    .color(MUTED)
+                                    .size(11.0),
+                                );
+                            });
+                        }
+                    },
+                );
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                self.file_detail(ui, list_height);
+            });
+        });
+        if let Some(idx) = select {
+            self.open_file(idx);
+        }
+    }
+
+    fn file_detail(&mut self, ui: &mut egui::Ui, height: f32) {
+        let Some(selected) = self.files.selected else {
+            muted_label(ui, "Select a file to preview it.");
+            return;
+        };
+        let Some(entry) = self.files.entries.get(selected).cloned() else {
+            return;
+        };
+        ui.label(egui::RichText::new(entry.location()).strong().color(ACCENT));
+        muted_small(
+            ui,
+            format!(
+                "{} · {} · {}{}",
+                entry.kind(),
+                modforge_core::util::human_bytes(entry.size),
+                entry.inner,
+                if entry.loose.is_some() {
+                    " · loose file"
+                } else {
+                    " · inside a pak"
+                }
+            ),
+        );
+        if let Some(detail) = &self.files.detail
+            && !detail.novel.is_empty()
+        {
+            ui.label(
+                egui::RichText::new(format!("Novel shapes: {}", detail.novel.join(", ")))
+                    .color(WARNING)
+                    .size(12.0),
+            );
+        }
+
+        // Actions row: save/copy for XML, clone/extract for all.
+        let mut action: Option<FileAction> = None;
+        ui.horizontal(|ui| {
+            let dirty = self.files.dirty();
+            let has_xml = self.files.detail.as_ref().is_some_and(|d| d.xml.is_some());
+            if ui
+                .add_enabled(
+                    has_xml && entry.loose.is_some() && dirty,
+                    egui::Button::new("Save"),
+                )
+                .clicked()
+            {
+                action = Some(FileAction::Save);
+            }
+            if ui
+                .add_enabled(has_xml, egui::Button::new("Save as…"))
+                .clicked()
+            {
+                action = Some(FileAction::SaveAs);
+            }
+            if ui
+                .add_enabled(has_xml, egui::Button::new("Copy XML"))
+                .clicked()
+            {
+                action = Some(FileAction::CopyXml);
+            }
+            if ui.button("Copy path").clicked() {
+                ui.ctx().copy_text(entry.inner.clone());
+                self.success("Inner path copied.".to_owned());
+            }
+            ui.separator();
+            let mut clone_mod = self.files.clone_mod;
+            self.mod_selector(ui, "files_clone_mod", &mut clone_mod, false);
+            self.files.clone_mod = clone_mod;
+            if ui
+                .add_enabled(clone_mod.is_some(), egui::Button::new("Clone into mod"))
+                .on_hover_text(
+                    "Copy to <mod>/Data/<inner path> (edited XML clones the edited text)",
+                )
+                .clicked()
+            {
+                action = Some(FileAction::Clone);
+            }
+            if ui.button("Extract to…").clicked() {
+                action = Some(FileAction::Extract);
+            }
+            if has_xml && let Some(detail) = &mut self.files.detail {
+                ui.checkbox(&mut detail.show_raw, "Raw XML");
+            }
+        });
+
+        egui::ScrollArea::vertical()
+            .id_salt("file_detail")
+            .auto_shrink([false, false])
+            .max_height(height)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.file_detail_body(ui);
+            });
+
+        match action {
+            Some(FileAction::Save) => self.save_file_xml(),
+            Some(FileAction::SaveAs) => self.save_file_xml_as(),
+            Some(FileAction::CopyXml) => {
+                if let Some(text) = self
+                    .files
+                    .detail
+                    .as_ref()
+                    .and_then(|d| d.xml.as_ref().map(GenericXml::serialize))
+                {
+                    ui.ctx().copy_text(text);
+                    self.success("XML copied.".to_owned());
+                }
+            }
+            Some(FileAction::Clone) => self.clone_selected_file(),
+            Some(FileAction::Extract) => self.extract_selected_file(),
+            None => {}
+        }
+    }
+
+    fn file_detail_body(&mut self, ui: &mut egui::Ui) {
+        let Some(detail) = &mut self.files.detail else {
+            return;
+        };
+        if let Some(xml) = &mut detail.xml
+            && !detail.show_raw
+        {
+            let mut drafts = std::mem::take(&mut self.files.drafts);
+            let mut changed = false;
+            // Root cannot be removed; children can.
+            xml_element_ui(ui, &mut xml.root, "root", true, &mut drafts, &mut changed);
+            self.files.drafts = drafts;
+            if changed {
+                let text = xml.serialize();
+                detail.dirty = detail
+                    .saved_text
+                    .as_ref()
+                    .is_some_and(|saved| text != *saved);
+                detail.preview = FilePreview::Text {
+                    text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
+                    truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
+                };
+            }
+            return;
+        }
+        match &detail.preview {
+            FilePreview::Text { text, truncated } => {
+                if *truncated {
+                    ui.label(
+                        egui::RichText::new("Preview truncated.")
+                            .color(WARNING)
+                            .size(12.0),
+                    );
+                }
+                ui.add(
+                    egui::Label::new(egui::RichText::new(text.as_str()).monospace().size(12.0))
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                );
+            }
+            FilePreview::Hex(text) => {
+                muted_small(ui, "Binary file — first 512 bytes:");
+                ui.add(
+                    egui::Label::new(egui::RichText::new(text.as_str()).monospace().size(12.0))
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                );
+            }
+            FilePreview::Note(text) => muted_label(ui, text.clone()),
+        }
+    }
+
+    /// Load the file index for the selector source.
+    pub fn load_files_source(&mut self, source: FilesSource) {
+        self.files.pending_source = Some(source);
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let game_dir = forge.user_config.game_dir.clone();
+        if game_dir.trim().is_empty() {
+            self.warn("No game directory configured (Settings).".to_owned());
+            return;
+        }
+        match source {
+            FilesSource::BaseGame => {
+                let data = PathBuf::from(&game_dir).join("Data");
+                self.load_files_from(data, format!("{game_dir}/Data"));
+            }
+            FilesSource::Mod(index) => {
+                let Some(m) = forge.mods.get(index) else {
+                    return;
+                };
+                let folder = mod_folder(&game_dir, &m.id);
+                let label = format!("mod {}", m.id);
+                self.load_files_from(folder, label);
+            }
+        }
+    }
+
+    pub fn load_files_from(&mut self, path: PathBuf, label: String) {
+        if let Some(source) = self.files.pending_source.take() {
+            if self.files.dirty() {
+                self.files.pending_source = Some(source);
+            } else {
+                self.files.source = source;
+            }
+        }
+        if self.files.dirty() {
+            self.confirm_discard(crate::app::PendingDiscard::LoadFiles(path, label));
+            return;
+        }
+        self.spawn_job("ui_loading", move |tx| {
+            let (entries, skipped) = collect_file_index(&path);
+            let _ = tx.send(JobMsg::FilesLoaded(label, entries, skipped));
+        });
+    }
+
+    /// Select + read a file for preview/edit. Dirty XML asks
+    /// before being discarded.
+    pub fn open_file(&mut self, index: usize) {
+        if self.files.dirty() && self.files.selected != Some(index) {
+            self.confirm_discard(crate::app::PendingDiscard::OpenFile(index));
+            return;
+        }
+        let Some(entry) = self.files.entries.get(index).cloned() else {
+            return;
+        };
+        self.files.selected = Some(index);
+        self.files.drafts.clear();
+        if entry.size > PREVIEW_CAP {
+            self.files.detail = Some(FileDetail {
+                preview: FilePreview::Note(format!(
+                    "Too large to preview ({}); clone/extract still work.",
+                    modforge_core::util::human_bytes(entry.size)
+                )),
+                xml: None,
+                novel: Vec::new(),
+                saved_text: None,
+                dirty: false,
+                show_raw: false,
+            });
+            return;
+        }
+        match read_indexed(&entry) {
+            Ok(bytes) => {
+                let xml = if entry.is_xml_like() {
+                    GenericXml::parse(&bytes)
+                } else {
+                    None
+                };
+                let (preview, saved_text, novel) = if let Some(doc) = &xml {
+                    let text = doc.serialize();
+                    (
+                        FilePreview::Text {
+                            truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
+                            text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
+                        },
+                        Some(text),
+                        doc.novel_shapes(),
+                    )
+                } else if let Some(text) =
+                    modforge_core::xml::decode_bytes(&bytes).filter(|t| !t.contains('\0'))
+                {
+                    (
+                        FilePreview::Text {
+                            truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
+                            text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
+                        },
+                        None,
+                        Vec::new(),
+                    )
+                } else {
+                    (FilePreview::Hex(hex_dump(&bytes)), None, Vec::new())
+                };
+                self.files.detail = Some(FileDetail {
+                    preview,
+                    xml,
+                    novel,
+                    saved_text,
+                    dirty: false,
+                    show_raw: false,
+                });
+            }
+            Err(e) => {
+                self.files.detail = Some(FileDetail {
+                    preview: FilePreview::Note(format!("Cannot read: {e}")),
+                    xml: None,
+                    novel: Vec::new(),
+                    saved_text: None,
+                    dirty: false,
+                    show_raw: false,
+                });
+            }
+        }
+    }
+
+    /// Ctrl+S / Save: write edited XML back to its loose file.
+    pub fn save_file_xml(&mut self) {
+        let Some(selected) = self.files.selected else {
+            return;
+        };
+        let Some(entry) = self.files.entries.get(selected).cloned() else {
+            return;
+        };
+        let Some(path) = entry.loose else {
+            self.warn("This file is inside a pak — use Save as… or Clone into mod.".to_owned());
+            return;
+        };
+        let Some(detail) = &mut self.files.detail else {
+            return;
+        };
+        if !detail.dirty {
+            return;
+        }
+        let Some(text) = detail.xml.as_ref().map(GenericXml::serialize) else {
+            return;
+        };
+        match modforge_core::util::write_xml(&text, &path) {
+            Ok(()) => {
+                detail.saved_text = Some(text);
+                detail.dirty = false;
+                self.success(format!("Saved {}", path.display()));
+            }
+            Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
+        }
+    }
+
+    fn save_file_xml_as(&mut self) {
+        let Some(selected) = self.files.selected else {
+            return;
+        };
+        let Some(entry) = self.files.entries.get(selected).cloned() else {
+            return;
+        };
+        let file_name = entry
+            .inner
+            .rsplit('/')
+            .next()
+            .unwrap_or("file.xml")
+            .to_owned();
+        let Some(path) = rfd::FileDialog::new().set_file_name(&file_name).save_file() else {
+            return;
+        };
+        let Some(detail) = &mut self.files.detail else {
+            return;
+        };
+        let Some(text) = detail.xml.as_ref().map(GenericXml::serialize) else {
+            return;
+        };
+        match modforge_core::util::write_xml(&text, &path) {
+            Ok(()) => {
+                detail.saved_text = Some(text);
+                detail.dirty = false;
+                self.success(format!("Saved {}", path.display()));
+            }
+            Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
+        }
+    }
+
+    /// Bytes a clone/extract writes: edited XML when dirty,
+    /// else the file's raw bytes.
+    fn selected_bytes(&mut self) -> Option<(modforge_core::files::IndexedFile, Vec<u8>)> {
+        let entry = self.files.entries.get(self.files.selected?)?.clone();
+        if let Some(detail) = &self.files.detail
+            && detail.dirty
+            && let Some(xml) = &detail.xml
+        {
+            return Some((entry, xml.serialize().into_bytes()));
+        }
+        match read_indexed(&entry) {
+            Ok(bytes) => Some((entry, bytes)),
+            Err(e) => {
+                self.error(e.to_string());
+                None
+            }
+        }
+    }
+
+    fn clone_selected_file(&mut self) {
+        let Some(mod_index) = self.files.clone_mod else {
+            return;
+        };
+        let Some((entry, bytes)) = self.selected_bytes() else {
+            return;
+        };
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let Some(m) = forge.mods.get(mod_index) else {
+            return;
+        };
+        let base = mod_folder(&forge.user_config.game_dir, &m.id).join("Data");
+        let done = format!("Cloned {} into mod {}", entry.inner, m.id);
+        self.write_preserving_confirmed(base, entry.inner, bytes, done);
+    }
+
+    fn extract_selected_file(&mut self) {
+        let Some((entry, bytes)) = self.selected_bytes() else {
+            return;
+        };
+        let Some(dir) = pick_folder() else {
+            return;
+        };
+        let done = format!("Extracted {} to {}", entry.inner, dir.display());
+        self.write_preserving_confirmed(dir, entry.inner, bytes, done);
+    }
+
+    fn write_preserving_confirmed(
+        &mut self,
+        base: PathBuf,
+        inner: String,
+        bytes: Vec<u8>,
+        done_message: String,
+    ) {
+        match write_preserving(&base, &inner, &bytes, false) {
+            Ok(true) => self.success(done_message),
+            Ok(false) => {
+                let target = base.join(&inner);
+                self.files.pending_write = Some(PendingFileWrite {
+                    base,
+                    inner,
+                    bytes,
+                    done_message,
+                });
+                self.confirm(
+                    "Overwrite existing file?".to_owned(),
+                    format!("{} already exists. Overwrite it?", target.display()),
+                    ConfirmAction::OverwriteFile,
+                );
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    pub fn run_pending_file_write(&mut self) {
+        let Some(pending) = self.files.pending_write.take() else {
+            return;
+        };
+        match write_preserving(&pending.base, &pending.inner, &pending.bytes, true) {
+            Ok(_) => self.success(pending.done_message),
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+}
+
+enum FileAction {
+    Save,
+    SaveAs,
+    CopyXml,
+    Clone,
+    Extract,
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    text.char_indices()
+        .nth(max)
+        .map_or_else(|| text.to_owned(), |(i, _)| text[..i].to_owned())
+}
+
+/// Recursive structured XML editor. Returns true when this
+/// element should be removed by its parent. Children render
+/// inside collapsing headers (closed by default below the
+/// root), so huge trees only build what's expanded.
+fn xml_element_ui(
+    ui: &mut egui::Ui,
+    node: &mut XmlNode,
+    path: &str,
+    is_root: bool,
+    drafts: &mut std::collections::HashMap<String, (String, String)>,
+    changed: &mut bool,
+) -> bool {
+    let mut remove_self = false;
+    let header = if node.children.is_empty() {
+        node.summary()
+    } else {
+        format!("{} ({} children)", node.tag, node.children.len())
+    };
+    egui::CollapsingHeader::new(header)
+        .id_salt(path)
+        .default_open(is_root)
+        .show(ui, |ui| {
+            // Attributes, Materials-style rows.
+            let mut remove_attr: Option<usize> = None;
+            for (i, (name, value)) in node.attrs.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_sized([240.0, 20.0], egui::Label::new(name.as_str()).truncate())
+                        .on_hover_text(name.as_str());
+                    let field_width = (ui.available_width() - 36.0).max(120.0);
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(value)
+                                .hint_text(name.as_str())
+                                .desired_width(field_width),
+                        )
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                    if ui
+                        .small_button("✕")
+                        .on_hover_text(format!("Remove {name}"))
+                        .clicked()
+                    {
+                        remove_attr = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove_attr {
+                node.attrs.remove(i);
+                *changed = true;
+            }
+            // Text content (leaf text, or mixed text kept as-is).
+            if !node.text.trim().is_empty() || node.children.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_sized([240.0, 20.0], egui::Label::new("text"));
+                    let field_width = (ui.available_width() - 36.0).max(120.0);
+                    if ui
+                        .add(
+                            egui::TextEdit::multiline(&mut node.text)
+                                .desired_width(field_width)
+                                .desired_rows(2),
+                        )
+                        .changed()
+                    {
+                        *changed = true;
+                    }
+                });
+            }
+            // Add attribute / child element / remove element.
+            let draft = drafts.entry(path.to_owned()).or_default();
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.0)
+                        .hint_text("new attribute")
+                        .desired_width(180.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.1)
+                        .hint_text("value")
+                        .desired_width(180.0),
+                );
+                if ui.button("Add attribute").clicked()
+                    && modforge_core::util::is_xml_name(draft.0.trim())
+                {
+                    let name = draft.0.trim().to_owned();
+                    let value = std::mem::take(&mut draft.1);
+                    node.set_attr(&name, value);
+                    draft.0.clear();
+                    *changed = true;
+                }
+                if ui.button("Add element").clicked()
+                    && modforge_core::util::is_xml_name(draft.0.trim())
+                {
+                    node.children.push(XmlNode::new(draft.0.trim().to_owned()));
+                    draft.0.clear();
+                    *changed = true;
+                }
+                if !is_root && ui.button("Remove element").clicked() {
+                    remove_self = true;
+                    *changed = true;
+                }
+            });
+            let mut remove_child: Option<usize> = None;
+            for (i, child) in node.children.iter_mut().enumerate() {
+                let child_path = format!("{path}/{i}");
+                if xml_element_ui(ui, child, &child_path, false, drafts, changed) {
+                    remove_child = Some(i);
+                }
+            }
+            if let Some(i) = remove_child {
+                node.children.remove(i);
+            }
+        });
+    remove_self
+}

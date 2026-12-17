@@ -30,9 +30,6 @@ Implemented features and their verification status live in
   rerun after game updates and widen the registry from findings.)
 - Derive more editors from the game's `.xsd` schemas; schema validation
   for more `.xsd` files beyond item.xsd.
-- Files page: browse/search files inside paks (text/regex + type
-  filter, extract preserving paths — kcd-toolkit's Asset Finder is
-  the reference UX).
 - PTF checker/converter: flag loose/imported table XML that
   overrides a whole vanilla file instead of patching it
   (`__mod.xml` partial tables are what export already writes);

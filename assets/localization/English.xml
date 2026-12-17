@@ -1179,6 +1179,11 @@
 		<Cell>Materials</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_files</Cell>
+		<Cell/>
+		<Cell>Files</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_skin</Cell>
 		<Cell/>
 		<Cell>Skin / Hiding Groups</Cell>
