@@ -25,12 +25,26 @@ Useful commands:
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo check --workspace --all-targets --no-default-features
 python3 scripts/check-localization.py  # translation files
 python3 scripts/extract-lua-api.py Scripts.pak Entities.zip > api.tsv  # Lua API from game data
 python3 scripts/gen-lua-api.py api.tsv  # regenerate the autocomplete table
 cargo run --release -p modforge-core --example perf   # synthetic scale benchmark
 ./target/release/ModForge --version
 ```
+
+Repository maintenance scripts:
+
+```sh
+python3 scripts/gen-table-entries.py Tables.pak > entries.rs
+python3 scripts/gen-sbom.py modforge-sbom.cdx.json
+python3 scripts/subset-fonts.py
+```
+
+`gen-table-entries.py` derives the generated typed-table registry block from
+the retail `Tables.pak`; `gen-sbom.py` writes a CycloneDX SBOM from the locked
+Cargo dependency graph; `subset-fonts.py` rebuilds the embedded fallback fonts
+from system fonts and requires the Python `fontTools` package.
 
 Local builds report version `dev` (shown as `vdev` in the UI) and never nag about
 updates. Release builds get the version stamped in by CI through the
@@ -75,7 +89,7 @@ fails on malformed files, duplicate keys and keys that the code uses but
 
 | Trigger | What runs |
 |---|---|
-| push / PR (default) | `lint`: rustfmt, clippy `-D warnings`, translation check, `cargo test --workspace`; plus MSRV check, core tests + GUI compile check on Windows/macOS, and non-blocking `cargo audit` / `cargo deny` |
+| push / PR (default) | `lint`: rustfmt, clippy `-D warnings`, translation check, `cargo test --workspace`, and a no-default-features compile check; plus MSRV check, core tests + GUI compile check on Windows/macOS. Dependency advisories are non-blocking; license, ban and source policy checks are blocking |
 | commit message starts with `[Testing]` | basic lint (no tests — package jobs run them) + `version` + `package` on all 6 platforms (Windows/Linux/macOS × x64/ARM64, tests + binary, zip/tar, macOS as `ModForge.app`) |
 | commit message starts with `[Release]` (master only) | basic lint + `version` + `package` + `release`: tag + GitHub release with all 6 packages, `SHA256SUMS.txt`, and the download notes from `docs/release-notes.md` |
 | manual `workflow_dispatch` | counts as `[Testing]` |
@@ -89,9 +103,10 @@ the first thing in the message.
 The version job reads `MAJOR.MINOR` from `Cargo.toml` (`[workspace.package] version`;
 bump it there for a new minor, and update `Cargo.lock` with `cargo update --workspace`)
 and picks `max(Cargo patch, last tag patch + 1)` as the next `v<MAJOR.MINOR>.<n>` tag,
-so bumping the Cargo patch deliberately skips a number. Weekly workflows run
-`cargo audit` + `cargo deny` (blocking, with a tracking issue for advisories) and a
-deep-seed fuzz run (100x iterations, random seed logged). Linux packages are built on
+so bumping the Cargo patch deliberately skips a number. Weekly workflows run `cargo audit` and `cargo deny`. The audit run opens or
+updates a tracking issue for advisories and fails the scheduled run until they
+are resolved; the deny run checks licenses, bans and sources, and a deep-seed
+fuzz run performs 100x iterations with the random seed logged. Linux packages are built on
 Ubuntu 22.04 so they run on glibc 2.35+. Nothing needs secrets: the release uses the
 workflow's own `GITHUB_TOKEN`. Dependabot proposes updates for GitHub Actions and
 Cargo once a month.
