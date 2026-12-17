@@ -46,15 +46,9 @@ the retail `Tables.pak`; `gen-sbom.py` writes a CycloneDX SBOM from the locked
 Cargo dependency graph; `subset-fonts.py` rebuilds the embedded fallback fonts
 from system fonts and requires the Python `fontTools` package.
 
-Local builds report version `dev` (shown as `vdev` in the UI) and never nag about
-updates. Release builds get the version stamped in by CI through the
-`MODFORGE_VERSION` environment variable at compile time. The `version` in
-`Cargo.toml` is only the release line plus a patch *floor* (see
-[ARCHITECTURE.md](ARCHITECTURE.md#versioning)), so it normally lags the latest
-release — that is expected, not drift. The update check can be turned off in
-Settings, with `enabled=false` in `update-check.properties` (in the config
-folder), or with `MODFORGE_NO_UPDATE_CHECK=1`; building with
-`--no-default-features` removes it (and workshop-title fetching) entirely.
+Version stamping and why `Cargo.toml`'s version lags releases:
+[ARCHITECTURE.md](ARCHITECTURE.md#versioning). Update-check opt-outs and
+the network surface: [SECURITY.md](SECURITY.md).
 
 ## Project layout
 
@@ -64,14 +58,12 @@ crates/modforge-core/   everything except the GUI: data model, XML/PAK services,
                         trash, backups, update check, textures (split-DDS/TIFF),
                         Lua, skin/hiding groups, cfg, audio data
 crates/modforge/        egui GUI (pages + editors) + `tex` CLI
-docs/                   GUIDE (features), ARCHITECTURE, ROADMAP,
-                        SECURITY, THIRD_PARTY_NOTICES, release-notes
+docs/                   all documentation (index: docs/README.md)
 assets/localization/    UI translations (plain XML)
 assets/icons/           app icon (.png/.ico)
 assets/fonts/           embedded font subsets (scripts/subset-fonts.py)
 scripts/                repository checks
 .github/workflows/      CI and releases
-docs/release-notes.md   download/install text prepended to every release
 ```
 
 ## Translations
@@ -100,16 +92,18 @@ The flip side: old-style messages with the tag at the end (e.g.
 `Release retry [Release]`) no longer trigger anything — the tag must be
 the first thing in the message.
 
-The version job reads `MAJOR.MINOR` from `Cargo.toml` (`[workspace.package] version`;
-bump it there for a new minor, and update `Cargo.lock` with `cargo update --workspace`)
-and picks `max(Cargo patch, last tag patch + 1)` as the next `v<MAJOR.MINOR>.<n>` tag,
-so bumping the Cargo patch deliberately skips a number. Weekly workflows run `cargo audit` and `cargo deny`. The audit run opens or
-updates a tracking issue for advisories and fails the scheduled run until they
-are resolved; the deny run checks licenses, bans and sources, and a deep-seed
-fuzz run performs 100x iterations with the random seed logged. Linux packages are built on
-Ubuntu 22.04 so they run on glibc 2.35+. Nothing needs secrets: the release uses the
-workflow's own `GITHUB_TOKEN`. Dependabot proposes updates for GitHub Actions and
-Cargo once a month.
+Bumping the release line: `MAJOR.MINOR` in `Cargo.toml`
+(`[workspace.package] version`), then `cargo update --workspace` for
+`Cargo.lock`; how the patch is picked is in
+[ARCHITECTURE.md](ARCHITECTURE.md#versioning).
+
+Scheduled workflows: weekly `cargo audit` + `cargo deny` (audit opens/updates
+a tracking issue and fails until advisories are resolved; deny checks
+licenses, bans, sources), weekly coverage, and a nightly deep-seed fuzz run
+(100x iterations, seed logged for reproduction). Linux packages are built on
+Ubuntu 22.04 so they run on glibc 2.35+. Nothing needs secrets: the release
+uses the workflow's own `GITHUB_TOKEN`. Dependabot proposes GitHub Actions
+and Cargo updates monthly.
 
 ## Code style
 
