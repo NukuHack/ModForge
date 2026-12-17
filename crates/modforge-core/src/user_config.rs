@@ -64,6 +64,9 @@ pub struct UserConfig {
     /// Index game-Data files at startup (Files page),
     /// independent of `auto_load_game_data`.
     pub load_files: bool,
+    /// Collect game-Data `.adb` animation databases at startup
+    /// (ADB page), independent of `auto_load_game_data`.
+    pub load_adb: bool,
 }
 
 impl Default for UserConfig {
@@ -80,6 +83,7 @@ impl Default for UserConfig {
             load_lua: false,
             load_mods: true,
             load_files: false,
+            load_adb: false,
         }
     }
 }
@@ -161,6 +165,9 @@ impl UserConfig {
         if let Some(b) = obj.get("loadFiles").and_then(serde_json::Value::as_bool) {
             cfg.load_files = b;
         }
+        if let Some(b) = obj.get("loadAdb").and_then(serde_json::Value::as_bool) {
+            cfg.load_adb = b;
+        }
         cfg
     }
 
@@ -180,6 +187,7 @@ impl UserConfig {
         obj.insert("loadLua".into(), self.load_lua.into());
         obj.insert("loadMods".into(), self.load_mods.into());
         obj.insert("loadFiles".into(), self.load_files.into());
+        obj.insert("loadAdb".into(), self.load_adb.into());
         serde_json::Value::Object(obj).to_string()
     }
 
@@ -197,6 +205,7 @@ impl UserConfig {
         ("loadLua", "true/false"),
         ("loadMods", "true/false"),
         ("loadFiles", "true/false"),
+        ("loadAdb", "true/false"),
     ];
 
     /// Current settings as (key, value) pairs, in file order.
@@ -214,6 +223,7 @@ impl UserConfig {
             ("loadLua", self.load_lua.to_string()),
             ("loadMods", self.load_mods.to_string()),
             ("loadFiles", self.load_files.to_string()),
+            ("loadAdb", self.load_adb.to_string()),
         ]
     }
 
@@ -289,6 +299,10 @@ impl UserConfig {
                 self.load_files = parse_bool(value)?;
                 "loadFiles"
             }
+            "loadadb" => {
+                self.load_adb = parse_bool(value)?;
+                "loadAdb"
+            }
             _ => {
                 return Err(SetSettingError::UnknownKey {
                     key: key.to_owned(),
@@ -335,6 +349,7 @@ mod tests {
             load_lua: true,
             load_mods: false,
             load_files: true,
+            load_adb: true,
             ..Default::default()
         };
         cfg.save(&path).unwrap();
