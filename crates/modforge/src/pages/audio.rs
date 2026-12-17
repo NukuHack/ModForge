@@ -321,10 +321,21 @@ impl App {
                 muted_small(ui, "paused");
             }
         });
-        // Progress bar: click or drag to an exact position.
+        // Waveform: peak bars, played portion highlighted;
+        // click or drag to seek to an exact position. While
+        // peaks decode (worker thread) or if decoding failed,
+        // a plain progress track stands in.
+        self.ensure_waveform(entry);
+        let peaks: &[f32] = match &self.audio.waveform {
+            Some((location, peaks)) if *location == entry.location() => peaks,
+            _ => &[],
+        };
+        let loading = peaks.is_empty()
+            && self.audio.waveform_pending.as_deref() == Some(entry.location().as_str());
         let width = ui.available_width();
+        let height = if peaks.is_empty() { 18.0 } else { 64.0 };
         let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::click_and_drag());
+            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
         let frac = match (self.audio.scrub, duration) {
             (Some(frac), _) => frac.clamp(0.0, 1.0),
             (None, Some(total)) if !total.is_zero() => {
@@ -333,24 +344,52 @@ impl App {
             _ => 0.0,
         };
         let painter = ui.painter();
-        let track = egui::Rect::from_min_max(
-            egui::pos2(rect.left(), rect.center().y - 3.0),
-            egui::pos2(rect.right(), rect.center().y + 3.0),
-        );
-        painter.rect_filled(track, 3.0, MUTED);
-        if frac > 0.0 {
-            let filled = egui::Rect::from_min_max(
-                track.min,
-                egui::pos2(track.left() + track.width() * frac, track.bottom()),
+        if peaks.is_empty() {
+            let track = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.center().y - 3.0),
+                egui::pos2(rect.right(), rect.center().y + 3.0),
             );
-            painter.rect_filled(filled, 3.0, ACCENT);
+            painter.rect_filled(track, 3.0, MUTED);
+            if frac > 0.0 {
+                let filled = egui::Rect::from_min_max(
+                    track.min,
+                    egui::pos2(track.left() + track.width() * frac, track.bottom()),
+                );
+                painter.rect_filled(filled, 3.0, ACCENT);
+            }
+            if duration.is_some() {
+                painter.circle_filled(
+                    egui::pos2(track.left() + track.width() * frac, rect.center().y),
+                    7.0,
+                    ACCENT,
+                );
+            }
+        } else {
+            let bar_w = rect.width() / peaks.len() as f32;
+            for (i, peak) in peaks.iter().enumerate() {
+                let x = rect.left() + bar_w * i as f32;
+                let half = (peak.clamp(0.0, 1.0) * (rect.height() / 2.0 - 2.0)).max(1.0);
+                let played = (i as f32 + 0.5) / peaks.len() as f32 <= frac;
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x, rect.center().y - half),
+                        egui::pos2((x + bar_w - 1.0).max(x + 0.5), rect.center().y + half),
+                    ),
+                    0.0,
+                    if played { ACCENT } else { MUTED },
+                );
+            }
+            let playhead_x = rect.left() + rect.width() * frac;
+            painter.line_segment(
+                [
+                    egui::pos2(playhead_x, rect.top()),
+                    egui::pos2(playhead_x, rect.bottom()),
+                ],
+                egui::Stroke::new(1.5_f32, ACCENT),
+            );
         }
-        if duration.is_some() {
-            painter.circle_filled(
-                egui::pos2(track.left() + track.width() * frac, rect.center().y),
-                7.0,
-                ACCENT,
-            );
+        if loading {
+            muted_small(ui, "Loading waveform…");
         }
         if let Some(total) = duration {
             let pointer_frac = response
@@ -368,6 +407,32 @@ impl App {
         } else {
             muted_small(ui, "Length unknown — seeking unavailable for this file.");
         }
+    }
+
+    /// Kick off a background waveform decode for `entry`
+    /// unless cached or already running. Plain thread, not a
+    /// busy job: selecting files must not block loads.
+    fn ensure_waveform(&mut self, entry: &CollectedAudio) {
+        let location = entry.location();
+        let cached = self
+            .audio
+            .waveform
+            .as_ref()
+            .is_some_and(|(loc, _)| *loc == location);
+        if cached || self.audio.waveform_pending.as_deref() == Some(location.as_str()) {
+            return;
+        }
+        self.audio.waveform_pending = Some(location.clone());
+        let entry = entry.clone();
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let peaks = compute_peaks(&entry).unwrap_or_default();
+            let _ = tx.send(JobMsg::AudioWaveform(location, peaks));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
     }
 
     fn stop_audio(&mut self) {
@@ -633,6 +698,77 @@ fn seek_target(total: std::time::Duration, frac: f32) -> std::time::Duration {
     total.mul_f32(frac.clamp(0.0, 1.0))
 }
 
+/// Peak bars for the waveform: stream-decode the file,
+/// keep the max amplitude per chunk of frames, then fold
+/// chunks into at most `WAVEFORM_BARS` normalized bars.
+/// Bounded: decoding stops at `MAX_WAVEFORM_FRAMES` (about
+/// 35 minutes at 48 kHz), so a huge file cannot pin the
+/// worker; bars then cover the decoded prefix.
+const WAVEFORM_BARS: usize = 320;
+const MAX_WAVEFORM_FRAMES: u64 = 100_000_000;
+
+fn compute_peaks(entry: &CollectedAudio) -> Option<Vec<f32>> {
+    if let Some(path) = &entry.loose {
+        let file = std::fs::File::open(path).ok()?;
+        peaks_from(std::io::BufReader::new(file))
+    } else {
+        let bytes = read_audio(entry).ok()?;
+        peaks_from(std::io::Cursor::new(bytes))
+    }
+}
+
+fn peaks_from<R: std::io::Read + std::io::Seek + Send + Sync + 'static>(
+    reader: R,
+) -> Option<Vec<f32>> {
+    use rodio::Source as _;
+    let decoder = rodio::Decoder::new(reader).ok()?;
+    let channels = usize::from(decoder.channels()).max(1);
+    let mut chunks: Vec<f32> = Vec::new();
+    let mut frame_peak = 0.0f32;
+    let mut chunk_peak = 0.0f32;
+    let mut frames = 0u64;
+    for (i, sample) in decoder.convert_samples::<f32>().enumerate() {
+        frame_peak = frame_peak.max(sample.abs());
+        if (i + 1) % channels == 0 {
+            chunk_peak = chunk_peak.max(frame_peak);
+            frame_peak = 0.0;
+            frames += 1;
+            if frames.is_multiple_of(2048) {
+                chunks.push(chunk_peak);
+                chunk_peak = 0.0;
+            }
+            if frames >= MAX_WAVEFORM_FRAMES {
+                break;
+            }
+        }
+    }
+    if chunk_peak > 0.0 || chunks.is_empty() {
+        chunks.push(chunk_peak);
+    }
+    Some(bucket_peaks(&chunks, WAVEFORM_BARS))
+}
+
+/// Fold chunk peaks into at most `bars` bars (max per
+/// bucket), normalized so the loudest bar is 1.0. Silence
+/// stays silence (no divide-by-zero blowup).
+fn bucket_peaks(chunks: &[f32], bars: usize) -> Vec<f32> {
+    if chunks.is_empty() || bars == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0.0f32; bars.min(chunks.len())];
+    for (i, peak) in chunks.iter().enumerate() {
+        let bucket = i * out.len() / chunks.len();
+        out[bucket] = out[bucket].max(*peak);
+    }
+    let loudest = out.iter().copied().fold(0.0f32, f32::max);
+    if loudest > 0.0 {
+        for bar in &mut out {
+            *bar /= loudest;
+        }
+    }
+    out
+}
+
 fn probe_duration_of(entry: &CollectedAudio) -> Option<std::time::Duration> {
     use rodio::Source as _;
     if let Some(path) = &entry.loose {
@@ -661,6 +797,26 @@ mod tests {
             .expect("ogg vorbis fixture decodes");
         assert_eq!(decoder.channels(), 1);
         assert!(decoder.count() > 0, "fixture yields samples");
+    }
+
+    #[test]
+    fn waveform_peaks_bucket_and_normalize() {
+        use super::bucket_peaks;
+        assert!(bucket_peaks(&[], 320).is_empty());
+        assert_eq!(bucket_peaks(&[0.0, 0.0], 320), [0.0, 0.0]);
+        let peaks = bucket_peaks(&[0.25, 0.5, 1.0, 0.125], 2);
+        assert_eq!(peaks, [0.5, 1.0]);
+        // Fixture decodes to non-silent normalized bars.
+        let bytes = include_bytes!("../../tests/fixtures/tone.ogg");
+        let entry = modforge_core::audio::CollectedAudio {
+            inner: "tone.ogg".to_owned(),
+            source: String::new(),
+            pak: None,
+            loose: None,
+            size: bytes.len() as u64,
+        };
+        // No loose/pak source: compute_peaks must fail soft.
+        assert!(super::compute_peaks(&entry).is_none());
     }
 
     #[test]

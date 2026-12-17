@@ -1469,6 +1469,12 @@ impl App {
                     self.audio.source_label = label;
                     self.audio.loaded_source = Some(self.audio.source);
                 }
+                JobMsg::AudioWaveform(location, peaks) => {
+                    if self.audio.waveform_pending.as_deref() == Some(location.as_str()) {
+                        self.audio.waveform_pending = None;
+                        self.audio.waveform = Some((location, peaks));
+                    }
+                }
                 JobMsg::MaterialsLoaded(label, entries, skipped) => {
                     if skipped > 0 {
                         self.warn(format!(

@@ -120,6 +120,13 @@ pub struct AudioState {
     /// Progress-bar scrub position (0..=1) while dragging;
     /// the seek lands on release.
     pub scrub: Option<f32>,
+    /// Waveform peak bars (0..=1) for the selected file,
+    /// keyed by location; computed in a worker thread.
+    pub waveform: Option<(String, Vec<f32>)>,
+    /// Location a waveform decode is running for, so
+    /// re-renders don't spawn duplicates and stale results
+    /// for a deselected file are dropped.
+    pub waveform_pending: Option<String>,
     pub stream: Option<rodio::OutputStream>,
     pub sink: Option<rodio::Sink>,
 }
