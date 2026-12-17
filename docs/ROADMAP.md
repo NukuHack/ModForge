@@ -35,7 +35,19 @@ Implemented features and their verification status live in
   (`__mod.xml` partial tables are what export already writes);
   offer converting a full-file override to a patched table with
   only the rows/attrs that differ from vanilla (Warbox "Save
-  Patch" is the reference). See modding.wiki PTF guide.
+  Patch" is the reference). See modding.wiki PTF guide. Same
+  checker: flag a 0-byte `.tbl` carrying a vanilla table name
+  (e.g. `Libs/Tables/rpg/perk2perk_exclusivity.tbl`) in an
+  imported pak or loose mod files — verified 2026-12-17 on
+  game 1.5.6 that the loader picks the empty `.tbl` over the
+  XML and dies with "Load of table ... has failed" / database
+  error, no XML fallback; removing the `.tbl` (clean zero-row
+  XML) loads. 0-byte `.tbl` beside a `__<mod>` patch table
+  appears harmless (nothing vanilla to shadow). Also warn when
+  a manifest's `supports` range is widened past the version a
+  mod was made for: that is what armed this crash (original
+  `1.1.*` mod stayed disabled on 1.5.6; a `1.*` repackage of
+  the identical pak crashed).
 - Lua autocomplete from official `script_bind` docs (muyuanjin/
   kcd2-mod-docs mirrors them plus a `lua_dump_state` dump) through
   the existing generator, instead of vanilla call sites only.
@@ -47,9 +59,15 @@ Implemented features and their verification status live in
 - Export presets + silent CLI pack (`--export <mod>` headless,
   KCD-Mod-Builder's `-silent PresetName` is the reference), and
   copy `modding_eula.txt` into new mods if the game requires it.
-- Write real binary `.tbl` tables (0-byte `.tbl` shadows forcing
-  the XML fallback are generated on export; a true binary writer
-  would only be a load-time optimisation).
+- Write real binary `.tbl` tables. Export currently generates
+  a 0-byte `.tbl` shadow beside every loose `Libs/Tables` XML
+  on the assumption it forces XML fallback — disproven for
+  vanilla-named tables (see PTF checker above: startup crash
+  on 1.5.6, at least for `perk2perk_exclusivity`). Stop
+  generating the shadow for vanilla-named tables (XML-only
+  loads; whether the XML then wins over the vanilla `.tbl`
+  still needs in-game confirmation per table), and keep a
+  true binary writer as the load-time optimisation.
 - Integrate with the official KCD2 modding tools/editor where they expose
   something ModForge can't do itself.
 
