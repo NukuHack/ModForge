@@ -192,8 +192,12 @@ the game paks, indexed by name+size from central directories, collected in
 parallel across paks) or one mod's folder (loose files and its paks) — list +
 detail pane like Files; or open a folder / single pak / file. Picking a
 source does not load it: click **Load audio** where the list would be.
-Search matches inner path and source pak. The detail pane plays/stops
-(pak entries decode from memory, loose files stream from disk), copies the
+Search matches inner path and source pak. The detail pane is a player:
+play/pause, restart, stop, elapsed/total time and a progress bar you can
+click or drag to seek to an exact position (seeking a file that is not
+playing starts it there; a file whose length the decoder cannot report
+shows `--:--` and the bar is disabled). Pak entries decode from memory,
+loose files stream from disk. It also copies the
 inner path, and **Clone into mod** / **Extract to…** copy the file
 preserving its inner path, confirming before overwrite. **Load audio at
 startup** in Settings does the game-Data collect automatically; opening the

@@ -20,9 +20,12 @@ impl App {
         if self.audio.playing.is_some() {
             if self.audio.sink.as_ref().is_none_or(rodio::Sink::empty) {
                 self.audio.playing = None;
-            } else {
+                self.audio.duration = None;
+                self.audio.scrub = None;
+            } else if self.audio.sink.as_ref().is_some_and(|s| !s.is_paused()) {
+                // Tight enough for a smooth progress bar.
                 ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(250));
+                    .request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
         header(ui, &self.t("ui_audio"));
@@ -61,10 +64,7 @@ impl App {
                 .add_enabled(playing, egui::Button::new("■ Stop"))
                 .clicked()
             {
-                if let Some(sink) = &self.audio.sink {
-                    sink.stop();
-                }
-                self.audio.playing = None;
+                self.stop_audio();
             }
         });
         if !self.audio.source_label.is_empty() {
@@ -182,7 +182,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if self.audio.loaded_source == Some(self.audio.source) {
-                    self.audio_detail(ui, &mut play);
+                    self.audio_detail(ui);
                 } else {
                     muted_label(ui, "Select an audio file to inspect it.");
                 }
@@ -198,12 +198,16 @@ impl App {
         if let Some(idx) = play {
             self.audio.selected = Some(idx);
             if let Some(entry) = self.audio.entries.get(idx).cloned() {
-                self.play_audio(&entry);
+                if self.audio.playing.as_deref() == Some(entry.location().as_str()) {
+                    self.toggle_pause();
+                } else {
+                    self.play_audio(&entry);
+                }
             }
         }
     }
 
-    fn audio_detail(&mut self, ui: &mut egui::Ui, play: &mut Option<usize>) {
+    fn audio_detail(&mut self, ui: &mut egui::Ui) {
         let Some(selected) = self.audio.selected else {
             muted_label(ui, "Select an audio file to inspect it.");
             return;
@@ -227,26 +231,10 @@ impl App {
             ),
         );
         ui.add_space(8.0);
+        self.audio_player_bar(ui, &entry);
+        ui.add_space(8.0);
         let mut action: Option<AudioAction> = None;
         ui.horizontal(|ui| {
-            let is_playing = self.audio.playing.as_deref() == Some(entry.location().as_str());
-            if ui
-                .button(if is_playing {
-                    "♪ Playing"
-                } else {
-                    "▶ Play"
-                })
-                .clicked()
-            {
-                *play = Some(selected);
-            }
-            let playing = self.audio.sink.as_ref().is_some_and(|s| !s.empty());
-            if ui
-                .add_enabled(playing, egui::Button::new("■ Stop"))
-                .clicked()
-            {
-                action = Some(AudioAction::Stop);
-            }
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(entry.inner.clone());
                 self.success("Inner path copied.".to_owned());
@@ -267,16 +255,175 @@ impl App {
             }
         });
         match action {
-            Some(AudioAction::Stop) => {
-                if let Some(sink) = &self.audio.sink {
-                    sink.stop();
-                }
-                self.audio.playing = None;
-            }
             Some(AudioAction::Clone) => self.clone_selected_audio(),
             Some(AudioAction::Extract) => self.extract_selected_audio(),
             None => {}
         }
+    }
+
+    /// Player bar for the selected file: play/pause, restart,
+    /// stop, elapsed/total, and a click/drag progress bar.
+    /// Seeking a file that is not playing starts it at the
+    /// chosen position; unknown length disables the bar.
+    fn audio_player_bar(&mut self, ui: &mut egui::Ui, entry: &CollectedAudio) {
+        let is_current = self.audio.playing.as_deref() == Some(entry.location().as_str());
+        let paused = self.audio.sink.as_ref().is_some_and(rodio::Sink::is_paused);
+        let duration = if is_current {
+            self.audio.duration
+        } else {
+            self.probe_duration(entry)
+        };
+        let elapsed = if is_current {
+            self.audio
+                .sink
+                .as_ref()
+                .map_or(std::time::Duration::ZERO, rodio::Sink::get_pos)
+        } else {
+            std::time::Duration::ZERO
+        };
+        let shown = match (self.audio.scrub, duration) {
+            (Some(frac), Some(total)) => total.mul_f32(frac.clamp(0.0, 1.0)),
+            _ => elapsed.min(duration.unwrap_or(elapsed)),
+        };
+        ui.horizontal(|ui| {
+            let label = if is_current && !paused {
+                "♪ Pause"
+            } else if is_current {
+                "▶ Resume"
+            } else {
+                "▶ Play"
+            };
+            if ui.button(label).clicked() {
+                if is_current {
+                    self.toggle_pause();
+                } else {
+                    self.play_audio(entry);
+                }
+            }
+            if ui
+                .add_enabled(duration.is_some(), egui::Button::new("Restart"))
+                .clicked()
+            {
+                self.seek_audio(entry, std::time::Duration::ZERO);
+            }
+            if ui
+                .add_enabled(is_current, egui::Button::new("■ Stop"))
+                .clicked()
+            {
+                self.stop_audio();
+            }
+            ui.label(format!(
+                "{} / {}",
+                format_time(shown),
+                duration.map_or_else(|| "--:--".to_owned(), format_time)
+            ));
+            if is_current && paused {
+                muted_small(ui, "paused");
+            }
+        });
+        // Progress bar: click or drag to an exact position.
+        let width = ui.available_width();
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::click_and_drag());
+        let frac = match (self.audio.scrub, duration) {
+            (Some(frac), _) => frac.clamp(0.0, 1.0),
+            (None, Some(total)) if !total.is_zero() => {
+                (shown.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        };
+        let painter = ui.painter();
+        let track = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.center().y - 3.0),
+            egui::pos2(rect.right(), rect.center().y + 3.0),
+        );
+        painter.rect_filled(track, 3.0, MUTED);
+        if frac > 0.0 {
+            let filled = egui::Rect::from_min_max(
+                track.min,
+                egui::pos2(track.left() + track.width() * frac, track.bottom()),
+            );
+            painter.rect_filled(filled, 3.0, ACCENT);
+        }
+        if duration.is_some() {
+            painter.circle_filled(
+                egui::pos2(track.left() + track.width() * frac, rect.center().y),
+                7.0,
+                ACCENT,
+            );
+        }
+        if let Some(total) = duration {
+            let pointer_frac = response
+                .interact_pointer_pos()
+                .map(|pos| ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
+            if response.dragged() {
+                self.audio.scrub = pointer_frac;
+            }
+            if (response.clicked() || response.drag_stopped())
+                && let Some(frac) = pointer_frac.or(self.audio.scrub)
+            {
+                self.audio.scrub = None;
+                self.seek_audio(entry, seek_target(total, frac));
+            }
+        } else {
+            muted_small(ui, "Length unknown — seeking unavailable for this file.");
+        }
+    }
+
+    fn stop_audio(&mut self) {
+        if let Some(sink) = &self.audio.sink {
+            sink.stop();
+        }
+        self.audio.playing = None;
+        self.audio.duration = None;
+        self.audio.scrub = None;
+    }
+
+    fn toggle_pause(&self) {
+        if let Some(sink) = &self.audio.sink {
+            if sink.is_paused() {
+                sink.play();
+            } else {
+                sink.pause();
+            }
+        }
+    }
+
+    /// Seek the selected file to `target`, starting playback
+    /// first if it is not the current track. Seeking to/past
+    /// the end stops instead.
+    fn seek_audio(&mut self, entry: &CollectedAudio, target: std::time::Duration) {
+        let is_current = self.audio.playing.as_deref() == Some(entry.location().as_str());
+        if !is_current {
+            self.play_audio(entry);
+            if self.audio.playing.as_deref() != Some(entry.location().as_str()) {
+                return; // playback failed, error already shown
+            }
+        }
+        if let Some(total) = self.audio.duration
+            && target >= total
+        {
+            self.stop_audio();
+            return;
+        }
+        if let Some(sink) = &self.audio.sink
+            && let Err(e) = sink.try_seek(target)
+        {
+            self.warn(format!("Cannot seek in {}: {e}", entry.location()));
+        }
+    }
+
+    /// Length of a file that is not playing, probed by
+    /// decoding its header once and cached by location.
+    fn probe_duration(&mut self, entry: &CollectedAudio) -> Option<std::time::Duration> {
+        if let Some((location, duration)) = &self.audio.probe
+            && *location == entry.location()
+        {
+            return *duration;
+        }
+        let duration = probe_duration_of(entry);
+        self.audio.probe = Some((entry.location(), duration));
+        duration
     }
 
     /// Load audio for the selector source: base game Data, or
@@ -442,9 +589,12 @@ impl App {
                 .and_then(|bytes| decode_into(sink, std::io::Cursor::new(bytes))),
         };
         match result {
-            Ok(()) => {
+            Ok(duration) => {
                 sink.play();
                 self.audio.playing = Some(entry.location());
+                self.audio.duration = duration;
+                self.audio.probe = Some((entry.location(), duration));
+                self.audio.scrub = None;
             }
             Err(e) => self.error(format!("Cannot play {}: {e}", entry.location())),
         }
@@ -454,17 +604,48 @@ impl App {
 fn decode_into<R: std::io::Read + std::io::Seek + Send + Sync + 'static>(
     sink: &rodio::Sink,
     reader: R,
-) -> Result<(), String> {
+) -> Result<Option<std::time::Duration>, String> {
     use rodio::Source as _;
     let source = rodio::Decoder::new(reader).map_err(|e| e.to_string())?;
+    let duration = source.total_duration();
     sink.append(source.convert_samples::<f32>());
-    Ok(())
+    Ok(duration)
 }
 
 enum AudioAction {
-    Stop,
     Clone,
     Extract,
+}
+
+/// `m:ss`, or `h:mm:ss` past an hour.
+fn format_time(duration: std::time::Duration) -> String {
+    let secs = duration.as_secs();
+    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Bar fraction to seek target, clamped into the track.
+fn seek_target(total: std::time::Duration, frac: f32) -> std::time::Duration {
+    total.mul_f32(frac.clamp(0.0, 1.0))
+}
+
+fn probe_duration_of(entry: &CollectedAudio) -> Option<std::time::Duration> {
+    use rodio::Source as _;
+    if let Some(path) = &entry.loose {
+        let file = std::fs::File::open(path).ok()?;
+        rodio::Decoder::new(std::io::BufReader::new(file))
+            .ok()?
+            .total_duration()
+    } else {
+        let bytes = read_audio(entry).ok()?;
+        rodio::Decoder::new(std::io::Cursor::new(bytes))
+            .ok()?
+            .total_duration()
+    }
 }
 
 #[cfg(test)]
@@ -480,5 +661,18 @@ mod tests {
             .expect("ogg vorbis fixture decodes");
         assert_eq!(decoder.channels(), 1);
         assert!(decoder.count() > 0, "fixture yields samples");
+    }
+
+    #[test]
+    fn time_format_and_seek_clamp() {
+        use super::{format_time, seek_target};
+        use std::time::Duration;
+        assert_eq!(format_time(Duration::ZERO), "0:00");
+        assert_eq!(format_time(Duration::from_secs(65)), "1:05");
+        assert_eq!(format_time(Duration::from_secs(3661)), "1:01:01");
+        let total = Duration::from_secs(100);
+        assert_eq!(seek_target(total, 0.5), Duration::from_secs(50));
+        assert_eq!(seek_target(total, -1.0), Duration::ZERO);
+        assert_eq!(seek_target(total, 2.0), total);
     }
 }

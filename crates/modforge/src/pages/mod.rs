@@ -111,6 +111,15 @@ pub struct AudioState {
     pub pending_write: Option<PendingFileWrite>,
     /// Location (`source:inner`) of the file playing now.
     pub playing: Option<String>,
+    /// Total length of the playing track, if the decoder
+    /// reported one.
+    pub duration: Option<std::time::Duration>,
+    /// Probed length of the selected file, keyed by location
+    /// so re-renders don't re-decode the header.
+    pub probe: Option<(String, Option<std::time::Duration>)>,
+    /// Progress-bar scrub position (0..=1) while dragging;
+    /// the seek lands on release.
+    pub scrub: Option<f32>,
     pub stream: Option<rodio::OutputStream>,
     pub sink: Option<rodio::Sink>,
 }
