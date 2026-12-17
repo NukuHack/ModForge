@@ -4,7 +4,7 @@ members = ["crates/modforge-core", "crates/modforge"]
 
 [workspace.package]
 # Shipped version, exact: bump in the [Release] commit (docs/ARCHITECTURE.md#versioning).
-version = "0.7.0"
+version = "0.6.9"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
