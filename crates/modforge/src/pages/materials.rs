@@ -17,37 +17,38 @@ fn material_mut(file: &mut MaterialFile, index: usize) -> Option<&mut Material> 
 /// `remove` collects the row index to delete after the grid.
 fn attr_rows(
     ui: &mut egui::Ui,
-    id_prefix: &str,
+    _id_prefix: &str,
     attrs: &mut [(String, String)],
     remove: &mut Option<usize>,
 ) -> bool {
+    // Manual rows, not a Grid: a Grid sizes columns to content,
+    // so the value column collapsed to a few chars and
+    // desired_width(INFINITY) never filled the detail pane.
     let mut changed = false;
-    egui::Grid::new(id_prefix)
-        .num_columns(3)
-        .striped(true)
-        .show(ui, |ui| {
-            for (i, (name, value)) in attrs.iter_mut().enumerate() {
-                ui.label(name.as_str());
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(value)
-                            .hint_text(name.as_str())
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
-                    changed = true;
-                }
-                if ui
-                    .small_button("✕")
-                    .on_hover_text(format!("Remove {name}"))
-                    .clicked()
-                {
-                    *remove = Some(i);
-                }
-                ui.end_row();
+    for (i, (name, value)) in attrs.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_sized([240.0, 20.0], egui::Label::new(name.as_str()).truncate())
+                .on_hover_text(name.as_str());
+            let field_width = (ui.available_width() - 36.0).max(120.0);
+            if ui
+                .add(
+                    egui::TextEdit::singleline(value)
+                        .hint_text(name.as_str())
+                        .desired_width(field_width),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .small_button("✕")
+                .on_hover_text(format!("Remove {name}"))
+                .clicked()
+            {
+                *remove = Some(i);
             }
         });
+    }
     changed
 }
 

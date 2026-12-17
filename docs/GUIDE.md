@@ -96,8 +96,10 @@ buffs, STORM items), **Copy Console Command** in the detail pane and item
 editor copies the in-game command that gives it to Henry
 (`wh_cheat_addItem <id>`, `#player.soul:AddPerk('<id>')`,
 `#player.soul:AddBuff('<id>')`) — handy for testing a modded row without
-hunting for it in the world. Table edits export as XML table overrides — binary `.tbl`
-writing is not supported yet (`.tbl` files are read/parsed only).
+hunting for it in the world. Table edits export as XML table overrides. A loose
+table XML under a mod's `Data/Libs/Tables/` packs into `data.pak` with a generated
+0-byte `.tbl` shadow beside it — `.tbl` is the binary form of the XML, and a 0-byte
+one tells the loader to fall back to the XML (the anyperk-style override).
 
 *Why bundles:* a perk is not one row — `Perk` + `PerkBuff` + `Buff` reference each
 other by id. Copying one without the others (or with colliding ids) is the classic
@@ -316,7 +318,7 @@ console/config documentation, with per-row cleanup.cfg/community-guide sources.
 ### Settings
 Game directory (or mods-only folder, see above), author name, UI language,
 auto-load game data on startup, Nexus mods folder, refresh. **Load
-materials/audio at startup** pre-load those pages from the game Data folder
+materials/audio/LUA at startup** pre-load those pages from the game Data folder
 and work even when auto-load game data is off. **Load all
 icons** scans every UI texture out of the game/mod paks and keeps it in RAM
 for the items list; turn it off to save memory/startup time, and only the

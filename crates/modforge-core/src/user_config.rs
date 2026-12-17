@@ -55,6 +55,9 @@ pub struct UserConfig {
     /// Scan game-Data audio at startup (Audio page),
     /// independent of `auto_load_game_data`.
     pub load_audio: bool,
+    /// Collect base-game Lua scripts at startup (Scripts page),
+    /// independent of `auto_load_game_data`.
+    pub load_lua: bool,
 }
 
 impl Default for UserConfig {
@@ -68,6 +71,7 @@ impl Default for UserConfig {
             load_all_icons: true,
             load_materials: false,
             load_audio: false,
+            load_lua: false,
         }
     }
 }
@@ -134,6 +138,9 @@ impl UserConfig {
         if let Some(b) = obj.get("loadAudio").and_then(|v| v.as_bool()) {
             cfg.load_audio = b;
         }
+        if let Some(b) = obj.get("loadLua").and_then(|v| v.as_bool()) {
+            cfg.load_lua = b;
+        }
         cfg
     }
 
@@ -150,6 +157,7 @@ impl UserConfig {
         obj.insert("loadAllIcons".into(), self.load_all_icons.into());
         obj.insert("loadMaterials".into(), self.load_materials.into());
         obj.insert("loadAudio".into(), self.load_audio.into());
+        obj.insert("loadLua".into(), self.load_lua.into());
         serde_json::Value::Object(obj).to_string()
     }
 
@@ -164,6 +172,7 @@ impl UserConfig {
         ("loadAllIcons", "true/false"),
         ("loadMaterials", "true/false"),
         ("loadAudio", "true/false"),
+        ("loadLua", "true/false"),
     ];
 
     /// Current settings as (key, value) pairs, in file order.
@@ -178,6 +187,7 @@ impl UserConfig {
             ("loadAllIcons", self.load_all_icons.to_string()),
             ("loadMaterials", self.load_materials.to_string()),
             ("loadAudio", self.load_audio.to_string()),
+            ("loadLua", self.load_lua.to_string()),
         ]
     }
 
@@ -241,6 +251,10 @@ impl UserConfig {
                 self.load_audio = parse_bool(value)?;
                 "loadAudio"
             }
+            "loadlua" => {
+                self.load_lua = parse_bool(value)?;
+                "loadLua"
+            }
             _ => {
                 return Err(SetSettingError::UnknownKey {
                     key: key.to_owned(),
@@ -284,6 +298,7 @@ mod tests {
             load_all_icons: false,
             load_materials: true,
             load_audio: true,
+            load_lua: true,
             ..Default::default()
         };
         cfg.save(&path).unwrap();

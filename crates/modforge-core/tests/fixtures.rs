@@ -355,7 +355,8 @@ fn export_parity_exclusions_and_languages() {
     )
     .unwrap();
     std::fs::write(mod_dir.join("Localization/German/Dialog/readme.txt"), b"x").unwrap();
-    // loose data: tables + paks + staging excluded, other files in
+    // loose data: table XML packs with generated 0-byte .tbl
+    // shadow; paks + staging excluded, other files in
     std::fs::create_dir_all(mod_dir.join("Data/Libs/Tables/rpg")).unwrap();
     std::fs::write(mod_dir.join("Data/Libs/Tables/rpg/perk.xml"), b"<x/>").unwrap();
     std::fs::create_dir_all(mod_dir.join("Data/_stage")).unwrap();
@@ -371,11 +372,16 @@ fn export_parity_exclusions_and_languages() {
     );
     assert_eq!(
         entry_names(&mod_dir.join("Data/data.pak")).unwrap(),
-        ["Objects/a.dds"]
+        [
+            "Libs/Tables/rpg/perk.tbl",
+            "Libs/Tables/rpg/perk.xml",
+            "Objects/a.dds"
+        ]
     );
     // second export after removing sources prunes stale paks
     std::fs::remove_dir_all(mod_dir.join("Localization/German")).unwrap();
     std::fs::remove_file(mod_dir.join("Data/Objects/a.dds")).unwrap();
+    std::fs::remove_file(mod_dir.join("Data/Libs/Tables/rpg/perk.xml")).unwrap();
     export_mod(&m, &game.to_string_lossy(), &dir.join("config")).unwrap();
     assert!(!mod_dir.join("Localization/German.pak").exists());
     assert!(!mod_dir.join("Data/data.pak").exists());

@@ -358,6 +358,9 @@ mod tests {
         std::fs::create_dir_all(&tables).unwrap();
         std::fs::write(tables.join("perk.tbl"), b"").unwrap();
         std::fs::write(tables.join("real.tbl"), b"not empty").unwrap();
+        // Loose table XML packs with a generated 0-byte .tbl
+        // shadow (anyperk-style override).
+        std::fs::write(tables.join("skill.xml"), b"<database/>").unwrap();
         let m = my_mod();
         let plan = export_plan(&m, game.to_str().unwrap(), &config);
         assert!(
@@ -371,6 +374,12 @@ mod tests {
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert!(names.contains(&"Libs/Tables/perk.tbl"), "{names:?}");
         assert!(!names.contains(&"Libs/Tables/real.tbl"), "{names:?}");
+        assert!(names.contains(&"Libs/Tables/skill.xml"), "{names:?}");
+        let shadow = entries
+            .iter()
+            .find(|e| e.name == "Libs/Tables/skill.tbl")
+            .expect("generated .tbl shadow");
+        assert!(shadow.data.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -406,14 +406,13 @@ fn pack_voiceovers(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     Ok(exported)
 }
 
-/// Official-tool parity: loose non-table files under the mod's `Data/`
-/// pack into `Data/data.pak` (tables excluded, existing paks/staging
-/// left alone).
-/// Loose `Data/` file included in `data.pak`: everything except
-/// staging, existing paks and table XML (staged separately) —
-/// plus 0-byte `.tbl` files under `Libs/Tables`, the override
-/// trick for disabling a base-game binary table. Non-empty
-/// `.tbl` stays excluded so real tables never pack by accident.
+/// Loose files under the mod's `Data/` pack into `Data/data.pak`
+/// (existing paks/staging left alone). Table XML under
+/// `Libs/Tables` packs too, with a generated 0-byte `.tbl`
+/// shadow beside it: `.tbl` is the binary form of the XML, and
+/// a 0-byte one tells the loader to fall back to the XML
+/// instead (the anyperk-style override). Non-empty loose `.tbl`
+/// stays excluded so real binary tables never pack by accident.
 fn loose_data_included(data: &Path, rel: &str) -> bool {
     let starts_ci = |prefix: &str| {
         rel.get(..prefix.len())
@@ -423,8 +422,9 @@ fn loose_data_included(data: &Path, rel: &str) -> bool {
         return false;
     }
     if starts_ci("libs/tables/") {
-        return crate::util::ends_with_ignore_case(rel, ".tbl")
-            && std::fs::metadata(data.join(rel)).is_ok_and(|m| m.len() == 0);
+        return crate::util::ends_with_ignore_case(rel, ".xml")
+            || (crate::util::ends_with_ignore_case(rel, ".tbl")
+                && std::fs::metadata(data.join(rel)).is_ok_and(|m| m.len() == 0));
     }
     true
 }
@@ -441,12 +441,44 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     if !has_loose {
         return Ok(Vec::new());
     }
-    let mut exported = Vec::new();
-    pack_recorded(
-        &data,
-        data.join("data.pak"),
-        |rel| loose_data_included(&data, rel),
-        &mut exported,
-    )?;
-    Ok(exported)
+    // Collect entries ourselves so each loose table XML gets
+    // its 0-byte .tbl shadow generated into the pak (unless the
+    // mod already ships one).
+    let mut files = Vec::new();
+    crate::pak::collect_files(&data, &mut files);
+    files.sort();
+    let dest = data.join("data.pak");
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    for file in files {
+        if file == dest {
+            continue;
+        }
+        let rel = file
+            .strip_prefix(&data)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if loose_data_included(&data, &rel) {
+            entries.push((rel, std::fs::read(&file)?));
+        }
+    }
+    let existing: Vec<String> = entries.iter().map(|(n, _)| n.to_lowercase()).collect();
+    let table_xmls: Vec<String> = entries
+        .iter()
+        .filter(|(n, _)| {
+            n.get(.."libs/tables/".len())
+                .is_some_and(|p| p.eq_ignore_ascii_case("libs/tables/"))
+                && crate::util::ends_with_ignore_case(n, ".xml")
+        })
+        .map(|(n, _)| n.clone())
+        .collect();
+    entries.extend(
+        table_xmls
+            .iter()
+            .map(|n| format!("{}.tbl", &n[..n.len() - 4]))
+            .filter(|tbl| !existing.contains(&tbl.to_lowercase()))
+            .map(|tbl| (tbl, Vec::new())),
+    );
+    crate::pak::write_pak(&dest, &entries)?;
+    Ok(vec![dest])
 }

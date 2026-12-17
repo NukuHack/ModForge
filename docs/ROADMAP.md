@@ -36,11 +36,11 @@ Implemented features and their verification status live in
   for more `.xsd` files beyond item.xsd.
 - Files page: browse files inside paks.
 - Parse `.gfx` / `.bk2` (binary payloads).
-- Validate on a real install that the game honours 0-byte `.tbl`
-  overrides packed into `data.pak`.
 
 **Mods**
-- Write binary `.tbl` tables (currently read/parsed, not written).
+- Write real binary `.tbl` tables (0-byte `.tbl` shadows forcing
+  the XML fallback are generated on export; a true binary writer
+  would only be a load-time optimisation).
 - Integrate with the official KCD2 modding tools/editor where they expose
   something ModForge can't do itself.
 

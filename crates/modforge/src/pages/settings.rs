@@ -111,6 +111,13 @@ impl App {
                     ui.label("");
                     ui.end_row();
                     ui.label("");
+                    ui.checkbox(&mut self.settings.load_lua, "Load LUA at startup")
+                        .on_hover_text(
+                            "Collect base-game Lua scripts when ModForge starts,                              so the Scripts page is ready. Works even when Load                              game data at startup is off.",
+                        );
+                    ui.label("");
+                    ui.end_row();
+                    ui.label("");
                     ui.checkbox(&mut self.settings.load_audio, "Load audio at startup")
                         .on_hover_text(
                             "Scan the game Data folder for .ogg/.wav audio when                              ModForge starts, so the Audio page is ready. Works                              even when Load game data at startup is off.",
@@ -247,6 +254,7 @@ impl App {
         let autoload_newly_enabled = self.forge.as_ref().is_some_and(|f| {
             (self.settings.load_materials && !f.user_config.load_materials)
                 || (self.settings.load_audio && !f.user_config.load_audio)
+                || (self.settings.load_lua && !f.user_config.load_lua)
         });
         let Some(forge) = self.forge.as_mut() else {
             return;
@@ -259,6 +267,7 @@ impl App {
         forge.user_config.load_all_icons = self.settings.load_all_icons;
         forge.user_config.load_materials = self.settings.load_materials;
         forge.user_config.load_audio = self.settings.load_audio;
+        forge.user_config.load_lua = self.settings.load_lua;
         let _ = forge.save_user_config();
         self.lang_choice = self.settings.language;
         self.success_key("ui_settings_saved", &[]);
@@ -273,7 +282,7 @@ impl App {
         }
     }
 
-    /// Startup auto-load for Materials/Audio (Settings toggles).
+    /// Startup auto-load for Materials/Audio/Lua (Settings toggles).
     /// Independent of auto-load-game-data: only needs game_dir.
     /// One combined job, since spawn_job drops a second job
     /// while one is busy. No game dir = silently skip.
@@ -281,12 +290,21 @@ impl App {
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
-        let (load_materials, load_audio) = (
+        let (load_materials, load_audio, load_lua) = (
             forge.user_config.load_materials,
             forge.user_config.load_audio,
+            forge.user_config.load_lua,
         );
         let game_dir = forge.user_config.game_dir.clone();
-        if (!load_materials && !load_audio) || game_dir.trim().is_empty() {
+        if game_dir.trim().is_empty() {
+            return;
+        }
+        if load_lua && !self.scripts.dirty {
+            // Base-game scripts, ready before the page is opened.
+            self.scripts.source = super::ScriptsSource::BaseGame;
+            self.scripts_reload();
+        }
+        if !load_materials && !load_audio {
             return;
         }
         if load_materials && self.materials.dirty {

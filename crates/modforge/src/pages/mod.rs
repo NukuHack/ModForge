@@ -296,6 +296,7 @@ pub struct SettingsForm {
     pub load_all_icons: bool,
     pub load_materials: bool,
     pub load_audio: bool,
+    pub load_lua: bool,
 }
 
 impl Default for SettingsForm {
@@ -311,6 +312,7 @@ impl Default for SettingsForm {
             load_all_icons: true,
             load_materials: false,
             load_audio: false,
+            load_lua: false,
         }
     }
 }
@@ -326,6 +328,7 @@ impl SettingsForm {
             load_all_icons: c.load_all_icons,
             load_materials: c.load_materials,
             load_audio: c.load_audio,
+            load_lua: c.load_lua,
         }
     }
 }
