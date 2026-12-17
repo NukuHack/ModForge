@@ -41,8 +41,13 @@ Implemented features and their verification status live in
   something ModForge can't do itself.
 
 **Distribution / UX**
-- Code signing / notarisation of the Windows and macOS packages.
+- Code signing / notarisation of the Windows and macOS packages
+  (SignPath.io free-for-OSS for Windows, Apple Developer ID for
+  macOS; until then first-start instructions stay on the release page).
 - Screenshots/GIF in the README (needs a real desktop session).
+- Accessibility pass: keyboard navigation and contrast in both
+  themes, CJK/symbol font fallback coverage for all locales
+  (accesskit is already enabled).
 
 **Performance**
 - Persistent on-disk index of vanilla data keyed by game version / pak
@@ -52,12 +57,32 @@ Implemented features and their verification status live in
 - Scan/audit: borrowed count/shape helpers instead of deep-cloning trees,
   parallel per-pak processing. (Single-threaded today; audit of the full
   game still completes in seconds-to-minutes, so only with profiling.)
+- One shared parallel helper instead of the hand-rolled
+  `available_parallelism` + thread-scope pools in pak/items/relations/
+  material/tex; consider work-stealing only if profiling shows uneven
+  pak sizes idling threads. Clone/allocation audit on hot paths via
+  benches + flamegraph on a full-game load, fix only top offenders.
+- Binary-size experiment: `opt-level = "s"` (or per-crate) vs current
+  `3` + fat LTO, size against perf-example timings. Keep
+  `panic = "unwind"` (job model depends on `catch_unwind`).
 
 **Code health**
 - Full typed error kinds replacing the remaining `Error::Msg(String)`
   catch-all, if/when a caller needs to match on kinds.
 - Per-page state structs with `fn ui(&mut self, ctx: &mut PageCtx)`;
-  split `pages/config.rs`/`pages/scripts.rs` when they grow.
+  split giant page functions (`config_page`, `item_detail`,
+  `material_detail`, `scripts_page`, `settings_page`) into section
+  functions and `scan_paks` out of `main.rs` into a CLI module,
+  one page at a time behind the egui_kittest smoke tests.
+- Split largest files into module directories (`app.rs`, config page,
+  `cfg.rs`, `adb.rs`, `editors.rs`, `scan.rs`) as pure move-refactors.
+- Cross-platform path tests: case-insensitive filesystems, Windows
+  reserved names (`CON`, `NUL`), long paths, NFC/NFD collisions.
+- Archive-extraction hardening review: symlink/hardlink entries in
+  tar/7z contained, zip-bomb ratio limits on nested archives,
+  temp-dir + atomic move; regression test per case.
+- Coverage as a trend: weekly job flags a core-coverage drop beyond
+  a threshold instead of only reporting a number.
 - Move `.properties` config files to a versioned format with migration,
   if a key ever needs changing incompatibly.
 - A valid RAR seed fixture for the cargo-fuzz archive corpus.
