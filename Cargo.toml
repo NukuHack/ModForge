@@ -4,7 +4,7 @@ members = ["crates/modforge-core", "crates/modforge"]
 
 [workspace.package]
 # Shipped version, exact: bump in the [Release] commit (docs/ARCHITECTURE.md#versioning).
-version = "0.6.8"
+version = "0.6.9"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -85,8 +85,9 @@ implicit_clone = "warn"
 manual_assert = "warn"
 single_char_pattern = "warn"
 if_not_else = "warn"
-unwrap_used = "warn"
-expect_used = "warn"
+# No unwrap() in non-test code: expect("why it cannot fail")
+# or handle the None/Err. Tests/benches allow it locally.
+unwrap_used = "deny"
 panic = "warn"
 needless_pass_by_value = "warn"
 redundant_clone = "warn"

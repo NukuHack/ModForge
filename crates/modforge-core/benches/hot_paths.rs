@@ -133,6 +133,45 @@ fn benches(c: &mut Criterion) {
         );
     }
     xml.push_str("</perks></database>");
+    // Real pak path: deflated entries, filter before decompress,
+    // fused decompress+parse in parallel. 200 entries x 500 rows.
+    let pak_path = std::env::temp_dir().join("modforge-bench-tables.pak");
+    let write_bench_pak = |pak_path: &std::path::Path| {
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for f in 0..200 {
+            let mut doc = String::from("<database><perks>");
+            for i in 0..500 {
+                let _ = write!(
+                    doc,
+                    "<perk perk_id=\"f{f}p{i}\" perk_name=\"Perk {i}\" level=\"3\"/>"
+                );
+            }
+            doc.push_str("</perks></database>");
+            entries.push((format!("Libs/Tables/rpg/perk{f}.xml"), doc.into_bytes()));
+        }
+        // Filtered-out bulk, like a real pak's non-table entries.
+        for f in 0..200 {
+            entries.push((format!("Objects/blob{f}.bin"), vec![7u8; 8192]));
+        }
+        modforge_core::pak::write_pak(pak_path, &entries).unwrap();
+    };
+    write_bench_pak(&pak_path);
+    c.bench_function("pak_map_parallel_200x500_rows", |b| {
+        b.iter(|| {
+            modforge_core::pak::map_entries_parallel(
+                black_box(&pak_path),
+                |n| modforge_core::util::ends_with_ignore_case(n, ".xml"),
+                |name, data| {
+                    let mut sink = Vec::new();
+                    modforge_core::services::read_items_from_xml(data, name, &mut sink);
+                    sink.len()
+                },
+            )
+            .iter()
+            .sum::<usize>()
+        });
+    });
+
     c.bench_function("parse_table_10k_rows", |b| {
         b.iter(|| {
             let mut sink = Vec::new();

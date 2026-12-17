@@ -135,6 +135,10 @@ weekly (archive/TLS crates parse untrusted input).
   real bugs, not pedantic/nursery wholesale. Don't add blanket lint groups;
   argue for a specific lint. Allow a wrong lint locally with a reason
   (`allow_attributes_without_reason` is on).
+- No `unwrap()` in non-test code (`clippy::unwrap_used = "deny"`):
+  use `expect("why it cannot fail")` with a real reason or context,
+  or handle the `None`/`Err` when it is actually reachable. Tests and
+  benches may allow it locally.
 - Type-driven design: impossible states unrepresentable (enums over bool
   clusters / magic strings / empty-string sentinels), plain references and
   lifetimes over `Rc`/`Arc` where ownership allows, no clones that don't

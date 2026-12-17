@@ -161,25 +161,26 @@ impl StormEditor {
     /// Invariant: only constructed in `open_item_editor` for items
     /// where `item.is_storm()`, and the body is never swapped for a
     /// non-storm one, so the storm body is always present.
-    #[allow(
-        clippy::unwrap_used,
-        reason = "StormEditor is only built from a storm item"
-    )]
     pub const fn storm(&self) -> &Storm {
-        self.item.storm().unwrap()
+        self.item
+            .storm()
+            .expect("StormEditor is only built from a storm item")
     }
-    #[allow(
-        clippy::unwrap_used,
-        reason = "StormEditor is only built from a storm item"
-    )]
     pub const fn storm_mut(&mut self) -> &mut Storm {
-        self.item.storm_mut().unwrap()
+        self.item
+            .storm_mut()
+            .expect("StormEditor is only built from a storm item")
     }
 }
 
 impl App {
     /// Ctrl+S: save whatever editor page is showing.
     pub fn save_current_page(&mut self) {
+        // Ctrl+S is handled before the splash gate in ui_inner:
+        // during boot/reload there is nothing to save into.
+        if self.forge.is_none() {
+            return;
+        }
         match self.page {
             Page::ItemEdit => self.save_item_editor(),
             Page::LangEdit => self.save_lang_editor(),

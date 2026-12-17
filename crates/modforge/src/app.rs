@@ -628,20 +628,16 @@ impl App {
     /// already has data. This accessor is the single place that
     /// relies on it; code reachable during loading uses
     /// `self.forge.as_ref()` / `let Some(..) else` instead.
-    #[allow(
-        clippy::unwrap_used,
-        reason = "ui() gates on forge presence before pages render"
-    )]
     pub const fn forge(&self) -> &Forge {
-        self.forge.as_ref().unwrap()
+        self.forge
+            .as_ref()
+            .expect("forge loaded before pages render (ui gates on splash)")
     }
 
-    #[allow(
-        clippy::unwrap_used,
-        reason = "ui() gates on forge presence before pages render"
-    )]
     pub const fn forge_mut(&mut self) -> &mut Forge {
-        self.forge.as_mut().unwrap()
+        self.forge
+            .as_mut()
+            .expect("forge loaded before pages render (ui gates on splash)")
     }
 
     pub fn t(&self, key: &str) -> String {
@@ -712,7 +708,7 @@ impl App {
 
     /// Configured game dir, or warn (loadout wording) and None.
     pub fn game_dir_or_warn(&mut self) -> Option<String> {
-        let game_dir = self.forge().user_config.game_dir.clone();
+        let game_dir = self.forge.as_ref()?.user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
             self.warn_key("ui_loadout_no_gamedir", &[]);
             None
@@ -1809,6 +1805,36 @@ mod smoke_tests {
         let dir = std::env::temp_dir().join(format!("modforge-smoke-{}", std::process::id()));
         let log = modforge_core::log::LogFile::in_config_dir(&dir);
         render(App::blank(&ctx, tx, rx, log));
+    }
+
+    #[test]
+    fn settings_save_and_reload_without_forge_do_not_panic() {
+        // 0.6.8 panic: Save settings with game-dir/icons changed
+        // (or Refresh all) took the forge for reload, then the
+        // same frame rendered the rest of Settings via forge().
+        let mut app = test_app();
+        app.page = Page::Settings;
+        app.settings =
+            crate::pages::SettingsForm::from_config(&app.forge.as_ref().unwrap().user_config);
+        app.settings.user_name = "tester".to_owned();
+        // Icons toggle alone triggers reload_all on save.
+        app.settings.load_all_icons = !app.forge.as_ref().unwrap().user_config.load_all_icons;
+        // Render drives the page; then simulate the click paths
+        // directly (kittest click needs the translated label).
+        render({
+            let mut a = test_app();
+            a.page = Page::Settings;
+            a
+        });
+        app.save_settings();
+        assert!(
+            app.forge.is_none(),
+            "save should have taken forge for reload"
+        );
+        // Rendering + save paths must stay safe while reloading.
+        app.save_current_page();
+        let _ = app.game_dir_or_warn();
+        render(app);
     }
 
     #[test]

@@ -205,6 +205,12 @@ impl App {
             }
             None => {}
         }
+        // Load-now game data took the forge for reload: the rest
+        // of this page must not render against None (splash next
+        // frame). Same after Save/Refresh below.
+        if self.forge.is_none() {
+            return;
+        }
         ui.horizontal(|ui| {
             if primary_button(ui, &self.t("ui_settings_save")).clicked() {
                 self.save_settings();
@@ -213,6 +219,9 @@ impl App {
                 self.reload_all();
             }
         });
+        if self.forge.is_none() {
+            return;
+        }
         ui.add_space(12.0);
         // Bug reports: point at the log file and make its path
         // copyable in one click.
@@ -236,7 +245,9 @@ impl App {
     /// from disk once and cache in `App` (the usage walk must not
     /// run per frame over what can be gigabytes of paks).
     pub(super) fn settings_update_and_usage(&mut self, ui: &mut egui::Ui) {
-        let config_dir = self.forge().config_dir.clone();
+        let Some(config_dir) = self.forge.as_ref().map(|f| f.config_dir.clone()) else {
+            return;
+        };
         let state_file = config_dir.join("update-check.properties");
         let enabled = *self
             .update_check_enabled
@@ -298,7 +309,7 @@ impl App {
         });
     }
 
-    pub(super) fn save_settings(&mut self) {
+    pub(crate) fn save_settings(&mut self) {
         if let Some(problem) = author_name_problem(&self.settings.user_name) {
             self.error_key(&problem, &[]);
             return;

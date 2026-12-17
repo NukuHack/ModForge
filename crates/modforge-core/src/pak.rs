@@ -62,7 +62,10 @@ fn read_capped(entry: &mut zip::read::ZipFile<'_, std::fs::File>) -> Result<Opti
     if entry.size() > MAX_PAK_ENTRY_BYTES {
         return Ok(None);
     }
-    let mut data = Vec::with_capacity((entry.size() as usize).min(1 << 20));
+    // Reserve the declared size (capped): starting at 1 MiB made
+    // every big table/texture regrow several times. The 512 MiB
+    // cap above bounds a lying header; 64 MiB bounds the reserve.
+    let mut data = Vec::with_capacity((entry.size() as usize).min(64 << 20));
     let read = entry
         .by_ref()
         .take(MAX_PAK_ENTRY_BYTES + 1)
