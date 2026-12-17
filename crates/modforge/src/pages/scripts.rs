@@ -1,9 +1,9 @@
 //! scripts page.
 
 use super::{
-    entity_form, header, mod_folder, muted_label, muted_small, primary_button, search_field,
-    truncate_ellipsis, vscroll_min, App, PathBuf, ScriptsSource, ScriptsState, ScriptsTab, ACCENT,
-    DANGER, MUTED, SUCCESS, TEXT, WARNING,
+    entity_form, header, load_button, mod_folder, muted_label, muted_small, primary_button,
+    search_field, truncate_ellipsis, vscroll_min, App, PathBuf, ScriptsSource, ScriptsState,
+    ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
 };
 
 impl App {
@@ -11,8 +11,8 @@ impl App {
         header(ui, &self.t("ui_scripts"));
         if self.scripts.source == ScriptsSource::Unchosen {
             // Pick a default source but do not load: opening the
-            // page is not a load request. Startup toggle / Load
-            // now in Settings, or changing the selector, loads.
+            // page and changing the selector are not load
+            // requests. Load button / Settings load.
             self.scripts.source = ScriptsSource::from_mod_index(self.edit_mod);
         }
         let mut selector = self.scripts.source.mod_index();
@@ -54,14 +54,11 @@ impl App {
         });
         ui.add_space(8.0);
         if selector != self.scripts.source.mod_index() {
-            if self.scripts.dirty {
-                // Not applying the selector reverts the combo next
-                // frame; confirm runs the switch for real.
-                self.confirm_discard(crate::app::PendingDiscard::SwitchScriptsSource(selector));
-            } else {
-                self.scripts.source = ScriptsSource::from_mod_index(selector);
-                self.scripts_reload();
-            }
+            // Selector only picks the source. Unsaved edits stay
+            // put; loading the new source is the Load button
+            // (which confirms discarding them).
+            self.scripts.source = ScriptsSource::from_mod_index(selector);
+            self.scripts.loaded = self.scripts.loaded_source == Some(self.scripts.source);
         }
         let is_base = self.scripts.source == ScriptsSource::BaseGame;
         {
@@ -90,9 +87,16 @@ impl App {
             return;
         }
         if !self.scripts.loaded {
+            if load_button(ui, "Load scripts") {
+                if self.scripts.dirty {
+                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+                } else {
+                    self.scripts_reload();
+                }
+            }
             muted_label(
                 ui,
-                "No scripts loaded yet — enable Load LUA at startup or Load now in Settings, or pick a source above.",
+                "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.",
             );
         }
         if self.scripts.loaded && !is_base && self.scripts.entry_index.is_none() {
@@ -136,6 +140,7 @@ impl App {
             let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
+                ui.set_max_width(list_width);
                 if self.scripts.loaded && self.scripts.scripts.is_empty() {
                     muted_label(ui, "No .lua scripts in this mod");
                 }
@@ -443,7 +448,21 @@ impl App {
     /// made first and the Lua second, with made-up names throughout.
     pub(super) fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str) {
         use modforge_core::entities::{default_script_path, normalize_script_path};
-        self.ensure_entities_loaded();
+        if !self.scripts.entities_loaded {
+            // Tab switch does not load either: explicit click.
+            if load_button(ui, "Load entities") {
+                if !self.scripts.loaded {
+                    if self.scripts.dirty {
+                        self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+                    } else {
+                        self.scripts_reload();
+                    }
+                }
+                self.ensure_entities_loaded();
+            }
+            muted_label(ui, "Nothing loads by itself — Load entities when ready.");
+            return;
+        }
         let read_only = mod_id.is_empty();
         muted_label(
             ui,
@@ -498,6 +517,7 @@ impl App {
             let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
+                ui.set_max_width(list_width);
                 if entities.is_empty() {
                     muted_label(ui, "No .ent entities in this mod yet");
                 }
@@ -867,6 +887,7 @@ impl App {
             return;
         };
         self.scripts.loaded = true;
+        self.scripts.loaded_source = Some(self.scripts.source);
         self.scripts.scripts = modforge_core::lua::collect_scripts(&folder);
         self.scripts.selected = None;
         self.scripts.text.clear();

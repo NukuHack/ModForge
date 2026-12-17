@@ -116,15 +116,22 @@ pub fn combo_value<T: PartialEq + Clone, L: Into<egui::WidgetText>>(
     value: &mut T,
     options: impl IntoIterator<Item = (T, L)>,
 ) {
-    // Labeled constructor: the label is the accessible name
-    // (from_id_salt combos are unnamed to screen readers).
-    egui::ComboBox::new(id_salt, label)
+    // Explicit label before the combo: egui renders a
+    // ComboBox's own label AFTER the button, so it looked
+    // like it belonged to the next selector on the row.
+    // Empty label = caller already printed one (grid rows).
+    let label = (!label.is_empty()).then(|| ui.label(label));
+    let response = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(selected_text)
         .show_ui(ui, |ui| {
             for (option, label) in options {
                 ui.selectable_value(value, option, label);
             }
-        });
+        })
+        .response;
+    if let Some(label) = label {
+        response.labelled_by(label.id);
+    }
 }
 
 pub fn language_selector(
@@ -607,6 +614,47 @@ pub(in crate::pages) fn cfg_format_number(n: f64) -> String {
         text.truncate(len);
         text
     }
+}
+
+/// One editable attribute row: fixed label column, field fills
+/// the rest, ✕ at the right edge. `row_width` is captured by
+/// the caller before any rows render — computing the field
+/// from `available_width()` inside the row made each row
+/// wider than its parent, the scroll area grew to fit, and
+/// fields expanded exponentially down the list.
+pub fn attr_row(ui: &mut egui::Ui, row_width: f32, name: &str, value: &mut String) -> (bool, bool) {
+    let spacing = ui.spacing().item_spacing.x;
+    let field_width = (row_width - 240.0 - 28.0 - spacing * 2.0).max(80.0);
+    let mut changed = false;
+    let mut remove = false;
+    ui.horizontal(|ui| {
+        ui.add_sized([240.0, 20.0], egui::Label::new(name).truncate())
+            .on_hover_text(name);
+        changed = ui
+            .add(
+                egui::TextEdit::singleline(value)
+                    .hint_text(name)
+                    .desired_width(field_width),
+            )
+            .changed();
+        remove = ui
+            .small_button("✕")
+            .on_hover_text(format!("Remove {name}"))
+            .clicked();
+    });
+    (changed, remove)
+}
+
+/// Empty-state load button, where the list would be: the only
+/// load trigger besides Settings (startup toggle / Load now)
+/// and opening a folder/file. Selecting a source never loads.
+pub fn load_button(ui: &mut egui::Ui, text: &str) -> bool {
+    let mut clicked = false;
+    ui.vertical_centered(|ui| {
+        ui.add_space(24.0);
+        clicked = primary_button_sized(ui, text, egui::vec2(280.0, 36.0)).clicked();
+    });
+    clicked
 }
 
 #[cfg(test)]

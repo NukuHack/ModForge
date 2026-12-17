@@ -56,13 +56,16 @@ impl App {
     ) {
         let mods: &[modforge_core::model::ModData] =
             self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-        egui::ComboBox::new(id_salt, self.t("ui_mod"))
+        let label = ui.label(self.t("ui_mod"));
+        egui::ComboBox::from_id_salt(id_salt)
             .selected_text(mods.get(*selected).map_or("", |m| m.name.as_str()))
             .show_ui(ui, |ui| {
                 for (i, m) in mods.iter().enumerate() {
                     ui.selectable_value(selected, i, &m.name);
                 }
-            });
+            })
+            .response
+            .labelled_by(label.id);
     }
 
     pub(super) fn modal_ui(&mut self, ctx: &egui::Context) {
@@ -343,10 +346,6 @@ impl App {
                     }
                     Some(PendingDiscard::OpenScript(index)) => self.scripts_open(index),
                     Some(PendingDiscard::ReloadScripts) => self.scripts_reload(),
-                    Some(PendingDiscard::SwitchScriptsSource(selector)) => {
-                        self.scripts.source = crate::pages::ScriptsSource::from_mod_index(selector);
-                        self.scripts_reload();
-                    }
                     Some(PendingDiscard::OpenModEdit(index)) => self.open_mod_edit(index),
                     Some(PendingDiscard::OpenSettings) => self.open_settings(),
                     Some(PendingDiscard::NewMod) => self.new_mod(),

@@ -4,8 +4,8 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    header, mod_folder, muted_label, muted_small, pick_file, pick_folder, search_field,
-    truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
+    attr_row, header, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
+    search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -22,32 +22,16 @@ fn attr_rows(
     remove: &mut Option<usize>,
 ) -> bool {
     // Manual rows, not a Grid: a Grid sizes columns to content,
-    // so the value column collapsed to a few chars and
-    // desired_width(INFINITY) never filled the detail pane.
+    // so the value column collapsed to a few chars. Row width
+    // captured once (see widgets::attr_row).
+    let row_width = ui.available_width();
     let mut changed = false;
     for (i, (name, value)) in attrs.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            ui.add_sized([240.0, 20.0], egui::Label::new(name.as_str()).truncate())
-                .on_hover_text(name.as_str());
-            let field_width = (ui.available_width() - 36.0).max(120.0);
-            if ui
-                .add(
-                    egui::TextEdit::singleline(value)
-                        .hint_text(name.as_str())
-                        .desired_width(field_width),
-                )
-                .changed()
-            {
-                changed = true;
-            }
-            if ui
-                .small_button("✕")
-                .on_hover_text(format!("Remove {name}"))
-                .clicked()
-            {
-                *remove = Some(i);
-            }
-        });
+        let (row_changed, row_remove) = attr_row(ui, row_width, name, value);
+        changed |= row_changed;
+        if row_remove {
+            *remove = Some(i);
+        }
     }
     changed
 }
@@ -63,7 +47,9 @@ impl App {
             let mut source = self.materials.source.mod_index();
             self.mod_selector(ui, "materials_mod", &mut source, true);
             if source != self.materials.source.mod_index() {
-                self.load_materials_source(super::MaterialsSource::from_mod_index(source));
+                // Selector only picks the source; loading is the
+                // Load button in the list area (or Settings).
+                self.materials.source = super::MaterialsSource::from_mod_index(source);
             }
             if ui.button("Open folder…").clicked()
                 && let Some(dir) = pick_folder()
@@ -133,13 +119,13 @@ impl App {
             .as_ref()
             .is_some_and(|(search, _)| *search == self.materials.search)
         {
-            let needle = self.materials.search.to_lowercase();
+            let needle = self.materials.search.clone();
             let indices: Vec<usize> = self
                 .materials
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| needle.is_empty() || e.search_text.contains(&needle))
+                .filter(|(_, e)| e.matches_search(&needle))
                 .map(|(i, _)| i)
                 .collect();
             self.materials.filter_cache = Some((self.materials.search.clone(), indices));
@@ -147,15 +133,17 @@ impl App {
 
         let list_height = self.page_list_height(210.0);
         let mut select: Option<usize> = None;
+        let mut load_clicked = false;
         ui.horizontal_top(|ui| {
             // Same two-column layout as Items: list ~42% of the
             // page, detail fills the rest. The old fixed 400px
             // list + shrink-wrapped detail jumped around with
             // label lengths and squeezed fields to a few chars.
             let list_width = (ui.available_width() * 0.42).max(280.0);
-            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
+            let label_chars = (((list_width - 90.0) / 7.0) as usize).clamp(16, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
+                ui.set_max_width(list_width);
                 let entries = &self.materials.entries;
                 let selected = self.materials.selected;
                 let indices: &[usize] = self
@@ -163,16 +151,26 @@ impl App {
                     .filter_cache
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
-                if indices.is_empty() {
+                if self.materials.loaded_source != Some(self.materials.source) {
+                    if load_button(ui, "Load materials") {
+                        load_clicked = true;
+                    }
                     muted_label(
                         ui,
-                        "No materials loaded yet — pick a mod above, open a folder/pak, or Load now in Settings.",
+                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
                     );
+                } else if indices.is_empty() {
+                    muted_label(ui, "No materials match.");
                 }
+                let row_count = if self.materials.loaded_source == Some(self.materials.source) {
+                    indices.len()
+                } else {
+                    0
+                };
                 vscroll_min("materials_list", 300.0, list_height).show_rows(
                     ui,
                     24.0,
-                    indices.len(),
+                    row_count,
                     |ui, range| {
                         for &idx in &indices[range] {
                             let entry = &entries[idx];
@@ -202,9 +200,17 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                self.material_detail(ui, list_height);
+                if self.materials.loaded_source == Some(self.materials.source) {
+                    self.material_detail(ui, list_height);
+                } else {
+                    muted_label(ui, "Select a material to inspect it.");
+                }
             });
         });
+        if load_clicked {
+            let source = self.materials.source;
+            self.load_materials_source(source);
+        }
         if let Some(idx) = select {
             self.materials.selected = Some(idx);
             self.materials.material_index = 0;
@@ -444,7 +450,6 @@ impl App {
         self.materials.new_param_value = new_param_value;
         if changed {
             if let Some(entry) = self.materials.entries.get_mut(selected) {
-                entry.search_text = entry.collected.search_text();
                 entry.recompute_dirty();
             }
             self.materials.refresh_dirty();
@@ -494,6 +499,7 @@ impl App {
             self.confirm_discard(crate::app::PendingDiscard::LoadMaterials(path, label));
             return;
         }
+        self.materials.loaded_source = Some(self.materials.source);
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = modforge_core::material::collect_materials(&path);
             // Search haystacks built here, not on the UI thread.

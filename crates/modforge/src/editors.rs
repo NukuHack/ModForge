@@ -666,7 +666,6 @@ impl App {
         };
         let mut add_to_mod = false;
         ui.horizontal(|ui| {
-            ui.label(self.t("ui_lang"));
             let mut chosen = current;
             language_selector(ui, "lang_edit_lang", &self.t("ui_lang"), &mut chosen);
             if chosen != current {
@@ -1198,7 +1197,8 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                 value,
             } => {
                 if let Some(values) = enum_values(enum_name) {
-                    egui::ComboBox::new(("enum", &attr.name), attr.name)
+                    // Row label already printed at the left.
+                    egui::ComboBox::from_id_salt(("enum", &attr.name))
                         .selected_text(format!("[{value}] {constant}"))
                         .show_ui(ui, |ui| {
                             for entry in values {
@@ -1307,7 +1307,8 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
             .add(egui::TextEdit::singleline(param.key_mut()).desired_width(150.0))
             .changed();
         // searchable stat picker: filter by the typed key text
-        egui::ComboBox::new(("buffstat", param.key()), "Stat")
+        let stat_label = ui.label("Stat");
+        egui::ComboBox::from_id_salt(("buffstat", param.key()))
             .selected_text("▾")
             .width(36.0)
             .show_ui(ui, |ui| {
@@ -1334,7 +1335,9 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
                         changed = true;
                     }
                 }
-            });
+            })
+            .response
+            .labelled_by(stat_label.id);
         if let Some(name) = param.display_name() {
             ui.label(egui::RichText::new(name).color(MUTED).size(12.0));
         }
@@ -1343,7 +1346,8 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
         } else {
             None
         };
-        egui::ComboBox::new(("buffop", param.key()), "Op")
+        let op_label = ui.label("Op");
+        egui::ComboBox::from_id_salt(("buffop", param.key()))
             .selected_text(match current_op {
                 Some(op) => op.as_char().to_string(),
                 None => "flag".to_owned(),
@@ -1376,7 +1380,9 @@ fn buff_param_editor(ui: &mut egui::Ui, param: &mut BuffParam) -> bool {
                     *param = BuffParam::Flag(key);
                     changed = true;
                 }
-            });
+            })
+            .response
+            .labelled_by(op_label.id);
         if let BuffParam::Op { value, .. } = param {
             changed |= ui.add(egui::DragValue::new(value).speed(0.5)).changed();
         }

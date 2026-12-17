@@ -186,6 +186,7 @@ real game files can settle: whether BC5 `_ddna` normals are UNORM or SNORM —
 ### Audio
 Browse a folder, filter, play/stop `.ogg`/`.wav` (list + detail pane, like
 Items; **Load audio at startup** in Settings pre-scans the game Data folder).
+Opening the page loads nothing.
 For checking voiceover
 and sound files before packing them (export packs `Localization/Dialog/**.ogg`
 into the right language pak automatically).
@@ -194,7 +195,9 @@ into the right language pak automatically).
 The **Mod:** selector picks the source — base game (every `.mtl` in the game
 paks, collected in parallel across paks) or one mod's folder (loose files and
 its paks) — list + detail pane like Items; or open a folder /
-single pak / file. Search matches path, shader, surface type, sub-material
+single pak / file. Picking a source does not load it: click **Load
+materials** where the list would be (same on Files, Scripts and
+Localization). Search matches path, shader, surface type, sub-material
 names and texture files. The detail pane edits material attributes, texture
 `Map`/`File` and `TexMod` rows, and `PublicParams` — including sub-materials
 of multi-materials. Pak entries are read-only in place: **Save as…** writes a
@@ -212,9 +215,10 @@ Browse **every** file in the paks: the **Mod:** selector picks base game
 Data or one mod's folder, or open a folder / single pak. The index is pak
 entry names + sizes only (nothing decompressed) plus loose files; search
 filters by path, the type field by extension or kind (`xml`, `dds`, `Lua`).
-Selecting a file reads it (8 MiB preview cap; bigger files still clone/
-extract) and shows metadata plus a preview: text for XML/JSON/Lua/text,
-a hex dump for binary. XML files — the generic game-XML registry roots and
+Selecting a file reads it (8 MiB text/XML preview cap; bigger files still
+clone/extract) and shows metadata plus a preview: text for XML/JSON/Lua/text,
+a hex dump for binary — **Load next [N] KB** pages more binary bytes into
+the dump (the KB amount is remembered; the button disappears at EOF). XML files — the generic game-XML registry roots and
 any other well-formed XML — get a structured tree editor: expand elements,
 edit attributes and text, add/remove attributes and elements; shapes
 outside the known registry are flagged, never rejected. Round-trip is
@@ -254,9 +258,10 @@ single Workshop-style `<modid>.pak`.
 size + FNV-1a hash; output sorted, first source's casing kept.
 
 ### Scripts (Lua)
-Browse and edit a mod's Lua, or switch the selector to **Base game** to
-read the vanilla scripts in `Data/Scripts.pak` (read-only; copy one into
-a mod to change it). For a mod: loose files under `Data/` and scripts inside
+Browse and edit a mod's Lua, or switch the selector to **Base game** and
+click **Load scripts** to read the vanilla scripts in `Data/Scripts.pak`
+(read-only; copy one into a mod to change it). The Entities tab likewise
+loads only on its **Load entities** button. For a mod: loose files under `Data/` and scripts inside
 `Data/*.pak` (loose wins), entry point marked, syntax highlighting, live sanity
 checks, missing-entry-point and missing-`Script.LoadScript`-target warnings, and a
 *New entry point* button that creates `Data/Scripts/Mods/<modid>.lua` from a
@@ -345,8 +350,9 @@ materials/audio/LUA/files at startup** pre-load those pages from the game Data f
 and work even when auto-load game data is off; each startup toggle has a
 **Load now** button beside it (game data, mods, materials, LUA, audio, files) — the
 pages themselves no longer carry load/reload buttons. Opening a page never loads its data by itself:
-without a startup toggle it shows an empty state until you Load now here,
-change its source selector, or open a folder/file on the page. **Load mods at startup**
+without a startup toggle it shows an empty state with a Load button until
+you click it, Load now here, or open a folder/file on the page. Changing a
+source/language selector never loads anything by itself. **Load mods at startup**
 (on by default) scans the Mods folder; off starts with no mods loaded until
 Load now / Refresh all. **Load all
 icons** scans every UI texture out of the game/mod paks and keeps it in RAM

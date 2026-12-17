@@ -37,10 +37,11 @@ mod textures;
 mod widgets;
 
 pub use widgets::{
-    card, cfg_badge, combo_value, danger_button, entity_form, form_row, grid_row, header,
-    language_selector, muted_label, muted_small, path_edit_row, path_pick_button, pick_file,
-    pick_folder, primary_button, primary_button_sized, related_row, removable_list, search_field,
-    section_label, truncate_ellipsis, vscroll, vscroll_min, wide_text, PathPick, CFG_RED,
+    attr_row, card, cfg_badge, combo_value, danger_button, entity_form, form_row, grid_row, header,
+    language_selector, load_button, muted_label, muted_small, path_edit_row, path_pick_button,
+    pick_file, pick_folder, primary_button, primary_button_sized, related_row, removable_list,
+    search_field, section_label, truncate_ellipsis, vscroll, vscroll_min, wide_text, PathPick,
+    CFG_RED,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -108,8 +109,6 @@ pub struct AudioState {
 /// One loaded material plus its editor bookkeeping.
 pub struct MaterialEntryState {
     pub collected: modforge_core::material::CollectedMaterial,
-    /// Lowercased search haystack, computed at load.
-    pub search_text: String,
     /// Serialized form as loaded/last saved, computed lazily
     /// on first detail render (serializing every material at
     /// load taxed the UI thread for files never opened).
@@ -120,14 +119,36 @@ pub struct MaterialEntryState {
 }
 
 impl MaterialEntryState {
-    pub fn new(collected: modforge_core::material::CollectedMaterial) -> Self {
-        let search_text = collected.search_text();
+    pub const fn new(collected: modforge_core::material::CollectedMaterial) -> Self {
         MaterialEntryState {
             collected,
-            search_text,
             saved_text: None,
             cached_dirty: false,
         }
+    }
+    /// Search match over path/source/shader/surface/sub-names/
+    /// textures, alloc-free. Building a lowercased haystack
+    /// for every material at load taxed the collect; this runs
+    /// only when the search text changes (indices are cached).
+    pub fn matches_search(&self, needle: &str) -> bool {
+        use modforge_core::util::contains_ignore_case;
+        if needle.is_empty()
+            || contains_ignore_case(&self.collected.inner, needle)
+            || contains_ignore_case(&self.collected.source, needle)
+        {
+            return true;
+        }
+        self.collected.file.materials().iter().any(|m| {
+            [m.name(), m.shader(), m.surface_type()]
+                .into_iter()
+                .flatten()
+                .any(|v| contains_ignore_case(v, needle))
+        }) || self
+            .collected
+            .file
+            .texture_files()
+            .iter()
+            .any(|t| contains_ignore_case(t, needle))
     }
     pub const fn dirty(&self) -> bool {
         self.cached_dirty
@@ -173,6 +194,9 @@ impl MaterialsSource {
 #[derive(Default)]
 pub struct MaterialsState {
     pub source: MaterialsSource,
+    /// Source the current entries were loaded from; selector
+    /// changes only move `source`, loading is a button click.
+    pub loaded_source: Option<MaterialsSource>,
     /// Selector value waiting on a dirty-discard confirm; applied
     /// when the load actually starts so cancelling keeps the
     /// selector on the loaded source.
@@ -226,8 +250,9 @@ impl FilesSource {
 pub enum FilePreview {
     /// Decoded text (capped; `truncated` notes the cap).
     Text { text: String, truncated: bool },
-    /// Binary: hex dump of the first bytes.
-    Hex(String),
+    /// Binary: hex dump of the first `loaded` bytes; more can
+    /// be paged in with the Load-next button.
+    Hex { text: String, loaded: usize },
     /// Too large to read for preview, or unreadable.
     Note(String),
 }
@@ -254,6 +279,9 @@ pub struct PendingFileWrite {
 #[derive(Default)]
 pub struct FilesState {
     pub source: FilesSource,
+    /// Source the current index was loaded from (see
+    /// MaterialsState::loaded_source).
+    pub loaded_source: Option<FilesSource>,
     pub pending_source: Option<FilesSource>,
     pub entries: Vec<modforge_core::files::IndexedFile>,
     pub selected: Option<usize>,
@@ -268,6 +296,9 @@ pub struct FilesState {
     pub pending_write: Option<PendingFileWrite>,
     /// Add-attribute / add-element drafts keyed by element path.
     pub drafts: std::collections::HashMap<String, (String, String)>,
+    /// Hex preview page size in KB (shared across files/clicks;
+    /// 0 = not yet initialized to the default).
+    pub hex_chunk_kb: usize,
 }
 
 impl FilesState {
@@ -337,6 +368,9 @@ pub struct ScriptsState {
     /// toggle, Settings Load now, or selector change). Opening
     /// the page alone never loads.
     pub loaded: bool,
+    /// Source `scripts` were loaded from; switching the
+    /// selector back to it reuses them without a reload.
+    pub loaded_source: Option<ScriptsSource>,
     /// Cached id of the source mod (empty for base game),
     /// refreshed when it no longer matches the forge.
     pub mod_id: String,

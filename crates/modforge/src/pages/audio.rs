@@ -84,9 +84,10 @@ impl App {
         // detail fills the rest.
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.42).max(280.0);
-            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
+            let label_chars = (((list_width - 48.0) / 7.0) as usize).clamp(16, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
+                ui.set_max_width(list_width);
                 if files.is_empty() {
                     muted_label(
                         ui,

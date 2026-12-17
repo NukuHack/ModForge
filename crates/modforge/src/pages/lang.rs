@@ -1,8 +1,9 @@
 //! lang page.
 
 use super::{
-    header, language_selector, muted_label, related_row, related_section, search_field,
-    vscroll_min, App, LangTypeFilter, ModItem, Page, LANG_ATTR_HINTS,
+    header, language_selector, load_button, muted_label, related_row, related_section,
+    search_field, truncate_ellipsis, vscroll_min, App, LangTypeFilter, ModItem, Page,
+    LANG_ATTR_HINTS,
 };
 
 impl App {
@@ -14,16 +15,9 @@ impl App {
             let mut source = self.lang_source;
             self.mod_selector(ui, "lang_mod", &mut source, true);
             self.lang_source = source;
-            let prev_lang = self.lang_choice;
+            // Picker only picks; loading an unloaded language
+            // is the Load button in the list area.
             language_selector(ui, "lang_choice", &self.t("ui_lang"), &mut self.lang_choice);
-            if self.lang_choice != prev_lang
-                && self.lang_source.is_none()
-                && let Some(forge) = &mut self.forge
-            {
-                // Deliberate language pick loads that language;
-                // opening the page does not.
-                forge.ensure_game_language(self.lang_choice);
-            }
             let type_label = ui.label(self.t("ui_type"));
             egui::ComboBox::from_id_salt("lang_type")
                 .selected_text(self.lang_type_filter.label())
@@ -46,6 +40,28 @@ impl App {
             search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
         });
         ui.add_space(8.0);
+        let language_loaded = self
+            .source_data(self.lang_source)
+            .localizations
+            .contains_key(&self.lang_choice);
+        if !language_loaded {
+            if self.lang_source.is_none() {
+                if load_button(ui, &format!("Load {}", self.lang_choice.display_name()))
+                    && let Some(forge) = &mut self.forge
+                {
+                    forge.ensure_game_language(self.lang_choice);
+                }
+            } else {
+                muted_label(
+                    ui,
+                    self.tf(
+                        "ui_no_localization_data",
+                        &[self.lang_choice.display_name()],
+                    ),
+                );
+            }
+            return;
+        }
         self.ensure_lang_entries();
         self.ensure_lang_filtered();
         let Some((lang_key, entries)) = self.lang_cache.take() else {
@@ -60,6 +76,7 @@ impl App {
             let list_width = (ui.available_width() * 0.55).max(320.0);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
+                ui.set_max_width(list_width);
                 if filtered.is_empty() {
                     muted_label(
                         ui,
@@ -86,11 +103,19 @@ impl App {
                                 .lang_selected
                                 .as_ref()
                                 .is_some_and(|(k, _, _)| k == key);
+                            let label_chars = (((list_width - 24.0) / 7.0) as usize).clamp(16, 120);
                             if ui
                                 .selectable_label(
                                     selected,
-                                    egui::RichText::new(key).monospace().size(12.0),
+                                    egui::RichText::new(truncate_ellipsis(
+                                        key.clone(),
+                                        label_chars,
+                                        label_chars,
+                                    ))
+                                    .monospace()
+                                    .size(12.0),
                                 )
+                                .on_hover_text(key.as_str())
                                 .clicked()
                             {
                                 clicked = Some(idx);

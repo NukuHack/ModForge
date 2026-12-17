@@ -1517,7 +1517,8 @@ impl App {
                 320.0,
                 Some("config_catalog_search"),
             );
-            egui::ComboBox::new("config_catalog_category", "Category")
+            let category_label = ui.label("Category");
+            egui::ComboBox::from_id_salt("config_catalog_category")
                 .selected_text(catalog_category.unwrap_or("All"))
                 .show_ui(ui, |ui| {
                     if ui
@@ -1534,7 +1535,9 @@ impl App {
                             *catalog_category = Some(*category);
                         }
                     }
-                });
+                })
+                .response
+                .labelled_by(category_label.id);
             if !config_dump.is_empty() && ui.button("Clear dump").clicked() {
                 config_dump.clear();
                 *config_dump_path = None;

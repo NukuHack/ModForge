@@ -2,15 +2,17 @@
 //! (or a mod folder), preview it, edit XML structurally, and
 //! clone/extract it preserving its inner path. Indexing reads
 //! pak central directories only; a file's bytes are read on
-//! selection. Nothing loads on page open — selector change,
-//! Settings Load now, or the startup toggle loads.
+//! selection. Nothing loads on page open or selector change —
+//! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    header, mod_folder, muted_label, muted_small, pick_file, pick_folder, search_field,
-    truncate_ellipsis, vscroll_min, App, ConfirmAction, FileDetail, FilePreview, FilesSource,
-    JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
+    attr_row, header, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
+    search_field, truncate_ellipsis, vscroll_min, App, ConfirmAction, FileDetail, FilePreview,
+    FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
 };
-use modforge_core::files::{collect_file_index, read_indexed, write_preserving, GenericXml};
+use modforge_core::files::{
+    collect_file_index, read_indexed, read_indexed_prefix, write_preserving, GenericXml,
+};
 use modforge_core::xml::XmlNode;
 
 /// Preview/editor read cap: bigger files show metadata and can
@@ -20,22 +22,19 @@ const TEXT_PREVIEW_CHARS: usize = 256 * 1024;
 
 fn hex_dump(bytes: &[u8]) -> String {
     let mut out = String::new();
-    for (row, chunk) in bytes
-        .iter()
-        .take(512)
-        .collect::<Vec<_>>()
-        .chunks(16)
-        .enumerate()
-    {
+    for (row, chunk) in bytes.chunks(16).enumerate() {
         use std::fmt::Write as _;
         let _ = write!(out, "{:08x}  ", row * 16);
         for byte in chunk {
             let _ = write!(out, "{byte:02x} ");
         }
+        for _ in chunk.len()..16 {
+            out.push_str("   ");
+        }
         out.push_str(" |");
         for byte in chunk {
-            out.push(if byte.is_ascii_graphic() || **byte == b' ' {
-                **byte as char
+            out.push(if byte.is_ascii_graphic() || *byte == b' ' {
+                *byte as char
             } else {
                 '.'
             });
@@ -56,7 +55,9 @@ impl App {
             let mut source = self.files.source.mod_index();
             self.mod_selector(ui, "files_mod", &mut source, true);
             if source != self.files.source.mod_index() {
-                self.load_files_source(FilesSource::from_mod_index(source));
+                // Selector only picks the source; loading is the
+                // Load button in the list area (or Settings).
+                self.files.source = FilesSource::from_mod_index(source);
             }
             if ui.button("Open folder…").clicked()
                 && let Some(dir) = pick_folder()
@@ -144,11 +145,16 @@ impl App {
 
         let list_height = self.page_list_height(210.0);
         let mut select: Option<usize> = None;
+        let mut load_clicked = false;
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.42).max(280.0);
-            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
+            // Leave room for the trailing source/size label so
+            // rows never exceed the fixed list width (the
+            // scrollbar used to wander with name lengths).
+            let label_chars = (((list_width - 150.0) / 7.0) as usize).clamp(16, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
+                ui.set_max_width(list_width);
                 let entries = &self.files.entries;
                 let selected = self.files.selected;
                 let indices: &[usize] = self
@@ -156,16 +162,26 @@ impl App {
                     .filter_cache
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
-                if indices.is_empty() {
+                if self.files.loaded_source != Some(self.files.source) {
+                    if load_button(ui, "Load files") {
+                        load_clicked = true;
+                    }
                     muted_label(
                         ui,
-                        "No files indexed yet — pick a source above, open a folder/pak, or Load now in Settings.",
+                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
                     );
+                } else if indices.is_empty() {
+                    muted_label(ui, "No files match.");
                 }
+                let row_count = if self.files.loaded_source == Some(self.files.source) {
+                    indices.len()
+                } else {
+                    0
+                };
                 vscroll_min("files_list", 300.0, list_height).show_rows(
                     ui,
                     24.0,
-                    indices.len(),
+                    row_count,
                     |ui, range| {
                         for &idx in &indices[range] {
                             let entry = &entries[idx];
@@ -202,9 +218,17 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                self.file_detail(ui, list_height);
+                if self.files.loaded_source == Some(self.files.source) {
+                    self.file_detail(ui, list_height);
+                } else {
+                    muted_label(ui, "Select a file to preview it.");
+                }
             });
         });
+        if load_clicked {
+            let source = self.files.source;
+            self.load_files_source(source);
+        }
         if let Some(idx) = select {
             self.open_file(idx);
         }
@@ -348,6 +372,7 @@ impl App {
             }
             return;
         }
+        let mut load_more = false;
         match &detail.preview {
             FilePreview::Text { text, truncated } => {
                 if *truncated {
@@ -362,14 +387,44 @@ impl App {
                         .wrap_mode(egui::TextWrapMode::Extend),
                 );
             }
-            FilePreview::Hex(text) => {
-                muted_small(ui, "Binary file — first 512 bytes:");
+            FilePreview::Hex { text, loaded } => {
+                let total = self
+                    .files
+                    .selected
+                    .and_then(|i| self.files.entries.get(i))
+                    .map_or(0, |e| e.size);
+                muted_small(
+                    ui,
+                    format!(
+                        "Binary file — {} of {} shown:",
+                        modforge_core::util::human_bytes(*loaded as u64),
+                        modforge_core::util::human_bytes(total)
+                    ),
+                );
                 ui.add(
                     egui::Label::new(egui::RichText::new(text.as_str()).monospace().size(12.0))
                         .wrap_mode(egui::TextWrapMode::Extend),
                 );
+                if (*loaded as u64) < total {
+                    if self.files.hex_chunk_kb == 0 {
+                        self.files.hex_chunk_kb = 64;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Load next").clicked() {
+                            load_more = true;
+                        }
+                        ui.add(
+                            egui::DragValue::new(&mut self.files.hex_chunk_kb)
+                                .range(1..=65536)
+                                .suffix(" KB"),
+                        );
+                    });
+                }
             }
             FilePreview::Note(text) => muted_label(ui, text.clone()),
+        }
+        if load_more {
+            self.load_more_hex();
         }
     }
 
@@ -412,6 +467,7 @@ impl App {
             self.confirm_discard(crate::app::PendingDiscard::LoadFiles(path, label));
             return;
         }
+        self.files.loaded_source = Some(self.files.source);
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = collect_file_index(&path);
             let _ = tx.send(JobMsg::FilesLoaded(label, entries, skipped));
@@ -431,11 +487,25 @@ impl App {
         self.files.selected = Some(index);
         self.files.drafts.clear();
         if entry.size > PREVIEW_CAP {
-            self.files.detail = Some(FileDetail {
-                preview: FilePreview::Note(format!(
+            // Binary files still page in as hex; text/XML over
+            // the cap stays a note (clone/extract work either way).
+            let preview = match read_indexed_prefix(&entry, 512) {
+                Ok(bytes)
+                    if modforge_core::xml::decode_bytes(&bytes)
+                        .is_none_or(|t| t.contains('\0')) =>
+                {
+                    FilePreview::Hex {
+                        loaded: bytes.len(),
+                        text: hex_dump(&bytes),
+                    }
+                }
+                _ => FilePreview::Note(format!(
                     "Too large to preview ({}); clone/extract still work.",
                     modforge_core::util::human_bytes(entry.size)
                 )),
+            };
+            self.files.detail = Some(FileDetail {
+                preview,
                 xml: None,
                 novel: Vec::new(),
                 saved_text: None,
@@ -473,7 +543,14 @@ impl App {
                         Vec::new(),
                     )
                 } else {
-                    (FilePreview::Hex(hex_dump(&bytes)), None, Vec::new())
+                    (
+                        FilePreview::Hex {
+                            loaded: bytes.len().min(512),
+                            text: hex_dump(&bytes[..bytes.len().min(512)]),
+                        },
+                        None,
+                        Vec::new(),
+                    )
                 };
                 self.files.detail = Some(FileDetail {
                     preview,
@@ -494,6 +571,35 @@ impl App {
                     show_raw: false,
                 });
             }
+        }
+    }
+
+    /// Page more binary bytes into the hex preview (chunk size
+    /// from the shared KB input, kept across clicks/files).
+    fn load_more_hex(&mut self) {
+        let Some(entry) = self
+            .files
+            .selected
+            .and_then(|i| self.files.entries.get(i).cloned())
+        else {
+            return;
+        };
+        let loaded = match self.files.detail.as_ref().map(|d| &d.preview) {
+            Some(FilePreview::Hex { loaded, .. }) => *loaded,
+            _ => return,
+        };
+        let chunk = self.files.hex_chunk_kb.max(1) * 1024;
+        let target = (loaded + chunk) as u64;
+        match read_indexed_prefix(&entry, target) {
+            Ok(bytes) => {
+                if let Some(detail) = &mut self.files.detail {
+                    detail.preview = FilePreview::Hex {
+                        loaded: bytes.len(),
+                        text: hex_dump(&bytes),
+                    };
+                }
+            }
+            Err(e) => self.error(e.to_string()),
         }
     }
 
@@ -682,31 +788,16 @@ fn xml_element_ui(
         .id_salt(path)
         .default_open(is_root)
         .show(ui, |ui| {
-            // Attributes, Materials-style rows.
+            // Attributes, Materials-style rows (width captured
+            // once per element; see widgets::attr_row).
+            let row_width = ui.available_width();
             let mut remove_attr: Option<usize> = None;
             for (i, (name, value)) in node.attrs.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_sized([240.0, 20.0], egui::Label::new(name.as_str()).truncate())
-                        .on_hover_text(name.as_str());
-                    let field_width = (ui.available_width() - 36.0).max(120.0);
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(value)
-                                .hint_text(name.as_str())
-                                .desired_width(field_width),
-                        )
-                        .changed()
-                    {
-                        *changed = true;
-                    }
-                    if ui
-                        .small_button("✕")
-                        .on_hover_text(format!("Remove {name}"))
-                        .clicked()
-                    {
-                        remove_attr = Some(i);
-                    }
-                });
+                let (row_changed, row_remove) = attr_row(ui, row_width, name, value);
+                *changed |= row_changed;
+                if row_remove {
+                    remove_attr = Some(i);
+                }
             }
             if let Some(i) = remove_attr {
                 node.attrs.remove(i);
@@ -716,7 +807,7 @@ fn xml_element_ui(
             if !node.text.trim().is_empty() || node.children.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_sized([240.0, 20.0], egui::Label::new("text"));
-                    let field_width = (ui.available_width() - 36.0).max(120.0);
+                    let field_width = (row_width - 240.0 - ui.spacing().item_spacing.x).max(80.0);
                     if ui
                         .add(
                             egui::TextEdit::multiline(&mut node.text)

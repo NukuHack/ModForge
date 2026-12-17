@@ -154,6 +154,17 @@ pub struct Toast {
     pub born: Instant,
 }
 
+/// At most this many toasts on screen at once.
+pub const MAX_TOASTS: usize = 12;
+
+/// Info/success lifetime: normal for a lone toast, divided by
+/// how many are visible — spamming ten popups makes the old
+/// ones decay much faster instead of stacking up. Floored so
+/// the newest is still readable.
+pub fn toast_lifetime(visible: usize) -> f32 {
+    (3.5 / visible.max(1) as f32).max(0.4)
+}
+
 pub enum Modal {
     Confirm {
         title: String,
@@ -230,7 +241,6 @@ pub enum PendingDiscard {
     OpenLangEditorStandalone(String, String),
     OpenScript(usize),
     ReloadScripts,
-    SwitchScriptsSource(Option<usize>),
     OpenModEdit(usize),
     OpenSettings,
     NewMod,
@@ -674,6 +684,17 @@ impl App {
             kind,
             born: Instant::now(),
         });
+        // Cap visible toasts: drop oldest info/success first,
+        // sticky warning/error only when nothing else can go
+        // (they are mirrored into the log either way).
+        while self.toasts.len() > MAX_TOASTS {
+            let drop = self
+                .toasts
+                .iter()
+                .position(|t| matches!(t.kind, ToastKind::Info | ToastKind::Success))
+                .unwrap_or(0);
+            self.toasts.remove(drop);
+        }
     }
     toast_methods!();
 
@@ -1416,6 +1437,7 @@ impl App {
                     self.materials.material_index = 0;
                     self.materials.filter_cache = None;
                     self.materials.source_label = label;
+                    self.materials.loaded_source = Some(self.materials.source);
                     self.materials.dirty = false;
                 }
                 JobMsg::FilesLoaded(label, entries, skipped) => {
@@ -1429,6 +1451,7 @@ impl App {
                     self.files.detail = None;
                     self.files.filter_cache = None;
                     self.files.source_label = label;
+                    self.files.loaded_source = Some(self.files.source);
                 }
                 JobMsg::SkinPatchDone(result) => match result {
                     Ok(msg) => self.success(msg),
@@ -1796,6 +1819,27 @@ mod smoke_tests {
         // Bounded steps, not run(): the splash spinner repaints
         // forever by design. Three frames settle caches/layout.
         harness.run_steps(3);
+    }
+
+    #[test]
+    fn toasts_cap_and_decay_faster_when_many() {
+        assert!((toast_lifetime(1) - 3.5).abs() < f32::EPSILON);
+        assert!(toast_lifetime(10) < toast_lifetime(2));
+        assert!(toast_lifetime(10) >= 0.4);
+        let mut app = test_app();
+        for i in 0..30 {
+            app.toast(ToastKind::Info, format!("t{i}"));
+        }
+        assert_eq!(app.toasts.len(), MAX_TOASTS);
+        assert_eq!(app.toasts.last().map(|t| t.text.as_str()), Some("t29"));
+        // Sticky toasts survive the cap while info ones drop.
+        let mut app = test_app();
+        app.toast(ToastKind::Error, "keep".to_owned());
+        for i in 0..30 {
+            app.toast(ToastKind::Info, format!("t{i}"));
+        }
+        assert_eq!(app.toasts.len(), MAX_TOASTS);
+        assert!(app.toasts.iter().any(|t| t.text == "keep"));
     }
 
     #[test]

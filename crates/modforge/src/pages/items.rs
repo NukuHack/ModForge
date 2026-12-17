@@ -92,6 +92,7 @@ impl App {
             let list_width = (ui.available_width() * 0.42).max(280.0);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
+                ui.set_max_width(list_width);
                 {
                     if items.is_empty() {
                         muted_label(ui, self.t("ui_no_items_to_display"));

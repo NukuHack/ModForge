@@ -86,12 +86,14 @@ impl App {
     }
 
     pub(super) fn toasts_ui(&mut self, ctx: &egui::Context) {
-        // Info/success expire; warning/error stay until clicked
-        // (click copies the text — errors are what users paste
-        // into bug reports).
+        // Info/success expire, faster the more are visible
+        // (see toast_lifetime); warning/error stay until
+        // clicked (click copies the text — errors are what
+        // users paste into bug reports), capped at MAX_TOASTS.
+        let lifetime = crate::app::toast_lifetime(self.toasts.len());
         self.toasts.retain(|t| {
             matches!(t.kind, ToastKind::Warning | ToastKind::Error)
-                || t.born.elapsed().as_secs_f32() < 3.5
+                || t.born.elapsed().as_secs_f32() < lifetime
         });
         if self.toasts.is_empty() {
             return;
