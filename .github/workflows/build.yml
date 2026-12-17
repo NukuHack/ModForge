@@ -176,20 +176,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Version comes from Cargo.toml [workspace.package]. Its patch is
-          # a floor (so a deliberate bump can skip a number), and the patch
-          # auto-increments past existing tags after that release.
+          # Version is exactly Cargo.toml [workspace.package] version.
+          # Bump it in the [Release] commit; no auto-increment.
           CARGO_VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')
-          BASE=${CARGO_VERSION%.*}
-          CARGO_PATCH=${CARGO_VERSION##*.}
-          git fetch --tags --force
-          LAST=$(git tag -l "v${BASE}.*" | sed "s/^v${BASE}\.//" | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
-          NEXT=$(( ${LAST:--1} + 1 ))
-          N=$CARGO_PATCH
-          if [ "$NEXT" -gt "$N" ]; then N=$NEXT; fi
-          echo "version=${BASE}.${N}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${BASE}.${N}" >> "$GITHUB_OUTPUT"
-          echo "Next release: v${BASE}.${N}"
+          echo "version=${CARGO_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${CARGO_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Release: v${CARGO_VERSION}"
 
   # Pure Rust: the same workspace builds natively on all six runners
   # (Linux/Windows/macOS x x64/ARM64). No Java, no webview.

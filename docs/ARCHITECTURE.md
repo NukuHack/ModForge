@@ -111,14 +111,13 @@ description in [SECURITY.md](SECURITY.md#privacy--network-surface).
 
 ## Versioning
 
-`Cargo.toml` `[workspace.package] version` is **not** the shipped
-version: its `MAJOR.MINOR` is the release line and its patch is a floor.
-CI's version job picks `max(Cargo patch, last tag patch + 1)` and stamps
-it into the binary via `MODFORGE_VERSION` at compile time. Local builds
-have no stamp and report version `dev` (shown as `vdev` in the UI,
-`ModForge dev` for `--version`) and never trigger update notices. So a
-stale-looking Cargo version (e.g. `0.6.4` while releases are at 0.6.7)
-is expected — bump it only to start a new minor line or skip a patch.
+`Cargo.toml` `[workspace.package] version` **is** the shipped
+version, exact. CI's version job reads it as-is and stamps it into
+the binary via `MODFORGE_VERSION` at compile time; there is no
+auto-increment, so bump it in the `[Release]` commit itself.
+Local builds have no stamp and report version `dev` (shown as
+`vdev` in the UI, `ModForge dev` for `--version`) and never trigger
+update notices.
 
 ## How to add a page
 

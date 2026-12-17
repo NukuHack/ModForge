@@ -3,8 +3,8 @@ resolver = "3"
 members = ["crates/modforge-core", "crates/modforge"]
 
 [workspace.package]
-# Not the shipped version: CI stamps the release patch (docs/ARCHITECTURE.md#versioning).
-version = "0.6.4"
+# Shipped version, exact: bump in the [Release] commit (docs/ARCHITECTURE.md#versioning).
+version = "0.6.8"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"

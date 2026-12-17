@@ -46,7 +46,7 @@ the retail `Tables.pak`; `gen-sbom.py` writes a CycloneDX SBOM from the locked
 Cargo dependency graph; `subset-fonts.py` rebuilds the embedded fallback fonts
 from system fonts and requires the Python `fontTools` package.
 
-Version stamping and why `Cargo.toml`'s version lags releases:
+Version stamping (Cargo.toml version is exact):
 [ARCHITECTURE.md](ARCHITECTURE.md#versioning). Update-check opt-outs and
 the network surface: [SECURITY.md](SECURITY.md).
 
@@ -94,10 +94,10 @@ The flip side: old-style messages with the tag at the end (e.g.
 `Release retry [Release]`) no longer trigger anything — the tag must be
 the first thing in the message.
 
-Bumping the release line: `MAJOR.MINOR` in `Cargo.toml`
-(`[workspace.package] version`), then `cargo update --workspace` for
-`Cargo.lock`; how the patch is picked is in
-[ARCHITECTURE.md](ARCHITECTURE.md#versioning).
+Releasing: bump `version` in `Cargo.toml`
+(`[workspace.package] version`) to the exact release version in the
+`[Release]` commit, then `cargo update --workspace` for `Cargo.lock`;
+see [ARCHITECTURE.md](ARCHITECTURE.md#versioning).
 
 Scheduled workflows: weekly `cargo audit` + `cargo deny` (audit opens/updates
 a tracking issue and fails until advisories are resolved; deny checks
