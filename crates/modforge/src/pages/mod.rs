@@ -122,7 +122,10 @@ pub struct AudioState {
     pub scrub: Option<f32>,
     /// Waveform peak bars (0..=1) for the selected file,
     /// keyed by location; computed in a worker thread.
-    pub waveform: Option<(String, Vec<f32>)>,
+    pub waveform: Option<(String, Vec<f32>, Option<std::time::Duration>)>,
+    /// Playback position offset after a recreate-and-skip
+    /// seek (Vorbis cannot seek): elapsed = offset + sink pos.
+    pub position_offset: std::time::Duration,
     /// Location a waveform decode is running for, so
     /// re-renders don't spawn duplicates and stale results
     /// for a deselected file are dropped.

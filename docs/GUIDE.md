@@ -196,8 +196,9 @@ Search matches inner path and source pak. The detail pane is a player:
 play/pause, restart, stop, elapsed/total time and a waveform of peak
 bars (decoded in the background, played part highlighted) you can
 click or drag to seek to an exact position (seeking a file that is not
-playing starts it there; a file whose length the decoder cannot report
-shows `--:--` and the bar is disabled). Pak entries decode from memory,
+playing starts it there; Vorbis reports no length and cannot seek in
+the decoder, so length comes from the Ogg container and seeking
+recreates playback at the target page). Pak entries decode from memory,
 loose files stream from disk. It also copies the
 inner path, and **Clone into mod** / **Extract to…** copy the file
 preserving its inner path, confirming before overwrite. **Load audio at

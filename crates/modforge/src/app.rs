@@ -1469,10 +1469,32 @@ impl App {
                     self.audio.source_label = label;
                     self.audio.loaded_source = Some(self.audio.source);
                 }
-                JobMsg::AudioWaveform(location, peaks) => {
+                JobMsg::AudioWaveform(location, peaks, duration) => {
                     if self.audio.waveform_pending.as_deref() == Some(location.as_str()) {
                         self.audio.waveform_pending = None;
-                        self.audio.waveform = Some((location, peaks));
+                        // Decoded duration fills in where the
+                        // decoder reports none (Vorbis).
+                        if duration.is_some() {
+                            if self.audio.playing.as_deref() == Some(location.as_str())
+                                && self.audio.duration.is_none()
+                            {
+                                self.audio.duration = duration;
+                            }
+                            if self
+                                .audio
+                                .probe
+                                .as_ref()
+                                .is_none_or(|(loc, probed)| *loc != location || probed.is_none())
+                                && self
+                                    .audio
+                                    .selected
+                                    .and_then(|i| self.audio.entries.get(i))
+                                    .is_some_and(|e| e.location() == location)
+                            {
+                                self.audio.probe = Some((location.clone(), duration));
+                            }
+                        }
+                        self.audio.waveform = Some((location, peaks, duration));
                     }
                 }
                 JobMsg::MaterialsLoaded(label, entries, skipped) => {

@@ -45,10 +45,11 @@ pub enum JobMsg {
     /// Audio page: collect .ogg/.wav from a folder/pak/game Data.
     AudioLoaded(String, Vec<modforge_core::audio::CollectedAudio>, usize),
     /// Audio page: waveform peaks for one file (location,
-    /// normalized bars; empty = decode failed). Sent by a
+    /// normalized bars, decoded duration; empty = decode
+    /// failed). Sent by a
     /// plain worker thread, not a busy job: it must not block
     /// loads or show the busy spinner.
-    AudioWaveform(String, Vec<f32>),
+    AudioWaveform(String, Vec<f32>, Option<std::time::Duration>),
     /// Materials page: collect .mtl from a folder/pak/game Data.
     MaterialsLoaded(String, Vec<crate::pages::MaterialEntryState>, usize),
     /// Files page: index of a source (names+sizes only).

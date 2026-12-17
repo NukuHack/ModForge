@@ -21,6 +21,7 @@ impl App {
             if self.audio.sink.as_ref().is_none_or(rodio::Sink::empty) {
                 self.audio.playing = None;
                 self.audio.duration = None;
+                self.audio.position_offset = std::time::Duration::ZERO;
                 self.audio.scrub = None;
             } else if self.audio.sink.as_ref().is_some_and(|s| !s.is_paused()) {
                 // Tight enough for a smooth progress bar.
@@ -268,16 +269,24 @@ impl App {
     fn audio_player_bar(&mut self, ui: &mut egui::Ui, entry: &CollectedAudio) {
         let is_current = self.audio.playing.as_deref() == Some(entry.location().as_str());
         let paused = self.audio.sink.as_ref().is_some_and(rodio::Sink::is_paused);
+        // Vorbis reports no duration: fall back to the Ogg
+        // granule probe / waveform-decoded length.
+        let waveform_duration = match &self.audio.waveform {
+            Some((location, _, duration)) if *location == entry.location() => *duration,
+            _ => None,
+        };
         let duration = if is_current {
-            self.audio.duration
+            self.audio.duration.or(waveform_duration)
         } else {
-            self.probe_duration(entry)
+            self.probe_duration(entry).or(waveform_duration)
         };
         let elapsed = if is_current {
-            self.audio
-                .sink
-                .as_ref()
-                .map_or(std::time::Duration::ZERO, rodio::Sink::get_pos)
+            self.audio.position_offset
+                + self
+                    .audio
+                    .sink
+                    .as_ref()
+                    .map_or(std::time::Duration::ZERO, rodio::Sink::get_pos)
         } else {
             std::time::Duration::ZERO
         };
@@ -300,10 +309,7 @@ impl App {
                     self.play_audio(entry);
                 }
             }
-            if ui
-                .add_enabled(duration.is_some(), egui::Button::new("Restart"))
-                .clicked()
-            {
+            if ui.button("Restart").clicked() {
                 self.seek_audio(entry, std::time::Duration::ZERO);
             }
             if ui
@@ -327,7 +333,7 @@ impl App {
         // a plain progress track stands in.
         self.ensure_waveform(entry);
         let peaks: &[f32] = match &self.audio.waveform {
-            Some((location, peaks)) if *location == entry.location() => peaks,
+            Some((location, peaks, _)) if *location == entry.location() => peaks,
             _ => &[],
         };
         let loading = peaks.is_empty()
@@ -418,7 +424,7 @@ impl App {
             .audio
             .waveform
             .as_ref()
-            .is_some_and(|(loc, _)| *loc == location);
+            .is_some_and(|(loc, _, _)| *loc == location);
         if cached || self.audio.waveform_pending.as_deref() == Some(location.as_str()) {
             return;
         }
@@ -427,8 +433,8 @@ impl App {
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
-            let peaks = compute_peaks(&entry).unwrap_or_default();
-            let _ = tx.send(JobMsg::AudioWaveform(location, peaks));
+            let (peaks, duration) = compute_waveform(&entry).unwrap_or_default();
+            let _ = tx.send(JobMsg::AudioWaveform(location, peaks, duration));
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }
@@ -441,6 +447,7 @@ impl App {
         }
         self.audio.playing = None;
         self.audio.duration = None;
+        self.audio.position_offset = std::time::Duration::ZERO;
         self.audio.scrub = None;
     }
 
@@ -456,26 +463,32 @@ impl App {
 
     /// Seek the selected file to `target`, starting playback
     /// first if it is not the current track. Seeking to/past
-    /// the end stops instead.
+    /// the end stops instead. Vorbis cannot seek in rodio
+    /// (lewton), so a failed `try_seek` recreates playback
+    /// and skips to the target; Restart is the same path
+    /// with target zero and needs no known duration.
     fn seek_audio(&mut self, entry: &CollectedAudio, target: std::time::Duration) {
         let is_current = self.audio.playing.as_deref() == Some(entry.location().as_str());
-        if !is_current {
-            self.play_audio(entry);
-            if self.audio.playing.as_deref() != Some(entry.location().as_str()) {
-                return; // playback failed, error already shown
-            }
-        }
-        if let Some(total) = self.audio.duration
+        let was_paused = is_current && self.audio.sink.as_ref().is_some_and(rodio::Sink::is_paused);
+        let known_total = self.audio.duration.or_else(|| match &self.audio.waveform {
+            Some((location, _, duration)) if *location == entry.location() => *duration,
+            _ => None,
+        });
+        if let Some(total) = known_total
             && target >= total
+            && !target.is_zero()
         {
             self.stop_audio();
             return;
         }
-        if let Some(sink) = &self.audio.sink
-            && let Err(e) = sink.try_seek(target)
+        if is_current
+            && let Some(sink) = &self.audio.sink
+            && sink.try_seek(target).is_ok()
         {
-            self.warn(format!("Cannot seek in {}: {e}", entry.location()));
+            self.audio.position_offset = std::time::Duration::ZERO;
+            return;
         }
+        self.play_audio_at(entry, target, was_paused);
     }
 
     /// Length of a file that is not playing, probed by
@@ -626,6 +639,14 @@ impl App {
     }
 
     pub(super) fn play_audio(&mut self, entry: &CollectedAudio) {
+        self.play_audio_at(entry, std::time::Duration::ZERO, false);
+    }
+
+    /// Play `entry` from `start` (recreate-and-skip seek for
+    /// formats rodio cannot seek, i.e. Vorbis). For Ogg the
+    /// skip is mostly done by slicing at a page boundary, so
+    /// only the remainder of one page is decoded-and-dropped.
+    fn play_audio_at(&mut self, entry: &CollectedAudio, start: std::time::Duration, paused: bool) {
         if self.audio.stream.is_none() {
             match rodio::OutputStream::try_default() {
                 Ok((stream, handle)) => {
@@ -644,20 +665,47 @@ impl App {
         };
         sink.stop();
         // Loose files stream from disk; pak entries read into
-        // memory (one voice line, not the whole pak).
-        let result = match &entry.loose {
-            Some(path) => std::fs::File::open(path)
-                .map_err(|e| e.to_string())
-                .and_then(|f| decode_into(sink, std::io::BufReader::new(f))),
-            None => read_audio(entry)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| decode_into(sink, std::io::Cursor::new(bytes))),
+        // memory (one voice line, not the whole pak). A seek
+        // into an Ogg reads the bytes either way so it can
+        // slice at a page boundary.
+        let ogg_seek = (!start.is_zero() && entry.extension().eq_ignore_ascii_case("ogg"))
+            .then(|| read_audio_bytes(entry))
+            .flatten()
+            .and_then(|bytes| ogg_seek_slice(&bytes, start));
+        let result = if let Some((bytes, remainder)) = ogg_seek {
+            decode_into(sink, std::io::Cursor::new(bytes), remainder)
+        } else {
+            match &entry.loose {
+                Some(path) => std::fs::File::open(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|f| decode_into(sink, std::io::BufReader::new(f), start)),
+                None => read_audio(entry)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| decode_into(sink, std::io::Cursor::new(bytes), start)),
+            }
         };
         match result {
             Ok(duration) => {
-                sink.play();
+                // Decoder duration wins; Ogg granule probe /
+                // waveform length fill in for Vorbis (None).
+                let duration = duration
+                    .or_else(|| match &self.audio.probe {
+                        Some((location, probed)) if *location == entry.location() => *probed,
+                        _ => None,
+                    })
+                    .or_else(|| match &self.audio.waveform {
+                        Some((location, _, decoded)) if *location == entry.location() => *decoded,
+                        _ => None,
+                    })
+                    .or_else(|| probe_duration_of(entry));
+                if paused {
+                    sink.pause();
+                } else {
+                    sink.play();
+                }
                 self.audio.playing = Some(entry.location());
                 self.audio.duration = duration;
+                self.audio.position_offset = start;
                 self.audio.probe = Some((entry.location(), duration));
                 self.audio.scrub = None;
             }
@@ -669,12 +717,27 @@ impl App {
 fn decode_into<R: std::io::Read + std::io::Seek + Send + Sync + 'static>(
     sink: &rodio::Sink,
     reader: R,
+    skip: std::time::Duration,
 ) -> Result<Option<std::time::Duration>, String> {
     use rodio::Source as _;
     let source = rodio::Decoder::new(reader).map_err(|e| e.to_string())?;
     let duration = source.total_duration();
-    sink.append(source.convert_samples::<f32>());
+    let source = source.convert_samples::<f32>();
+    if skip.is_zero() {
+        sink.append(source);
+    } else {
+        sink.append(source.skip_duration(skip));
+    }
     Ok(duration)
+}
+
+/// Raw bytes of an entry, loose or pak (seek slicing and
+/// Ogg probing need the container, not a stream).
+fn read_audio_bytes(entry: &CollectedAudio) -> Option<Vec<u8>> {
+    match &entry.loose {
+        Some(path) => std::fs::read(path).ok(),
+        None => read_audio(entry).ok(),
+    }
 }
 
 enum AudioAction {
@@ -707,7 +770,7 @@ fn seek_target(total: std::time::Duration, frac: f32) -> std::time::Duration {
 const WAVEFORM_BARS: usize = 320;
 const MAX_WAVEFORM_FRAMES: u64 = 100_000_000;
 
-fn compute_peaks(entry: &CollectedAudio) -> Option<Vec<f32>> {
+fn compute_waveform(entry: &CollectedAudio) -> Option<(Vec<f32>, Option<std::time::Duration>)> {
     if let Some(path) = &entry.loose {
         let file = std::fs::File::open(path).ok()?;
         peaks_from(std::io::BufReader::new(file))
@@ -719,14 +782,16 @@ fn compute_peaks(entry: &CollectedAudio) -> Option<Vec<f32>> {
 
 fn peaks_from<R: std::io::Read + std::io::Seek + Send + Sync + 'static>(
     reader: R,
-) -> Option<Vec<f32>> {
+) -> Option<(Vec<f32>, Option<std::time::Duration>)> {
     use rodio::Source as _;
     let decoder = rodio::Decoder::new(reader).ok()?;
     let channels = usize::from(decoder.channels()).max(1);
+    let sample_rate = decoder.sample_rate();
     let mut chunks: Vec<f32> = Vec::new();
     let mut frame_peak = 0.0f32;
     let mut chunk_peak = 0.0f32;
     let mut frames = 0u64;
+    let mut capped = false;
     for (i, sample) in decoder.convert_samples::<f32>().enumerate() {
         frame_peak = frame_peak.max(sample.abs());
         if (i + 1) % channels == 0 {
@@ -738,6 +803,7 @@ fn peaks_from<R: std::io::Read + std::io::Seek + Send + Sync + 'static>(
                 chunk_peak = 0.0;
             }
             if frames >= MAX_WAVEFORM_FRAMES {
+                capped = true;
                 break;
             }
         }
@@ -745,7 +811,12 @@ fn peaks_from<R: std::io::Read + std::io::Seek + Send + Sync + 'static>(
     if chunk_peak > 0.0 || chunks.is_empty() {
         chunks.push(chunk_peak);
     }
-    Some(bucket_peaks(&chunks, WAVEFORM_BARS))
+    // Duration from decoded frames: the Vorbis decoder
+    // reports none. Capped decode covers only a prefix, so
+    // its length is not the track length.
+    let duration = (!capped && sample_rate > 0 && frames > 0)
+        .then(|| std::time::Duration::from_secs_f64(frames as f64 / f64::from(sample_rate)));
+    Some((bucket_peaks(&chunks, WAVEFORM_BARS), duration))
 }
 
 /// Fold chunk peaks into at most `bars` bars (max per
@@ -771,6 +842,13 @@ fn bucket_peaks(chunks: &[f32], bars: usize) -> Vec<f32> {
 
 fn probe_duration_of(entry: &CollectedAudio) -> Option<std::time::Duration> {
     use rodio::Source as _;
+    // Vorbis: decoder reports no duration; the Ogg container
+    // knows (last page granule / sample rate).
+    if entry.extension().eq_ignore_ascii_case("ogg")
+        && let Some(duration) = read_audio_bytes(entry).and_then(|b| ogg_duration(&b))
+    {
+        return Some(duration);
+    }
     if let Some(path) = &entry.loose {
         let file = std::fs::File::open(path).ok()?;
         rodio::Decoder::new(std::io::BufReader::new(file))
@@ -782,6 +860,113 @@ fn probe_duration_of(entry: &CollectedAudio) -> Option<std::time::Duration> {
             .ok()?
             .total_duration()
     }
+}
+
+/// One Ogg page found by walking the container (pages are
+/// contiguous; walking avoids false `OggS` inside audio data).
+struct OggPage {
+    offset: usize,
+    /// Sample position at the end of the last packet that
+    /// completes in this page; -1 when none does.
+    granule: i64,
+    header_type: u8,
+}
+
+fn ogg_pages(bytes: &[u8]) -> Vec<OggPage> {
+    let mut pages = Vec::new();
+    let mut offset = 0usize;
+    while offset + 27 <= bytes.len() && &bytes[offset..offset + 4] == b"OggS" {
+        let segments = usize::from(bytes[offset + 26]);
+        let table_end = offset + 27 + segments;
+        if table_end > bytes.len() {
+            break;
+        }
+        let payload: usize = bytes[offset + 27..table_end]
+            .iter()
+            .map(|&n| usize::from(n))
+            .sum();
+        let len = 27 + segments + payload;
+        if offset + len > bytes.len() {
+            break;
+        }
+        let granule = i64::from_le_bytes(
+            bytes[offset + 6..offset + 14]
+                .try_into()
+                .expect("granule slice is 8 bytes"),
+        );
+        pages.push(OggPage {
+            offset,
+            granule,
+            header_type: bytes[offset + 5],
+        });
+        offset += len;
+    }
+    pages
+}
+
+/// Vorbis sample rate from the identification header
+/// (`\x01vorbis`, version, channels, rate).
+fn ogg_sample_rate(bytes: &[u8]) -> Option<u32> {
+    let at = bytes.windows(7).position(|w| w == b"\x01vorbis")?;
+    let rate = u32::from_le_bytes(bytes.get(at + 12..at + 16)?.try_into().ok()?);
+    (rate > 0).then_some(rate)
+}
+
+/// Track length from the container: last page granule is
+/// the total sample count.
+fn ogg_duration(bytes: &[u8]) -> Option<std::time::Duration> {
+    let rate = ogg_sample_rate(bytes)?;
+    let frames = ogg_pages(bytes)
+        .iter()
+        .map(|page| page.granule)
+        .filter(|&granule| granule > 0)
+        .max()?;
+    Some(std::time::Duration::from_secs_f64(
+        frames as f64 / f64::from(rate),
+    ))
+}
+
+/// Slice an Ogg stream for playback starting near `target`:
+/// header pages plus audio pages from the last page that
+/// starts at or before the target, and the remainder to
+/// skip by decoding. A page that does not continue a packet
+/// starts exactly at the previous page's granule.
+fn ogg_seek_slice(
+    bytes: &[u8],
+    target: std::time::Duration,
+) -> Option<(Vec<u8>, std::time::Duration)> {
+    let rate = ogg_sample_rate(bytes)?;
+    let pages = ogg_pages(bytes);
+    // Header pages (id/comment/setup) carry granule 0; audio
+    // starts at the first page past them.
+    let first_audio = pages.iter().position(|page| page.granule > 0)?;
+    let header_end = pages[first_audio].offset;
+    let target_frames = target.as_secs_f64() * f64::from(rate);
+    let mut chosen: Option<(usize, f64)> = None; // (page index, start frames)
+    let mut prev_granule = 0i64;
+    for (i, page) in pages.iter().enumerate().skip(first_audio) {
+        // Continued packet: its start samples live in the
+        // previous page, so this page is not a clean entry.
+        if page.header_type & 1 == 0 {
+            let start = prev_granule.max(0) as f64;
+            if start <= target_frames {
+                chosen = Some((i, start));
+            }
+        }
+        if page.granule >= 0 {
+            prev_granule = page.granule;
+        }
+    }
+    let (index, start_frames) = chosen?;
+    if index == first_audio && start_frames == 0.0 {
+        return None; // plain decode-and-skip is the same
+    }
+    let mut sliced = bytes[..header_end].to_vec();
+    sliced.extend_from_slice(&bytes[pages[index].offset..]);
+    let remainder = std::time::Duration::from_secs_f64(
+        ((target_frames - start_frames) / f64::from(rate)).max(0.0),
+    );
+    Some((sliced, remainder))
 }
 
 #[cfg(test)]
@@ -815,8 +1000,58 @@ mod tests {
             loose: None,
             size: bytes.len() as u64,
         };
-        // No loose/pak source: compute_peaks must fail soft.
-        assert!(super::compute_peaks(&entry).is_none());
+        // No loose/pak source: compute_waveform must fail soft.
+        assert!(super::compute_waveform(&entry).is_none());
+    }
+
+    #[test]
+    fn ogg_duration_from_granule_and_waveform() {
+        // Regression: rodio's Vorbis decoder reports no
+        // total_duration and cannot seek, so length comes
+        // from the Ogg container / decoded frames. Fixture:
+        // 1600 frames at 8 kHz = 0.2 s.
+        use rodio::Source as _;
+        use std::time::Duration;
+        let bytes = include_bytes!("../../tests/fixtures/tone.ogg");
+        let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes.to_vec()))
+            .expect("ogg vorbis fixture decodes");
+        assert_eq!(decoder.total_duration(), None);
+        let expected = Duration::from_millis(200);
+        assert_eq!(super::ogg_duration(bytes), Some(expected));
+        let (peaks, duration) =
+            super::peaks_from(std::io::Cursor::new(bytes.to_vec())).expect("peaks decode");
+        assert!(!peaks.is_empty());
+        // Decoded frames include encoder padding, so this is
+        // approximate; the granule length above is exact and
+        // takes precedence wherever both are known.
+        assert!(duration.is_some_and(|d| d >= expected && d < Duration::from_millis(300)));
+        // Seek slice: single audio page, so no slicing; the
+        // caller decode-and-skips instead. Garbage is None.
+        assert!(super::ogg_seek_slice(bytes, Duration::from_millis(100)).is_none());
+        assert!(super::ogg_duration(b"not ogg").is_none());
+    }
+
+    #[test]
+    fn ogg_seek_slice_decodes_from_mid_stream() {
+        // 20 s multi-page fixture: slicing at 10 s must give
+        // a stream lewton accepts (headers + mid pages), with
+        // only a sub-page remainder left to skip and about
+        // 10 s of samples after it.
+        use rodio::Source as _;
+        use std::time::Duration;
+        let bytes = include_bytes!("../../tests/fixtures/tone-long.ogg");
+        assert_eq!(super::ogg_duration(bytes), Some(Duration::from_secs(20)));
+        let (sliced, remainder) =
+            super::ogg_seek_slice(bytes, Duration::from_secs(10)).expect("slice at 10s");
+        assert!(remainder < Duration::from_millis(1100), "{remainder:?}");
+        assert!(sliced.len() < bytes.len());
+        let decoder =
+            rodio::Decoder::new(std::io::Cursor::new(sliced)).expect("sliced ogg decodes");
+        let rate = u64::from(decoder.sample_rate());
+        let channels = u64::from(decoder.channels());
+        let frames = decoder.skip_duration(remainder).count() as u64 / channels;
+        let secs = frames as f64 / rate as f64;
+        assert!((9.5..10.5).contains(&secs), "remaining {secs}s");
     }
 
     #[test]
