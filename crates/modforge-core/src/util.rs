@@ -4,6 +4,14 @@ use crate::error::Result;
 use std::fmt::Write as _;
 use std::path::Path;
 
+/// FxHash collections for short-key hot pools (interning, dedup,
+/// relation ids): SipHash's DoS resistance buys nothing for local
+/// game data and costs most on exactly these keys.
+pub type FastMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
+pub type FastSet<T> = std::collections::HashSet<T, rustc_hash::FxBuildHasher>;
+pub type FastIndexMap<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
+pub type FastIndexSet<T> = indexmap::IndexSet<T, rustc_hash::FxBuildHasher>;
+
 pub const XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>";
 pub const STORM_HEADER: &str = "<!DOCTYPE storm SYSTEM \"storm.dtd\">";
 

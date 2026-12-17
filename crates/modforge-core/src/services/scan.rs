@@ -1,4 +1,4 @@
-use super::items::{read_items_from_root, GenericItems, SeenItems};
+use super::items::{dedupe_items, read_items_from_root, GenericItems};
 use crate::model::ItemPath;
 use crate::xml::parse;
 use std::path::{Path, PathBuf};
@@ -300,14 +300,13 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                 return Ok((ScanKind::GameXml, doc.entry_count()));
             }
             let mut items = Vec::new();
-            let mut seen = SeenItems::new();
             read_items_from_root(
                 &root,
                 &ItemPath::new(None, name),
                 &mut items,
-                &mut seen,
                 GenericItems::Include,
             );
+            let items = dedupe_items(items);
             if items.is_empty()
                 && let Some(doc) = crate::formats::GameXml::from_root(&root, true)
             {
@@ -781,14 +780,13 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
         return AuditOutcome::Used;
     }
     let mut items = Vec::new();
-    let mut seen = SeenItems::new();
     read_items_from_root(
         &root,
         &ItemPath::new(None, name),
         &mut items,
-        &mut seen,
         GenericItems::Skip,
     );
+    let items = dedupe_items(items);
     let unknown_rows = unknown_row_shapes(&root);
     if !items.is_empty() {
         if unknown_rows.is_empty() {

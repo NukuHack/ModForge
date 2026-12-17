@@ -6,7 +6,7 @@ use crate::data_tables::{BUFF_PARAMS, ENTRIES, VALUE_ENUMS};
 use crate::language::Language;
 use crate::util::{format_double, format_double_java, parse_double, stem_of};
 use crate::xml::XmlNode;
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -14,9 +14,8 @@ use std::fmt::Write as _;
 /// so each map is distinct even for equal value types.
 macro_rules! lazy_map {
     ($value:ty, $build:expr_2021) => {{
-        use std::collections::HashMap;
         use std::sync::OnceLock;
-        static MAP: OnceLock<HashMap<&'static str, $value>> = OnceLock::new();
+        static MAP: OnceLock<crate::util::FastMap<&'static str, $value>> = OnceLock::new();
         MAP.get_or_init(|| $build)
     }};
 }
@@ -29,7 +28,7 @@ impl ItemEntry {
     #[must_use]
     pub fn by_class(class: &str) -> Option<&'static ItemEntry> {
         lazy_map!(&'static ItemEntry, {
-            let mut map = HashMap::new();
+            let mut map = crate::util::FastMap::default();
             for e in ENTRIES {
                 map.entry(e.class).or_insert(e);
             }
@@ -41,7 +40,7 @@ impl ItemEntry {
     #[must_use]
     pub fn by_xml_obj_name(name: &str) -> Option<&'static ItemEntry> {
         lazy_map!(&'static ItemEntry, {
-            let mut map = HashMap::new();
+            let mut map = crate::util::FastMap::default();
             for e in ENTRIES {
                 map.entry(e.xml_obj_name).or_insert(e);
             }
@@ -355,8 +354,8 @@ pub fn intern(text: &str) -> &'static str {
     // attribute names millions of times; even a shared RwLock read
     // per attribute serializes cores.
     thread_local! {
-        static CACHE: std::cell::RefCell<IndexSet<&'static str>> =
-            std::cell::RefCell::new(IndexSet::new());
+        static CACHE: std::cell::RefCell<crate::util::FastIndexSet<&'static str>> =
+            std::cell::RefCell::new(crate::util::FastIndexSet::default());
     }
     if let Some(s) = CACHE.with(|c| c.borrow().get(text).copied()) {
         return s;
@@ -369,10 +368,9 @@ pub fn intern(text: &str) -> &'static str {
 }
 
 fn intern_global(text: &str) -> &'static str {
-    use indexmap::IndexSet;
     use std::sync::{OnceLock, RwLock};
-    static POOL: OnceLock<RwLock<IndexSet<&'static str>>> = OnceLock::new();
-    let pool = POOL.get_or_init(|| RwLock::new(IndexSet::new()));
+    static POOL: OnceLock<RwLock<crate::util::FastIndexSet<&'static str>>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| RwLock::new(crate::util::FastIndexSet::default()));
     // read-mostly: after warmup nearly every intern is a shared read,
     // so parallel table loading doesn't serialize on this lock
     if let Some(s) = pool.read().unwrap_or_else(|e| e.into_inner()).get(text) {

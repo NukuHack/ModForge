@@ -2145,6 +2145,7 @@ dependencies = [
  "image",
  "indexmap",
  "quick-xml 0.42.0",
+ "rustc-hash 2.1.4",
  "rustls",
  "rusty_dds",
  "serde_json",

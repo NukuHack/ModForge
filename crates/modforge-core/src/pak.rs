@@ -173,6 +173,23 @@ where
     T: Send,
     F: Fn(&str, &[u8]) -> T + Sync,
 {
+    map_entries_parallel_budget(path, keep, map, usize::MAX)
+}
+
+/// [`map_entries_parallel`] with a worker budget, for callers
+/// already parallel over paks: nested pools otherwise spawn
+/// cores² workers, each re-opening the pak and re-parsing its
+/// central directory.
+pub fn map_entries_parallel_budget<T, F>(
+    path: &Path,
+    keep: impl Fn(&str) -> bool,
+    map: F,
+    budget: usize,
+) -> Vec<T>
+where
+    T: Send,
+    F: Fn(&str, &[u8]) -> T + Sync,
+{
     let Ok(mut zip) = open_pak(path) else {
         return Vec::new();
     };
@@ -193,6 +210,7 @@ where
     drop(zip);
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
+        .min(budget.max(1))
         .min(wanted.len().max(1));
     if threads <= 1 {
         let Ok(entries) = read_entries_filtered(path, keep) else {

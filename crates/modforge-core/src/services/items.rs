@@ -1,6 +1,6 @@
 use crate::error::Result;
 use crate::model::{AttrValue, Attribute, ItemEntry, ItemPath, ModData, ModItem};
-use crate::pak::{map_entries_parallel, safe_join};
+use crate::pak::{map_entries_parallel_budget, safe_join};
 use crate::paths::mod_staging;
 use crate::storm::Storm;
 use crate::util::{
@@ -75,7 +75,8 @@ fn indexed_child_names(children: &[XmlNode]) -> Vec<String> {
             })
             .collect();
     }
-    let mut counts: IndexMap<&str, (usize, usize)> = IndexMap::new();
+    let mut counts: crate::util::FastIndexMap<&str, (usize, usize)> =
+        crate::util::FastIndexMap::default();
     for child in children {
         counts.entry(child.tag.as_str()).or_default().0 += 1;
     }
@@ -144,7 +145,7 @@ fn generic_entry(
     file_stem: &str,
     element: &XmlNode,
 ) -> &'static ItemEntry {
-    use std::collections::HashMap;
+    use crate::util::FastMap;
     use std::sync::{Mutex, OnceLock};
     let id_key = element
         .attrs
@@ -160,8 +161,8 @@ fn generic_entry(
     // `&'static ItemEntry` and outlive the parse (and the mod), so a
     // lifetime here would infect ModItem and everything above it.
     type Key = (&'static str, &'static str, &'static str, &'static str);
-    static CACHE: OnceLock<Mutex<HashMap<Key, &'static ItemEntry>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    static CACHE: OnceLock<Mutex<FastMap<Key, &'static ItemEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(FastMap::default()));
     let key: Key = (
         crate::model::intern(tag),
         crate::model::intern(parent),
@@ -190,35 +191,56 @@ fn generic_entry(
 /// become generic items under [`GenericItems::Include`] (mod data; base-game load
 /// skips them to keep startup/memory bounded).
 pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModItem>) {
-    let mut seen: SeenItems = sink
-        .iter()
-        .map(|i| (i.entry.class, i.id.clone(), i.path))
-        .collect();
     if let Some(root) = parse(bytes) {
+        let mut fresh = Vec::new();
         read_items_from_root(
             &root,
             &ItemPath::parse(source_path),
-            sink,
-            &mut seen,
+            &mut fresh,
             GenericItems::Include,
+        );
+        // Dedupe against the sink and within the fresh rows,
+        // borrowed keys only (no id clones).
+        let mut seen: crate::util::FastSet<(&str, &str, ItemPath)> = sink
+            .iter()
+            .map(|i| (i.entry.class, i.id.as_str(), i.path))
+            .collect();
+        let mut keep = vec![false; fresh.len()];
+        for (i, item) in fresh.iter().enumerate() {
+            keep[i] = seen.insert((item.entry.class, item.id.as_str(), item.path));
+        }
+        drop(seen);
+        sink.extend(
+            fresh
+                .into_iter()
+                .zip(keep)
+                .filter_map(|(item, keep)| keep.then_some(item)),
         );
     }
 }
 
-pub(super) type SeenItems = indexmap::IndexSet<(&'static str, String, ItemPath)>;
-
-fn push_unique(sink: &mut Vec<ModItem>, seen: &mut SeenItems, item: ModItem) {
-    // HashSet dedupe: `sink.contains` per row made loading O(n^2).
-    if seen.insert((item.entry.class, item.id.clone(), item.path)) {
-        sink.push(item);
+/// Drop exact duplicates (class, id, path), first occurrence
+/// wins, order preserved. Borrowed keys + FxHash: the old
+/// per-file and per-merge `IndexSet<(_, String, _)>` cloned
+/// every id twice and hashed with SipHash.
+pub(super) fn dedupe_items(items: Vec<ModItem>) -> Vec<ModItem> {
+    let mut seen: crate::util::FastSet<(&str, &str, ItemPath)> =
+        crate::util::FastSet::with_capacity_and_hasher(items.len(), Default::default());
+    let mut keep = vec![false; items.len()];
+    for (i, item) in items.iter().enumerate() {
+        keep[i] = seen.insert((item.entry.class, item.id.as_str(), item.path));
     }
+    items
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(item, keep)| keep.then_some(item))
+        .collect()
 }
 
 pub(super) fn read_items_from_root(
     root: &XmlNode,
     source_path: &ItemPath,
     sink: &mut Vec<ModItem>,
-    seen: &mut SeenItems,
     generic: GenericItems,
 ) {
     if let Some(entry) = ItemEntry::by_xml_obj_name(&root.tag) {
@@ -249,7 +271,7 @@ pub(super) fn read_items_from_root(
             item_from_element(root, entry, source_path)
         };
         item.path = *source_path;
-        push_unique(sink, seen, item);
+        sink.push(item);
         return;
     }
     let file_stem = source_path
@@ -272,9 +294,219 @@ pub(super) fn read_items_from_root(
                 None => continue,
             };
             let item = item_from_element(element, entry, source_path);
-            push_unique(sink, seen, item);
+            sink.push(item);
         }
     }
+}
+
+/// Streaming base-game table parse: quick-xml events straight
+/// to items, no `XmlNode` tree for the document (each tag and
+/// attribute name was allocated, then thrown away after
+/// interning). Only for the base-game load (`GenericItems::Skip`
+/// under libs/tables|libs/storm); editors/Files/mod load keep
+/// the tree parser. `None` = fall back to the tree parser
+/// (root is itself an item, UTF-16, malformed, too deep) —
+/// output must be identical either way (equivalence test).
+fn read_table_items_streaming(bytes: &[u8], source_path: &ItemPath) -> Option<Vec<ModItem>> {
+    use quick_xml::events::Event;
+    let text = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        Some(rest) => std::str::from_utf8(rest).ok()?,
+        None if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) => {
+            return None;
+        }
+        None => std::str::from_utf8(bytes).ok()?,
+    };
+    let mut reader = quick_xml::Reader::from_str(text);
+    reader.config_mut().trim_text(false);
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    let mut root_seen = false;
+    // Current row being collected: (entry, attrs, tree stack).
+    // Tree rows build their subtree; flat rows skip theirs.
+    let mut row: Option<(&'static ItemEntry, String, Vec<Attribute>, Vec<XmlNode>)> = None;
+    let mut row_depth = 0usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                depth += 1;
+                if depth > 256 {
+                    return None;
+                }
+                if !root_seen {
+                    root_seen = true;
+                    if ItemEntry::by_xml_obj_name(e.name().as_ref()).is_some() {
+                        return None; // whole file is one item: tree path
+                    }
+                    continue;
+                }
+                if let Some((_, _, _, stack)) = &mut row {
+                    if !stack.is_empty() {
+                        stack.push(stream_node(&e)?);
+                    }
+                    continue;
+                }
+                if depth == 3 {
+                    row = start_row(&e)?;
+                    row_depth = depth;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if !root_seen {
+                    root_seen = true;
+                    if ItemEntry::by_xml_obj_name(e.name().as_ref()).is_some() {
+                        return None;
+                    }
+                    continue;
+                }
+                if let Some((_, _, _, stack)) = &mut row {
+                    if !stack.is_empty() {
+                        let node = stream_node(&e)?;
+                        stack.last_mut()?.children.push(node);
+                    }
+                    continue;
+                }
+                if depth == 2
+                    && let Some((entry, id, attrs, _)) = start_row(&e)?
+                {
+                    items.push(ModItem::with_attributes(entry, id, *source_path, attrs));
+                }
+            }
+            Ok(Event::End(_)) => {
+                if depth == 0 {
+                    return None;
+                }
+                if let Some((entry, id, attrs, stack)) = &mut row
+                    && depth >= row_depth
+                {
+                    if stack.len() > 1 {
+                        let node = stack.pop()?;
+                        stack.last_mut()?.children.push(node);
+                        depth -= 1;
+                        continue;
+                    }
+                    // Row closes: tree rows get child attributes.
+                    let mut attrs = std::mem::take(attrs);
+                    if entry.is_tree {
+                        let root = stack.pop()?;
+                        attrs.extend(tree_child_attributes(&root));
+                    }
+                    let entry = *entry;
+                    let id = std::mem::take(id);
+                    row = None;
+                    items.push(ModItem::with_attributes(entry, id, *source_path, attrs));
+                }
+                depth -= 1;
+            }
+            Ok(Event::Text(e)) => {
+                if let Some((_, _, _, stack)) = &mut row
+                    && let Some(top) = stack.last_mut()
+                {
+                    top.text
+                        .push_str(&e.xml_content(quick_xml::XmlVersion::Implicit1_0));
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if let Some((_, _, _, stack)) = &mut row
+                    && let Some(top) = stack.last_mut()
+                {
+                    let name: &str = &e;
+                    const ENTITIES: &[(&str, char)] = &[
+                        ("lt", '<'),
+                        ("gt", '>'),
+                        ("amp", '&'),
+                        ("quot", '"'),
+                        ("apos", '\''),
+                        ("nbsp", ' '),
+                    ];
+                    if let Some(ch) = ENTITIES
+                        .iter()
+                        .find(|(n, _)| *n == name)
+                        .map(|(_, ch)| *ch)
+                        .or_else(|| e.resolve_char_ref().ok().flatten())
+                    {
+                        top.text.push(ch);
+                    } else {
+                        use std::fmt::Write as _;
+                        let _ = write!(top.text, "&{name};");
+                    }
+                }
+            }
+            Ok(Event::CData(e)) => {
+                if let Some((_, _, _, stack)) = &mut row
+                    && let Some(top) = stack.last_mut()
+                {
+                    top.text.push_str(e.as_ref());
+                }
+            }
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    (depth == 0 && root_seen).then_some(items)
+}
+
+fn stream_node(e: &quick_xml::events::BytesStart) -> Option<XmlNode> {
+    let mut node = XmlNode::new(e.name().as_ref().to_owned());
+    for attr in e.attributes() {
+        let attr = attr.ok()?;
+        node.attrs.push((
+            attr.key.as_ref().to_owned(),
+            attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .ok()?
+                .into_owned(),
+        ));
+    }
+    Some(node)
+}
+
+/// Begin a row element; `None` outer = malformed (fall back),
+/// inner `None` = unregistered row, skipped like the tree path
+/// under `GenericItems::Skip`.
+#[allow(
+    clippy::type_complexity,
+    reason = "row state tuple, local to streaming parser"
+)]
+fn start_row(
+    e: &quick_xml::events::BytesStart,
+) -> Option<Option<(&'static ItemEntry, String, Vec<Attribute>, Vec<XmlNode>)>> {
+    let Some(entry) = ItemEntry::by_xml_obj_name(e.name().as_ref()) else {
+        return Some(None);
+    };
+    let mut attrs = Vec::new();
+    let mut raw: Vec<(&'static str, String)> = Vec::new();
+    for attr in e.attributes() {
+        let attr = attr.ok()?;
+        let value = attr
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .ok()?;
+        if entry.id_keys().any(|k| k == attr.key.as_ref()) {
+            raw.push((
+                crate::model::intern(attr.key.as_ref()),
+                value.clone().into_owned(),
+            ));
+        }
+        // Attribute::create interns the borrowed name: no
+        // per-row name allocation survives.
+        attrs.push(Attribute::create(attr.key.as_ref(), &value));
+    }
+    // Raw id text, exactly like ItemEntry::id_of on the tree
+    // path (typed conversion must not rewrite "007" to "7").
+    let id = entry
+        .id_keys()
+        .map(|key| {
+            raw.iter()
+                .find(|(n, _)| *n == key)
+                .map_or("", |(_, v)| v.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+    let stack = if entry.is_tree {
+        vec![stream_node(e)?]
+    } else {
+        Vec::new()
+    };
+    Some(Some((entry, id, attrs, stack)))
 }
 
 /// Load items from every non-ignored `.pak` directly inside `data_dir`.
@@ -306,28 +538,39 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> Vec<Mo
                 })
         })
         .collect();
-    // Paks in parallel too: Tables.pak dominates, but IPL/DLC paks
-    // each add their own central-directory + decompress time.
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(paks.len().max(1));
-    let parts: Vec<Vec<ModItem>> = if threads <= 1 || paks.len() <= 1 {
+    // Biggest pak first (slot index keeps merge order
+    // deterministic): Tables.pak dominates, starting it last
+    // left cores idle at the tail. Work order is by size,
+    // result order stays the sorted-name order.
+    let mut order: Vec<usize> = (0..paks.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(std::fs::metadata(&paks[i]).map_or(0, |m| m.len())));
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    // Outer x inner thread budget: two pak workers, each with
+    // cores/2 entry workers. Literal cores/outer with outer =
+    // cores would give the dominant pak one thread; two outer
+    // keeps the biggest paks (started first) fed.
+    let outer = cores.min(2).min(paks.len().max(1));
+    let inner_budget = (cores / outer.max(1)).max(1);
+    let parts: Vec<Vec<ModItem>> = if outer <= 1 || paks.len() <= 1 {
         paks.iter()
-            .map(|pak| load_pak_items(pak, generic))
+            .map(|pak| load_pak_items(pak, generic, cores))
             .collect()
     } else {
         let next = std::sync::atomic::AtomicUsize::new(0);
-        // Workers return (slot, items) through their join handles
-        // instead of writing into Mutex slots; order restored after.
         let mut done: Vec<(usize, Vec<ModItem>)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..threads)
+            let handles: Vec<_> = (0..outer)
                 .map(|_| {
                     scope.spawn(|| {
                         let mut mine = Vec::new();
                         loop {
                             let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(pak) = paks.get(slot) else { break };
-                            mine.push((slot, load_pak_items(pak, generic)));
+                            let Some(&pak_index) = order.get(slot) else {
+                                break;
+                            };
+                            mine.push((
+                                pak_index,
+                                load_pak_items(&paks[pak_index], generic, inner_budget),
+                            ));
                         }
                         mine
                     })
@@ -350,13 +593,10 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> Vec<Mo
 fn merge_item_parts(parts: Vec<Vec<ModItem>>) -> Vec<ModItem> {
     let total: usize = parts.iter().map(Vec::len).sum();
     let mut items = Vec::with_capacity(total);
-    let mut seen = SeenItems::with_capacity(total);
     for part in parts {
-        for item in part {
-            push_unique(&mut items, &mut seen, item);
-        }
+        items.extend(part);
     }
-    items
+    dedupe_items(items)
 }
 
 /// Base-game entry filter: only XML that can hold registered table
@@ -375,21 +615,29 @@ fn base_game_table_entry(name: &str) -> bool {
     // Registered file stems, lowercased once: the old code
     // lowercased the whole entry path and linearly scanned all
     // 185 registry entries for every XML name in every pak.
-    static STEMS: std::sync::OnceLock<indexmap::IndexSet<String>> = std::sync::OnceLock::new();
+    static STEMS: std::sync::OnceLock<crate::util::FastSet<String>> = std::sync::OnceLock::new();
     let stems = STEMS.get_or_init(|| {
         ItemEntry::all()
             .iter()
             .map(|entry| entry.file_name.to_ascii_lowercase())
             .collect()
     });
-    stems.contains(&stem_of(name).to_ascii_lowercase())
+    // Case-insensitive lookup without allocating a lowercased
+    // stem per entry name: stems are short ASCII, scan the set
+    // only on the (rare) mixed-case path.
+    let stem = stem_of(name);
+    if stem.bytes().all(|b| !b.is_ascii_uppercase()) {
+        stems.contains(stem)
+    } else {
+        stems.iter().any(|s| s.eq_ignore_ascii_case(stem))
+    }
 }
 
 /// Parse one pak's XML tables: decompress+parse fused in parallel
 /// across cores, merged in entry order.
-fn load_pak_items(pak: &Path, generic: GenericItems) -> Vec<ModItem> {
+fn load_pak_items(pak: &Path, generic: GenericItems, budget: usize) -> Vec<ModItem> {
     let pak_name = os_string(pak.file_name());
-    let parts = map_entries_parallel(
+    let parts = map_entries_parallel_budget(
         pak,
         |n| {
             if generic == GenericItems::Include {
@@ -399,19 +647,23 @@ fn load_pak_items(pak: &Path, generic: GenericItems) -> Vec<ModItem> {
             }
         },
         |name, data| {
+            let source = ItemPath::new(Some(&pak_name), name);
+            // Base-game table files stream; everything else
+            // (mod load, file-handler roots) uses the tree.
+            if generic == GenericItems::Skip
+                && (crate::util::contains_ignore_case(name, "libs/tables/")
+                    || crate::util::contains_ignore_case(name, "libs/storm/"))
+                && let Some(items) = read_table_items_streaming(data, &source)
+            {
+                return items;
+            }
             let mut items = Vec::new();
-            let mut seen = SeenItems::new();
             if let Some(root) = parse(data) {
-                read_items_from_root(
-                    &root,
-                    &ItemPath::new(Some(&pak_name), name),
-                    &mut items,
-                    &mut seen,
-                    generic,
-                );
+                read_items_from_root(&root, &source, &mut items, generic);
             }
             items
         },
+        budget,
     );
     merge_item_parts(parts)
 }
@@ -652,4 +904,60 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
         write_table_file(out, rows)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+
+    fn summarize(items: &[ModItem]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| {
+                let attrs: Vec<String> = i
+                    .attributes()
+                    .iter()
+                    .map(|a| format!("{}={}", a.name, a.serialize()))
+                    .collect();
+                format!("{}|{}|{}", i.entry.class, i.id, attrs.join(","))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn streaming_matches_tree_parse() {
+        // Flat rows, numeric-looking id (raw text kept),
+        // entities, unknown rows skipped, tree rows with
+        // children/text/duplicate sibling tags.
+        let xml = r#"<?xml version="1.0"?><database>
+          <perks version="1">
+            <perk perk_id="007" perk_name="A &amp; B" level="3"/>
+            <perk perk_id="p2" perk_name="Two"></perk>
+            <unknown_thing x="1"><nested/></unknown_thing>
+          </perks>
+          <BlacksmithRecipes>
+            <BlacksmithRecipe Id="r1"><Ingredient Name="iron" Amount="2"/><Ingredient Name="wood" Amount="1"/><Note>hi &lt;there&gt;</Note></BlacksmithRecipe>
+          </BlacksmithRecipes>
+        </database>"#;
+        let source = ItemPath::new(Some("Tables.pak"), "Libs/Tables/rpg/perk.xml");
+        let streamed = read_table_items_streaming(xml.as_bytes(), &source).unwrap();
+        let root = parse(xml.as_bytes()).unwrap();
+        let mut tree = Vec::new();
+        read_items_from_root(&root, &source, &mut tree, GenericItems::Skip);
+        assert_eq!(summarize(&streamed), summarize(&tree));
+        assert_eq!(streamed.len(), 3);
+        assert_eq!(streamed[0].id, "007");
+        // Root-as-item and malformed fall back to the tree path.
+        assert!(read_table_items_streaming(b"<perk perk_id=\"x\"/>", &source).is_none());
+        assert!(read_table_items_streaming(b"<database><perks>", &source).is_none());
+    }
+
+    #[test]
+    fn dedupe_keeps_first_and_order() {
+        let perk = ItemEntry::by_class("Perk").unwrap();
+        let mk = |id: &str| ModItem::new(perk, id, "Tables.pak:Libs/Tables/perk.xml");
+        let out = dedupe_items(vec![mk("a"), mk("b"), mk("a"), mk("c"), mk("b")]);
+        let ids: Vec<&str> = out.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+    }
 }

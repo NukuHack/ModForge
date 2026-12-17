@@ -101,9 +101,9 @@ pub struct RelationIndex {
     /// that owns the pool, which a lifetime cannot express
     /// (self-referential), and not `Arc<str>`: one owned copy plus
     /// `u32` indices is smaller and needs no refcounting.
-    ids: IndexSet<String>,
-    by_id: IndexMap<u32, Vec<usize>>,
-    referrers: IndexMap<u32, Vec<usize>>,
+    ids: crate::util::FastIndexSet<String>,
+    by_id: crate::util::FastIndexMap<u32, Vec<usize>>,
+    referrers: crate::util::FastIndexMap<u32, Vec<usize>>,
     refs: Vec<Vec<u32>>,
     classes: Vec<&'static str>,
     /// Each row's own id index, so the bundle walk can find
@@ -114,9 +114,9 @@ pub struct RelationIndex {
 impl RelationIndex {
     fn with_capacity(rows: usize) -> RelationIndex {
         RelationIndex {
-            ids: IndexSet::with_capacity(rows),
-            by_id: IndexMap::with_capacity(rows),
-            referrers: IndexMap::new(),
+            ids: crate::util::FastIndexSet::with_capacity_and_hasher(rows, Default::default()),
+            by_id: crate::util::FastIndexMap::with_capacity_and_hasher(rows, Default::default()),
+            referrers: crate::util::FastIndexMap::default(),
             refs: Vec::with_capacity(rows),
             classes: Vec::with_capacity(rows),
             own_ids: Vec::with_capacity(rows),
