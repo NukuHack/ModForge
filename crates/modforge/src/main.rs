@@ -207,6 +207,7 @@ struct ScanFilter {
     hide_skipped: bool,
     grep: Option<String>,
     exts: Vec<String>,
+    skip_exts: Vec<String>,
     limit: Option<usize>,
 }
 
@@ -229,12 +230,19 @@ impl ScanFilter {
                 return false;
             }
         }
-        if !self.exts.is_empty() {
-            let file = failure.name.rsplit('/').next().unwrap_or(&failure.name);
-            let ext = file.rfind('.').map_or("", |i| &file[i + 1..]);
-            if !self.exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
-                return false;
-            }
+        let file = failure.name.rsplit('/').next().unwrap_or(&failure.name);
+        let ext = file.rfind('.').map_or("", |i| &file[i + 1..]);
+        if !self.exts.is_empty() && !self.exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+            return false;
+        }
+        if self.skip_exts.iter().any(|e| {
+            e.eq_ignore_ascii_case(ext)
+                // `--skip-ext dds` also skips split parts
+                // (x.dds.1, x.dds.1a, x.dds.a).
+                || (e.eq_ignore_ascii_case("dds")
+                    && file.to_ascii_lowercase().contains(".dds."))
+        }) {
+            return false;
         }
         true
     }
@@ -265,23 +273,30 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                     diff_arg = Some(value.clone());
                 }
             }
-            "--grep" | "--ext" | "--limit" => {
+            "--grep" | "--ext" | "--skip-ext" | "--limit" => {
                 let Some(value) = iter.next() else {
                     let what = match arg.as_str() {
                         "--grep" => "a text",
-                        "--ext" => "an extension",
+                        "--ext" | "--skip-ext" => "an extension",
                         _ => "a number",
                     };
                     return usage_error(&format!("{arg} needs {what} argument"));
                 };
                 match arg.as_str() {
                     "--grep" => filter.grep = Some(value.to_lowercase()),
-                    "--ext" => filter.exts.extend(
-                        value
-                            .split(',')
-                            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
-                            .filter(|e| !e.is_empty()),
-                    ),
+                    "--ext" | "--skip-ext" => {
+                        let target = if arg == "--ext" {
+                            &mut filter.exts
+                        } else {
+                            &mut filter.skip_exts
+                        };
+                        target.extend(
+                            value
+                                .split(',')
+                                .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                                .filter(|e| !e.is_empty()),
+                        );
+                    }
                     _ => match value.parse::<usize>() {
                         Ok(n) => filter.limit = Some(n),
                         Err(_) => return usage_error("--limit needs a number argument"),
@@ -299,6 +314,8 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                      --hide-skipped   hide skipped binary/image/table files\n  \
                      --grep TEXT      only failures whose name/reason contains TEXT\n  \
                      --ext EXT[,EXT]  only failures with these extensions\n  \
+                     --skip-ext EXT[,EXT]  hide failures with these extensions\n                               \
+                     (dds also hides split parts x.dds.1/.a)\n  \
                      --limit N        at most N failure names per pak\n  \
                      --snapshot FILE  also write a JSON snapshot (counts + non-skipped\n                               \
                      failures) for game-patch regression diffs\n  \

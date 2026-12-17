@@ -40,7 +40,7 @@ ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursiv
                                          # + loose files; per pak: parsed count,
                                          # items extracted, unparseable file names
                                          # filters: --summary --failed-only
-                                         # --hide-skipped --grep TEXT --ext EXT
+                                         # --hide-skipped --grep TEXT --ext EXT --skip-ext EXT
                                          # --limit N (see --scan-paks --help)
 ModForge --export-plan <mod-id>          # dry-run: what exporting would write/prune
 ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
