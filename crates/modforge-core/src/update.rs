@@ -30,7 +30,7 @@ pub fn parse_version(s: &str) -> Option<Vec<u64>> {
     let s = s.strip_prefix('v').unwrap_or(s);
     let mut parts = Vec::new();
     for part in s.split('.').take(4) {
-        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
         if digits.is_empty() {
             break;
         }

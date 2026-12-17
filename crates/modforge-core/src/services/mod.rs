@@ -437,7 +437,7 @@ mod tests {
             "C:\\victim.pak".to_owned(),
             "/etc/passwd.pak".to_owned(),
             "Data/link/victim2.pak".to_owned(),
-            "".to_owned(),
+            String::new(),
         ]
         .join("\n");
         std::fs::write(config.join("exported-paks/my_mod.txt"), record).unwrap();

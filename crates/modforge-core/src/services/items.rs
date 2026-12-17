@@ -169,7 +169,9 @@ fn generic_entry(
         crate::model::intern(file_stem),
         crate::model::intern(&id_key),
     );
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(e) = cache.get(&key) {
         return e;
     }
@@ -720,7 +722,7 @@ fn item_element(item: &ModItem) -> XmlNode {
         match &attr.value {
             AttrValue::XmlNode(node) => {
                 let mut child = deindex_tree_node(node);
-                child.tag = strip_index(attr.name).to_owned();
+                strip_index(attr.name).clone_into(&mut child.tag);
                 el.children.push(child);
             }
             _ => el.attrs.push((attr.name.to_owned(), attr.serialize())),

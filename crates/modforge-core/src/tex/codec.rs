@@ -100,7 +100,7 @@ pub fn encode_dds(
     if width == 0 || height == 0 {
         return Err(TexError::msg("image has zero size"));
     }
-    if rgba.len() as u64 != width as u64 * height as u64 * 4 {
+    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
         return Err(TexError::msg(format!(
             "pixel buffer is {} bytes, expected {}x{}x4",
             rgba.len(),

@@ -47,11 +47,11 @@ impl App {
         ui.add_space(8.0);
         // Filtered indices cached by search text: cloning every
         // path and lowercasing each one per frame was the cost.
-        if !self
+        if self
             .audio
             .filter_cache
             .as_ref()
-            .is_some_and(|(search, _)| *search == self.audio.search)
+            .is_none_or(|(search, _)| *search != self.audio.search)
         {
             let needle = self.audio.search.clone();
             let indices: Vec<usize> = self

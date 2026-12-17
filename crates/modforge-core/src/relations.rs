@@ -320,7 +320,10 @@ pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModI
 /// attribute value referencing an old id is rewritten, as are
 /// `perk_name`/`buff_name`-style name attributes (suffixed `_copy`).
 #[must_use]
-pub fn clone_bundle(items: &[ModItem], taken: &HashSet<&str>) -> Vec<ModItem> {
+pub fn clone_bundle<S: std::hash::BuildHasher>(
+    items: &[ModItem],
+    taken: &HashSet<&str, S>,
+) -> Vec<ModItem> {
     // Borrowed taken ids (73k at base-game scale — cloning them into
     // an owned set per bundle copy was pure waste); only the fresh
     // ids generated here are owned.
@@ -404,7 +407,7 @@ pub fn clone_bundle(items: &[ModItem], taken: &HashSet<&str>) -> Vec<ModItem> {
                         copy.attributes()
                             .iter()
                             .find(|a| a.name == k)
-                            .map_or_else(String::new, |a| a.serialize())
+                            .map_or_else(String::new, super::model::Attribute::serialize)
                     })
                     .collect();
                 copy.id = parts.join("+");

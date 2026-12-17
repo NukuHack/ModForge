@@ -1328,7 +1328,10 @@ mod tests {
                 "textures/defaults/black_ddna.tif"
             ]
         );
-        assert_eq!(file.root.public_params().map(|p| p.len()), Some(2));
+        assert_eq!(
+            file.root.public_params().map(<[(String, String)]>::len),
+            Some(2)
+        );
         assert!(file.novel_shapes().is_empty(), "{:?}", file.novel_shapes());
         assert_eq!(MaterialFile::parse_str(&file.serialize()), Some(file));
 

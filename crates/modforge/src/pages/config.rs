@@ -119,7 +119,7 @@ impl App {
             self.config_cache.groups = Some(
                 self.config_doc
                     .as_ref()
-                    .map(|doc| doc.duplicate_groups())
+                    .map(cfg::CfgDocument::duplicate_groups)
                     .unwrap_or_default(),
             );
         }
@@ -154,7 +154,7 @@ impl App {
             push(cfg::cvar_category(&dump.name));
         }
         drop(push);
-        categories.sort();
+        categories.sort_unstable();
         self.config_cache.categories_key = dump_hash;
         self.config_cache.categories = categories;
     }
@@ -1465,7 +1465,7 @@ impl App {
         } else {
             let value = info.map_or_else(
                 || dump.and_then(|d| d.1).unwrap_or_default(),
-                |info| info.add_value(),
+                cfg::CvarInfo::add_value,
             );
             if self.config_add_comments {
                 if let Some(info) = info {

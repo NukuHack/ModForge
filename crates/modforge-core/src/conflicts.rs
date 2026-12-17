@@ -150,7 +150,7 @@ fn scan_inner(
                         return false;
                     };
                     let mut parts = rel.components();
-                    let first = parts.next().map(|c| c.as_os_str());
+                    let first = parts.next().map(std::path::Component::as_os_str);
                     parts.next().is_some()
                         && parts.next().is_none()
                         && first.is_some_and(|c| {
@@ -342,7 +342,9 @@ impl ConflictReport {
         }
         let conflicting_files: usize = by_mods.values().map(Vec::len).sum();
         let mut groups: Vec<(Vec<String>, Vec<String>)> = by_mods.into_iter().collect();
-        groups.iter_mut().for_each(|(_, files)| files.sort());
+        for (_, files) in &mut groups {
+            files.sort();
+        }
         groups.sort_by(|a, b| {
             b.1.len()
                 .cmp(&a.1.len())

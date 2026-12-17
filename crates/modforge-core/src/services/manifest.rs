@@ -58,7 +58,7 @@ pub fn render_manifest(mod_data: &ModData) -> String {
         ("modid", &mod_data.id),
     ] {
         let mut el = XmlNode::new(tag);
-        el.text = value.clone();
+        el.text.clone_from(value);
         info.children.push(el);
     }
     let mut ml = XmlNode::new("modifies_level");
@@ -67,7 +67,7 @@ pub fn render_manifest(mod_data: &ModData) -> String {
     let mut supports = XmlNode::new("supports");
     for v in &mod_data.supports_game_versions {
         let mut el = XmlNode::new("version");
-        el.text = v.clone();
+        el.text.clone_from(v);
         supports.children.push(el);
     }
     let mut root = XmlNode::new("kcd_mod");

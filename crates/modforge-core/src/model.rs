@@ -373,10 +373,16 @@ fn intern_global(text: &str) -> &'static str {
     let pool = POOL.get_or_init(|| RwLock::new(crate::util::FastIndexSet::default()));
     // read-mostly: after warmup nearly every intern is a shared read,
     // so parallel table loading doesn't serialize on this lock
-    if let Some(s) = pool.read().unwrap_or_else(|e| e.into_inner()).get(text) {
+    if let Some(s) = pool
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(text)
+    {
         return s;
     }
-    let mut pool = pool.write().unwrap_or_else(|e| e.into_inner());
+    let mut pool = pool
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(s) = pool.get(text) {
         return s;
     }
@@ -781,7 +787,7 @@ impl ModItem {
     }
     #[must_use]
     pub fn attr_string(&self, name: &str) -> Option<String> {
-        self.find_attr_exact(name).map(|a| a.serialize())
+        self.find_attr_exact(name).map(Attribute::serialize)
     }
     /// Human label borrowed from the row: `perk_name`/`buff_name`/`Name`/…
     /// when present as a plain string, else the id. No allocation, for

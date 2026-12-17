@@ -221,9 +221,9 @@ impl Storm {
                 .iter()
                 .map(|rule| {
                     let mut selectors = XmlNode::new("selectors");
-                    selectors.children = rule.selectors.clone();
+                    selectors.children.clone_from(&rule.selectors);
                     let mut operations = XmlNode::new("operations");
-                    operations.children = rule.operations.clone();
+                    operations.children.clone_from(&rule.operations);
                     let mut children = Vec::with_capacity(2 + rule.extra.len());
                     children.push(selectors);
                     children.push(operations);

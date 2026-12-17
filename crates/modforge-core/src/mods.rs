@@ -69,7 +69,7 @@ pub fn bump_version(version: &str) -> String {
         Some(i) => (&v[..=i], &v[i + 1..]),
         None => ("", v),
     };
-    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
     if digits.is_empty() {
         return format!("{v}.1");
     }

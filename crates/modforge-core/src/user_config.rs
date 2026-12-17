@@ -134,25 +134,31 @@ impl UserConfig {
         if let Some(code) = get_str("language") {
             cfg.language = Language::from_iso_code(&code).unwrap_or(Language::ENGLISH);
         }
-        if let Some(b) = obj.get("autoLoadGameData").and_then(|v| v.as_bool()) {
+        if let Some(b) = obj
+            .get("autoLoadGameData")
+            .and_then(serde_json::Value::as_bool)
+        {
             cfg.auto_load_game_data = b;
         }
-        if let Some(b) = obj.get("loadAllIcons").and_then(|v| v.as_bool()) {
+        if let Some(b) = obj.get("loadAllIcons").and_then(serde_json::Value::as_bool) {
             cfg.load_all_icons = b;
         }
-        if let Some(b) = obj.get("loadMaterials").and_then(|v| v.as_bool()) {
+        if let Some(b) = obj
+            .get("loadMaterials")
+            .and_then(serde_json::Value::as_bool)
+        {
             cfg.load_materials = b;
         }
-        if let Some(b) = obj.get("loadAudio").and_then(|v| v.as_bool()) {
+        if let Some(b) = obj.get("loadAudio").and_then(serde_json::Value::as_bool) {
             cfg.load_audio = b;
         }
-        if let Some(b) = obj.get("loadLua").and_then(|v| v.as_bool()) {
+        if let Some(b) = obj.get("loadLua").and_then(serde_json::Value::as_bool) {
             cfg.load_lua = b;
         }
-        if let Some(b) = obj.get("loadMods").and_then(|v| v.as_bool()) {
+        if let Some(b) = obj.get("loadMods").and_then(serde_json::Value::as_bool) {
             cfg.load_mods = b;
         }
-        if let Some(b) = obj.get("loadFiles").and_then(|v| v.as_bool()) {
+        if let Some(b) = obj.get("loadFiles").and_then(serde_json::Value::as_bool) {
             cfg.load_files = b;
         }
         cfg
@@ -230,20 +236,20 @@ impl UserConfig {
         }
         let normalized = key
             .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
+            .filter(char::is_ascii_alphanumeric)
             .collect::<String>()
             .to_ascii_lowercase();
         let canonical = match normalized.as_str() {
             "gamedir" => {
-                self.game_dir = value.to_owned();
+                value.clone_into(&mut self.game_dir);
                 "gameDir"
             }
             "username" => {
-                self.user_name = value.to_owned();
+                value.clone_into(&mut self.user_name);
                 "userName"
             }
             "nexusmodsdir" => {
-                self.nexus_mods_dir = value.to_owned();
+                value.clone_into(&mut self.nexus_mods_dir);
                 "nexusModsDir"
             }
             "language" => {

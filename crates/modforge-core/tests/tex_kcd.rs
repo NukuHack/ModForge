@@ -365,6 +365,6 @@ fn import_normal_float_tiff_unpacks_to_bc5() {
         Some(rusty_dds::DxgiFormat::BC5_UNorm)
     );
     let decoded = modforge_core::tex::codec::decode_dds_obj(&tex.color).unwrap();
-    assert!((decoded.pixels[0] as i32 - 128).abs() <= 2, "x ~ 0");
-    assert!((decoded.pixels[1] as i32 - 128).abs() <= 2, "y ~ 0");
+    assert!((i32::from(decoded.pixels[0]) - 128).abs() <= 2, "x ~ 0");
+    assert!((i32::from(decoded.pixels[1]) - 128).abs() <= 2, "y ~ 0");
 }

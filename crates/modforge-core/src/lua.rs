@@ -96,9 +96,9 @@ pub fn load_script_refs(source: &str) -> Vec<String> {
 /// rescanned its directory per script — 26k pak opens for the base
 /// game's Scripts.pak, which made opening the Lua tab crawl.
 #[must_use]
-pub fn missing_load_script_refs(
+pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
     scripts: &[LuaScript],
-    known: &std::collections::HashSet<String>,
+    known: &std::collections::HashSet<String, S>,
 ) -> Vec<String> {
     use std::collections::{HashMap, HashSet};
     // Refs per script, keyed by lowercased inner path so the result

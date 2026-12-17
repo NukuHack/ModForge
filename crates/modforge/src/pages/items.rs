@@ -429,7 +429,7 @@ impl App {
                         })
                         .collect()
                 },
-                storm_xml: item.storm().map(|storm| storm.serialize()),
+                storm_xml: item.storm().map(modforge_core::storm::Storm::serialize),
             });
         }
         let Some(detail) = self.detail_cache.take() else {
@@ -528,7 +528,7 @@ impl App {
                             let copies: [(String, &str, BundleScope); 2] = if same {
                                 [
                                     (
-                                        format!("Copy bundle ({}) to mod…", bundle_len),
+                                        format!("Copy bundle ({bundle_len}) to mod…"),
                                         "",
                                         BundleScope::Whole,
                                     ),
@@ -537,12 +537,12 @@ impl App {
                             } else {
                                 [
                                     (
-                                        format!("Copy direct ({}) to mod…", direct_len),
+                                        format!("Copy direct ({direct_len}) to mod…"),
                                         "This item plus rows directly connected to it (one layer)",
                                         BundleScope::Direct,
                                     ),
                                     (
-                                        format!("Copy whole bundle ({}) to mod…", bundle_len),
+                                        format!("Copy whole bundle ({bundle_len}) to mod…"),
                                         "Everything connected, transitively",
                                         BundleScope::Whole,
                                     ),

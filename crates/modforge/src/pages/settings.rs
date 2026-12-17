@@ -351,9 +351,18 @@ impl App {
         let Some(forge) = self.forge.as_mut() else {
             return;
         };
-        forge.user_config.game_dir = self.settings.game_dir.trim().to_owned();
-        forge.user_config.user_name = self.settings.user_name.trim().to_owned();
-        forge.user_config.nexus_mods_dir = self.settings.nexus_dir.trim().to_owned();
+        self.settings
+            .game_dir
+            .trim()
+            .clone_into(&mut forge.user_config.game_dir);
+        self.settings
+            .user_name
+            .trim()
+            .clone_into(&mut forge.user_config.user_name);
+        self.settings
+            .nexus_dir
+            .trim()
+            .clone_into(&mut forge.user_config.nexus_mods_dir);
         forge.user_config.language = self.settings.language;
         forge.user_config.auto_load_game_data = self.settings.auto_load;
         forge.user_config.load_all_icons = self.settings.load_all_icons;

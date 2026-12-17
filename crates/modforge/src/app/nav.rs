@@ -44,7 +44,10 @@ impl App {
                 .color(ACCENT),
         );
         ui.add_space(12.0);
-        use Page::*;
+        use Page::{
+            Archive, Audio, Config, Conflicts, Files, Home, Items, KcdConverter, Lang, Loadouts,
+            Materials, Merge, Mods, Scripts, Settings, Skin,
+        };
         for page in [
             Home,
             Mods,

@@ -379,7 +379,10 @@ impl App {
                         changed = true;
                     }
                     if trimmed_len != editor.prefix_draft.len() {
-                        editor.prefix_draft = editor.prefix_draft.trim().to_owned();
+                        let start =
+                            editor.prefix_draft.len() - editor.prefix_draft.trim_start().len();
+                        editor.prefix_draft.drain(..start);
+                        editor.prefix_draft.truncate(trimmed_len);
                     }
                 }
                 if ui.button(&labels[1]).clicked() {

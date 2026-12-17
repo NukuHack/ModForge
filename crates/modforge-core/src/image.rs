@@ -354,8 +354,14 @@ impl KcdPrefs {
             prefs.format = KcdRasterFormat::Png;
         }
         if prefs.remember_paths {
-            prefs.input = props.get("input").unwrap_or("").to_owned();
-            prefs.output = props.get("output").unwrap_or("").to_owned();
+            props
+                .get("input")
+                .unwrap_or("")
+                .clone_into(&mut prefs.input);
+            props
+                .get("output")
+                .unwrap_or("")
+                .clone_into(&mut prefs.output);
         }
         prefs
     }

@@ -990,7 +990,12 @@ impl App {
             self.confirm_discard(crate::app::PendingDiscard::OpenScript(index));
             return;
         }
-        let Some(result) = self.scripts.scripts.get(index).map(|s| s.read()) else {
+        let Some(result) = self
+            .scripts
+            .scripts
+            .get(index)
+            .map(modforge_core::lua::LuaScript::read)
+        else {
             return;
         };
         self.scripts.selected = Some(index);

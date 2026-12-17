@@ -907,7 +907,7 @@ impl App {
                 .config_path
                 .as_ref()
                 .map_or_else(|| "<unknown cfg>".to_owned(), |p| p.display().to_string());
-            let _ = writeln!(out, "== config ({path}) ==\n{}\n", doc);
+            let _ = writeln!(out, "== config ({path}) ==\n{doc}\n");
         }
         out
     }

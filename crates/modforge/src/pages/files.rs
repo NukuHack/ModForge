@@ -107,11 +107,11 @@ impl App {
         // When the new search extends the old one (typing),
         // rescan only the previous result set.
         let filter_key = (self.files.search.clone(), self.files.type_filter.clone());
-        if !self
+        if self
             .files
             .filter_cache
             .as_ref()
-            .is_some_and(|(key, _)| *key == filter_key)
+            .is_none_or(|(key, _)| *key != filter_key)
         {
             let needle = self.files.search.trim();
             let type_needle = self.files.type_filter.trim();

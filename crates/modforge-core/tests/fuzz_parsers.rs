@@ -407,11 +407,16 @@ fn assert_contained(root: &Path, max_total_bytes: u64) {
     walk(root, &mut paths);
     let mut total: u64 = 0;
     for path in &paths {
-        assert!(path.starts_with(root), "escaped sandbox: {path:?}");
+        assert!(
+            path.starts_with(root),
+            "escaped sandbox: {}",
+            path.display()
+        );
         let meta = std::fs::symlink_metadata(path).unwrap();
         assert!(
             !meta.file_type().is_symlink(),
-            "symlink materialized: {path:?}"
+            "symlink materialized: {}",
+            path.display()
         );
         if meta.is_file() {
             total += meta.len();

@@ -123,10 +123,10 @@ impl App {
             ui.vertical(|ui| {
                 ui.add_space(40.0);
                 if ui.button(&button_labels[0]).clicked() {
-                    add_id = self.loadout_available_sel.clone();
+                    add_id.clone_from(&self.loadout_available_sel);
                 }
                 if ui.button(&button_labels[1]).clicked() {
-                    remove_id = self.loadout_active_sel.clone();
+                    remove_id.clone_from(&self.loadout_active_sel);
                 }
                 if ui.button(&button_labels[2]).clicked() {
                     move_delta = -1;

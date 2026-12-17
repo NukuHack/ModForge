@@ -237,7 +237,7 @@ impl Guard {
 fn find_manifest(dir: &Path, require_file: bool) -> Option<PathBuf> {
     std::fs::read_dir(dir)
         .ok()?
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .find_map(|e| {
             let path = e.path();
             (e.file_name()

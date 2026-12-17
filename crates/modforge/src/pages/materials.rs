@@ -113,11 +113,11 @@ impl App {
         ui.add_space(8.0);
 
         // Filtered indices cached by search text.
-        if !self
+        if self
             .materials
             .filter_cache
             .as_ref()
-            .is_some_and(|(search, _)| *search == self.materials.search)
+            .is_none_or(|(search, _)| *search != self.materials.search)
         {
             let needle = self.materials.search.clone();
             let indices: Vec<usize> = self

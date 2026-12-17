@@ -669,7 +669,7 @@ impl CfgDocument {
             } = line
                 && k.eq_ignore_ascii_case(key)
             {
-                *v = value.to_owned();
+                value.clone_into(v);
                 return;
             }
         }
@@ -811,7 +811,7 @@ impl CfgDocument {
         }) = self.lines.get_mut(survivor)
         {
             if let Some(key_override) = key_override {
-                *slot_key = key_override.to_owned();
+                key_override.clone_into(slot_key);
             }
             *slot = value;
             *slot_comment = comment;

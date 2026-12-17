@@ -124,11 +124,11 @@ fn alpha_plane(a: &Dds, w: u32, h: u32) -> Result<Vec<u8>> {
     if img.width == w && img.height == h {
         return Ok(img.pixels.as_chunks::<4>().0.iter().map(|p| p[0]).collect());
     }
-    let mut out = Vec::with_capacity((w as u64 * h as u64) as usize);
+    let mut out = Vec::with_capacity((u64::from(w) * u64::from(h)) as usize);
     for y in 0..h {
-        let sy = (y as u64 * img.height as u64 / h as u64) as usize;
+        let sy = (u64::from(y) * u64::from(img.height) / u64::from(h)) as usize;
         for x in 0..w {
-            let sx = (x as u64 * img.width as u64 / w as u64) as usize;
+            let sx = (u64::from(x) * u64::from(img.width) / u64::from(w)) as usize;
             out.push(img.pixels[(sy * img.width as usize + sx) * 4]);
         }
     }
@@ -137,7 +137,7 @@ fn alpha_plane(a: &Dds, w: u32, h: u32) -> Result<Vec<u8>> {
 
 /// Port of the reference `ReconstructZ(pack: true)`.
 fn normal_to_float_rgba(rgba_f32: &[f32]) -> Vec<f32> {
-    let pack = |v: f32| ((v + 1.0) / 2.0).powf(2.2);
+    let pack = |v: f32| f32::midpoint(v, 1.0).powf(2.2);
     let mut out = Vec::with_capacity(rgba_f32.len());
     for px in rgba_f32.as_chunks::<4>().0 {
         let (x, y) = (px[0], px[1]);
@@ -232,7 +232,7 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         let mut px = normal_to_float_rgba(&f.pixels);
         if let Some(a) = merge_alpha {
             for (px, v) in px.as_chunks_mut::<4>().0.iter_mut().zip(a) {
-                px[3] = *v as f32 / 255.0;
+                px[3] = f32::from(*v) / 255.0;
             }
         }
         match opts.format {
@@ -345,7 +345,7 @@ fn batch_with(
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
+        .map_or(1, std::num::NonZero::get)
         .min(inputs.len());
     // Each worker returns its own results through the join handle:
     // no Mutex around a shared Vec for disjoint work.
@@ -558,7 +558,7 @@ fn decode_image_file(path: &Path) -> Result<DecodedImage> {
 fn unpack_normal(w: u32, h: u32, rgba8: &[u8], floats: Option<&[f32]>) -> Vec<u8> {
     let unpack = |v: f32| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 2.0 - 1.0).clamp(-1.0, 1.0);
     let to_byte = |v: f32| ((v + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
-    let mut out = Vec::with_capacity((w as u64 * h as u64 * 4) as usize);
+    let mut out = Vec::with_capacity((u64::from(w) * u64::from(h) * 4) as usize);
     if let Some(f) = floats {
         for px in f.as_chunks::<4>().0 {
             let x = unpack(px[1]);

@@ -100,7 +100,7 @@ impl App {
                     out.as_path().into()
                 } else {
                     out.parent()
-                        .map(|p| p.to_path_buf())
+                        .map(std::path::Path::to_path_buf)
                         .unwrap_or_default()
                         .into()
                 };

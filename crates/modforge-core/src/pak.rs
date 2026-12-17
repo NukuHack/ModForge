@@ -1216,9 +1216,9 @@ pub struct MergeReport {
 /// Merge `plan` into `dest`. `choices` maps a conflicted entry key to the
 /// winning source index; unresolved conflicts are an error, never a
 /// silent pick.
-pub fn execute_merge(
+pub fn execute_merge<S: std::hash::BuildHasher>(
     plan: &MergePlan,
-    choices: &std::collections::HashMap<String, usize>,
+    choices: &std::collections::HashMap<String, usize, S>,
     dest: &Path,
 ) -> Result<MergeReport> {
     let conflicts = plan.conflicts();
