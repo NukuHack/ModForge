@@ -118,19 +118,31 @@ pub fn read_entry(path: &Path, inner: &str) -> Result<Option<Vec<u8>>> {
 
 pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
     let mut zip = open_pak(path)?;
-    let mut out = Vec::new();
-    let mut total: u64 = 0;
+    // Two phases: scan names via by_index_raw (central directory
+    // only, no seek per entry), then read just the wanted
+    // entries. by_index on every entry seeks to each local
+    // header — over a 65k-entry Textures pak that walk, repeated
+    // per pak, dominated filtered loads.
+    let mut wanted: Vec<(usize, String)> = Vec::new();
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i)?;
+        let Ok(entry) = zip.by_index_raw(i) else {
+            continue;
+        };
         if entry.is_dir() {
             continue;
         }
-        let raw_name = entry.name()?;
-        let name = normalized(&raw_name);
-        if !keep(&name) {
+        let Ok(raw_name) = entry.name() else {
             continue;
+        };
+        let name = normalized(&raw_name);
+        if keep(&name) {
+            wanted.push((i, name.into_owned()));
         }
-        let name = name.into_owned();
+    }
+    let mut out = Vec::with_capacity(wanted.len());
+    let mut total: u64 = 0;
+    for (i, name) in wanted {
+        let mut entry = zip.by_index(i)?;
         let Some(data) = read_capped(&mut entry)? else {
             return Err(Error::LimitExceeded {
                 detail: format!("pak entry too large: {name}"),

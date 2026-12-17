@@ -1135,7 +1135,7 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                 });
             }
         } else {
-            skipped += collect_from_pak(root, &mut out);
+            skipped += collect_from_pak(root, &mut out, true);
         }
         if out.is_empty() && skipped == 0 {
             skipped = 1;
@@ -1146,57 +1146,132 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
     let mut files = Vec::new();
     crate::pak::collect_files(root, &mut files);
     files.sort();
+    // Work items: every pak plus every loose .mtl. Paks are
+    // processed in parallel across cores, largest first so the
+    // big central directories (Textures: 65k entries) start
+    // immediately instead of tailing the queue. Sequential
+    // per-pak processing — each re-walking its central
+    // directory several times — was the insanely slow load.
+    enum Task {
+        Pak(std::path::PathBuf),
+        Loose(std::path::PathBuf),
+    }
+    let mut tasks: Vec<(u64, Task)> = Vec::new();
     for path in files {
         let name = path.to_string_lossy();
         if is_mtl(&name) {
-            let parsed = std::fs::read(&path)
-                .ok()
-                .and_then(|bytes| MaterialFile::parse(&bytes));
-            if parsed.is_none() {
-                skipped += 1;
-            }
-            if let Some(file) = parsed {
-                out.push(CollectedMaterial {
-                    inner: path
-                        .strip_prefix(root)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .replace('\\', "/"),
-                    source: String::new(),
-                    loose: Some(path.clone()),
-                    file,
-                });
-            }
+            tasks.push((0, Task::Loose(path)));
         } else if crate::util::ends_with_ignore_case(&name, ".pak") {
-            skipped += collect_from_pak(&path, &mut out);
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            tasks.push((size, Task::Pak(path)));
         }
+    }
+    tasks.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+    let root = root.to_path_buf();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(tasks.len().max(1));
+    let results: Vec<(Vec<CollectedMaterial>, usize)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((_, task)) = tasks.get(slot) else {
+                            break;
+                        };
+                        let mut entries = Vec::new();
+                        let skipped = match task {
+                            Task::Pak(path) => collect_from_pak(path, &mut entries, false),
+                            Task::Loose(path) => {
+                                let parsed = std::fs::read(path)
+                                    .ok()
+                                    .and_then(|bytes| MaterialFile::parse(&bytes));
+                                match parsed {
+                                    Some(file) => {
+                                        entries.push(CollectedMaterial {
+                                            inner: path
+                                                .strip_prefix(&root)
+                                                .unwrap_or(path)
+                                                .to_string_lossy()
+                                                .replace('\\', "/"),
+                                            source: String::new(),
+                                            loose: Some(path.clone()),
+                                            file,
+                                        });
+                                        0
+                                    }
+                                    None => 1,
+                                }
+                            }
+                        };
+                        mine.push((entries, skipped));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    for (entries, task_skipped) in results {
+        out.extend(entries);
+        skipped += task_skipped;
     }
     out.sort_by_cached_key(|m| m.location().to_lowercase());
     (out, skipped)
 }
 
-fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> usize {
+/// Collect one pak's materials. `parallel_entries` for a lone
+/// pak (single-file open); when paks already run in parallel,
+/// entries are read in one sequential pass — spawning a thread
+/// pool per pak made every worker re-open and re-walk the
+/// central directory.
+fn collect_from_pak(
+    pak: &std::path::Path,
+    out: &mut Vec<CollectedMaterial>,
+    parallel_entries: bool,
+) -> usize {
     let source = pak
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    if crate::pak::entry_count(pak).is_err() {
-        return 1;
+    if parallel_entries {
+        if crate::pak::entry_count(pak).is_err() {
+            return 1;
+        }
+        let parsed = crate::pak::map_entries_parallel(pak, is_mtl, |name, data| {
+            MaterialFile::parse(data).map(|file| CollectedMaterial {
+                inner: name.to_owned(),
+                source: source.clone(),
+                loose: None,
+                file,
+            })
+        });
+        let mut skipped = 0;
+        for entry in parsed {
+            match entry {
+                Some(material) => out.push(material),
+                None => skipped += 1,
+            }
+        }
+        return skipped;
     }
-    // Decompress+parse in parallel across cores: sequential
-    // per-entry reads over every game pak were the Materials
-    // page's really-really-slow load.
-    let parsed = crate::pak::map_entries_parallel(pak, is_mtl, |name, data| {
-        MaterialFile::parse(data).map(|file| CollectedMaterial {
-            inner: name.to_owned(),
-            source: source.clone(),
-            loose: None,
-            file,
-        })
-    });
+    let Ok(entries) = crate::pak::read_entries_filtered(pak, is_mtl) else {
+        return 1;
+    };
     let mut skipped = 0;
-    for entry in parsed {
-        match entry {
-            Some(material) => out.push(material),
+    for entry in entries {
+        match MaterialFile::parse(&entry.data) {
+            Some(file) => out.push(CollectedMaterial {
+                inner: entry.name,
+                source: source.clone(),
+                loose: None,
+                file,
+            }),
             None => skipped += 1,
         }
     }
