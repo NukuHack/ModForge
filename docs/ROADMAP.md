@@ -88,7 +88,114 @@ editors must beat that to justify themselves.
 | Skald quest/dialog graph editor | L | Graph UX is its own project; Files-page viewer covers inspection meanwhile |
 | More `.xsd`-derived editors + schema validation beyond item.xsd | M | Schema-driven, not hand-written per file |
 | Parse `.gfx` / `.bk2` (binary payloads) | M | Read-only metadata first |
-| Integrate official KCD2 modding tools where they expose something ModForge can't do | ? | Only with a concrete gap named |
+| Model export MVP: static `.cgf` (+ `.cgfm` companion) → GLB / Open in Blender via an external converter (detail below) | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
+| Rigged model export: `.cdf` / `.skin` / `.chr` → GLB / Blender with skeleton, weights, UVs and multi-part characters (detail below) | M–L | 🖥️ Character/animal opens rigged in Blender; proxies segregated, duplicate armatures merged |
+| Blender → KCD2 round-trip: add-on exports FBX/DAE, official `rc.exe` compiles `.cgf` / `.skin` + `.mtl` / `.cdf` / DDS (detail below) | L | 🎮🖥️ Edited static and rigged models load and behave in game, helpers/physics included |
+
+### Model / Blender pipeline
+
+References, reviewed 2026-12-17:
+[KCD2-ModMaster](https://github.com/realpawski/KCD2-ModMaster) (MIT;
+Windows/Python/Qt workbench with a Blender bridge) and
+[Cryengine Converter](https://github.com/Markemp/Cryengine-Converter)
+(GPL-2.0; the external model converter ModMaster ships and invokes as
+`KCD2-Convertor.exe`). Credit both in the README/notices if this lands;
+the design below ports ideas and, where useful, MIT-licensed ModMaster
+logic with attribution — it does not copy GPL converter code.
+
+Current ModForge state: the Files page can extract/clone raw binary
+models (`.cgf`, `.cgfm`, `.cga`, `.chr`, `.skin`, `.cax`) from paks,
+`.mtl` materials are editable, split DDS textures can be assembled and
+converted, and `.skin` parsing covers the chunk table plus
+vertex-color hiding groups. There is no geometry decoding, GLB/glTF
+export, 3D preview, or Blender integration yet.
+
+How the reference pipeline works:
+
+- **Game → Blender:** stage the model and companions (`.cgfm`,
+  `.skina`), resolve its `.mtl` (embedded material-name chunk first,
+  then same-stem/folder heuristics), stage and combine split-DDS
+  textures, then run Cryengine Converter with `-glb`, `-material`,
+  `-objectdir` and `-embedtextures`. ModMaster post-fixes the GLB by
+  injecting `.skin` texcoords because its pinned converter build drops
+  them. Its Blender add-on imports the GLB, segregates
+  physics/shadow proxies, merges duplicate armatures from multi-part
+  `.cdf` characters, and rebuilds material node graphs from staged
+  metadata.
+- **Blender → game:** this direction does not use Cryengine Converter.
+  The add-on exports static meshes as FBX and rigged meshes as
+  CryEngine-flavoured DAE, then Warhorse's official `rc.exe` (KCD2
+  Modding Tools) compiles `.cgf` / `.skin`, DDS textures, `.mtl` and
+  `.cdf`. The valuable glue is material-slot preservation, loose parts
+  following their nearest bone, weapon helper points (`slt_*`,
+  `pck_ir_*`, `plc_*`, `sharpening_center`), and grafting helper /
+  `$physics_proxy` chunks from the base model into the compiled file.
+- **Licensing boundary:** ModMaster is MIT and reusable with
+  attribution. Cryengine Converter is GPL-2.0, so ModForge must invoke
+  it as a separate program rather than copy/link its code into the MIT
+  codebase. Bundling the converter binary later means GPL notices plus
+  corresponding-source obligations for that binary; detecting a
+  user-installed converter / KCD2 Blender Toolkit copy avoids that for
+  the MVP. `rc.exe` is detected from the user's official Modding Tools
+  install and never redistributed.
+
+Proposed ModForge stages, in order:
+
+1. **Static GLB export (MVP).** Files page actions "Export GLB" and
+   "Open in Blender" for `.cgf` (`.cga` only if converter output proves
+   sane on real KCD2 files). Core owns staging: model + `.cgfm`
+   companion, embedded-`MtlName` extraction, `.mtl` resolution,
+   texture staging/combining, converter discovery (configured path →
+   bundled/user tools folder → KCD2 Blender Toolkit install), bounded
+   subprocess run (no shell, timeout, captured output, clear missing /
+   failed-converter errors), and GLB validation before reporting
+   success. "Open in Blender" needs no add-on or IPC at first: launch
+   Blender with a one-shot startup script that imports the GLB.
+   Settings gain converter/Blender paths only if auto-discovery is not
+   enough. Staging/cache must clean up after itself and never overwrite
+   user files without confirmation.
+2. **Rigged export.** `.cdf` multi-part characters, `.skin` and `.chr`:
+   parse `CA_SKIN` attachments and skeleton reference, resolve the
+   skeleton for loose `.skin` files, convert each part, inject missing
+   `.skin` UVs into GLBs, and import into Blender with proxies
+   segregated and duplicate armatures merged. This is where a small
+   ModForge Blender add-on may become justified for material rebuilds
+   and scene setup; installing it into Blender's config must be an
+   explicit user action, never silent. Do not copy ModMaster's
+   unauthenticated localhost IPC design without an auth/ownership story.
+3. **Round-trip compile.** Blender add-on "Export to KCD2": FBX for
+   static, DAE for rigged, official `rc.exe` discovery across Steam
+   libraries, texture compile to DDS, `.mtl` generation in compiled
+   material-slot order, `.cdf` generation against the original game
+   skeleton, helper-point editing via empties, and helper/physics
+   grafting from the base model. Output lands as loose mod files
+   (`Objects/...`) that the existing export/pack path can ship.
+   Windows-first because `rc.exe` is a Windows binary; Linux via
+   Wine/Proton is unproven and must not be promised until tested.
+   A native 3D preview inside ModForge is a separate, optional step
+   after GLB export works — the egui renderer cost is not assumed here.
+
+Open questions / validation owed before calling any stage done:
+
+- Converter version: ModMaster pins a specific build (the one the KCD2
+  Blender Toolkit ships); upstream has moved on. Pin vs. track upstream
+  only after comparing output on real KCD2 static, skinned and
+  multi-part models (geometry, normals, UVs, weights, material slots,
+  embedded textures, LOD/proxy handling).
+- Which formats actually convert cleanly: `.cgf`, `.cga`, `.chr`,
+  `.skin` are the plausible set; `.cgfm`/`.skina` are companions, not
+  standalone exports; `.cax` is unproven. Animation export
+  (`.caf`/`.dba`) is out of scope until model export is solid.
+- Material/texture fidelity: embedded material name vs. heuristics,
+  missing textures, detail/displacement maps, alpha/gloss handling,
+  and how much material reconstruction Blender needs beyond the GLB.
+- 🖥️ Desktop checks: Blender version range, add-on install/repair,
+  opening into an already-running Blender, and GUI states for missing
+  converter/Blender/`rc.exe`.
+- 🎮 In-game checks for round-trip: static prop, weapon with helpers
+  and physics proxy, rigged clothing/animal on the game skeleton,
+  hiding groups still correct after recompile, and animations playing
+  unchanged.
 
 ## Tier 4 — Distribution and UX
 
