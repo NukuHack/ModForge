@@ -455,6 +455,7 @@ tried by hand; the logic underneath is tested.
 | Loadouts for 5 save files, `mod_order.txt` (atomic write) | Tested (logic), Manual (page) |
 | Summed buff parameters of a loadout | Tested (logic) |
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
+| Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
 | `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |

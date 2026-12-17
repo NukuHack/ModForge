@@ -550,6 +550,28 @@ const fn fetch_workshop_title(_id: &str) -> Option<String> {
     None
 }
 
+impl ConflictReport {
+    /// Machine-readable form for `--conflicts --json`; same
+    /// verdicts as [`ConflictReport::to_text`].
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let groups: Vec<serde_json::Value> = self
+            .groups
+            .iter()
+            .map(|(mods, files)| serde_json::json!({"mods": mods, "files": files}))
+            .collect();
+        serde_json::json!({
+            "modsScanned": self.mods_scanned,
+            "conflictingFiles": self.conflicting_files,
+            "conflictingMods": self.conflicting_mods,
+            "hiddenFiles": self.hidden_files,
+            "allMods": self.all_mods,
+            "groups": groups,
+        })
+        .to_string()
+    }
+}
+
 #[must_use]
 pub fn report_now(report: &ConflictReport) -> String {
     report.to_text(&datetime_string())

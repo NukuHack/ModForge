@@ -2132,6 +2132,7 @@ dependencies = [
  "modforge-core",
  "rfd",
  "rodio",
+ "serde_json",
  "winresource",
 ]
 

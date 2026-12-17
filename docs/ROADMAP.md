@@ -66,7 +66,6 @@ the mod lifecycle doesn't.
 | Extract one core `export_mod_full` first: GUI currently does manifest/config write, fingerprint, version bump around core packing (`pages/mods.rs:575-612` vs `services/export.rs:154-186`), swallowing errors (`mods.rs:461,591,602`); headless export on core alone would silently differ | M | Pin version-bump semantics by test; GUI keeps game-running gate + jobs |
 | `--export <mod>` silent pack (KCD-Mod-Builder `-silent PresetName` is the reference) | M | Exit code + `--json` report; same output as GUI export |
 | `--validate <mod>`: manifest, table XML, localisation keys, PTF checker findings | M | Depends on Tier 1 checker for full value; usable in CI |
-| `--list-mods` / `--conflicts`: loadout + conflict report as text/`--json` (GUI Conflicts page logic exists) | S | Matches GUI verdicts on same fixture |
 | Export presets (named option sets) → silent pack by preset name | S | After `--export`; presets stored in config |
 | Copy `modding_eula.txt` into new mods, if the game requires it | S | 🎮 Confirm requirement first |
 | Pak size splitting on export (configurable limit, `name-part0.pak`…; kcd-toolkit PAK Builder does this) | M | 🎮 Split paks load in game |

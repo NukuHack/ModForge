@@ -120,6 +120,8 @@ fn main() -> std::process::ExitCode {
         Some("tex") => return tex_cli::main_entry(&args[2..]),
         Some("--scan-paks") => return scan_paks(&args[2..]),
         Some("--export-plan") => return export_plan_cli(&args[2..]),
+        Some("--list-mods") => return list_mods_cli(&args[2..]),
+        Some("--conflicts") => return conflicts_cli(&args[2..]),
         Some("--set") => return set_setting(&args[2..]),
         Some("--settings") => return show_settings(),
         Some("--help" | "-h") => {
@@ -131,6 +133,8 @@ fn main() -> std::process::ExitCode {
                  per pak what parsed and what did not\n  \
                  ModForge --export-plan MODID print what exporting that mod would write\n                               \
                  and prune, without writing anything (dry-run)\n  \
+                 ModForge --list-mods [--json] list mods in the configured game dir\n                               \
+                 ModForge --conflicts [--json] report files shipped by more than one mod\n                               \
                  ModForge --set KEY=VALUE     update one setting (see --settings)\n  \
                  ModForge --settings          show current settings and keys\n  \
                  ModForge --version           print version",
@@ -554,6 +558,129 @@ fn export_plan_cli(args: &[String]) -> std::process::ExitCode {
     }
     println!("  rollback backup: {}", plan.backup_dir.display());
     std::process::ExitCode::SUCCESS
+}
+
+fn json_flag(args: &[String], cmd: &str) -> Result<bool, std::process::ExitCode> {
+    match args {
+        [] => Ok(false),
+        [flag] if flag == "--json" => Ok(true),
+        _ => Err(usage_error(&format!("usage: ModForge {cmd} [--json]"))),
+    }
+}
+
+fn configured_game_dir() -> Result<(std::path::PathBuf, String), std::process::ExitCode> {
+    let config_dir = modforge_core::paths::config_dir();
+    let (_, config) = load_config();
+    if config.game_dir.trim().is_empty() {
+        eprintln!("no game dir configured (see --settings)");
+        return Err(std::process::ExitCode::FAILURE);
+    }
+    Ok((config_dir, config.game_dir))
+}
+
+/// `--list-mods [--json]`: mods in the configured game dir,
+/// manifest fields only (no item load), sorted by folder.
+fn list_mods_cli(args: &[String]) -> std::process::ExitCode {
+    let json = match json_flag(args, "--list-mods") {
+        Ok(j) => j,
+        Err(code) => return code,
+    };
+    let (_, game_dir) = match configured_game_dir() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let mods_folder = modforge_core::paths::mods_dir(&game_dir);
+    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&mods_folder)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.sort();
+    let mods: Vec<_> = dirs
+        .iter()
+        .filter_map(|d| modforge_core::services::load_mod_manifest(d))
+        .collect();
+    if json {
+        let rows: Vec<serde_json::Value> = mods
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "id": m.id, "name": m.name, "author": m.author,
+                    "version": m.mod_version,
+                    "supports": m.supports_game_versions,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::json!({"mods": rows}));
+    } else if mods.is_empty() {
+        println!("No mods in {}", mods_folder.display());
+    } else {
+        for m in &mods {
+            println!("{}  {}  {}  by {}", m.id, m.name, m.mod_version, m.author);
+        }
+        println!("{} mod(s)", mods.len());
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+/// `--conflicts [--json]`: same scan + whitelist as the GUI
+/// Conflicts page (workshop titles from cache only, no network).
+/// Exit 1 when conflicts remain after the whitelist, for CI.
+fn conflicts_cli(args: &[String]) -> std::process::ExitCode {
+    let json = match json_flag(args, "--conflicts") {
+        Ok(j) => j,
+        Err(code) => return code,
+    };
+    let (config_dir, game_dir) = match configured_game_dir() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let game = std::path::PathBuf::from(&game_dir);
+    let mut roots = vec![(
+        modforge_core::paths::mods_dir(&game_dir),
+        modforge_core::conflicts::Source::Local,
+    )];
+    if let Some(ws) = modforge_core::conflicts::workshop_dir(&game) {
+        roots.push((ws, modforge_core::conflicts::Source::Workshop));
+    }
+    let titles = std::sync::Mutex::new(modforge_core::conflicts::WorkshopTitles::load(
+        config_dir.join("workshop-titles.properties"),
+    ));
+    let resolver =
+        |source: modforge_core::conflicts::Source, folder: &str, dir: &std::path::Path| {
+            if let Some(name) = modforge_core::conflicts::manifest_name(dir) {
+                return name;
+            }
+            if source == modforge_core::conflicts::Source::Workshop {
+                if let Ok(mut t) = titles.lock()
+                    && let Some(title) = t.title(folder)
+                {
+                    return title;
+                }
+                return format!("Workshop {folder}");
+            }
+            folder.to_owned()
+        };
+    let scan = modforge_core::conflicts::scan(&roots, &resolver);
+    for warning in &scan.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let prefs = modforge_core::conflicts::ConflictPrefs::load(
+        &config_dir.join("conflict-checker.properties"),
+    );
+    let report = modforge_core::conflicts::ConflictReport::from_scan(&scan, &prefs.whitelist);
+    if json {
+        println!("{}", report.to_json());
+    } else {
+        print!("{}", modforge_core::conflicts::report_now(&report));
+    }
+    if report.conflicting_files > 0 {
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
 }
 
 fn show_settings() -> std::process::ExitCode {
