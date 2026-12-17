@@ -81,6 +81,13 @@ fn normalized(name: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Entry count, or Err when the pak cannot be opened at all
+/// (callers that use the parallel mapper, which swallows open
+/// failures into an empty vec, use this to report the loss).
+pub fn entry_count(path: &Path) -> Result<usize> {
+    Ok(open_pak(path)?.len())
+}
+
 /// Read a single entry by inner path (case-insensitive, `\\`
 /// normalized). Exact-name lookup first, so opening one script
 /// out of Scripts.pak does not walk all 26k central-directory

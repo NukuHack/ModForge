@@ -97,6 +97,7 @@ pub struct AudioState {
     /// the file list is replaced.
     pub filter_cache: Option<(String, Vec<usize>)>,
     pub dir: Option<PathBuf>,
+    pub selected: Option<usize>,
     pub search: String,
     pub playing: Option<PathBuf>,
     pub stream: Option<rodio::OutputStream>,
@@ -108,8 +109,10 @@ pub struct MaterialEntryState {
     pub collected: modforge_core::material::CollectedMaterial,
     /// Lowercased search haystack, computed at load.
     pub search_text: String,
-    /// Serialized form as loaded/last saved.
-    pub saved_text: String,
+    /// Serialized form as loaded/last saved, computed lazily
+    /// on first detail render (serializing every material at
+    /// load taxed the UI thread for files never opened).
+    pub saved_text: Option<String>,
     /// Cached dirty flag, recomputed only on edit/save (not
     /// per repaint: serializing per row taxed the frame).
     pub cached_dirty: bool,
@@ -118,19 +121,28 @@ pub struct MaterialEntryState {
 impl MaterialEntryState {
     pub fn new(collected: modforge_core::material::CollectedMaterial) -> Self {
         let search_text = collected.search_text();
-        let saved_text = collected.file.serialize();
         MaterialEntryState {
             collected,
             search_text,
-            saved_text,
+            saved_text: None,
             cached_dirty: false,
         }
     }
     pub const fn dirty(&self) -> bool {
         self.cached_dirty
     }
+    /// Baseline for dirty checks, taken before the first edit
+    /// can happen (detail render calls this first).
+    pub fn ensure_saved_text(&mut self) {
+        if self.saved_text.is_none() {
+            self.saved_text = Some(self.collected.file.serialize());
+        }
+    }
     pub fn recompute_dirty(&mut self) {
-        self.cached_dirty = self.collected.file.serialize() != self.saved_text;
+        self.cached_dirty = self
+            .saved_text
+            .as_ref()
+            .is_some_and(|saved| self.collected.file.serialize() != *saved);
     }
 }
 

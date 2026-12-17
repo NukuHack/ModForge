@@ -4,8 +4,8 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    header, muted_label, muted_small, pick_file, pick_folder, search_field, vscroll_min, App,
-    JobMsg, PathBuf, ACCENT, MUTED, WARNING,
+    header, muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis,
+    vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -32,7 +32,7 @@ fn attr_rows(
                     .add(
                         egui::TextEdit::singleline(value)
                             .hint_text(name.as_str())
-                            .desired_width(320.0),
+                            .desired_width(f32::INFINITY),
                     )
                     .changed()
                 {
@@ -155,8 +155,14 @@ impl App {
         let list_height = self.page_list_height(210.0);
         let mut select: Option<usize> = None;
         ui.horizontal_top(|ui| {
+            // Same two-column layout as Items: list ~42% of the
+            // page, detail fills the rest. The old fixed 400px
+            // list + shrink-wrapped detail jumped around with
+            // label lengths and squeezed fields to a few chars.
+            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
             ui.vertical(|ui| {
-                ui.set_width(400.0);
+                ui.set_width(list_width);
                 let entries = &self.materials.entries;
                 let selected = self.materials.selected;
                 let indices: &[usize] = self
@@ -178,11 +184,13 @@ impl App {
                         for &idx in &indices[range] {
                             let entry = &entries[idx];
                             ui.horizontal(|ui| {
+                                let full = entry.collected.inner.clone();
                                 if ui
                                     .selectable_label(
                                         selected == Some(idx),
-                                        entry.collected.inner.as_str(),
+                                        truncate_ellipsis(full.clone(), label_chars, label_chars),
                                     )
+                                    .on_hover_text(full)
                                     .clicked()
                                 {
                                     select = Some(idx);
@@ -200,6 +208,7 @@ impl App {
             });
             ui.separator();
             ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
                 self.material_detail(ui, list_height);
             });
         });
@@ -226,6 +235,7 @@ impl App {
         let mut changed = false;
 
         let entry = &mut self.materials.entries[selected];
+        entry.ensure_saved_text();
         ui.label(
             egui::RichText::new(entry.collected.location())
                 .strong()
@@ -277,8 +287,10 @@ impl App {
 
         egui::ScrollArea::vertical()
             .id_salt("material_detail")
+            .auto_shrink([false, false])
             .max_height(height)
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 let Some(material) = material_mut(&mut entry.collected.file, material_index) else {
                     return;
                 };
@@ -293,12 +305,12 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut new_attr_name)
                             .hint_text("new attribute")
-                            .desired_width(160.0),
+                            .desired_width(220.0),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut new_attr_value)
                             .hint_text("value")
-                            .desired_width(160.0),
+                            .desired_width(220.0),
                     );
                     if ui.button("Add attribute").clicked()
                         && modforge_core::util::is_xml_name(new_attr_name.trim())
@@ -364,12 +376,12 @@ impl App {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut new_param_name)
                                         .hint_text("new param")
-                                        .desired_width(160.0),
+                                        .desired_width(220.0),
                                 );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut new_param_value)
                                         .hint_text("value")
-                                        .desired_width(160.0),
+                                        .desired_width(220.0),
                                 );
                                 if ui.button("Add param").clicked()
                                     && modforge_core::util::is_xml_name(new_param_name.trim())
@@ -454,6 +466,11 @@ impl App {
         }
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = modforge_core::material::collect_materials(&path);
+            // Search haystacks built here, not on the UI thread.
+            let entries = entries
+                .into_iter()
+                .map(super::MaterialEntryState::new)
+                .collect();
             let _ = tx.send(JobMsg::MaterialsLoaded(label, entries, skipped));
         });
     }
@@ -476,7 +493,7 @@ impl App {
         let text = entry.collected.file.serialize();
         match modforge_core::util::write_xml(&text, &path) {
             Ok(()) => {
-                entry.saved_text = text;
+                entry.saved_text = Some(text);
                 entry.cached_dirty = false;
                 self.materials.refresh_dirty();
                 self.success(format!("Saved {}", path.display()));
@@ -512,7 +529,7 @@ impl App {
                 // Adopt the destination: further saves go there
                 // and the entry is clean.
                 entry.collected.loose = Some(path.clone());
-                entry.saved_text = text;
+                entry.saved_text = Some(text);
                 entry.cached_dirty = false;
                 self.materials.refresh_dirty();
                 self.success(format!("Saved {}", path.display()));

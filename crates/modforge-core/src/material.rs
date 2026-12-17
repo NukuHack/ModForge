@@ -1179,20 +1179,25 @@ fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> 
     let source = pak
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let Ok(entries) = crate::pak::read_entries_filtered(pak, is_mtl) else {
+    if crate::pak::entry_count(pak).is_err() {
         return 1;
-    };
+    }
+    // Decompress+parse in parallel across cores: sequential
+    // per-entry reads over every game pak were the Materials
+    // page's really-really-slow load.
+    let parsed = crate::pak::map_entries_parallel(pak, is_mtl, |name, data| {
+        MaterialFile::parse(data).map(|file| CollectedMaterial {
+            inner: name.to_owned(),
+            source: source.clone(),
+            loose: None,
+            file,
+        })
+    });
     let mut skipped = 0;
-    for entry in entries {
-        if let Some(file) = MaterialFile::parse(&entry.data) {
-            out.push(CollectedMaterial {
-                inner: entry.name,
-                source: source.clone(),
-                loose: None,
-                file,
-            });
-        } else {
-            skipped += 1;
+    for entry in parsed {
+        match entry {
+            Some(material) => out.push(material),
+            None => skipped += 1,
         }
     }
     skipped

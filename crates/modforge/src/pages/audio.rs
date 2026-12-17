@@ -1,8 +1,8 @@
 //! audio page.
 
 use super::{
-    header, muted_label, muted_small, pick_file, pick_folder, search_field, vscroll_min, App,
-    AudioState, JobMsg, PathBuf, MUTED,
+    header, muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis,
+    vscroll_min, App, AudioState, JobMsg, PathBuf, ACCENT,
 };
 
 impl App {
@@ -20,6 +20,7 @@ impl App {
             {
                 self.play_audio(&file);
                 self.audio.files = vec![file];
+                self.audio.selected = Some(0);
                 self.audio.filter_cache = None;
             }
             if self.audio.sink.as_ref().is_some_and(|s| !s.empty()) && ui.button("⏹ Stop").clicked()
@@ -73,36 +74,100 @@ impl App {
             files: audio_files,
             filter_cache,
             playing: audio_playing,
+            selected: audio_selected,
             ..
         } = &self.audio;
         let files: &[usize] = filter_cache.as_ref().map_or(&[], |(_, indices)| indices);
         let mut play: Option<usize> = None;
-        vscroll_min("audio_list", 320.0, list_height).show_rows(
-            ui,
-            24.0,
-            files.len(),
-            |ui, range| {
-                for &idx in &files[range] {
-                    let file = &audio_files[idx];
-                    ui.horizontal(|ui| {
-                        let playing = audio_playing.as_ref() == Some(file);
-                        if ui.button(if playing { "⏸" } else { "▶" }).clicked() {
-                            play = Some(idx);
-                        }
-                        ui.label(file.file_name().map_or_else(
-                            || std::borrow::Cow::Owned(file.display().to_string()),
-                            |n| n.to_string_lossy(),
-                        ));
-                        ui.label(
-                            egui::RichText::new(file.to_string_lossy().as_ref())
-                                .color(MUTED)
-                                .size(11.0),
-                        );
-                    });
+        let mut select: Option<usize> = None;
+        // Same two-column layout as Items/Materials: list ~42%,
+        // detail fills the rest.
+        ui.horizontal_top(|ui| {
+            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
+            ui.vertical(|ui| {
+                ui.set_width(list_width);
+                if files.is_empty() {
+                    muted_label(ui, "No audio loaded yet — open a folder or file.");
                 }
-            },
-        );
+                vscroll_min("audio_list", 320.0, list_height).show_rows(
+                    ui,
+                    24.0,
+                    files.len(),
+                    |ui, range| {
+                        for &idx in &files[range] {
+                            let file = &audio_files[idx];
+                            ui.horizontal(|ui| {
+                                let playing = audio_playing.as_ref() == Some(file);
+                                if ui.button(if playing { "⏸" } else { "▶" }).clicked() {
+                                    play = Some(idx);
+                                }
+                                let name = file.file_name().map_or_else(
+                                    || file.display().to_string(),
+                                    |n| n.to_string_lossy().into_owned(),
+                                );
+                                if ui
+                                    .selectable_label(
+                                        *audio_selected == Some(idx),
+                                        truncate_ellipsis(name, label_chars, label_chars),
+                                    )
+                                    .on_hover_text(file.display().to_string())
+                                    .clicked()
+                                {
+                                    select = Some(idx);
+                                }
+                            });
+                        }
+                    },
+                );
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                let Some(file) = audio_selected.and_then(|i| audio_files.get(i)) else {
+                    muted_label(ui, "Select a file to inspect it.");
+                    return;
+                };
+                ui.label(
+                    egui::RichText::new(file.file_name().map_or_else(
+                        || file.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    ))
+                    .strong()
+                    .color(ACCENT),
+                );
+                muted_small(ui, file.display().to_string());
+                if let Ok(meta) = std::fs::metadata(file) {
+                    muted_small(
+                        ui,
+                        format!(
+                            "{} · {}",
+                            modforge_core::util::human_bytes(meta.len()),
+                            file.extension()
+                                .map_or_else(String::new, |e| e.to_string_lossy().into_owned())
+                        ),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let playing = audio_playing.as_ref() == Some(file);
+                    if ui
+                        .button(if playing { "⏸ Playing" } else { "▶ Play" })
+                        .clicked()
+                    {
+                        play = *audio_selected;
+                    }
+                    if ui.button("Copy path").clicked() {
+                        ui.ctx().copy_text(file.display().to_string());
+                    }
+                });
+            });
+        });
+        if let Some(idx) = select {
+            self.audio.selected = Some(idx);
+        }
         if let Some(idx) = play {
+            self.audio.selected = Some(idx);
             let file = self.audio.files[idx].clone();
             self.play_audio(&file);
         }

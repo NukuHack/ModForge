@@ -1375,6 +1375,7 @@ impl App {
                 JobMsg::MergeSourcesFound(files) => self.merge_add_sources(files),
                 JobMsg::AudioScanDone(dir, files) => {
                     self.audio.files = files;
+                    self.audio.selected = None;
                     self.audio.filter_cache = None;
                     self.audio.dir = Some(dir);
                 }
@@ -1384,10 +1385,7 @@ impl App {
                             "{skipped} material source(s) unreadable/unparseable and skipped."
                         ));
                     }
-                    self.materials.entries = entries
-                        .into_iter()
-                        .map(crate::pages::MaterialEntryState::new)
-                        .collect();
+                    self.materials.entries = entries;
                     self.materials.selected = (!self.materials.entries.is_empty()).then_some(0);
                     self.materials.material_index = 0;
                     self.materials.filter_cache = None;
