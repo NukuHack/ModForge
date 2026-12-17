@@ -1967,6 +1967,59 @@ mod smoke_tests {
     }
 
     #[test]
+    fn config_button_edits_are_undoable() {
+        // Regression: delete/comment-out/add/set-value/clear-
+        // duplicates buttons mutated the cfg document without
+        // checkpointing, so they never entered undo history.
+        use modforge_core::cfg::CfgDocument;
+        let mut app = test_app();
+        let original = "a=1\nb=2\na=3\n; c=4\nd=5\nd=6\n";
+        app.config_doc = Some(CfgDocument::parse(original));
+        app.config_history = crate::editors::History::new(app.config_doc.clone().expect("doc set"));
+        let render = |app: &App| {
+            app.config_doc
+                .as_ref()
+                .expect("doc set")
+                .lines
+                .iter()
+                .map(modforge_core::cfg::CfgLine::render)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let before = render(&app);
+        // Comment out, delete, add, set value, clear duplicates:
+        // each is one forced undo step.
+        assert!(app.config_edit(|doc| doc.comment_out(1)));
+        assert!(app.config_edit(|doc| {
+            doc.lines.remove(0);
+            true
+        }));
+        app.config_push_line(modforge_core::cfg::CfgLine::Raw("; added".to_owned()));
+        app.config_set_line_value(1, "9");
+        app.config_clear_duplicates();
+        assert!(app.config_history.can_undo());
+        assert_ne!(render(&app), before);
+        // Undo every step back to the original document.
+        let mut steps = 0;
+        while let Some(doc) = app.config_history.undo() {
+            app.config_doc = Some(doc);
+            steps += 1;
+            assert!(steps <= 10, "undo loop runaway");
+        }
+        assert_eq!(steps, 5, "expected one step per button edit, got {steps}");
+        assert_eq!(render(&app), before);
+        // Redo reapplies.
+        assert!(app.config_history.can_redo());
+        // A no-op edit adds no step.
+        let mut app = test_app();
+        app.config_doc = Some(CfgDocument::parse(original));
+        app.config_history = crate::editors::History::new(app.config_doc.clone().expect("doc set"));
+        assert!(!app.config_edit(|doc| doc.comment_out(3)));
+        app.config_set_line_value(0, "1");
+        assert!(!app.config_history.can_undo());
+    }
+
+    #[test]
     fn every_page_renders_empty() {
         for page in Page::ALL {
             let mut app = test_app();

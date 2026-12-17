@@ -29,6 +29,19 @@ impl App {
                     .request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
+        // Space toggles pause/continue for the selected (or
+        // playing) track. Only with nothing focused: a focused
+        // search field needs the space for typing, and a
+        // focused button would also activate on Space, which
+        // would double-toggle. A modal owns the keyboard too.
+        if self.modal.is_none()
+            && ui.ctx().memory(|m| m.focused().is_none())
+            && ui
+                .ctx()
+                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+        {
+            self.space_toggle_audio();
+        }
         header(ui, &self.t("ui_audio"));
         muted_label(ui, "Browse and play .ogg/.wav audio. Export packs Localization/Dialog into <Language>.pak.");
         ui.horizontal(|ui| {
@@ -449,6 +462,23 @@ impl App {
         self.audio.duration = None;
         self.audio.position_offset = std::time::Duration::ZERO;
         self.audio.scrub = None;
+    }
+
+    /// Space: pause/continue the selected track, starting it
+    /// when it is not the playing one. With no selection,
+    /// toggles whatever is playing.
+    fn space_toggle_audio(&mut self) {
+        let selected = self
+            .audio
+            .selected
+            .and_then(|i| self.audio.entries.get(i).cloned());
+        match selected {
+            Some(entry) if self.audio.playing.as_deref() != Some(entry.location().as_str()) => {
+                self.play_audio(&entry);
+            }
+            _ if self.audio.playing.is_some() => self.toggle_pause(),
+            _ => {}
+        }
     }
 
     fn toggle_pause(&self) {

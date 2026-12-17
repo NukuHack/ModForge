@@ -193,7 +193,8 @@ parallel across paks) or one mod's folder (loose files and its paks) — list +
 detail pane like Files; or open a folder / single pak / file. Picking a
 source does not load it: click **Load audio** where the list would be.
 Search matches inner path and source pak. The detail pane is a player:
-play/pause, restart, stop, elapsed/total time and a waveform of peak
+play/pause (Space toggles the selected track when no field is
+focused), restart, stop, elapsed/total time and a waveform of peak
 bars (decoded in the background, played part highlighted) you can
 click or drag to seek to an exact position (seeking a file that is not
 playing starts it there; Vorbis reports no length and cannot seek in
@@ -358,6 +359,9 @@ stays on its own line or moves to the last line's position, and delete or
 comment out the rest. Same-value duplicates are marked obvious and apply in
 bulk; differing values need an explicit pick, and nothing changes until an
 Apply button is pressed.
+Editor rows are uniform whatever the line kind, and every edit —
+typing, delete/comment-out/enable buttons, adding lines, catalog
+value picks, duplicate clearing/merging — is one undo/redo step.
 Commented-out settings are amber and can be enabled in place; settings parked
 inside a `/* … */` block stay parked, and enabling one inserts an active copy
 after the block. Empty values, unknown keys and soft value warnings are flagged

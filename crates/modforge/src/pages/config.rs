@@ -502,17 +502,20 @@ impl App {
         let mut action: Option<RowAction> = None;
         let mut changed = false;
         let selected = self.config_selected;
-        // Full-width rows: field widths scale with the window instead
-        // of the old fixed 250/150/240 that left half a wide screen
-        // empty and squeezed comments.
-        let page_width = self.page_width;
-        let key_width = (page_width * 0.26).clamp(220.0, 440.0);
-        let value_width = (page_width * 0.14).clamp(120.0, 280.0);
-        let comment_width = (page_width - key_width - value_width - 300.0).clamp(180.0, 980.0);
         let config_list_height = self.page_list_height(330.0);
         if let Some(doc) = &mut self.config_doc {
             vscroll_min("config_lines", 320.0, config_list_height)
                 .show_rows(ui, 30.0, filtered.len(), |ui, range| {
+                    // Uniform rows: every line kind gets the same
+                    // outer width, field span and fixed actions
+                    // column (badges/buttons right-aligned, ✕
+                    // always at the right edge). Widths derive
+                    // once from the scroll content width, never
+                    // from per-row available_width inside the row.
+                    let widths = config_row_widths(
+                        ui.available_width(),
+                        ui.spacing().item_spacing.x,
+                    );
                     for &i in &filtered[range] {
                         let a = &analysis[i];
                         let line = &mut doc.lines[i];
@@ -525,13 +528,22 @@ impl App {
                         } else {
                             egui::Color32::TRANSPARENT
                         };
-                        filled_frame(fill, 4.0, (4, 2))
-                            .show(ui, |ui| {
+                        filled_frame(fill, 4.0, (4, 2)).show(ui, |ui| {
+                            ui.set_width(widths.inner);
+                            ui.set_min_height(22.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_sized(
+                                        [44.0, 20.0],
+                                        egui::Button::new(format!("{}", i + 1)).small(),
+                                    )
+                                    .on_hover_text("Show details")
+                                    .clicked()
+                                {
+                                    action = Some(RowAction::Select(i));
+                                }
                                 ui.horizontal(|ui| {
-                                    if small_hover_button(ui, format!("{}", i + 1), "Show details")
-                                    {
-                                        action = Some(RowAction::Select(i));
-                                    }
+                                    ui.set_width(widths.fields);
                                     match line {
                                         cfg::CfgLine::Setting {
                                             key,
@@ -540,38 +552,25 @@ impl App {
                                         } => {
                                             let key_color = if a.duplicate.is_duplicate() {
                                                 CFG_RED
-                                            } else if cfg::cvar_info(key)
-                                                .is_none()
-                                            {
+                                            } else if cfg::cvar_info(key).is_none() {
                                                 WARNING
                                             } else {
                                                 TEXT
                                             };
-                                            if cfg_text_field(ui, key, key_width, key_color) {
+                                            if cfg_text_field(ui, key, widths.key, key_color) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            ui.label("=");
-                                            let value_color = if a.empty_value {
-                                                WARNING
-                                            } else {
-                                                TEXT
-                                            };
-                                            if cfg_text_field(ui, value, value_width, value_color)
+                                            ui.add_sized([12.0, 20.0], egui::Label::new("="));
+                                            let value_color =
+                                                if a.empty_value { WARNING } else { TEXT };
+                                            if cfg_text_field(ui, value, widths.value, value_color)
                                             {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            if cfg_comment_field(ui, comment, comment_width) {
+                                            if cfg_comment_field(ui, comment, widths.comment) {
                                                 changed = true;
-                                            }
-                                            cfg_duplicate_badge(ui, a);
-                                            if a.empty_value {
-                                                cfg_badge(ui, "empty", WARNING);
-                                            }
-                                            if small_hover_button(ui, ";", "Comment out")
-                                            {
-                                                action = Some(RowAction::CommentOut(i));
                                             }
                                         }
                                         cfg::CfgLine::Bind {
@@ -579,21 +578,19 @@ impl App {
                                             command,
                                             comment,
                                         } => {
-                                            cfg_badge(ui, "bind", ACCENT);
-                                            if cfg_text_field(ui, key, 90.0, TEXT) {
+                                            if cfg_text_field(ui, key, widths.key, TEXT) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            if cfg_text_field(ui, command, 300.0, TEXT) {
+                                            // Command takes the value +
+                                            // "=" span; comment column
+                                            // stays aligned.
+                                            if cfg_text_field(ui, command, widths.command, TEXT) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            if cfg_comment_field(ui, comment, 180.0) {
+                                            if cfg_comment_field(ui, comment, widths.comment) {
                                                 changed = true;
-                                            }
-                                            if small_hover_button(ui, ";", "Comment out")
-                                            {
-                                                action = Some(RowAction::CommentOut(i));
                                             }
                                         }
                                         cfg::CfgLine::Raw(text) => {
@@ -602,40 +599,68 @@ impl App {
                                             } else {
                                                 MUTED
                                             };
-                                            let width =
-                                                (page_width - 190.0).clamp(420.0, 1800.0);
-                                            if cfg_text_field(ui, text, width, color) {
+                                            // Raw/commented lines span
+                                            // the whole field area, no
+                                            // longer than a setting row.
+                                            if cfg_text_field(ui, text, widths.fields, color) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            if a.in_block_comment {
-                                                cfg_badge(ui, "block comment", MUTED);
+                                        }
+                                    }
+                                });
+                                // Fixed actions column, right-aligned:
+                                // first added sits at the right edge.
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_width(widths.actions);
+                                        if small_hover_button(ui, "✕", "Delete line") {
+                                            action = Some(RowAction::Remove(i));
+                                        }
+                                        match line {
+                                            cfg::CfgLine::Setting { .. }
+                                            | cfg::CfgLine::Bind { .. } => {
+                                                if small_hover_button(ui, ";", "Comment out") {
+                                                    action = Some(RowAction::CommentOut(i));
+                                                }
                                             }
-                                            if a.commented_key.is_some() {
-                                                cfg_badge(ui, "commented", WARNING);
-                                                if small_hover_button(ui, "Enable", "Enable this setting (block-commented lines get an active copy after the block)")
+                                            cfg::CfgLine::Raw(_) => {
+                                                if a.commented_key.is_some()
+                                                    && small_hover_button(ui, "Enable", "Enable this setting (block-commented lines get an active copy after the block)")
                                                 {
                                                     action = Some(RowAction::Enable(i));
                                                 }
                                             }
                                         }
-                                    }
-                                    if small_hover_button(ui, "✕", "Delete line")
-                                    {
-                                        action = Some(RowAction::Remove(i));
-                                    }
-                                });
+                                        match line {
+                                            cfg::CfgLine::Setting { .. } => {
+                                                if a.empty_value {
+                                                    cfg_badge(ui, "empty", WARNING);
+                                                }
+                                                cfg_duplicate_badge(ui, a);
+                                            }
+                                            cfg::CfgLine::Bind { .. } => {
+                                                cfg_badge(ui, "bind", ACCENT);
+                                            }
+                                            cfg::CfgLine::Raw(_) => {
+                                                if a.commented_key.is_some() {
+                                                    cfg_badge(ui, "commented", WARNING);
+                                                }
+                                                if a.in_block_comment {
+                                                    cfg_badge(ui, "block comment", MUTED);
+                                                }
+                                            }
+                                        }
+                                    },
+                                );
                             });
+                        });
                     }
                 });
         }
         if changed {
-            self.config_dirty = true;
-            if let Some(doc) = &self.config_doc {
-                let snapshot = doc.clone();
-                self.config_history
-                    .checkpoint(&snapshot, false, |a, b| a == b);
-            }
+            self.config_checkpoint(false);
         }
         match action {
             Some(RowAction::Select(i)) => {
@@ -1109,9 +1134,7 @@ impl App {
             }
             if merged_keys > 0 {
                 self.config_dirty = true;
-                let snapshot = doc.clone();
-                self.config_history
-                    .checkpoint(&snapshot, true, |a, b| a == b);
+                self.config_history.checkpoint(doc, true, |a, b| a == b);
                 self.config_selected = None;
                 self.config_clear_merge();
                 self.success(format!(
@@ -1401,14 +1424,14 @@ impl App {
         }
     }
 
-    pub(super) fn config_set_line_value(&mut self, index: usize, value: &str) {
-        if let Some(doc) = &mut self.config_doc
-            && let Some(cfg::CfgLine::Setting { value: v, .. }) = doc.lines.get_mut(index)
-        {
-            v.clear();
-            v.push_str(value);
-            self.config_dirty = true;
-        }
+    pub(crate) fn config_set_line_value(&mut self, index: usize, value: &str) {
+        self.config_edit(|doc| match doc.lines.get_mut(index) {
+            Some(cfg::CfgLine::Setting { value: v, .. }) if v != value => {
+                value.clone_into(v);
+                true
+            }
+            _ => false,
+        });
     }
 
     pub(super) fn config_jump_to_key(&mut self, key: &str) {
@@ -1491,7 +1514,7 @@ impl App {
         }
         self.config_selected = Some(doc.lines.len() - 1);
         self.config_selected_catalog = None;
-        self.config_dirty = true;
+        self.config_checkpoint(true);
     }
 
     pub(super) fn config_catalog(&mut self, ui: &mut egui::Ui) {
@@ -1661,10 +1684,13 @@ impl App {
         }
     }
 
-    pub(super) fn config_clear_duplicates(&mut self) {
-        if let Some(doc) = &mut self.config_doc {
-            let removed = doc.remove_earlier_duplicates();
-            self.config_dirty = true;
+    pub(crate) fn config_clear_duplicates(&mut self) {
+        let mut removed = 0;
+        self.config_edit(|doc| {
+            removed = doc.remove_earlier_duplicates();
+            removed > 0
+        });
+        if removed > 0 {
             self.config_selected = None;
             self.success(format!("Removed {removed} duplicate lines"));
         }
@@ -1681,19 +1707,38 @@ impl App {
         self.config_clear_merge();
     }
 
-    /// Apply an edit to the open cfg document; mark dirty and
-    /// return true when the edit reports it changed something.
-    pub(super) fn config_edit(&mut self, edit: impl FnOnce(&mut cfg::CfgDocument) -> bool) -> bool {
+    /// Record the current document in undo history and mark
+    /// dirty. Every mutation goes through here (or
+    /// `config_edit`): button edits used to skip history, so
+    /// delete/comment-out/add were not undoable. `force` is
+    /// for structural/button edits; text typing coalesces.
+    pub(super) fn config_checkpoint(&mut self, force: bool) {
+        if let Some(doc) = &self.config_doc {
+            let snapshot = doc.clone();
+            self.config_history
+                .checkpoint(&snapshot, force, |a, b| a == b);
+            self.config_dirty = true;
+        }
+    }
+
+    /// Apply an edit to the open cfg document; when the edit
+    /// reports it changed something, checkpoint it as one
+    /// undo step and return true.
+    pub(crate) fn config_edit(&mut self, edit: impl FnOnce(&mut cfg::CfgDocument) -> bool) -> bool {
         let changed = self.config_doc.as_mut().is_some_and(edit);
-        self.config_dirty |= changed;
+        if changed {
+            self.config_checkpoint(true);
+        }
         changed
     }
 
-    pub(super) fn config_push_line(&mut self, line: cfg::CfgLine) {
-        if let Some(doc) = &mut self.config_doc {
+    pub(crate) fn config_push_line(&mut self, line: cfg::CfgLine) {
+        if self.config_edit(|doc| {
             doc.lines.push(line);
+            true
+        }) && let Some(doc) = &self.config_doc
+        {
             self.config_selected = Some(doc.lines.len() - 1);
-            self.config_dirty = true;
         }
     }
 
@@ -1724,6 +1769,74 @@ impl App {
                 self.success(format!("Saved {}", path.display()));
             }
             Err(e) => self.error(format!("Save failed: {e}")),
+        }
+    }
+}
+
+/// Column widths for one config editor row. Every line kind
+/// (setting/bind/raw) shares the same inner width, field span
+/// and actions column, so rows are uniform: a commented-out
+/// variable (raw) is no wider than a setting, and ✕ always
+/// sits at the same right edge.
+struct ConfigRowWidths {
+    inner: f32,
+    fields: f32,
+    key: f32,
+    value: f32,
+    command: f32,
+    comment: f32,
+    actions: f32,
+}
+
+fn config_row_widths(row_width: f32, spacing: f32) -> ConfigRowWidths {
+    // Frame inner margin is (4, 2); line-number button is 44.
+    let inner = (row_width - 8.0).max(320.0);
+    let actions = 270.0f32.min(inner * 0.34);
+    let fields = (inner - 44.0 - actions - spacing * 2.0).max(160.0);
+    let key = fields * 0.34;
+    let value = fields * 0.20;
+    // Setting: key + "=" (12) + value + comment + 3 spacings.
+    let comment = (fields - key - value - 12.0 - spacing * 3.0).max(40.0);
+    // Bind: key + command + comment + 2 spacings, same span.
+    let command = (fields - key - comment - spacing * 2.0).max(40.0);
+    ConfigRowWidths {
+        inner,
+        fields,
+        key,
+        value,
+        command,
+        comment,
+        actions,
+    }
+}
+
+#[cfg(test)]
+mod config_row_tests {
+    use super::config_row_widths;
+
+    #[test]
+    fn row_columns_sum_to_same_span_for_every_line_kind() {
+        for row_width in [700.0, 1100.0, 1600.0, 2400.0] {
+            let spacing = 8.0;
+            let w = config_row_widths(row_width, spacing);
+            // Outer: line number + fields + actions + spacings.
+            let outer = 44.0 + w.fields + w.actions + spacing * 2.0;
+            assert!(
+                (outer - w.inner).abs() < 0.01,
+                "{row_width}: {outer} vs {}",
+                w.inner
+            );
+            // Setting fields.
+            let setting = w.key + 12.0 + w.value + w.comment + spacing * 3.0;
+            assert!(
+                (setting - w.fields).abs() < 0.01,
+                "{row_width}: setting {setting}"
+            );
+            // Bind fields span the same total.
+            let bind = w.key + w.command + w.comment + spacing * 2.0;
+            assert!((bind - w.fields).abs() < 0.01, "{row_width}: bind {bind}");
+            // Raw spans fields exactly (by construction).
+            assert!(w.comment >= 40.0 && w.command >= 40.0);
         }
     }
 }
