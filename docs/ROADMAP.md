@@ -30,10 +30,26 @@ Implemented features and their verification status live in
   rerun after game updates and widen the registry from findings.)
 - Derive more editors from the game's `.xsd` schemas; schema validation
   for more `.xsd` files beyond item.xsd.
-- Files page: browse files inside paks.
+- Files page: browse/search files inside paks (text/regex + type
+  filter, extract preserving paths — kcd-toolkit's Asset Finder is
+  the reference UX).
+- PTF checker/converter: flag loose/imported table XML that
+  overrides a whole vanilla file instead of patching it
+  (`__mod.xml` partial tables are what export already writes);
+  offer converting a full-file override to a patched table with
+  only the rows/attrs that differ from vanilla (Warbox "Save
+  Patch" is the reference). See modding.wiki PTF guide.
+- Lua autocomplete from official `script_bind` docs (muyuanjin/
+  kcd2-mod-docs mirrors them plus a `lua_dump_state` dump) through
+  the existing generator, instead of vanilla call sites only.
 - Parse `.gfx` / `.bk2` (binary payloads).
 
 **Mods**
+- Pak size splitting on export for very large mods (configurable
+  limit, `name-part0.pak`…; kcd-toolkit PAK Builder does this).
+- Export presets + silent CLI pack (`--export <mod>` headless,
+  KCD-Mod-Builder's `-silent PresetName` is the reference), and
+  copy `modding_eula.txt` into new mods if the game requires it.
 - Write real binary `.tbl` tables (0-byte `.tbl` shadows forcing
   the XML fallback are generated on export; a true binary writer
   would only be a load-time optimisation).
