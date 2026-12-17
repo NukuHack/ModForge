@@ -5,6 +5,27 @@ Implemented features and their verification status live in
 [GUIDE.md](GUIDE.md); this file is only what's left.
 
 **Editors**
+- Blacksmith recipe-builder wizard (gap found comparing KCD2 Recipe
+  Builder 0.2 by jigsawpizzle): from a product item already in a mod,
+  one guided form generates the whole coupled set — `Document` sketch
+  in `item__<mod>.xml`, `BlacksmithRecipes__<mod>.xml`,
+  `perk__<mod>.xml`, `perk_script__<mod>.xml` and the
+  `ui_nm_recipe_*` / `ui_in_recipe_*` localisation rows — instead of
+  editing each table row by hand. Needs an ingredient picker (grouped
+  smithing/alchemy/other materials, amounts, existence validation),
+  vanilla recipes as one-click ingredient templates, category/workpiece
+  pairing with a weapon-class mismatch warning, skill-level/minimal-
+  quality and sketch defaults (`recipe_smith` icon, parchment model),
+  batch storing with Ready/Incomplete status, live XML previews per
+  output file, and a build-all validation pass. Derive the ingredient
+  catalogue and templates from vanilla game data, not from that tool's
+  bundled JSON (no licence, and already stale). Prerequisite fix:
+  relations don't recognise `Document.BlacksmithRecipeId` (non-UUID
+  `r_*` ids) or a recipe's `UIName`/`UIDesc` `StringName` localisation
+  keys as references, so Related/bundle-clone can miss the sketch and
+  its localisation. (Deferred: every table is already editable
+  individually; this is guided UX on top, and the generated bundle
+  needs in-game validation before it can be called done.)
 - `.adb` browser/editor on top of the typed parser; Skald quest/dialog
   graph editor; Prefab editor; `.cdf` editor; BehaviorTree / level-Objects /
   database-table editors on the generic game-XML registry; Mannequin
