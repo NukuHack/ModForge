@@ -203,6 +203,7 @@ fn load_config() -> (std::path::PathBuf, modforge_core::user_config::UserConfig)
 #[derive(Default)]
 struct ScanFilter {
     summary: bool,
+    by_ext: bool,
     failed_only: bool,
     hide_skipped: bool,
     grep: Option<String>,
@@ -261,6 +262,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
             "--audit-unused" => audit_unused = true,
             "--json" => audit_json = true,
             "--summary" => filter.summary = true,
+            "--by-ext" => filter.by_ext = true,
             "--failed-only" => filter.failed_only = true,
             "--hide-skipped" | "--no-skipped" => filter.hide_skipped = true,
             "--snapshot" | "--diff" => {
@@ -310,6 +312,8 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                      game dir's Data/) plus loose files; report per pak.\n\n\
                      FILTERS (display only, totals stay complete):\n  \
                      --summary        one line per pak, no file names\n  \
+                     --by-ext         not-parsed counts by extension+reason\n                               \
+                     instead of file names\n  \
                      --failed-only    only paks with shown failures\n  \
                      --hide-skipped   hide skipped binary/image/table files\n  \
                      --grep TEXT      only failures whose name/reason contains TEXT\n  \
@@ -400,6 +404,8 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         root.display()
     );
     let mut reports: Vec<modforge_core::services::PakScanReport> = Vec::new();
+    let mut by_ext: std::collections::BTreeMap<(String, String), usize> =
+        std::collections::BTreeMap::new();
     let totals = modforge_core::services::scan_all_paks(&root, &mut |report| {
         if snapshot_arg.is_some() || diff_arg.is_some() {
             reports.push(report.clone());
@@ -435,6 +441,20 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
             },
             report.failed.len(),
         );
+        if filter.by_ext {
+            for failure in &shown {
+                let file = failure.name.rsplit('/').next().unwrap_or(&failure.name);
+                let lower = file.to_ascii_lowercase();
+                let ext = if lower.contains(".dds.") {
+                    "dds.*".to_owned()
+                } else {
+                    file.rfind('.')
+                        .map_or("(none)".to_owned(), |i| lower[i + 1..].to_owned())
+                };
+                *by_ext.entry((ext, failure.reason.to_string())).or_default() += 1;
+            }
+            return;
+        }
         if filter.summary || shown.is_empty() {
             return;
         }
@@ -459,6 +479,14 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         "\nTotal: {} source(s), parsed {} file(s), {} item(s) extracted, could not parse {} file(s).",
         totals.sources, totals.parsed, totals.items, totals.failed
     );
+    if filter.by_ext {
+        let mut rows: Vec<_> = by_ext.into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        println!("\nNot parsed, by extension:");
+        for ((ext, reason), count) in rows {
+            println!("  {count:>8}  .{ext} — {reason}");
+        }
+    }
     if let Some(file) = &diff_arg {
         let old = match std::fs::read_to_string(file) {
             Ok(text) => text,
