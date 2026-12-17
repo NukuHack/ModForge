@@ -97,9 +97,12 @@ editor copies the in-game command that gives it to Henry
 (`wh_cheat_addItem <id>`, `#player.soul:AddPerk('<id>')`,
 `#player.soul:AddBuff('<id>')`) — handy for testing a modded row without
 hunting for it in the world. Table edits export as XML table overrides. A loose
-table XML under a mod's `Data/Libs/Tables/` packs into `data.pak` with a generated
-0-byte `.tbl` shadow beside it — `.tbl` is the binary form of the XML, and a 0-byte
-one tells the loader to fall back to the XML (the anyperk-style override).
+table XML under a mod's `Data/Libs/Tables/` packs into `data.pak`; a generated
+0-byte `.tbl` shadow is added beside patch tables (`<table>__<mod>.xml`) only.
+Vanilla-named table XML packs XML-only: a 0-byte `.tbl` under a vanilla table
+name crashes startup on game 1.5.6 (verified with `perk2perk_exclusivity` —
+the loader picks the empty `.tbl` over the XML and the database load fails),
+so export also leaves a loose vanilla-named 0-byte `.tbl` out of the pak.
 
 *Why bundles:* a perk is not one row — `Perk` + `PerkBuff` + `Buff` reference each
 other by id. Copying one without the others (or with colliding ids) is the classic
@@ -225,7 +228,8 @@ outside the known registry are flagged, never rejected. Round-trip is
 semantic (comments and mixed text may move), like the other typed parsers.
 Loose files save in place (Ctrl+S); pak entries **Save as…** or **Clone
 into mod**, which copies to `<mod>/Data/<inner path>` (edited XML clones
-the edited text; table XML then gets its 0-byte `.tbl` shadow on export).
+the edited text; patch-table XML then gets its 0-byte `.tbl` shadow on
+export, vanilla-named table XML packs XML-only).
 **Extract to…** writes any file to a folder preserving its inner path.
 Both confirm before overwriting. **Load files at startup** in Settings
 builds the game-Data index ahead of time; opening the page loads nothing.

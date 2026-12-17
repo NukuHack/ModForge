@@ -406,13 +406,26 @@ fn pack_voiceovers(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     Ok(exported)
 }
 
+/// PTF patch-table file name: `<table>__<mod>.xml` (or `.tbl`).
+/// Anything else under `Libs/Tables` carries a vanilla table
+/// name and shadows the base game's table of that name.
+fn is_patch_table_name(rel: &str) -> bool {
+    let file = rel.rsplit('/').next().unwrap_or(rel);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    stem.contains("__")
+}
+
 /// Loose files under the mod's `Data/` pack into `Data/data.pak`
 /// (existing paks/staging left alone). Table XML under
-/// `Libs/Tables` packs too, with a generated 0-byte `.tbl`
-/// shadow beside it: `.tbl` is the binary form of the XML, and
-/// a 0-byte one tells the loader to fall back to the XML
-/// instead (the anyperk-style override). Non-empty loose `.tbl`
-/// stays excluded so real binary tables never pack by accident.
+/// `Libs/Tables` packs too. A 0-byte `.tbl` shadow is generated
+/// beside patch-table XML only: beside a vanilla-named table it
+/// crashes startup on game 1.5.6 (verified 2026-12-17 with
+/// `perk2perk_exclusivity` — the loader picks the empty `.tbl`
+/// over the XML and the database load fails, no XML fallback),
+/// so vanilla-named table XML packs XML-only and a loose
+/// vanilla-named 0-byte `.tbl` is left out of the pak entirely.
+/// Non-empty loose `.tbl` stays excluded so real binary tables
+/// never pack by accident.
 fn loose_data_included(data: &Path, rel: &str) -> bool {
     let starts_ci = |prefix: &str| {
         rel.get(..prefix.len())
@@ -424,6 +437,7 @@ fn loose_data_included(data: &Path, rel: &str) -> bool {
     if starts_ci("libs/tables/") {
         return crate::util::ends_with_ignore_case(rel, ".xml")
             || (crate::util::ends_with_ignore_case(rel, ".tbl")
+                && is_patch_table_name(rel)
                 && std::fs::metadata(data.join(rel)).is_ok_and(|m| m.len() == 0));
     }
     true
@@ -441,9 +455,10 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     if !has_loose {
         return Ok(Vec::new());
     }
-    // Collect entries ourselves so each loose table XML gets
-    // its 0-byte .tbl shadow generated into the pak (unless the
-    // mod already ships one).
+    // Collect entries ourselves so each loose patch-table XML
+    // gets its 0-byte .tbl shadow generated into the pak (unless
+    // the mod already ships one). Vanilla-named table XML gets
+    // no shadow: it crashes startup (see loose_data_included).
     let mut files = Vec::new();
     crate::pak::collect_files(&data, &mut files);
     files.sort();
@@ -469,6 +484,7 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
             n.get(.."libs/tables/".len())
                 .is_some_and(|p| p.eq_ignore_ascii_case("libs/tables/"))
                 && crate::util::ends_with_ignore_case(n, ".xml")
+                && is_patch_table_name(n)
         })
         .map(|(n, _)| n.clone())
         .collect();

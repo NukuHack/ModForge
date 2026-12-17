@@ -351,16 +351,21 @@ mod tests {
     }
 
     #[test]
-    fn zero_byte_tbl_override_packs_into_data_pak() {
+    fn zero_byte_tbl_only_packs_for_patch_tables() {
         let (dir, game) = game_fixture("tbl-override");
         let config = dir.join("config");
         let tables = game.join("Mods/my_mod/Data/Libs/Tables");
         std::fs::create_dir_all(&tables).unwrap();
+        // Vanilla-named 0-byte .tbl crashes startup on game
+        // 1.5.6 (perk2perk_exclusivity, verified 2026-12-17):
+        // neither a loose one nor a generated shadow may pack.
         std::fs::write(tables.join("perk.tbl"), b"").unwrap();
-        std::fs::write(tables.join("real.tbl"), b"not empty").unwrap();
-        // Loose table XML packs with a generated 0-byte .tbl
-        // shadow (anyperk-style override).
         std::fs::write(tables.join("skill.xml"), b"<database/>").unwrap();
+        std::fs::write(tables.join("real.tbl"), b"not empty").unwrap();
+        // Patch tables (<table>__<mod>) keep the shadow: a loose
+        // 0-byte .tbl packs, and patch XML gets one generated.
+        std::fs::write(tables.join("buff__my_mod.tbl"), b"").unwrap();
+        std::fs::write(tables.join("perk__my_mod.xml"), b"<database/>").unwrap();
         let m = my_mod();
         let plan = export_plan(&m, game.to_str().unwrap(), &config);
         assert!(
@@ -372,13 +377,16 @@ mod tests {
         export_mod(&m, game.to_str().unwrap(), &config).unwrap();
         let entries = read_entries(&game.join("Mods/my_mod/Data/data.pak")).unwrap();
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert!(names.contains(&"Libs/Tables/perk.tbl"), "{names:?}");
+        assert!(!names.contains(&"Libs/Tables/perk.tbl"), "{names:?}");
+        assert!(!names.contains(&"Libs/Tables/skill.tbl"), "{names:?}");
         assert!(!names.contains(&"Libs/Tables/real.tbl"), "{names:?}");
         assert!(names.contains(&"Libs/Tables/skill.xml"), "{names:?}");
+        assert!(names.contains(&"Libs/Tables/buff__my_mod.tbl"), "{names:?}");
+        assert!(names.contains(&"Libs/Tables/perk__my_mod.xml"), "{names:?}");
         let shadow = entries
             .iter()
-            .find(|e| e.name == "Libs/Tables/skill.tbl")
-            .expect("generated .tbl shadow");
+            .find(|e| e.name == "Libs/Tables/perk__my_mod.tbl")
+            .expect("generated patch-table .tbl shadow");
         assert!(shadow.data.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

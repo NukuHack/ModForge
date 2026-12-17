@@ -35,19 +35,43 @@ Implemented features and their verification status live in
   (`__mod.xml` partial tables are what export already writes);
   offer converting a full-file override to a patched table with
   only the rows/attrs that differ from vanilla (Warbox "Save
-  Patch" is the reference). See modding.wiki PTF guide. Same
-  checker: flag a 0-byte `.tbl` carrying a vanilla table name
-  (e.g. `Libs/Tables/rpg/perk2perk_exclusivity.tbl`) in an
-  imported pak or loose mod files — verified 2026-12-17 on
-  game 1.5.6 that the loader picks the empty `.tbl` over the
-  XML and dies with "Load of table ... has failed" / database
-  error, no XML fallback; removing the `.tbl` (clean zero-row
-  XML) loads. 0-byte `.tbl` beside a `__<mod>` patch table
-  appears harmless (nothing vanilla to shadow). Also warn when
-  a manifest's `supports` range is widened past the version a
-  mod was made for: that is what armed this crash (original
-  `1.1.*` mod stayed disabled on 1.5.6; a `1.*` repackage of
-  the identical pak crashed).
+  Patch" is the reference). See modding.wiki PTF guide.
+  Detailed plan from the 2026-12-17 anyperk crash (game 1.5.6):
+  - Evidence: `anyperk.pak` and `Inclusiveperk.pak` are
+    byte-identical (0-byte `perk2perk_exclusivity.tbl` + XML
+    with one dummy empty-id row). The original manifest
+    (`supports 1.1.*`) kept the mod disabled on 1.5.6, so it
+    "worked" by never loading; a `1.*` repackage enabled it
+    and startup died with "Load of table
+    'perk2perk_exclusivity' has failed" / database error.
+    Bisect variants: clean zero-row XML + 0-byte `.tbl` still
+    crashes, clean XML without `.tbl` loads — the empty
+    vanilla-named `.tbl` is the crasher, no XML fallback.
+    (Dummy-row XML without `.tbl` was not tested.)
+  - Checker: scan imported paks and loose mod files for
+    0-byte `Libs/Tables/**/*.tbl`; classify by stem — patch
+    table (`<table>__<mod>`, appears harmless, nothing vanilla
+    to shadow) vs vanilla-named (startup-crash risk). Offer
+    the fix in place: drop the `.tbl`, optionally clean dummy
+    empty-id rows from the XML, re-pack. Never silently
+    rewrite a user's pak; show the exact entries first.
+  - Manifest check: warn when `supports` is widened past the
+    game version a mod was made for — that is what armed this
+    crash — especially combined with a vanilla-named 0-byte
+    `.tbl` or full-file table overrides.
+  - Converter: full-file override -> PTF patch with only
+    differing rows/attrs. Open question: can a patch express
+    deleting every row (the exclusivity-removal case), or is
+    a zero-row patch ignored? Check the PTF guide / official
+    tools before promising conversion for delete-all mods.
+  - In-game validation still owed: (1) does XML-only vanilla
+    override actually win over the vanilla `.tbl`, per table
+    (loading is not proof the change applies)? (2) Is the
+    0-byte `.tbl` beside `__<mod>` patch tables needed at all,
+    or dead weight export can stop emitting? (3) Does the
+    dummy empty-id row alone break loading? (4) Do other
+    vanilla tables crash the same way, or only ones without a
+    vanilla `.tbl` counterpart in `Tables.pak`?
 - Lua autocomplete from official `script_bind` docs (muyuanjin/
   kcd2-mod-docs mirrors them plus a `lua_dump_state` dump) through
   the existing generator, instead of vanilla call sites only.
@@ -59,15 +83,17 @@ Implemented features and their verification status live in
 - Export presets + silent CLI pack (`--export <mod>` headless,
   KCD-Mod-Builder's `-silent PresetName` is the reference), and
   copy `modding_eula.txt` into new mods if the game requires it.
-- Write real binary `.tbl` tables. Export currently generates
-  a 0-byte `.tbl` shadow beside every loose `Libs/Tables` XML
-  on the assumption it forces XML fallback — disproven for
-  vanilla-named tables (see PTF checker above: startup crash
-  on 1.5.6, at least for `perk2perk_exclusivity`). Stop
-  generating the shadow for vanilla-named tables (XML-only
-  loads; whether the XML then wins over the vanilla `.tbl`
-  still needs in-game confirmation per table), and keep a
-  true binary writer as the load-time optimisation.
+- Write real binary `.tbl` tables. Mitigation done
+  2026-12-17: export no longer generates a 0-byte `.tbl`
+  shadow for vanilla-named tables, and a loose vanilla-named
+  0-byte `.tbl` no longer packs (patch tables keep the
+  shadow pending validation (2) above). Remaining plan:
+  reverse the binary format from vanilla `.tbl`/XML pairs in
+  `Tables.pak`, round-trip parse/write against them, then
+  generate a valid `.tbl` (including a valid empty one) for
+  edited tables — that is the only route that makes a
+  vanilla-named override both load and certainly apply, and
+  a load-time optimisation for patch tables.
 - Integrate with the official KCD2 modding tools/editor where they expose
   something ModForge can't do itself.
 

@@ -355,8 +355,9 @@ fn export_parity_exclusions_and_languages() {
     )
     .unwrap();
     std::fs::write(mod_dir.join("Localization/German/Dialog/readme.txt"), b"x").unwrap();
-    // loose data: table XML packs with generated 0-byte .tbl
-    // shadow; paks + staging excluded, other files in
+    // loose data: vanilla-named table XML packs XML-only (a
+    // generated 0-byte .tbl shadow crashes startup on 1.5.6);
+    // paks + staging excluded, other files in
     std::fs::create_dir_all(mod_dir.join("Data/Libs/Tables/rpg")).unwrap();
     std::fs::write(mod_dir.join("Data/Libs/Tables/rpg/perk.xml"), b"<x/>").unwrap();
     std::fs::create_dir_all(mod_dir.join("Data/_stage")).unwrap();
@@ -372,11 +373,7 @@ fn export_parity_exclusions_and_languages() {
     );
     assert_eq!(
         entry_names(&mod_dir.join("Data/data.pak")).unwrap(),
-        [
-            "Libs/Tables/rpg/perk.tbl",
-            "Libs/Tables/rpg/perk.xml",
-            "Objects/a.dds"
-        ]
+        ["Libs/Tables/rpg/perk.xml", "Objects/a.dds"]
     );
     // second export after removing sources prunes stale paks
     std::fs::remove_dir_all(mod_dir.join("Localization/German")).unwrap();
