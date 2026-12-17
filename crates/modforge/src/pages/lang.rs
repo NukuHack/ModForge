@@ -21,7 +21,8 @@ impl App {
             self.mod_selector(ui, "lang_mod", &mut source, true);
             self.lang_source = source;
             language_selector(ui, "lang_choice", &self.t("ui_lang"), &mut self.lang_choice);
-            egui::ComboBox::new("lang_type", self.t("ui_type"))
+            let type_label = ui.label(self.t("ui_type"));
+            egui::ComboBox::from_id_salt("lang_type")
                 .selected_text(self.lang_type_filter.label())
                 .show_ui(ui, |ui| {
                     for filter in [LangTypeFilter::All, LangTypeFilter::OnlyWithItem]
@@ -35,7 +36,9 @@ impl App {
                             self.lang_type_filter = filter;
                         }
                     }
-                });
+                })
+                .response
+                .labelled_by(type_label.id);
             let hint = self.t("ui_search_keys_or_values");
             search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
         });

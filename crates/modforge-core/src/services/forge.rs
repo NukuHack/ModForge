@@ -38,12 +38,15 @@ impl Forge {
         }
     }
 
-    /// Load game data (if configured + auto-load) and scan mods.
+    /// Load game data (if configured + auto-load) and scan mods
+    /// (unless load-mods is off; explicit reload still scans).
     pub fn init(&mut self) {
         if self.user_config.auto_load_game_data {
             self.load_game_data();
         }
-        self.scan_mods();
+        if self.user_config.load_mods {
+            self.scan_mods();
+        }
     }
 
     pub fn reload(&mut self) {

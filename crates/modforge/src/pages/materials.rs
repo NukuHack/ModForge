@@ -4,8 +4,8 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    header, muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis,
-    vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
+    header, mod_folder, muted_label, muted_small, pick_file, pick_folder, search_field,
+    truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -60,18 +60,10 @@ impl App {
             "Browse and edit .mtl materials. Pak entries are read-only in place — Save as… writes a loose copy for your mod; loose files save in place.",
         );
         ui.horizontal(|ui| {
-            if ui.button("Load game Data").clicked() {
-                let game_dir = self
-                    .forge
-                    .as_ref()
-                    .map(|f| f.user_config.game_dir.clone())
-                    .unwrap_or_default();
-                if game_dir.trim().is_empty() {
-                    self.warn("No game directory configured (Settings).".to_owned());
-                } else {
-                    let data = PathBuf::from(&game_dir).join("Data");
-                    self.load_materials_from(data, format!("{game_dir}/Data"));
-                }
+            let mut source = self.materials.source.mod_index();
+            self.mod_selector(ui, "materials_mod", &mut source, true);
+            if source != self.materials.source.mod_index() {
+                self.load_materials_source(super::MaterialsSource::from_mod_index(source));
             }
             if ui.button("Open folder…").clicked()
                 && let Some(dir) = pick_folder()
@@ -174,7 +166,7 @@ impl App {
                 if indices.is_empty() {
                     muted_label(
                         ui,
-                        "No materials loaded yet — Load game Data, or open a folder/pak.",
+                        "No materials loaded yet — pick a mod above, open a folder/pak, or Load now in Settings.",
                     );
                 }
                 vscroll_min("materials_list", 300.0, list_height).show_rows(
@@ -460,7 +452,44 @@ impl App {
         }
     }
 
+    /// Load materials for the mod-selector source: base game
+    /// Data, or the selected mod's folder (loose + its paks).
+    pub fn load_materials_source(&mut self, source: super::MaterialsSource) {
+        self.materials.pending_source = Some(source);
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let game_dir = forge.user_config.game_dir.clone();
+        if game_dir.trim().is_empty() {
+            self.warn("No game directory configured (Settings).".to_owned());
+            return;
+        }
+        match source {
+            super::MaterialsSource::BaseGame => {
+                let data = PathBuf::from(&game_dir).join("Data");
+                self.load_materials_from(data, format!("{game_dir}/Data"));
+            }
+            super::MaterialsSource::Mod(index) => {
+                let Some(m) = forge.mods.get(index) else {
+                    return;
+                };
+                let folder = mod_folder(&game_dir, &m.id);
+                let label = format!("mod {}", m.id);
+                self.load_materials_from(folder, label);
+            }
+        }
+    }
+
     pub fn load_materials_from(&mut self, path: PathBuf, label: String) {
+        if let Some(source) = self.materials.pending_source.take() {
+            if self.materials.dirty {
+                // Put it back: applied on confirm, dropped on cancel
+                // only in the sense the selector never moved.
+                self.materials.pending_source = Some(source);
+            } else {
+                self.materials.source = source;
+            }
+        }
         if self.materials.dirty {
             self.confirm_discard(crate::app::PendingDiscard::LoadMaterials(path, label));
             return;

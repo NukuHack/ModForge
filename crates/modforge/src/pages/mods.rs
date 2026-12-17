@@ -23,13 +23,6 @@ impl App {
             if primary_button(ui, &self.t("ui_mod_new")).clicked() {
                 self.new_mod();
             }
-            if ui.button(self.t("ui_refresh")).clicked() {
-                {
-                    self.rescan_mods();
-                    let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
-                    self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
-                }
-            }
             if ui.button(self.t("ui_mod_import")).clicked() {
                 self.import_mod();
             }
@@ -664,7 +657,11 @@ impl App {
         let current = value
             .and_then(|i| mods.get(i))
             .map_or(base.as_str(), name_of);
-        egui::ComboBox::new(id, self.t("ui_mod"))
+        // Explicit label before the combo: egui renders a
+        // ComboBox's own label AFTER the button, so "Mod:" looked
+        // like it belonged to the next selector on the row.
+        let label = ui.label(self.t("ui_mod"));
+        egui::ComboBox::from_id_salt(id)
             .selected_text(current)
             .show_ui(ui, |ui| {
                 if include_base {
@@ -676,7 +673,9 @@ impl App {
                 for (i, m) in mods.iter().enumerate() {
                     ui.selectable_value(value, Some(i), name_of(m));
                 }
-            });
+            })
+            .response
+            .labelled_by(label.id);
     }
 
     pub fn source_data(&self, source: Option<usize>) -> &ModData {

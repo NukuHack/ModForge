@@ -191,9 +191,10 @@ and sound files before packing them (export packs `Localization/Dialog/**.ogg`
 into the right language pak automatically).
 
 ### Materials
-**Load game Data** collects every `.mtl` in the game paks — in parallel,
-list + detail pane like Items — or open a folder /
-single pak / file). Search matches path, shader, surface type, sub-material
+The **Mod:** selector picks the source — base game (every `.mtl` in the game
+paks, collected in parallel across paks) or one mod's folder (loose files and
+its paks) — list + detail pane like Items; or open a folder /
+single pak / file. Search matches path, shader, surface type, sub-material
 names and texture files. The detail pane edits material attributes, texture
 `Map`/`File` and `TexMod` rows, and `PublicParams` — including sub-materials
 of multi-materials. Pak entries are read-only in place: **Save as…** writes a
@@ -319,7 +320,11 @@ console/config documentation, with per-row cleanup.cfg/community-guide sources.
 Game directory (or mods-only folder, see above), author name, UI language,
 auto-load game data on startup, Nexus mods folder, refresh. **Load
 materials/audio/LUA at startup** pre-load those pages from the game Data folder
-and work even when auto-load game data is off. **Load all
+and work even when auto-load game data is off; each startup toggle has a
+**Load now** button beside it (game data, mods, materials, LUA, audio) — the
+pages themselves no longer carry load/reload buttons. **Load mods at startup**
+(on by default) scans the Mods folder; off starts with no mods loaded until
+Load now / Refresh all. **Load all
 icons** scans every UI texture out of the game/mod paks and keeps it in RAM
 for the items list; turn it off to save memory/startup time, and only the
 placeholder fallback icon (the searching bunny shown for `0`/`replaceme`

@@ -146,8 +146,36 @@ impl MaterialEntryState {
     }
 }
 
+/// Materials page source: base game Data or one mod's folder.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialsSource {
+    #[default]
+    BaseGame,
+    Mod(usize),
+}
+
+impl MaterialsSource {
+    pub const fn mod_index(self) -> Option<usize> {
+        match self {
+            MaterialsSource::BaseGame => None,
+            MaterialsSource::Mod(index) => Some(index),
+        }
+    }
+    pub const fn from_mod_index(index: Option<usize>) -> Self {
+        match index {
+            Some(index) => MaterialsSource::Mod(index),
+            None => MaterialsSource::BaseGame,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct MaterialsState {
+    pub source: MaterialsSource,
+    /// Selector value waiting on a dirty-discard confirm; applied
+    /// when the load actually starts so cancelling keeps the
+    /// selector on the loaded source.
+    pub pending_source: Option<MaterialsSource>,
     pub entries: Vec<MaterialEntryState>,
     pub selected: Option<usize>,
     /// 0 = root material, 1.. = sub-materials.
@@ -297,6 +325,7 @@ pub struct SettingsForm {
     pub load_materials: bool,
     pub load_audio: bool,
     pub load_lua: bool,
+    pub load_mods: bool,
 }
 
 impl Default for SettingsForm {
@@ -313,6 +342,7 @@ impl Default for SettingsForm {
             load_materials: false,
             load_audio: false,
             load_lua: false,
+            load_mods: true,
         }
     }
 }
@@ -329,6 +359,7 @@ impl SettingsForm {
             load_materials: c.load_materials,
             load_audio: c.load_audio,
             load_lua: c.load_lua,
+            load_mods: c.load_mods,
         }
     }
 }

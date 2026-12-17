@@ -47,7 +47,8 @@ impl App {
                 self.item_source = source;
                 self.selected_item = None;
             }
-            egui::ComboBox::new("items_type", self.t("ui_type"))
+            let type_label = ui.label(self.t("ui_type"));
+            egui::ComboBox::from_id_salt("items_type")
                 .selected_text(match self.item_type_filter {
                     Some(entry) => std::borrow::Cow::Owned(entry.display_name()),
                     None => std::borrow::Cow::Borrowed("All Types"),
@@ -72,7 +73,9 @@ impl App {
                             entry.display_name(),
                         );
                     }
-                });
+                })
+                .response
+                .labelled_by(type_label.id);
             let hint = self.t("ui_search_all");
             search_field(ui, &mut self.item_search, &hint, 260.0, Some("item_search"));
         });

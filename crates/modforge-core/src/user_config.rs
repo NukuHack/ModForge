@@ -58,6 +58,9 @@ pub struct UserConfig {
     /// Collect base-game Lua scripts at startup (Scripts page),
     /// independent of `auto_load_game_data`.
     pub load_lua: bool,
+    /// Scan the Mods folder at startup. Off starts with no mods
+    /// loaded; explicit reload still scans.
+    pub load_mods: bool,
 }
 
 impl Default for UserConfig {
@@ -72,6 +75,7 @@ impl Default for UserConfig {
             load_materials: false,
             load_audio: false,
             load_lua: false,
+            load_mods: true,
         }
     }
 }
@@ -141,6 +145,9 @@ impl UserConfig {
         if let Some(b) = obj.get("loadLua").and_then(|v| v.as_bool()) {
             cfg.load_lua = b;
         }
+        if let Some(b) = obj.get("loadMods").and_then(|v| v.as_bool()) {
+            cfg.load_mods = b;
+        }
         cfg
     }
 
@@ -158,6 +165,7 @@ impl UserConfig {
         obj.insert("loadMaterials".into(), self.load_materials.into());
         obj.insert("loadAudio".into(), self.load_audio.into());
         obj.insert("loadLua".into(), self.load_lua.into());
+        obj.insert("loadMods".into(), self.load_mods.into());
         serde_json::Value::Object(obj).to_string()
     }
 
@@ -173,6 +181,7 @@ impl UserConfig {
         ("loadMaterials", "true/false"),
         ("loadAudio", "true/false"),
         ("loadLua", "true/false"),
+        ("loadMods", "true/false"),
     ];
 
     /// Current settings as (key, value) pairs, in file order.
@@ -188,6 +197,7 @@ impl UserConfig {
             ("loadMaterials", self.load_materials.to_string()),
             ("loadAudio", self.load_audio.to_string()),
             ("loadLua", self.load_lua.to_string()),
+            ("loadMods", self.load_mods.to_string()),
         ]
     }
 
@@ -255,6 +265,10 @@ impl UserConfig {
                 self.load_lua = parse_bool(value)?;
                 "loadLua"
             }
+            "loadmods" => {
+                self.load_mods = parse_bool(value)?;
+                "loadMods"
+            }
             _ => {
                 return Err(SetSettingError::UnknownKey {
                     key: key.to_owned(),
@@ -299,6 +313,7 @@ mod tests {
             load_materials: true,
             load_audio: true,
             load_lua: true,
+            load_mods: false,
             ..Default::default()
         };
         cfg.save(&path).unwrap();
@@ -314,6 +329,7 @@ mod tests {
         assert_eq!(cfg.language, Language::ENGLISH);
         assert!(cfg.auto_load_game_data);
         assert!(cfg.load_all_icons);
+        assert!(cfg.load_mods, "load mods defaults on");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

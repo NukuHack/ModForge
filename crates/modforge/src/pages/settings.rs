@@ -16,6 +16,15 @@ impl App {
             self.t("ui_load_game_data_startup"),
             self.t("ui_nexus_dir_placeholder"),
         );
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum LoadNow {
+            GameData,
+            Mods,
+            Materials,
+            Lua,
+            Audio,
+        }
+        let mut load_now: Option<LoadNow> = None;
         card(ui, "", |ui| {
             egui::Grid::new("settings_form")
                 .num_columns(3)
@@ -78,16 +87,21 @@ impl App {
                             ui.label("");
                         },
                     );
-                    grid_row(
-                        ui,
-                        "",
-                        |ui| {
-                            ui.checkbox(&mut self.settings.auto_load, &auto_label);
-                        },
-                        |ui| {
-                            ui.label("");
-                        },
-                    );
+                    ui.label("");
+                    ui.checkbox(&mut self.settings.auto_load, &auto_label);
+                    if ui.button("Load now").clicked() {
+                        load_now = Some(LoadNow::GameData);
+                    }
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut self.settings.load_mods, "Load mods at startup")
+                        .on_hover_text(
+                            "Scan the Mods folder when ModForge starts. Off starts                              with no mods loaded; Load now / Refresh all still scan.",
+                        );
+                    if ui.button("Load now").clicked() {
+                        load_now = Some(LoadNow::Mods);
+                    }
+                    ui.end_row();
                     ui.label("");
                     ui.checkbox(
                         &mut self.settings.load_all_icons,
@@ -108,21 +122,27 @@ impl App {
                     .on_hover_text(
                         "Collect .mtl materials from the game Data folder when                          ModForge starts, so the Materials page is ready. Works                          even when Load game data at startup is off.",
                     );
-                    ui.label("");
+                    if ui.button("Load now").clicked() {
+                        load_now = Some(LoadNow::Materials);
+                    }
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_lua, "Load LUA at startup")
                         .on_hover_text(
                             "Collect base-game Lua scripts when ModForge starts,                              so the Scripts page is ready. Works even when Load                              game data at startup is off.",
                         );
-                    ui.label("");
+                    if ui.button("Load now").clicked() {
+                        load_now = Some(LoadNow::Lua);
+                    }
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_audio, "Load audio at startup")
                         .on_hover_text(
                             "Scan the game Data folder for .ogg/.wav audio when                              ModForge starts, so the Audio page is ready. Works                              even when Load game data at startup is off.",
                         );
-                    ui.label("");
+                    if ui.button("Load now").clicked() {
+                        load_now = Some(LoadNow::Audio);
+                    }
                     ui.end_row();
                     ui.label(self.t("ui_nexus_dir"));
                     wide_text(ui, &mut self.settings.nexus_dir, &nexus_hint);
@@ -136,6 +156,41 @@ impl App {
                     ui.end_row();
                 });
         });
+        match load_now {
+            Some(LoadNow::GameData) => self.reload_all(),
+            Some(LoadNow::Mods) => {
+                self.rescan_mods();
+                let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
+                self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
+            }
+            Some(LoadNow::Materials) => {
+                let source = self.materials.source;
+                self.load_materials_source(source);
+            }
+            Some(LoadNow::Lua) => {
+                if self.scripts.dirty {
+                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+                } else {
+                    if self.scripts.source == super::ScriptsSource::Unchosen {
+                        self.scripts.source = super::ScriptsSource::BaseGame;
+                    }
+                    self.scripts_reload();
+                }
+            }
+            Some(LoadNow::Audio) => {
+                let game_dir = self
+                    .forge
+                    .as_ref()
+                    .map(|f| f.user_config.game_dir.clone())
+                    .unwrap_or_default();
+                if game_dir.trim().is_empty() {
+                    self.warn("No game directory configured (Settings).".to_owned());
+                } else {
+                    self.scan_audio_dir(std::path::PathBuf::from(&game_dir).join("Data"));
+                }
+            }
+            None => {}
+        }
         ui.horizontal(|ui| {
             if primary_button(ui, &self.t("ui_settings_save")).clicked() {
                 self.save_settings();
@@ -251,6 +306,10 @@ impl App {
             .forge
             .as_ref()
             .is_some_and(|f| f.user_config.load_all_icons != self.settings.load_all_icons);
+        let mods_newly_enabled = self
+            .forge
+            .as_ref()
+            .is_some_and(|f| self.settings.load_mods && !f.user_config.load_mods);
         let autoload_newly_enabled = self.forge.as_ref().is_some_and(|f| {
             (self.settings.load_materials && !f.user_config.load_materials)
                 || (self.settings.load_audio && !f.user_config.load_audio)
@@ -268,9 +327,13 @@ impl App {
         forge.user_config.load_materials = self.settings.load_materials;
         forge.user_config.load_audio = self.settings.load_audio;
         forge.user_config.load_lua = self.settings.load_lua;
+        forge.user_config.load_mods = self.settings.load_mods;
         let _ = forge.save_user_config();
         self.lang_choice = self.settings.language;
         self.success_key("ui_settings_saved", &[]);
+        if mods_newly_enabled && !game_dir_changed {
+            self.rescan_mods();
+        }
         if autoload_newly_enabled && !game_dir_changed {
             // Just switched on: load now instead of next restart.
             self.autoload_materials_audio();

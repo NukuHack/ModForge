@@ -16,7 +16,8 @@ impl App {
         let mut selector = self.scripts.source.mod_index();
         ui.horizontal(|ui| {
             self.mod_selector(ui, "scripts_mod", &mut selector, true);
-            egui::ComboBox::new("scripts_type", self.t("ui_type"))
+            let type_label = ui.label(self.t("ui_type"));
+            egui::ComboBox::from_id_salt("scripts_type")
                 .selected_text(match self.scripts.tab {
                     ScriptsTab::Scripts => "Lua (.lua)",
                     ScriptsTab::Entities => "Entities (.ent)",
@@ -28,7 +29,9 @@ impl App {
                         ScriptsTab::Entities,
                         "Entities (.ent)",
                     );
-                });
+                })
+                .response
+                .labelled_by(type_label.id);
             let hint = match self.scripts.tab {
                 ScriptsTab::Scripts => "filter scripts",
                 ScriptsTab::Entities => "filter entities",
@@ -40,13 +43,6 @@ impl App {
                 260.0,
                 Some("scripts_search"),
             );
-            if ui.button("Reload").clicked() {
-                if self.scripts.dirty {
-                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
-                } else {
-                    self.scripts_reload();
-                }
-            }
             if self.scripts.tab == ScriptsTab::Scripts && selector.is_some() {
                 ui.separator();
                 if ui.button("New entry point").clicked() {
