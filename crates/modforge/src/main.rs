@@ -449,7 +449,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
                     "dds.*".to_owned()
                 } else {
                     file.rfind('.')
-                        .map_or("(none)".to_owned(), |i| lower[i + 1..].to_owned())
+                        .map_or_else(|| "(none)".to_owned(), |i| lower[i + 1..].to_owned())
                 };
                 *by_ext.entry((ext, failure.reason.to_string())).or_default() += 1;
             }
