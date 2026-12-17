@@ -1216,6 +1216,11 @@
 		<Cell>파일</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_adb</Cell>
+		<Cell/>
+		<Cell>ADB</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_skin</Cell>
 		<Cell/>
 		<Cell>스킨 / 숨김 그룹</Cell>

@@ -1216,6 +1216,11 @@
 		<Cell>檔案</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_adb</Cell>
+		<Cell/>
+		<Cell>ADB</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_skin</Cell>
 		<Cell/>
 		<Cell>皮膚 / 隱藏群組</Cell>

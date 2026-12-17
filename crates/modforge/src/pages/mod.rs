@@ -19,6 +19,7 @@ use modforge_core::services::{
 };
 use std::path::PathBuf;
 
+mod adb;
 mod archive;
 mod audio;
 mod config;
@@ -307,6 +308,104 @@ impl FilesState {
     }
 }
 
+/// ADB page source: base game Data or one mod's folder.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum AdbSource {
+    #[default]
+    BaseGame,
+    Mod(usize),
+}
+
+impl AdbSource {
+    pub const fn mod_index(self) -> Option<usize> {
+        match self {
+            AdbSource::BaseGame => None,
+            AdbSource::Mod(index) => Some(index),
+        }
+    }
+    pub const fn from_mod_index(index: Option<usize>) -> Self {
+        match index {
+            Some(index) => AdbSource::Mod(index),
+            None => AdbSource::BaseGame,
+        }
+    }
+}
+
+/// One loaded `.adb` plus editor bookkeeping (mirrors
+/// MaterialEntryState: lazy baseline, cached dirty).
+pub struct AdbEntryState {
+    pub collected: modforge_core::adb::CollectedAdb,
+    pub saved_text: Option<String>,
+    pub cached_dirty: bool,
+}
+
+impl AdbEntryState {
+    pub const fn new(collected: modforge_core::adb::CollectedAdb) -> Self {
+        AdbEntryState {
+            collected,
+            saved_text: None,
+            cached_dirty: false,
+        }
+    }
+    /// Search match over path/source/fragment-group ids/
+    /// animation names, alloc-free; runs only on search change.
+    pub fn matches_search(&self, needle: &str) -> bool {
+        use modforge_core::util::contains_ignore_case;
+        needle.is_empty()
+            || contains_ignore_case(&self.collected.inner, needle)
+            || contains_ignore_case(&self.collected.source, needle)
+            || self
+                .collected
+                .db
+                .groups()
+                .any(|g| contains_ignore_case(&g.id, needle))
+            || self
+                .collected
+                .db
+                .animation_names()
+                .iter()
+                .any(|n| contains_ignore_case(n, needle))
+    }
+    pub const fn dirty(&self) -> bool {
+        self.cached_dirty
+    }
+    pub fn ensure_saved_text(&mut self) {
+        if self.saved_text.is_none() {
+            self.saved_text = Some(self.collected.db.serialize());
+        }
+    }
+    pub fn recompute_dirty(&mut self) {
+        self.cached_dirty = self
+            .saved_text
+            .as_ref()
+            .is_some_and(|saved| self.collected.db.serialize() != *saved);
+    }
+}
+
+#[derive(Default)]
+pub struct AdbState {
+    pub source: AdbSource,
+    pub loaded_source: Option<AdbSource>,
+    pub pending_source: Option<AdbSource>,
+    pub entries: Vec<AdbEntryState>,
+    pub selected: Option<usize>,
+    pub search: String,
+    pub filter_cache: Option<(String, Vec<usize>)>,
+    pub source_label: String,
+    pub new_attr_name: String,
+    pub new_attr_value: String,
+    /// Clone destination mod (None = not chosen yet).
+    pub clone_mod: Option<usize>,
+    pub pending_write: Option<PendingFileWrite>,
+    pub dirty: bool,
+}
+
+impl AdbState {
+    pub fn refresh_dirty(&mut self) {
+        self.dirty = self.entries.iter().any(|e| e.cached_dirty);
+    }
+}
+
 #[derive(Default)]
 pub struct SkinState {
     pub input: String,
@@ -443,6 +542,7 @@ pub struct SettingsForm {
     pub load_lua: bool,
     pub load_mods: bool,
     pub load_files: bool,
+    pub load_adb: bool,
 }
 
 impl Default for SettingsForm {
@@ -461,6 +561,7 @@ impl Default for SettingsForm {
             load_lua: false,
             load_mods: true,
             load_files: false,
+            load_adb: false,
         }
     }
 }
@@ -479,6 +580,7 @@ impl SettingsForm {
             load_lua: c.load_lua,
             load_mods: c.load_mods,
             load_files: c.load_files,
+            load_adb: c.load_adb,
         }
     }
 }
@@ -615,6 +717,7 @@ impl App {
             Page::Audio => self.audio_page(ui),
             Page::Materials => self.materials_page(ui),
             Page::Files => self.files_page(ui),
+            Page::Adb => self.adb_page(ui),
             Page::Skin => self.skin_page(ui),
             Page::Merge => self.merge_page(ui),
             Page::Scripts => self.scripts_page(ui),

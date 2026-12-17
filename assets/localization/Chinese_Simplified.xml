@@ -1216,6 +1216,11 @@
 		<Cell>文件</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_adb</Cell>
+		<Cell/>
+		<Cell>ADB</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_skin</Cell>
 		<Cell/>
 		<Cell>皮肤 / 隐藏组</Cell>

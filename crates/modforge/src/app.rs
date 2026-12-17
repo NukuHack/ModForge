@@ -57,12 +57,13 @@ pub enum Page {
     Settings,
     Materials,
     Files,
+    Adb,
 }
 
 impl Page {
     /// Every page, in declaration order (smoke tests render each).
     #[cfg(test)]
-    pub const ALL: [Page; 20] = [
+    pub const ALL: [Page; 21] = [
         Page::Home,
         Page::Mods,
         Page::ModEdit,
@@ -83,6 +84,7 @@ impl Page {
         Page::Settings,
         Page::Materials,
         Page::Files,
+        Page::Adb,
     ];
 
     pub const fn title_key(self) -> &'static str {
@@ -108,6 +110,7 @@ impl Page {
             "ui_settings",
             "ui_materials",
             "ui_files",
+            "ui_adb",
         ][self as usize]
     }
 }
@@ -246,6 +249,7 @@ pub enum PendingDiscard {
     NewMod,
     LoadMaterials(PathBuf, String),
     LoadFiles(PathBuf, String),
+    LoadAdb(PathBuf, String),
     OpenFile(usize),
 }
 
@@ -419,6 +423,7 @@ pub struct App {
     pub audio: crate::pages::AudioState,
     pub materials: crate::pages::MaterialsState,
     pub files: crate::pages::FilesState,
+    pub adb: crate::pages::AdbState,
     pub skin: crate::pages::SkinState,
     pub merge: crate::pages::MergeState,
     pub scripts: crate::pages::ScriptsState,
@@ -543,6 +548,7 @@ impl App {
             audio: crate::pages::AudioState::default(),
             materials: crate::pages::MaterialsState::default(),
             files: crate::pages::FilesState::default(),
+            adb: crate::pages::AdbState::default(),
             skin: crate::pages::SkinState::default(),
             merge: crate::pages::MergeState::default(),
             scripts: crate::pages::ScriptsState::default(),
@@ -928,6 +934,7 @@ impl App {
             || self.scripts.dirty
             || self.materials.dirty
             || self.files.dirty()
+            || self.adb.dirty
             || self.config_dirty
             || self.mod_form_dirty()
             || self.settings_dirty()
@@ -971,6 +978,12 @@ impl App {
             self.materials.source = crate::pages::MaterialsSource::Mod(index);
         } else if self.materials.source.mod_index().is_some() {
             self.materials.source = crate::pages::MaterialsSource::BaseGame;
+        }
+        self.adb.clone_mod = remap(self.adb.clone_mod);
+        if let Some(index) = remap(self.adb.source.mod_index()) {
+            self.adb.source = crate::pages::AdbSource::Mod(index);
+        } else if self.adb.source.mod_index().is_some() {
+            self.adb.source = crate::pages::AdbSource::BaseGame;
         }
         self.item_source = remap(self.item_source);
         self.lang_source = remap(self.lang_source);
@@ -1453,6 +1466,19 @@ impl App {
                     self.files.source_label = label;
                     self.files.loaded_source = Some(self.files.source);
                 }
+                JobMsg::AdbLoaded(label, entries, skipped) => {
+                    if skipped > 0 {
+                        self.warn(format!(
+                            "{skipped} .adb source(s) unreadable/unparseable and skipped."
+                        ));
+                    }
+                    self.adb.entries = entries;
+                    self.adb.selected = (!self.adb.entries.is_empty()).then_some(0);
+                    self.adb.filter_cache = None;
+                    self.adb.source_label = label;
+                    self.adb.loaded_source = Some(self.adb.source);
+                    self.adb.dirty = false;
+                }
                 JobMsg::SkinPatchDone(result) => match result {
                     Ok(msg) => self.success(msg),
                     Err(e) => self.error_core(&e),
@@ -1622,6 +1648,7 @@ impl App {
                 Page::Audio => "audio_search",
                 Page::Materials => "materials_search",
                 Page::Files => "files_search",
+                Page::Adb => "adb_search",
                 _ => "",
             };
             if !id.is_empty() {
@@ -1916,6 +1943,23 @@ mod smoke_tests {
                 "Tables.pak:Libs/Tables/perk.xml",
             ));
         }
+        // Populated ADB page: one parsed database selected.
+        let db = modforge_core::adb::AnimDb::parse_str(
+            "<AnimDB FragDef=\"f.xml\" TagDef=\"t.xml\"><FragmentList><Idle><Fragment Tags=\"x\"><AnimLayer><Animation name=\"idle_01\" /></AnimLayer></Fragment></Idle></FragmentList></AnimDB>",
+        )
+        .expect("smoke adb parses");
+        app.adb.entries.push(crate::pages::AdbEntryState::new(
+            modforge_core::adb::CollectedAdb {
+                inner: "Animations/Mannequin/ADB/smoke.adb".to_owned(),
+                source: "Animations.pak".to_owned(),
+                loose: None,
+                size: 128,
+                db,
+            },
+        ));
+        app.adb.selected = Some(0);
+        app.adb.loaded_source = Some(crate::pages::AdbSource::BaseGame);
+        app.adb.source_label = "smoke".to_owned();
         app
     }
 

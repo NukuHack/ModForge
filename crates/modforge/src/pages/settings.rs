@@ -24,6 +24,7 @@ impl App {
             Lua,
             Audio,
             Files,
+            Adb,
         }
         let mut load_now: Option<LoadNow> = None;
         card(ui, "", |ui| {
@@ -144,6 +145,15 @@ impl App {
                     }
                     ui.end_row();
                     ui.label("");
+                    ui.checkbox(&mut self.settings.load_adb, "Load adb at startup")
+                        .on_hover_text(
+                            "Collect .adb animation databases from the game Data                              folder when ModForge starts, so the ADB page is ready.                              Works even when Load game data at startup is off.",
+                        );
+                    if ui.button("Load now").clicked() {
+                        load_now = Some(LoadNow::Adb);
+                    }
+                    ui.end_row();
+                    ui.label("");
                     ui.checkbox(&mut self.settings.load_lua, "Load LUA at startup")
                         .on_hover_text(
                             "Collect base-game Lua scripts when ModForge starts,                              so the Scripts page is ready. Works even when Load                              game data at startup is off.",
@@ -187,6 +197,10 @@ impl App {
             Some(LoadNow::Files) => {
                 let source = self.files.source;
                 self.load_files_source(source);
+            }
+            Some(LoadNow::Adb) => {
+                let source = self.adb.source;
+                self.load_adb_source(source);
             }
             Some(LoadNow::Lua) => {
                 if self.scripts.dirty {
@@ -347,6 +361,7 @@ impl App {
                 || (self.settings.load_audio && !f.user_config.load_audio)
                 || (self.settings.load_lua && !f.user_config.load_lua)
                 || (self.settings.load_files && !f.user_config.load_files)
+                || (self.settings.load_adb && !f.user_config.load_adb)
         });
         let Some(forge) = self.forge.as_mut() else {
             return;
@@ -371,6 +386,7 @@ impl App {
         forge.user_config.load_lua = self.settings.load_lua;
         forge.user_config.load_mods = self.settings.load_mods;
         forge.user_config.load_files = self.settings.load_files;
+        forge.user_config.load_adb = self.settings.load_adb;
         let save_result = forge.save_user_config();
         self.lang_choice = self.settings.language;
         match save_result {
@@ -400,11 +416,12 @@ impl App {
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
-        let (load_materials, load_audio, load_lua, load_files) = (
+        let (load_materials, load_audio, load_lua, load_files, load_adb) = (
             forge.user_config.load_materials && !self.materials.dirty,
             forge.user_config.load_audio,
             forge.user_config.load_lua,
             forge.user_config.load_files && !self.files.dirty(),
+            forge.user_config.load_adb && !self.adb.dirty,
         );
         let game_dir = forge.user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
@@ -415,7 +432,7 @@ impl App {
             self.scripts.source = super::ScriptsSource::BaseGame;
             self.scripts_reload();
         }
-        if !load_materials && !load_audio && !load_files {
+        if !load_materials && !load_audio && !load_files && !load_adb {
             return;
         }
         let data = std::path::PathBuf::from(&game_dir).join("Data");
@@ -431,7 +448,12 @@ impl App {
             }
             if load_files {
                 let (entries, skipped) = modforge_core::files::collect_file_index(&data);
-                let _ = tx.send(JobMsg::FilesLoaded(label, entries, skipped));
+                let _ = tx.send(JobMsg::FilesLoaded(label.clone(), entries, skipped));
+            }
+            if load_adb {
+                let (entries, skipped) = modforge_core::adb::collect_adbs(&data);
+                let entries = entries.into_iter().map(super::AdbEntryState::new).collect();
+                let _ = tx.send(JobMsg::AdbLoaded(label, entries, skipped));
             }
             if load_audio {
                 let mut files = Vec::new();

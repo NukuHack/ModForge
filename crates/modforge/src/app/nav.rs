@@ -45,37 +45,51 @@ impl App {
         );
         ui.add_space(12.0);
         use Page::{
-            Archive, Audio, Config, Conflicts, Files, Home, Items, KcdConverter, Lang, Loadouts,
-            Materials, Merge, Mods, Scripts, Settings, Skin,
+            Adb, Archive, Audio, Config, Conflicts, Files, Home, Items, KcdConverter, Lang,
+            Loadouts, Materials, Merge, Mods, Scripts, Settings, Skin,
         };
-        for page in [
-            Home,
-            Mods,
-            Loadouts,
-            Conflicts,
-            Items,
-            Lang,
-            Archive,
-            KcdConverter,
-            Audio,
-            Materials,
-            Files,
-            Skin,
-            Merge,
-            Scripts,
-            Config,
-        ] {
-            if self.nav_button(ui, page) {
-                self.navigate(page);
-            }
-        }
-        if let Some(busy) = &self.busy {
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(egui::RichText::new(busy.as_str()).color(MUTED).size(12.0));
+        // Page list scrolls on short windows; header (above) and
+        // Settings/version footer (below) stay fixed. Reserve the
+        // footer height up front, and always show the scrollbar
+        // so its appearance never shifts the button width.
+        let footer_height = 84.0;
+        let list_height = (ui.available_height() - footer_height).max(80.0);
+        egui::ScrollArea::vertical()
+            .id_salt("sidebar_pages")
+            .auto_shrink([false, false])
+            .max_height(list_height)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .show(ui, |ui| {
+                for page in [
+                    Home,
+                    Mods,
+                    Loadouts,
+                    Conflicts,
+                    Items,
+                    Lang,
+                    Archive,
+                    KcdConverter,
+                    Audio,
+                    Materials,
+                    Files,
+                    Adb,
+                    Skin,
+                    Merge,
+                    Scripts,
+                    Config,
+                ] {
+                    if self.nav_button(ui, page) {
+                        self.navigate(page);
+                    }
+                }
+                if let Some(busy) = &self.busy {
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new(busy.as_str()).color(MUTED).size(12.0));
+                    });
+                }
             });
-        }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             if self.nav_button(ui, Settings) {
                 self.open_settings();

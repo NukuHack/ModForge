@@ -81,7 +81,6 @@ editors must beat that to justify themselves.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| `.adb` browser/editor on the typed parser (96 files, ~26k fragments) | M | 🖥️ GUI eyeball; round-trip fixtures exist |
 | Lua autocomplete from official `script_bind` docs (muyuanjin/kcd2-mod-docs mirror + `lua_dump_state`) through the existing generator, instead of vanilla call sites only | M | Generator input swap; coverage count vs current |
 | Blacksmith recipe-builder wizard: guided form generating Document sketch + `BlacksmithRecipes` + perk + perk_script + `ui_nm/ui_in_recipe_*` rows, ingredient picker, vanilla templates, build-all validation (gap vs KCD2 Recipe Builder 0.2 by jigsawpizzle; derive catalogue from vanilla data, not its unlicensed bundled JSON) | L | 🎮 Generated bundle applies in game; tables already editable individually, this is guided UX |
 | Prefab editor; `.cdf` editor | M each | 🖥️ GUI eyeball |

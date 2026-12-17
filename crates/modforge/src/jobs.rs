@@ -48,6 +48,8 @@ pub enum JobMsg {
     MaterialsLoaded(String, Vec<crate::pages::MaterialEntryState>, usize),
     /// Files page: index of a source (names+sizes only).
     FilesLoaded(String, Vec<modforge_core::files::IndexedFile>, usize),
+    /// ADB page: collect .adb from a folder/pak/game Data.
+    AdbLoaded(String, Vec<crate::pages::AdbEntryState>, usize),
     /// Skin page: batch patch done (Ok = summary, Err = failures).
     SkinPatchDone(Result<String, Error>),
     /// Items page: icon image read + BC7 conversion done;

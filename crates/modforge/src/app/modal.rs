@@ -359,6 +359,10 @@ impl App {
                         }
                         self.load_files_from(path, label);
                     }
+                    Some(PendingDiscard::LoadAdb(path, label)) => {
+                        self.adb.dirty = false;
+                        self.load_adb_from(path, label);
+                    }
                     Some(PendingDiscard::OpenFile(index)) => {
                         if let Some(detail) = &mut self.files.detail {
                             detail.dirty = false;
@@ -368,7 +372,14 @@ impl App {
                     None => {}
                 }
             }
-            ConfirmAction::OverwriteFile => self.run_pending_file_write(),
+            ConfirmAction::OverwriteFile => {
+                // Files and ADB pages park writes separately.
+                if self.files.pending_write.is_some() {
+                    self.run_pending_file_write();
+                } else {
+                    self.run_pending_adb_write();
+                }
+            }
             ConfirmAction::ExportAnyway(index) => {
                 self.start_export(index, GameRunningGate::Confirmed);
             }
