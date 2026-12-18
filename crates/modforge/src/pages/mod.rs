@@ -39,10 +39,10 @@ mod widgets;
 
 pub use widgets::{
     attr_row, card, cfg_badge, combo_value, danger_button, entity_form, form_row, grid_row, header,
-    language_selector, load_button, muted_label, muted_small, path_edit_row, path_pick_button,
-    pick_file, pick_folder, primary_button, primary_button_sized, related_row, removable_list,
-    search_field, section_label, truncate_ellipsis, vscroll, vscroll_min, wide_text, PathPick,
-    CFG_RED,
+    language_selector, load_button, loading_label, muted_label, muted_small, path_edit_row,
+    path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
+    removable_list, search_field, section_label, truncate_ellipsis, vscroll, vscroll_min,
+    wide_text, PathPick, CFG_RED,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -199,7 +199,7 @@ impl MaterialEntryState {
 /// Source for the Materials/Files/ADB/Audio pages: base game
 /// Data or one mod's folder. One type, four aliases — they
 /// were identical enums with identical impls.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum PageSource {
     #[default]
     BaseGame,
@@ -207,6 +207,16 @@ pub enum PageSource {
 }
 
 impl PageSource {
+    /// Remap a mod index after a rescan; a vanished mod falls
+    /// back to base game instead of pointing at another mod.
+    pub fn remapped(self, remap: impl Fn(Option<usize>) -> Option<usize>) -> Self {
+        match self {
+            PageSource::Mod(index) => {
+                remap(Some(index)).map_or(PageSource::BaseGame, PageSource::Mod)
+            }
+            PageSource::BaseGame => PageSource::BaseGame,
+        }
+    }
     pub const fn mod_index(self) -> Option<usize> {
         match self {
             PageSource::BaseGame => None,
@@ -426,6 +436,14 @@ pub enum ScriptsSource {
 }
 
 impl ScriptsSource {
+    pub fn remapped(self, remap: impl Fn(Option<usize>) -> Option<usize>) -> Self {
+        match self {
+            ScriptsSource::Mod(index) => {
+                remap(Some(index)).map_or(ScriptsSource::BaseGame, ScriptsSource::Mod)
+            }
+            other => other,
+        }
+    }
     pub const fn mod_index(self) -> Option<usize> {
         match self {
             ScriptsSource::Mod(index) => Some(index),
@@ -448,6 +466,17 @@ pub enum ScriptsTab {
     Entities,
 }
 
+/// What to do once an async scripts collect lands (entity
+/// save/create flows used to reselect/open synchronously after
+/// a main-thread reload).
+pub enum ScriptsAfterLoad {
+    ReselectEntity(String),
+    ReselectEntityAndOpenScript {
+        entity: Option<String>,
+        script: String,
+    },
+}
+
 #[derive(Default)]
 pub struct ScriptsState {
     pub source: ScriptsSource,
@@ -458,6 +487,20 @@ pub struct ScriptsState {
     /// Source `scripts` were loaded from; switching the
     /// selector back to it reuses them without a reload.
     pub loaded_source: Option<ScriptsSource>,
+    /// Source a collect job is currently running for, if any.
+    /// `loaded`/`loaded_source` only change when it lands, so a
+    /// refused (busy) or panicked job never strands the page in
+    /// a loaded-but-empty state.
+    pub loading_source: Option<ScriptsSource>,
+    /// Editor text at collect spawn when it was dirty (discard
+    /// already confirmed): the result applies only if the text
+    /// is unchanged since, so edits made while loading are
+    /// never silently dropped.
+    pub loading_discard_text: Option<String>,
+    /// Post-load action for entity save/create flows.
+    pub pending_after_load: Option<ScriptsAfterLoad>,
+    /// Entities collect job in flight (tab shows a spinner).
+    pub entities_loading: bool,
     /// Cached id of the source mod (empty for base game),
     /// refreshed when it no longer matches the forge.
     pub mod_id: String,

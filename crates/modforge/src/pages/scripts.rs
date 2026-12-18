@@ -1,10 +1,38 @@
 //! scripts page.
 
 use super::{
-    entity_form, header, load_button, mod_folder, muted_label, muted_small, primary_button,
-    search_field, truncate_ellipsis, vscroll_min, App, PathBuf, ScriptsSource, ScriptsState,
-    ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
+    entity_form, header, load_button, loading_label, mod_folder, muted_label, muted_small,
+    primary_button, search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf,
+    ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS,
+    TEXT, WARNING,
 };
+use crate::app::ScriptsPayload;
+
+/// Collect scripts (+ entry index, missing refs, known set,
+/// optionally entities) — worker-thread work, formerly done
+/// synchronously in `scripts_reload` freezing the UI.
+pub(super) fn collect_scripts_payload(
+    folder: &std::path::Path,
+    source: ScriptsSource,
+    mod_id: &str,
+    include_entities: bool,
+) -> ScriptsPayload {
+    let scripts = modforge_core::lua::collect_scripts(folder);
+    let entry_index = scripts.iter().position(|s| s.is_entry_point(mod_id));
+    let known: std::collections::HashSet<String> =
+        scripts.iter().map(|s| s.inner.to_lowercase()).collect();
+    // Bulk parallel pak read in core (was one pak reopen +
+    // central-directory scan per script: 26k opens for base).
+    let missing_refs = modforge_core::lua::missing_load_script_refs(&scripts, &known);
+    ScriptsPayload {
+        source,
+        scripts,
+        entry_index: if mod_id.is_empty() { None } else { entry_index },
+        missing_refs,
+        known_scripts: known,
+        entities: include_entities.then(|| modforge_core::entities::collect_entities(folder)),
+    }
+}
 
 impl App {
     pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui) {
@@ -133,7 +161,9 @@ impl App {
                 // Materials/Files/ADB/Audio — not spanning
                 // both columns.
                 if !self.scripts.loaded {
-                    if load_button(ui, "Load scripts") {
+                    if self.scripts.loading_source.is_some() || self.busy.is_some() {
+                        loading_label(ui, &self.t("ui_loading"));
+                    } else if load_button(ui, "Load scripts") {
                         load_clicked = true;
                     }
                     muted_label(
@@ -219,8 +249,13 @@ impl App {
                 self.scripts_reload();
             }
         }
-        // Restore the filtered cache unless a reload cleared it
-        // (and the search text still matches what it was built for).
+        // Restore the filtered cache taken for this frame. The
+        // async collect lands in poll_jobs (filtered_cache =
+        // None there), so the next frame rebuilds it — the old
+        // synchronous reload cleared it mid-frame and this
+        // restore resurrected the pre-load empty indices under
+        // the same search key, leaving the list empty until
+        // the search text changed.
         if self.scripts.filtered_cache.is_none() {
             self.scripts.filtered_cache = Some((self.scripts.search.clone(), filtered));
         }
@@ -463,20 +498,25 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);
-                if load_button(ui, "Load entities") {
+                if self.scripts.entities_loading
+                    || self.scripts.loading_source.is_some()
+                    || self.busy.is_some()
+                {
+                    loading_label(ui, &self.t("ui_loading"));
+                } else if load_button(ui, "Load entities") {
                     load_clicked = true;
                 }
                 muted_label(ui, "Nothing loads by itself — Load entities when ready.");
             });
             if load_clicked {
-                if !self.scripts.loaded {
-                    if self.scripts.dirty {
-                        self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
-                    } else {
-                        self.scripts_reload();
-                    }
+                if self.scripts.loaded {
+                    self.ensure_entities_loaded();
+                } else if self.scripts.dirty {
+                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+                } else {
+                    // One job collects scripts + entities.
+                    self.scripts_reload_with(None, true);
                 }
-                self.ensure_entities_loaded();
             }
             return;
         }
@@ -762,8 +802,7 @@ impl App {
         };
         if self.write_file_toast(dest, ent.render(), format!("Saved {}", dest.display())) {
             let inner = ent.inner;
-            self.scripts_reload();
-            self.entity_reselect(&inner);
+            self.scripts_reload_with(Some(ScriptsAfterLoad::ReselectEntity(inner)), true);
         }
     }
 
@@ -818,9 +857,8 @@ impl App {
             self.scripts.new_entity_name.clear();
             self.scripts.new_entity_script.clear();
             let inner = ent.inner;
-            self.scripts_reload();
             self.scripts.tab = ScriptsTab::Entities;
-            self.entity_reselect(&inner);
+            self.scripts_reload_with(Some(ScriptsAfterLoad::ReselectEntity(inner)), true);
         }
     }
 
@@ -855,18 +893,17 @@ impl App {
                 .entity_selected
                 .and_then(|i| self.scripts.entities.get(i))
                 .map(|e| e.inner.clone());
-            self.scripts_reload();
-            if let Some(inner) = entity_inner {
-                self.entity_reselect(&inner);
-            }
-            if !self.scripts_open_inner(&script) {
-                self.warn(format!("Created {script} but could not open it"));
-            }
+            self.scripts_reload_with(
+                Some(ScriptsAfterLoad::ReselectEntityAndOpenScript {
+                    entity: entity_inner,
+                    script,
+                }),
+                true,
+            );
         }
     }
 
     pub(super) fn entity_reselect(&mut self, inner: &str) {
-        self.ensure_entities_loaded();
         self.scripts.entity_selected = self
             .scripts
             .entities
@@ -900,12 +937,59 @@ impl App {
     }
 
     pub(crate) fn scripts_reload(&mut self) {
+        self.scripts_reload_with(None, false);
+    }
+
+    /// Start an async scripts collect (worker job, sidebar
+    /// spinner, UI stays usable — like Files). State only
+    /// changes when the result lands in `apply_scripts_loaded`;
+    /// a busy-refused spawn changes nothing and warns.
+    pub(crate) fn scripts_reload_with(
+        &mut self,
+        after: Option<ScriptsAfterLoad>,
+        include_entities: bool,
+    ) -> bool {
         let Some(folder) = self.scripts_folder() else {
-            return;
+            return false;
         };
-        self.scripts.loaded = true;
-        self.scripts.loaded_source = Some(self.scripts.source);
-        self.scripts.scripts = modforge_core::lua::collect_scripts(&folder);
+        let source = self.scripts.source;
+        let mod_id = self.scripts.mod_id.clone();
+        let spawned = self.spawn_job("ui_loading", move |tx| {
+            let payload = collect_scripts_payload(&folder, source, &mod_id, include_entities);
+            let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
+        });
+        if spawned {
+            self.scripts.loading_source = Some(source);
+            self.scripts.loading_discard_text =
+                self.scripts.dirty.then(|| self.scripts.text.clone());
+            self.scripts.pending_after_load = after;
+        } else {
+            self.warn("Another load is already running — try again in a moment".to_owned());
+        }
+        spawned
+    }
+
+    /// Apply a finished scripts collect. Edits made while it
+    /// ran (dirty text differing from the spawn snapshot) win:
+    /// the result is dropped instead of discarding them.
+    pub(crate) fn apply_scripts_loaded(&mut self, payload: ScriptsPayload) {
+        self.scripts.loading_source = None;
+        let discard_snapshot = self.scripts.loading_discard_text.take();
+        let after = self.scripts.pending_after_load.take();
+        if self.scripts.dirty && discard_snapshot.as_deref() != Some(self.scripts.text.as_str()) {
+            self.warn(
+                "Scripts load finished, but unsaved edits made meanwhile were kept — load again to discard them"
+                    .to_owned(),
+            );
+            return;
+        }
+        self.scripts.loaded_source = Some(payload.source);
+        self.scripts.loaded = payload.source == self.scripts.source;
+        self.scripts.scripts = payload.scripts;
+        self.scripts.entry_index = payload.entry_index;
+        self.scripts.missing_refs_joined = payload.missing_refs.join(", ");
+        self.scripts.missing_refs = payload.missing_refs;
+        self.scripts.known_scripts = payload.known_scripts;
         self.scripts.selected = None;
         self.scripts.text.clear();
         self.scripts.saved_text.clear();
@@ -915,52 +999,56 @@ impl App {
         self.scripts.filtered_cache = None;
         self.scripts.syntax_cache = None;
         self.scripts.highlight_cache = None;
-        // Entities are lazy: only collected when the Entities tab
-        // is actually shown (or a reselect needs them).
-        self.scripts.entities.clear();
-        self.scripts.entities_loaded = false;
+        // Entities ride along only when requested; otherwise
+        // they stay lazy for the Entities tab Load button.
+        if let Some(entities) = payload.entities {
+            self.scripts.entities = entities;
+            self.scripts.entities_loaded = true;
+        } else {
+            self.scripts.entities.clear();
+            self.scripts.entities_loaded = false;
+        }
+        self.scripts.entities_loading = false;
         self.scripts.entity_selected = None;
-        // Entry point index, once (was a 26k scan per frame).
-        self.scripts.entry_index = self
-            .scripts
-            .source
-            .mod_index()
-            .and_then(|i| self.forge.as_ref()?.mods.get(i))
-            .and_then(|m| {
-                self.scripts
-                    .scripts
-                    .iter()
-                    .position(|s| s.is_entry_point(&m.id))
-            });
-        let known: std::collections::HashSet<String> = self
-            .scripts
-            .scripts
-            .iter()
-            .map(|s| s.inner.to_lowercase())
-            .collect();
-        // Bulk parallel pak read in core (was one pak reopen +
-        // central-directory scan per script: 26k opens for base).
-        self.scripts.missing_refs =
-            modforge_core::lua::missing_load_script_refs(&self.scripts.scripts, &known);
-        self.scripts.missing_refs_joined = self.scripts.missing_refs.join(", ");
-        self.scripts.known_scripts = known;
+        match after {
+            Some(ScriptsAfterLoad::ReselectEntity(inner)) => self.entity_reselect(&inner),
+            Some(ScriptsAfterLoad::ReselectEntityAndOpenScript { entity, script }) => {
+                if let Some(inner) = &entity {
+                    self.entity_reselect(inner);
+                }
+                if !self.scripts_open_inner(&script) {
+                    self.warn(format!("Created {script} but could not open it"));
+                }
+            }
+            None => {}
+        }
     }
 
-    /// Collect entities on first need after a reload.
+    /// Collect entities on the Entities tab Load button, on a
+    /// worker (was a main-thread collect).
     pub(super) fn ensure_entities_loaded(&mut self) {
-        if self.scripts.entities_loaded || !self.scripts.loaded {
+        if self.scripts.entities_loaded || self.scripts.entities_loading || !self.scripts.loaded {
             return;
         }
-        self.scripts.entities_loaded = true;
-        if let Some(folder) = self.scripts_folder() {
-            self.scripts.entities = modforge_core::entities::collect_entities(&folder);
+        let Some(folder) = self.scripts_folder() else {
+            return;
+        };
+        let source = self.scripts.source;
+        let spawned = self.spawn_job("ui_loading", move |tx| {
+            let entities = modforge_core::entities::collect_entities(&folder);
+            let _ = tx.send(JobMsg::EntitiesLoaded(source, entities));
+        });
+        if spawned {
+            self.scripts.entities_loading = true;
+        } else {
+            self.warn("Another load is already running — try again in a moment".to_owned());
         }
     }
 
     /// Filtered script indices for the current search text, cached
     /// (filtering 26k paths per frame was the other half of the
     /// list lag; the rows themselves are virtualized).
-    pub(super) fn ensure_scripts_filtered(&mut self) {
+    pub(crate) fn ensure_scripts_filtered(&mut self) {
         let fresh = self
             .scripts
             .filtered_cache

@@ -4,8 +4,10 @@
 use crate::app::App;
 use modforge_core::conflicts::ScanResult;
 use modforge_core::error::Error;
+use modforge_core::language::Language;
+use modforge_core::model::ModData;
 use modforge_core::pak::{MergePlan, MergeReport};
-use modforge_core::services::Forge;
+use modforge_core::services::{Forge, GameData};
 use modforge_core::update::Release;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -35,7 +37,27 @@ pub enum JobMsg {
     ArchiveDone(Result<String, Error>),
     /// Converter log either way; Err marks failure for the toast.
     KcdDone(Result<Vec<String>, Vec<String>>),
-    Reloaded(Box<Forge>),
+    /// Items page Load / game-data Load now: base-game data
+    /// computed on a worker, swapped into the live forge (the
+    /// forge is never taken, so no splash lock). Bool =
+    /// announce with the refresh-success toast.
+    GameDataLoaded(Box<GameData>, bool),
+    /// Mods rescan done: mods, mod ids from before the scan
+    /// (for index remapping), announce-count flag.
+    ModsLoaded(Vec<ModData>, Vec<String>, bool),
+    /// Refresh all / settings reload: game data + mods in one
+    /// job, swapped in together.
+    ReloadedAll(Box<GameData>, Vec<ModData>, Vec<String>),
+    /// Lang page: one game language read on a worker
+    /// (None = no such localization pak / empty table).
+    LanguageLoaded(Language, Option<indexmap::IndexMap<String, String>>),
+    /// Scripts page collect done (see ScriptsPayload).
+    ScriptsLoaded(Box<ScriptsPayload>),
+    /// Entities tab collect done: source + entities.
+    EntitiesLoaded(
+        crate::pages::ScriptsSource,
+        Vec<modforge_core::entities::EntityDef>,
+    ),
     /// Merge page: pak analysis (reads every source pak) done.
     MergePlanDone(Result<Box<MergePlan>, Error>),
     /// Merge page: merged pak written; dest for the success toast.
@@ -43,7 +65,12 @@ pub enum JobMsg {
     /// Merge page: .pak files found under a picked folder.
     MergeSourcesFound(Vec<PathBuf>),
     /// Audio page: collect .ogg/.wav from a folder/pak/game Data.
-    AudioLoaded(String, Vec<modforge_core::audio::CollectedAudio>, usize),
+    AudioLoaded(
+        crate::pages::PageSource,
+        String,
+        Vec<modforge_core::audio::CollectedAudio>,
+        usize,
+    ),
     /// Audio page: waveform peaks for one file (location,
     /// normalized bars, decoded duration; empty = decode
     /// failed). Sent by a
@@ -51,11 +78,26 @@ pub enum JobMsg {
     /// loads or show the busy spinner.
     AudioWaveform(String, Vec<f32>, Option<std::time::Duration>),
     /// Materials page: collect .mtl from a folder/pak/game Data.
-    MaterialsLoaded(String, Vec<crate::pages::MaterialEntryState>, usize),
+    MaterialsLoaded(
+        crate::pages::PageSource,
+        String,
+        Vec<crate::pages::MaterialEntryState>,
+        usize,
+    ),
     /// Files page: index of a source (names+sizes only).
-    FilesLoaded(String, Vec<modforge_core::files::IndexedFile>, usize),
+    FilesLoaded(
+        crate::pages::PageSource,
+        String,
+        Vec<modforge_core::files::IndexedFile>,
+        usize,
+    ),
     /// ADB page: collect .adb from a folder/pak/game Data.
-    AdbLoaded(String, Vec<crate::pages::AdbEntryState>, usize),
+    AdbLoaded(
+        crate::pages::PageSource,
+        String,
+        Vec<crate::pages::AdbEntryState>,
+        usize,
+    ),
     /// Skin page: batch patch done (Ok = summary, Err = failures).
     SkinPatchDone(Result<String, Error>),
     /// Items page: icon image read + BC7 conversion done;
@@ -80,10 +122,27 @@ pub enum JobMsg {
         done_key: &'static str,
         failed: usize,
     },
+    /// A busy job finished (sent after its result message, if
+    /// any). Busy clears here, not on the first result: a
+    /// combined job (startup auto-load) sends several results
+    /// and must stay busy until the last one is in.
+    JobDone,
     /// A worker thread panicked. Without this the channel just
     /// went silent: `busy` stayed set forever and the UI waited
     /// on a job that would never report back.
     Failed(JobFailure),
+}
+
+/// Scripts collect result, computed entirely on the worker
+/// (collect + entry-point index + missing LoadScript refs +
+/// known-path set; entities too when the caller asked).
+pub struct ScriptsPayload {
+    pub source: crate::pages::ScriptsSource,
+    pub scripts: Vec<modforge_core::lua::LuaScript>,
+    pub entry_index: Option<usize>,
+    pub missing_refs: Vec<String>,
+    pub known_scripts: std::collections::HashSet<String>,
+    pub entities: Option<Vec<modforge_core::entities::EntityDef>>,
 }
 
 /// What the poll handler must do about a panicked worker.
@@ -133,6 +192,9 @@ pub fn run_job_catching(
 ) {
     let tx_job = tx.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || job(tx_job)));
+    if result.is_ok() && clears_busy {
+        let _ = tx.send(JobMsg::JobDone);
+    }
     if let Err(payload) = result {
         let _ = tx.send(JobMsg::Failed(JobFailure {
             job: job_name,
@@ -198,6 +260,23 @@ mod tests {
         assert_eq!(panic_message(&"boom"), "boom");
         assert_eq!(panic_message(&"boom".to_owned()), "boom");
         assert_eq!(panic_message(&42_i32), "unknown panic payload");
+    }
+
+    #[test]
+    fn busy_job_reports_done_after_result() {
+        let (tx, rx) = channel();
+        run_job_catching(&tx, "load".to_owned(), true, JobRecovery::None, |tx| {
+            let _ = tx.send(JobMsg::MergeSourcesFound(Vec::new()));
+        });
+        assert!(matches!(rx.try_recv(), Ok(JobMsg::MergeSourcesFound(_))));
+        assert!(matches!(rx.try_recv(), Ok(JobMsg::JobDone)));
+    }
+
+    #[test]
+    fn non_busy_job_reports_no_done() {
+        let (tx, rx) = channel();
+        run_job_catching(&tx, "boot".to_owned(), false, JobRecovery::None, |_tx| {});
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

@@ -562,10 +562,13 @@ impl App {
     }
 
     pub fn load_audio_from(&mut self, path: PathBuf, label: String) {
-        self.audio.loaded_source = Some(self.audio.source);
+        // loaded_source is set when the result lands (payload
+        // carries the source): marking it here stranded the
+        // page loaded-but-empty when spawn was busy-refused.
+        let source = self.audio.source;
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = collect_audio(&path);
-            let _ = tx.send(JobMsg::AudioLoaded(label, entries, skipped));
+            let _ = tx.send(JobMsg::AudioLoaded(source, label, entries, skipped));
         });
     }
 

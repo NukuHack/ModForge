@@ -1,8 +1,8 @@
 //! items page.
 
 use super::{
-    danger_button, header, icon_rgba_by_id, load_button, mod_folder, muted_label, muted_small,
-    related_row, related_section, search_field, section_label, small_hover_button,
+    danger_button, header, icon_rgba_by_id, load_button, loading_label, mod_folder, muted_label,
+    muted_small, related_row, related_section, search_field, section_label, small_hover_button,
     starting_inventory_read, starting_inventory_write, truncate_ellipsis, vscroll_min, App,
     BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal,
     RelationCache, ACCENT, MUTED,
@@ -103,7 +103,9 @@ impl App {
                 {
                     if !source_loaded {
                         muted_label(ui, self.t("ui_items_not_loaded"));
-                        if load_button(ui, &self.t("ui_load_items")) {
+                        if self.busy.is_some() {
+                            loading_label(ui, &self.t("ui_loading"));
+                        } else if load_button(ui, &self.t("ui_load_items")) {
                             load_clicked = true;
                         }
                     } else if items.is_empty() {
@@ -177,22 +179,13 @@ impl App {
 
     /// Items page Load button (base game selected, game data not
     /// loaded yet): load game data only — mods keep whatever
-    /// state they had — on a worker, splash meanwhile, same
-    /// take-forge pattern as Settings reload.
+    /// state they had — on a worker, swapped into the live
+    /// forge; UI stays usable with only the sidebar spinner.
     pub(super) fn load_base_items(&mut self) {
         if self.busy.is_some() || self.game_dir_or_warn().is_none() {
             return;
         }
-        if let Some(mut forge) = self.forge.take() {
-            self.spawn_job_with_recovery(
-                "ui_loading",
-                crate::app::JobRecovery::RestoreForge,
-                move |tx| {
-                    forge.load_game_data();
-                    let _ = tx.send(JobMsg::Reloaded(Box::new(forge)));
-                },
-            );
-        }
+        self.load_game_data_async();
     }
 
     pub(super) fn filter_key_matches(&self, key: &crate::app::FilterKey) -> bool {

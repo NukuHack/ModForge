@@ -651,6 +651,20 @@ pub fn attr_row(ui: &mut egui::Ui, row_width: f32, name: &str, value: &mut Strin
 /// Empty-state load button, where the list would be: the only
 /// load trigger besides Settings (startup toggle / Load now)
 /// and opening a folder/file. Selecting a source never loads.
+/// Spinner + label where a Load button would be, while a
+/// background load runs (sidebar busy label says the same;
+/// this keeps the empty list area honest instead of offering
+/// a button that would be refused as busy).
+pub fn loading_label(ui: &mut egui::Ui, text: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(24.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(text);
+        });
+    });
+}
+
 pub fn load_button(ui: &mut egui::Ui, text: &str) -> bool {
     let mut clicked = false;
     ui.vertical_centered(|ui| {

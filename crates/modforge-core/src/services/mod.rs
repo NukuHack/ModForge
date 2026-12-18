@@ -16,7 +16,7 @@ pub use scan::parse_json_lenient;
 
 pub use checks::{check_mod_items, diff_table_rows, load_modified_tables, Finding};
 pub use export::{export_mod, export_plan, ExportOutcome, ExportPlan};
-pub use forge::Forge;
+pub use forge::{Forge, GameData};
 pub use icons::{
     icon_rgba_by_id, index_icons_from_pak, index_icons_from_pak_mode, load_mod_icons_mode,
     IconLoading, FALLBACK_ICON_ID,

@@ -467,10 +467,13 @@ impl App {
             self.confirm_discard(crate::app::PendingDiscard::LoadFiles(path, label));
             return;
         }
-        self.files.loaded_source = Some(self.files.source);
+        // loaded_source is set when the result lands (payload
+        // carries the source): marking it here stranded the
+        // page loaded-but-empty when spawn was busy-refused.
+        let source = self.files.source;
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = collect_file_index(&path);
-            let _ = tx.send(JobMsg::FilesLoaded(label, entries, skipped));
+            let _ = tx.send(JobMsg::FilesLoaded(source, label, entries, skipped));
         });
     }
 

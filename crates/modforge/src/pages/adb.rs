@@ -854,11 +854,14 @@ impl App {
             self.confirm_discard(crate::app::PendingDiscard::LoadAdb(path, label));
             return;
         }
-        self.adb.loaded_source = Some(self.adb.source);
+        // loaded_source is set when the result lands (payload
+        // carries the source): marking it here stranded the
+        // page loaded-but-empty when spawn was busy-refused.
+        let source = self.adb.source;
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = modforge_core::adb::collect_adbs(&path);
             let entries = entries.into_iter().map(super::AdbEntryState::new).collect();
-            let _ = tx.send(JobMsg::AdbLoaded(label, entries, skipped));
+            let _ = tx.send(JobMsg::AdbLoaded(source, label, entries, skipped));
         });
     }
 

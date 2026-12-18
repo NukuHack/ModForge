@@ -3,9 +3,11 @@ use crate::cfg::load_game_config;
 use crate::error::Result;
 use crate::language::Language;
 use crate::localization::{load_localizations_for, load_one_language};
-use crate::model::ModData;
+use crate::model::{Icon, ModData, ModItem};
 use crate::paths::{icons_pak, mods_dir};
 use crate::user_config::UserConfig;
+use indexmap::IndexMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::icons::{index_icons_from_pak_mode, IconLoading};
@@ -29,6 +31,18 @@ pub struct Forge {
     /// found" — the Mods page keys its empty state on this.
     pub mods_loaded: bool,
     pub ui: crate::localization::UiStrings,
+}
+
+/// Base-game data as loaded off the UI thread: the GUI worker
+/// computes this from a cloned config and swaps it into the
+/// live `Forge`, so loading never takes the forge (and splash-
+/// locks the UI) or blocks a frame.
+#[derive(Debug, Default)]
+pub struct GameData {
+    pub config: IndexMap<String, String>,
+    pub localizations: BTreeMap<Language, IndexMap<String, String>>,
+    pub items: Vec<ModItem>,
+    pub icons: Vec<Icon>,
 }
 
 impl Forge {
@@ -69,22 +83,46 @@ impl Forge {
     }
 
     pub fn load_game_data(&mut self) {
-        let game_dir = self.user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
+        if self.user_config.game_dir.trim().is_empty() {
             return;
         }
-        self.game.config = load_game_config(&game_dir);
-        // Startup: configured language + English fallback only; the
-        // Lang page loads other languages on demand.
-        self.game.localizations =
-            load_localizations_for(&game_dir, [self.user_config.language, Language::ENGLISH]);
-        self.game.items = load_items_inner(&Path::new(&game_dir).join("Data"), GenericItems::Skip);
-        // Java passed the pak file to a directory scanner, so base icons
-        // never loaded; index IPL_GameData.pak directly.
-        self.game.icons = index_icons_from_pak_mode(
-            &icons_pak(&game_dir),
-            IconLoading::from_bool(self.user_config.load_all_icons),
-        );
+        let data = Self::load_game_data_snapshot(&self.user_config);
+        self.apply_game_data(data);
+    }
+
+    /// Load base-game data without touching a `Forge` (worker
+    /// thread entry point; pair with `apply_game_data`).
+    #[must_use]
+    pub fn load_game_data_snapshot(user_config: &UserConfig) -> GameData {
+        let game_dir = &user_config.game_dir;
+        GameData {
+            config: load_game_config(game_dir),
+            // Startup: configured language + English fallback only; the
+            // Lang page loads other languages on demand.
+            localizations: load_localizations_for(
+                game_dir,
+                [user_config.language, Language::ENGLISH],
+            ),
+            items: load_items_inner(&Path::new(game_dir).join("Data"), GenericItems::Skip),
+            // Java passed the pak file to a directory scanner, so base icons
+            // never loaded; index IPL_GameData.pak directly.
+            icons: index_icons_from_pak_mode(
+                &icons_pak(game_dir),
+                IconLoading::from_bool(user_config.load_all_icons),
+            ),
+        }
+    }
+
+    /// Swap worker-loaded base-game data in. Languages loaded on
+    /// demand since (Lang page) survive a reload that only
+    /// re-read the configured + English pair.
+    pub fn apply_game_data(&mut self, data: GameData) {
+        self.game.config = data.config;
+        for (lang, map) in data.localizations {
+            self.game.localizations.insert(lang, map);
+        }
+        self.game.items = data.items;
+        self.game.icons = data.icons;
         self.game_data_loaded = true;
     }
 
@@ -102,26 +140,39 @@ impl Forge {
     pub fn scan_mods(&mut self) {
         self.mods.clear();
         self.mods_loaded = false;
-        let game_dir = self.user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
+        if self.user_config.game_dir.trim().is_empty() {
             return;
         }
-        let mods_folder = mods_dir(&game_dir);
+        let mods = Self::scan_mods_snapshot(&self.user_config);
+        self.apply_mods(mods);
+    }
+
+    /// Scan the Mods folder without touching a `Forge` (worker
+    /// thread entry point; pair with `apply_mods`).
+    #[must_use]
+    pub fn scan_mods_snapshot(user_config: &UserConfig) -> Vec<ModData> {
+        let mods_folder = mods_dir(&user_config.game_dir);
         // Best-effort: a missing Mods folder just scans as empty.
         let _ = std::fs::create_dir_all(&mods_folder);
         let dirs: Vec<PathBuf> = sorted_dir_entries(&mods_folder)
             .into_iter()
             .filter(|p| p.is_dir())
             .collect();
+        let mut mods: Vec<ModData> = Vec::new();
         for dir in dirs {
-            if let Some(mod_data) = load_mod_with_icon_loading(
-                &dir,
-                IconLoading::from_bool(self.user_config.load_all_icons),
-            ) && !self.mods.iter().any(|m| m.id == mod_data.id)
+            if let Some(mod_data) =
+                load_mod_with_icon_loading(&dir, IconLoading::from_bool(user_config.load_all_icons))
+                && !mods.iter().any(|m| m.id == mod_data.id)
             {
-                self.mods.push(mod_data);
+                mods.push(mod_data);
             }
         }
+        mods
+    }
+
+    /// Swap worker-scanned mods in.
+    pub fn apply_mods(&mut self, mods: Vec<ModData>) {
+        self.mods = mods;
         self.mods_loaded = true;
     }
 

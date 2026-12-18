@@ -1,9 +1,9 @@
 //! lang page.
 
 use super::{
-    header, language_selector, load_button, muted_label, related_row, related_section,
-    search_field, truncate_ellipsis, vscroll_min, App, LangTypeFilter, ModItem, Page,
-    LANG_ATTR_HINTS,
+    header, language_selector, load_button, loading_label, muted_label, related_row,
+    related_section, search_field, truncate_ellipsis, vscroll_min, App, LangTypeFilter, ModItem,
+    Page, LANG_ATTR_HINTS,
 };
 
 impl App {
@@ -46,10 +46,10 @@ impl App {
             .contains_key(&self.lang_choice);
         if !language_loaded {
             if self.lang_source.is_none() {
-                if load_button(ui, &format!("Load {}", self.lang_choice.display_name()))
-                    && let Some(forge) = &mut self.forge
-                {
-                    forge.ensure_game_language(self.lang_choice);
+                if self.busy.is_some() {
+                    loading_label(ui, &self.t("ui_loading"));
+                } else if load_button(ui, &format!("Load {}", self.lang_choice.display_name())) {
+                    self.load_language_async();
                 }
             } else {
                 muted_label(
@@ -178,10 +178,27 @@ impl App {
             && lang_key.0 == self.items_generation
             && lang_key.1 == self.lang_source
             && lang_key.2 == self.lang_choice
-            && lang_key.3 == self.lang_type_filter
         {
             self.lang_cache = Some((lang_key, entries));
         }
+    }
+
+    /// Load the chosen game language on a worker (was a
+    /// main-thread pak read freezing the UI); result inserts
+    /// via `JobMsg::LanguageLoaded`.
+    pub(super) fn load_language_async(&mut self) {
+        let Some(game_dir) = self.forge.as_ref().map(|f| f.user_config.game_dir.clone()) else {
+            return;
+        };
+        if game_dir.trim().is_empty() {
+            self.warn_key("ui_loadout_no_gamedir", &[]);
+            return;
+        }
+        let lang = self.lang_choice;
+        self.spawn_job("ui_loading", move |tx| {
+            let map = modforge_core::localization::load_one_language(&game_dir, lang);
+            let _ = tx.send(super::JobMsg::LanguageLoaded(lang, map));
+        });
     }
 
     pub(super) fn find_item(&self, class: &str, id: &str) -> Option<ModItem> {
@@ -202,19 +219,11 @@ impl App {
 
     pub(super) fn ensure_lang_entries(&mut self) {
         if self.lang_cache.as_ref().is_some_and(|(key, _)| {
-            key.0 == self.items_generation
-                && key.1 == self.lang_source
-                && key.2 == self.lang_choice
-                && key.3 == self.lang_type_filter
+            key.0 == self.items_generation && key.1 == self.lang_source && key.2 == self.lang_choice
         }) {
             return;
         }
-        let key = (
-            self.items_generation,
-            self.lang_source,
-            self.lang_choice,
-            self.lang_type_filter,
-        );
+        let key = (self.items_generation, self.lang_source, self.lang_choice);
         let entries = self.build_lang_entries();
         self.lang_cache = Some((key, entries));
         self.lang_filtered = None;
@@ -227,11 +236,12 @@ impl App {
         if self
             .lang_filtered
             .as_ref()
-            .is_some_and(|(search, _)| search == &self.lang_search)
+            .is_some_and(|(key, _)| key.0 == self.lang_search && key.1 == self.lang_type_filter)
         {
             return;
         }
         let needle = self.lang_search.clone();
+        let type_filter = self.lang_type_filter;
         let indices: Vec<usize> = self
             .lang_cache
             .as_ref()
@@ -239,16 +249,22 @@ impl App {
                 entries
                     .iter()
                     .enumerate()
-                    .filter(|(_, (k, v, _))| {
-                        needle.is_empty()
+                    .filter(|(_, (k, v, related))| {
+                        (match type_filter {
+                            LangTypeFilter::All => true,
+                            LangTypeFilter::OnlyWithItem => !related.is_empty(),
+                            LangTypeFilter::Attr(hint) => {
+                                related.iter().any(|(attr, _, _, _)| attr == hint)
+                            }
+                        }) && (needle.is_empty()
                             || modforge_core::util::contains_ignore_case(k, &needle)
-                            || modforge_core::util::contains_ignore_case(v, &needle)
+                            || modforge_core::util::contains_ignore_case(v, &needle))
                     })
                     .map(|(i, _)| i)
                     .collect()
             })
             .unwrap_or_default();
-        self.lang_filtered = Some((needle, indices));
+        self.lang_filtered = Some(((needle, type_filter), indices));
     }
 
     pub(super) fn build_lang_entries(&self) -> Vec<crate::app::LangRow> {
@@ -271,14 +287,11 @@ impl App {
                 ));
             }
         }
+        // All rows, unfiltered: type filter applies to the
+        // index cache, so changing it never rebuilds this.
         let mut out: Vec<crate::app::LangRow> = map
             .iter()
             .map(|(k, v)| (k.clone(), v.clone(), by_key.remove(k).unwrap_or_default()))
-            .filter(|(_, _, related)| match self.lang_type_filter {
-                LangTypeFilter::All => true,
-                LangTypeFilter::OnlyWithItem => !related.is_empty(),
-                LangTypeFilter::Attr(hint) => related.iter().any(|(attr, _, _, _)| attr == hint),
-            })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out

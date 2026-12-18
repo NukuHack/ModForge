@@ -3,10 +3,10 @@
 use super::{
     bump_version, card, cfg, check_mod_items, danger_button, dropped_files, export_mod,
     filled_frame, form_row, generate_mod_id, header, is_user_mod, load_button, load_mod,
-    mod_folder, mod_id_valid, mods_dir, muted_label, muted_small, open_in_file_manager,
-    pak_fingerprint, primary_button, search_field, section_label, trash_list, trash_move,
-    trash_restore, write_manifest, App, ConfirmAction, GameRunningGate, JobMsg, ModData, ModForm,
-    ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
+    loading_label, mod_folder, mod_id_valid, mods_dir, muted_label, muted_small,
+    open_in_file_manager, pak_fingerprint, primary_button, search_field, section_label, trash_list,
+    trash_move, trash_restore, write_manifest, App, ConfirmAction, GameRunningGate, JobMsg,
+    ModData, ModForm, ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -78,7 +78,9 @@ impl App {
                     // offer the deliberate load here in the list
                     // area, like the other pages.
                     muted_label(ui, self.t("ui_mods_not_loaded"));
-                    if load_button(ui, &self.t("ui_load_mods")) {
+                    if self.busy.is_some() {
+                        loading_label(ui, &self.t("ui_loading"));
+                    } else if load_button(ui, &self.t("ui_load_mods")) {
                         load_clicked = true;
                     }
                 }
@@ -126,9 +128,8 @@ impl App {
             }
         });
         if load_clicked && self.game_dir_or_warn().is_some() {
-            self.rescan_mods();
-            let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
-            self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
+            // Async scan; the count toast fires when it lands.
+            self.rescan_mods_announcing(true);
         }
         if let Some(i) = open {
             self.open_mod_edit(i);

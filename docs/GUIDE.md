@@ -398,7 +398,10 @@ source/language selector never loads anything by itself. **Load mods at startup*
 (on by default) scans the Mods folder; off, the Mods page says "no mods
 loaded" (not "no mods found") with a **Load mods** button in the list area.
 Likewise the Items page shows **Load items** in its list area while base-game
-data is not loaded; a selected mod's items arrive with the mod scan. **Load all
+data is not loaded; a selected mod's items arrive with the mod scan. Every
+Load button and Load now (game data, mods, localization, scripts, entities,
+materials, files, adb, audio) runs in the background: the window stays usable
+with only the sidebar spinner showing, and results swap in when ready. **Load all
 icons** scans every UI texture out of the game/mod paks and keeps it in RAM
 for the items list; turn it off to save memory/startup time, and only the
 placeholder fallback icon (the searching bunny shown for `0`/`replaceme`

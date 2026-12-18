@@ -186,9 +186,7 @@ impl App {
         match load_now {
             Some(LoadNow::GameData) => self.reload_all(),
             Some(LoadNow::Mods) => {
-                self.rescan_mods();
-                let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
-                self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
+                self.rescan_mods_announcing(true);
             }
             Some(LoadNow::Materials) => {
                 let source = self.materials.source;
@@ -218,12 +216,9 @@ impl App {
             }
             None => {}
         }
-        // Load-now game data took the forge for reload: the rest
-        // of this page must not render against None (splash next
-        // frame). Same after Save/Refresh below.
-        if self.forge.is_none() {
-            return;
-        }
+        // Loads run on workers and swap into the live forge:
+        // this page (and every other) stays usable meanwhile,
+        // only the sidebar spinner shows.
         ui.horizontal(|ui| {
             if primary_button(ui, &self.t("ui_settings_save")).clicked() {
                 self.save_settings();
@@ -232,9 +227,6 @@ impl App {
                 self.reload_all();
             }
         });
-        if self.forge.is_none() {
-            return;
-        }
         ui.add_space(12.0);
         // Bug reports: point at the log file and make its path
         // copyable in one click.
@@ -406,57 +398,99 @@ impl App {
         if game_dir.trim().is_empty() {
             return;
         }
-        if load_lua && !self.scripts.dirty {
+        let load_lua = load_lua && !self.scripts.dirty;
+        if load_lua {
             // Base-game scripts, ready before the page is opened.
+            // Collected inside the combined job below (was a
+            // synchronous main-thread collect at startup).
             self.scripts.source = super::ScriptsSource::BaseGame;
-            self.scripts_reload();
+            self.scripts.loading_source = Some(super::ScriptsSource::BaseGame);
         }
-        if !load_materials && !load_audio && !load_files && !load_adb {
+        if !load_materials && !load_audio && !load_files && !load_adb && !load_lua {
             return;
         }
         let data = std::path::PathBuf::from(&game_dir).join("Data");
         let label = format!("{game_dir}/Data");
-        self.spawn_job("ui_loading", move |tx| {
+        let spawned = self.spawn_job("ui_loading", move |tx| {
             if load_materials {
                 let (entries, skipped) = modforge_core::material::collect_materials(&data);
                 let entries = entries
                     .into_iter()
                     .map(super::MaterialEntryState::new)
                     .collect();
-                let _ = tx.send(JobMsg::MaterialsLoaded(label.clone(), entries, skipped));
+                let _ = tx.send(JobMsg::MaterialsLoaded(
+                    super::PageSource::BaseGame,
+                    label.clone(),
+                    entries,
+                    skipped,
+                ));
             }
             if load_files {
                 let (entries, skipped) = modforge_core::files::collect_file_index(&data);
-                let _ = tx.send(JobMsg::FilesLoaded(label.clone(), entries, skipped));
+                let _ = tx.send(JobMsg::FilesLoaded(
+                    super::PageSource::BaseGame,
+                    label.clone(),
+                    entries,
+                    skipped,
+                ));
             }
             if load_adb {
                 let (entries, skipped) = modforge_core::adb::collect_adbs(&data);
                 let entries = entries.into_iter().map(super::AdbEntryState::new).collect();
-                let _ = tx.send(JobMsg::AdbLoaded(label.clone(), entries, skipped));
+                let _ = tx.send(JobMsg::AdbLoaded(
+                    super::PageSource::BaseGame,
+                    label.clone(),
+                    entries,
+                    skipped,
+                ));
             }
             if load_audio {
                 let (entries, skipped) = modforge_core::audio::collect_audio(&data);
-                let _ = tx.send(JobMsg::AudioLoaded(label, entries, skipped));
+                let _ = tx.send(JobMsg::AudioLoaded(
+                    super::PageSource::BaseGame,
+                    label,
+                    entries,
+                    skipped,
+                ));
+            }
+            if load_lua {
+                let payload = super::scripts::collect_scripts_payload(
+                    std::path::Path::new(&game_dir),
+                    super::ScriptsSource::BaseGame,
+                    "",
+                    false,
+                );
+                let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
             }
         });
+        if !spawned && load_lua {
+            self.scripts.loading_source = None;
+        }
     }
 
-    pub(super) fn reload_all(&mut self) {
-        if self.busy.is_some() {
+    /// Refresh all / game-data Load now / settings save with
+    /// game-dir or icons changed: game data + mods computed on
+    /// a worker from a cloned config and swapped into the live
+    /// forge. The forge is never taken, so there is no splash
+    /// lock — other pages stay usable, sidebar spinner only.
+    pub(crate) fn reload_all(&mut self) {
+        let Some(forge) = &self.forge else {
+            return;
+        };
+        // Best-effort flush before reload; Settings save is the
+        // user-visible path and reports its own errors.
+        let _ = forge.save_user_config();
+        let config = forge.user_config.clone();
+        if config.game_dir.trim().is_empty() {
             return;
         }
-        // take the forge out, reload on a thread, swap back;
-        // RestoreForge so a panic mid-reload installs a minimal
-        // forge instead of leaving the splash up forever
-        if let Some(mut forge) = self.forge.take() {
-            self.spawn_job_with_recovery(
-                "ui_loading",
-                crate::app::JobRecovery::RestoreForge,
-                move |tx| {
-                    forge.reload();
-                    let _ = tx.send(JobMsg::Reloaded(Box::new(forge)));
-                },
-            );
+        let old = self.mod_ids();
+        if !self.spawn_job("ui_loading", move |tx| {
+            let data = modforge_core::services::Forge::load_game_data_snapshot(&config);
+            let mods = modforge_core::services::Forge::scan_mods_snapshot(&config);
+            let _ = tx.send(JobMsg::ReloadedAll(Box::new(data), mods, old));
+        }) {
+            self.pending_reload_all = true;
         }
     }
 

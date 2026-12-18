@@ -499,7 +499,10 @@ impl App {
             self.confirm_discard(crate::app::PendingDiscard::LoadMaterials(path, label));
             return;
         }
-        self.materials.loaded_source = Some(self.materials.source);
+        // loaded_source is set when the result lands (payload
+        // carries the source): marking it here stranded the
+        // page loaded-but-empty when spawn was busy-refused.
+        let source = self.materials.source;
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = modforge_core::material::collect_materials(&path);
             // Search haystacks built here, not on the UI thread.
@@ -507,7 +510,7 @@ impl App {
                 .into_iter()
                 .map(super::MaterialEntryState::new)
                 .collect();
-            let _ = tx.send(JobMsg::MaterialsLoaded(label, entries, skipped));
+            let _ = tx.send(JobMsg::MaterialsLoaded(source, label, entries, skipped));
         });
     }
 

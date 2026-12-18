@@ -5,7 +5,7 @@
 use modforge_core::conflicts::{ConflictPrefs, ConflictReport, ScanResult};
 use modforge_core::image::KcdPrefs;
 use modforge_core::language::Language;
-use modforge_core::model::ModItem;
+use modforge_core::model::{ModData, ModItem};
 use modforge_core::mods::Loadouts;
 use modforge_core::services::Forge;
 use modforge_core::update::Release;
@@ -15,7 +15,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
 use crate::jobs::run_job_catching;
-pub use crate::jobs::{ExportDone, JobMsg, JobRecovery};
+pub use crate::jobs::{ExportDone, JobMsg, JobRecovery, ScriptsPayload};
 
 mod modal;
 mod nav;
@@ -291,10 +291,11 @@ pub struct BundleKey {
 pub type LangRow = (String, String, Vec<(String, &'static str, String, String)>);
 pub type LangRows = Vec<LangRow>;
 /// Cache key for localization base rows: (generation, source,
-/// language, type filter). Search is NOT in the key: filtering
-/// is a separate index cache, so a keystroke no longer rebuilds
-/// (and re-clones) tens of thousands of rows.
-pub type LangCacheKey = (u64, Option<usize>, Language, LangTypeFilter);
+/// language). Search and type filter are NOT in the key:
+/// filtering is a separate index cache, so a keystroke or
+/// filter change no longer rebuilds (and re-clones) tens of
+/// thousands of rows.
+pub type LangCacheKey = (u64, Option<usize>, Language);
 
 /// One entry in the item navigation history: which mod (None = base
 /// game), which class, which id. Stored by mod id, not index, so it
@@ -338,6 +339,14 @@ pub struct App {
     pub tx: Sender<JobMsg>,
     pub rx: Receiver<JobMsg>,
     pub busy: Option<String>,
+    /// Mod install/restore finished inside a busy job: rescan
+    /// once that job's JobDone clears busy (spawning from the
+    /// result handler itself would be refused as busy).
+    pub pending_rescan_mods: bool,
+    /// Reload-all requested while another job was busy (e.g.
+    /// settings save rescanning mods and reloading for icons):
+    /// runs when busy clears instead of being dropped.
+    pub pending_reload_all: bool,
     /// egui context clone for waking the UI when a background job
     /// finishes (set at startup, refreshed every frame).
     pub egui_ctx: Option<egui::Context>,
@@ -405,9 +414,10 @@ pub struct App {
     /// made the page crawl. Key: (generation, source, language, type
     /// filter, search).
     pub lang_cache: Option<(LangCacheKey, LangRows)>,
-    /// Search-filtered indices into the base rows, keyed by the
-    /// search text; cleared whenever base rows rebuild.
-    pub lang_filtered: Option<(String, Vec<usize>)>,
+    /// Search/type-filtered indices into the base rows, keyed
+    /// by (search text, type filter); cleared whenever base
+    /// rows rebuild.
+    pub lang_filtered: Option<((String, LangTypeFilter), Vec<usize>)>,
     // settings form
     pub settings: crate::pages::SettingsForm,
     /// Materials/Audio startup auto-load already triggered
@@ -507,6 +517,8 @@ impl App {
             tx,
             rx,
             busy: None,
+            pending_rescan_mods: false,
+            pending_reload_all: false,
             egui_ctx: Some(ctx.clone()),
             last_slow_frame_log: None,
             page_width: 1100.0,
@@ -965,7 +977,7 @@ impl App {
         }
     }
 
-    fn mod_ids(&self) -> Vec<String> {
+    pub(crate) fn mod_ids(&self) -> Vec<String> {
         self.forge
             .as_ref()
             .map(|f| f.mods.iter().map(|m| m.id.clone()).collect())
@@ -1006,6 +1018,18 @@ impl App {
         }
         self.item_source = remap(self.item_source);
         self.lang_source = remap(self.lang_source);
+        // Scripts source indices remap too (they were missed:
+        // after a rescan the Lua page could point at a
+        // different mod than the one its scripts came from).
+        self.scripts.source = self.scripts.source.remapped(remap);
+        self.scripts.loaded_source = self.scripts.loaded_source.map(|s| s.remapped(remap));
+        self.scripts.loading_source = self.scripts.loading_source.map(|s| s.remapped(remap));
+        self.scripts.loaded = self.scripts.loaded_source == Some(self.scripts.source);
+        self.materials.loaded_source = self.materials.loaded_source.map(|s| s.remapped(remap));
+        self.files.loaded_source = self.files.loaded_source.map(|s| s.remapped(remap));
+        self.adb.loaded_source = self.adb.loaded_source.map(|s| s.remapped(remap));
+        self.audio.loaded_source = self.audio.loaded_source.map(|s| s.remapped(remap));
+        self.files.clone_mod = remap(self.files.clone_mod);
         if let Some(e) = &mut self.item_editor {
             e.source = remap(e.source);
             e.target_mod = remap(e.target_mod);
@@ -1035,13 +1059,42 @@ impl App {
         }
     }
 
-    pub fn rescan_mods(&mut self) {
-        self.items_generation = self.items_generation.wrapping_add(1);
-        let old = self.mod_ids();
-        if let Some(forge) = &mut self.forge {
-            forge.scan_mods();
+    /// Rescan the Mods folder on a worker (was a main-thread
+    /// scan freezing the UI); result swaps in via
+    /// `JobMsg::ModsLoaded`, remapping stored mod indices.
+    /// Returns false when another job is busy.
+    pub fn rescan_mods(&mut self) -> bool {
+        self.rescan_mods_announcing(false)
+    }
+
+    pub fn rescan_mods_announcing(&mut self, announce: bool) -> bool {
+        let Some(config) = self.forge.as_ref().map(|f| f.user_config.clone()) else {
+            return false;
+        };
+        if config.game_dir.trim().is_empty() {
+            return false;
         }
-        self.remap_after_rescan(&old);
+        let old = self.mod_ids();
+        self.spawn_job("ui_loading", move |tx| {
+            let mods = Forge::scan_mods_snapshot(&config);
+            let _ = tx.send(JobMsg::ModsLoaded(mods, old, announce));
+        })
+    }
+
+    /// Load base-game data on a worker and swap it into the
+    /// live forge (Items Load button): UI stays usable, only
+    /// the sidebar spinner shows. Returns false when busy.
+    pub fn load_game_data_async(&mut self) -> bool {
+        let Some(config) = self.forge.as_ref().map(|f| f.user_config.clone()) else {
+            return false;
+        };
+        if config.game_dir.trim().is_empty() {
+            return false;
+        }
+        self.spawn_job("ui_loading", move |tx| {
+            let data = Forge::load_game_data_snapshot(&config);
+            let _ = tx.send(JobMsg::GameDataLoaded(Box::new(data), true));
+        })
     }
 
     // ── Item navigation history ──────────────────────────────────────
@@ -1322,24 +1375,57 @@ impl App {
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
-            if !matches!(
-                msg,
-                JobMsg::ForgeReady(_)
-                    | JobMsg::SystemFonts(_)
-                    | JobMsg::UpdateAvailable(_)
-                    | JobMsg::Failed(_)
-            ) {
-                self.busy = None;
-            }
+            // Busy clears on JobDone/Failed, not on the first
+            // result message: combined jobs send several.
             match msg {
                 JobMsg::ForgeReady(forge) => self.on_forge_ready(*forge, ctx),
                 JobMsg::SystemFonts(fonts) => install_fonts(ctx, fonts),
-                JobMsg::Reloaded(forge) => {
-                    let msg = forge.text("ui_refresh_success", &[]);
-                    let old = self.mod_ids();
-                    self.on_forge_ready(*forge, ctx);
-                    self.remap_after_rescan(&old);
-                    self.success(msg);
+                JobMsg::GameDataLoaded(data, announce) => {
+                    self.apply_game_data_loaded(*data);
+                    if announce {
+                        self.success_key("ui_refresh_success", &[]);
+                    }
+                }
+                JobMsg::ModsLoaded(mods, old, announce) => {
+                    self.apply_mods_loaded(mods, &old);
+                    if announce {
+                        let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
+                        self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
+                    }
+                }
+                JobMsg::ReloadedAll(data, mods, old) => {
+                    self.apply_game_data_loaded(*data);
+                    self.apply_mods_loaded(mods, &old);
+                    if let Some(forge) = &self.forge {
+                        self.lang_choice = forge.user_config.language;
+                    }
+                    self.success_key("ui_refresh_success", &[]);
+                }
+                JobMsg::LanguageLoaded(lang, map) => {
+                    if let Some(map) = map {
+                        if let Some(forge) = &mut self.forge {
+                            forge.game.localizations.insert(lang, map);
+                        }
+                        self.lang_cache = None;
+                        self.lang_filtered = None;
+                    } else {
+                        let name = lang.display_name();
+                        self.warn(self.tf("ui_no_localization_data", &[name]));
+                    }
+                }
+                JobMsg::ScriptsLoaded(payload) => self.apply_scripts_loaded(*payload),
+                JobMsg::EntitiesLoaded(source, entities) => {
+                    self.scripts.entities_loading = false;
+                    // Drop stale results: a reload/source switch
+                    // since the collect started wins.
+                    if self.scripts.loaded_source == Some(source) {
+                        self.scripts.entities = entities;
+                        self.scripts.entities_loaded = true;
+                        self.scripts.entity_selected = None;
+                    }
+                }
+                JobMsg::JobDone => {
+                    self.busy = None;
                 }
                 JobMsg::UpdateAvailable(release) => {
                     // don't clobber a pending confirmation
@@ -1371,7 +1457,7 @@ impl App {
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_default();
                         self.success_key("ui_mod_restored", &[&name]);
-                        self.rescan_mods();
+                        self.pending_rescan_mods = true;
                     }
                     Err(e) => self.error_key("ui_mod_restore_failed", &[&e.to_string()]),
                 },
@@ -1383,7 +1469,7 @@ impl App {
                         self.error_key("ui_mod_install_failed", &[e]);
                     }
                     if !placed.is_empty() {
-                        self.rescan_mods();
+                        self.pending_rescan_mods = true;
                     }
                 }
                 JobMsg::Exported(name, outcome) => {
@@ -1457,7 +1543,7 @@ impl App {
                     Err(e) => self.error_core(&e),
                 },
                 JobMsg::MergeSourcesFound(files) => self.merge_add_sources(files),
-                JobMsg::AudioLoaded(label, entries, skipped) => {
+                JobMsg::AudioLoaded(source, label, entries, skipped) => {
                     if skipped > 0 {
                         self.warn(format!(
                             "{skipped} pak(s) unreadable and skipped in the audio collect."
@@ -1467,7 +1553,7 @@ impl App {
                     self.audio.selected = (!self.audio.entries.is_empty()).then_some(0);
                     self.audio.filter_cache = None;
                     self.audio.source_label = label;
-                    self.audio.loaded_source = Some(self.audio.source);
+                    self.audio.loaded_source = Some(source);
                 }
                 JobMsg::AudioWaveform(location, peaks, duration) => {
                     if self.audio.waveform_pending.as_deref() == Some(location.as_str()) {
@@ -1497,7 +1583,7 @@ impl App {
                         self.audio.waveform = Some((location, peaks, duration));
                     }
                 }
-                JobMsg::MaterialsLoaded(label, entries, skipped) => {
+                JobMsg::MaterialsLoaded(source, label, entries, skipped) => {
                     if skipped > 0 {
                         self.warn(format!(
                             "{skipped} material source(s) unreadable/unparseable and skipped."
@@ -1508,10 +1594,10 @@ impl App {
                     self.materials.material_index = 0;
                     self.materials.filter_cache = None;
                     self.materials.source_label = label;
-                    self.materials.loaded_source = Some(self.materials.source);
+                    self.materials.loaded_source = Some(source);
                     self.materials.dirty = false;
                 }
-                JobMsg::FilesLoaded(label, entries, skipped) => {
+                JobMsg::FilesLoaded(source, label, entries, skipped) => {
                     if skipped > 0 {
                         self.warn(format!(
                             "{skipped} pak(s) unreadable and skipped in the file index."
@@ -1522,9 +1608,9 @@ impl App {
                     self.files.detail = None;
                     self.files.filter_cache = None;
                     self.files.source_label = label;
-                    self.files.loaded_source = Some(self.files.source);
+                    self.files.loaded_source = Some(source);
                 }
-                JobMsg::AdbLoaded(label, entries, skipped) => {
+                JobMsg::AdbLoaded(source, label, entries, skipped) => {
                     if skipped > 0 {
                         self.warn(format!(
                             "{skipped} .adb source(s) unreadable/unparseable and skipped."
@@ -1534,7 +1620,7 @@ impl App {
                     self.adb.selected = (!self.adb.entries.is_empty()).then_some(0);
                     self.adb.filter_cache = None;
                     self.adb.source_label = label;
-                    self.adb.loaded_source = Some(self.adb.source);
+                    self.adb.loaded_source = Some(source);
                     self.adb.dirty = false;
                 }
                 JobMsg::SkinPatchDone(result) => match result {
@@ -1611,6 +1697,34 @@ impl App {
                 }
             }
         }
+        if self.pending_rescan_mods && self.busy.is_none() {
+            self.pending_rescan_mods = false;
+            self.rescan_mods();
+        }
+        if self.pending_reload_all && self.busy.is_none() {
+            self.pending_reload_all = false;
+            self.reload_all();
+        }
+    }
+
+    /// Swap worker-loaded game data in + invalidate caches
+    /// keyed on item/localization data.
+    fn apply_game_data_loaded(&mut self, data: modforge_core::services::GameData) {
+        if let Some(forge) = &mut self.forge {
+            forge.apply_game_data(data);
+        }
+        self.items_generation = self.items_generation.wrapping_add(1);
+        self.icon_cache.clear();
+        self.lang_cache = None;
+        self.lang_filtered = None;
+    }
+
+    fn apply_mods_loaded(&mut self, mods: Vec<ModData>, old: &[String]) {
+        if let Some(forge) = &mut self.forge {
+            forge.apply_mods(mods);
+        }
+        self.items_generation = self.items_generation.wrapping_add(1);
+        self.remap_after_rescan(old);
     }
 }
 
@@ -1805,7 +1919,7 @@ impl App {
         let count = to_add.len();
         if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index)) {
             // deep_copy only needs the target id; don't clone the whole mod
-            let stub = modforge_core::model::ModData::new(&target_id, "", "", "", "", "");
+            let stub = ModData::new(&target_id, "", "", "", "", "");
             m.add_items(
                 to_add
                     .iter()
@@ -1858,7 +1972,7 @@ mod job_panic_tests {
     }
 
     #[test]
-    fn successful_job_sends_only_its_own_message() {
+    fn successful_job_sends_result_then_done() {
         let (tx, rx) = channel();
         run_job_catching(&tx, "test job".to_owned(), true, JobRecovery::None, |tx| {
             let _ = tx.send(JobMsg::ArchiveDone(Ok("done".to_owned())));
@@ -1867,6 +1981,10 @@ mod job_panic_tests {
             rx.try_recv(),
             Ok(JobMsg::ArchiveDone(Ok(text))) if text == "done"
         ));
+        assert!(
+            matches!(rx.try_recv(), Ok(JobMsg::JobDone)),
+            "busy clears on JobDone after the result"
+        );
         assert!(rx.try_recv().is_err(), "no spurious failure message");
     }
 }
@@ -1946,6 +2064,14 @@ mod smoke_tests {
         app.page = Page::Settings;
         app.settings = app.forge.as_ref().unwrap().user_config.clone();
         app.settings.user_name = "tester".to_owned();
+        // Valid-enough game dir so save validation passes and
+        // the icons toggle reaches reload_all.
+        let game =
+            std::env::temp_dir().join(format!("modforge-reload-game-{}", std::process::id()));
+        std::fs::create_dir_all(game.join("Data")).expect("game Data");
+        std::fs::create_dir_all(game.join("Localization")).expect("game Localization");
+        std::fs::write(game.join("Data/Tables.pak"), b"").expect("Tables.pak");
+        app.settings.game_dir = game.display().to_string();
         // Icons toggle alone triggers reload_all on save.
         app.settings.load_all_icons = !app.forge.as_ref().unwrap().user_config.load_all_icons;
         // Render drives the page; then simulate the click paths
@@ -1957,13 +2083,94 @@ mod smoke_tests {
         });
         app.save_settings();
         assert!(
-            app.forge.is_none(),
-            "save should have taken forge for reload"
+            app.forge.is_some(),
+            "reload must not take the forge (no splash lock)"
         );
-        // Rendering + save paths must stay safe while reloading.
+        assert!(app.busy.is_some(), "reload runs as a busy job");
+        // Rendering + save paths stay safe while it runs.
         app.save_current_page();
         let _ = app.game_dir_or_warn();
         render(app);
+    }
+
+    #[test]
+    fn busy_clears_on_job_done_not_first_result() {
+        // Combined jobs (startup auto-load) send several
+        // results; busy must survive until JobDone so a second
+        // job cannot start over the first.
+        let mut app = test_app();
+        app.busy = Some("Loading".to_owned());
+        let ctx = egui::Context::default();
+        app.tx
+            .send(JobMsg::FilesLoaded(
+                crate::pages::PageSource::BaseGame,
+                "x".to_owned(),
+                Vec::new(),
+                0,
+            ))
+            .expect("send result");
+        app.poll_jobs(&ctx);
+        assert!(app.busy.is_some(), "result alone must not clear busy");
+        assert_eq!(
+            app.files.loaded_source,
+            Some(crate::pages::PageSource::BaseGame)
+        );
+        app.tx.send(JobMsg::JobDone).expect("send done");
+        app.poll_jobs(&ctx);
+        assert!(app.busy.is_none());
+    }
+
+    #[test]
+    fn scripts_load_applies_and_rebuilds_filter() {
+        // Regression: Load scripts froze, then showed nothing —
+        // the pre-load empty filtered indices were restored
+        // under the same search key after the synchronous
+        // reload cleared the cache mid-frame.
+        let mut app = test_app();
+        app.scripts.source = crate::pages::ScriptsSource::BaseGame;
+        app.scripts.search = String::new();
+        app.scripts.filtered_cache = Some((String::new(), Vec::new()));
+        let payload = ScriptsPayload {
+            source: crate::pages::ScriptsSource::BaseGame,
+            scripts: vec![modforge_core::lua::LuaScript {
+                inner: "Scripts/a.lua".to_owned(),
+                loose: None,
+                pak: None,
+            }],
+            entry_index: None,
+            missing_refs: Vec::new(),
+            known_scripts: ["scripts/a.lua".to_owned()].into_iter().collect(),
+            entities: None,
+        };
+        app.apply_scripts_loaded(payload);
+        assert!(app.scripts.loaded);
+        assert!(app.scripts.filtered_cache.is_none());
+        app.ensure_scripts_filtered();
+        assert_eq!(
+            app.scripts.filtered_cache.as_ref().map(|(_, i)| i.len()),
+            Some(1),
+            "filtered list must contain the loaded script"
+        );
+    }
+
+    #[test]
+    fn scripts_load_keeps_edits_made_while_loading() {
+        let mut app = test_app();
+        app.scripts.source = crate::pages::ScriptsSource::BaseGame;
+        app.scripts.dirty = true;
+        app.scripts.text = "edited while loading".to_owned();
+        app.scripts.loading_discard_text = Some("before".to_owned());
+        app.apply_scripts_loaded(ScriptsPayload {
+            source: crate::pages::ScriptsSource::BaseGame,
+            scripts: Vec::new(),
+            entry_index: None,
+            missing_refs: Vec::new(),
+            known_scripts: Default::default(),
+            entities: None,
+        });
+        assert!(app.scripts.dirty, "edits during load must survive");
+        assert_eq!(app.scripts.text, "edited while loading");
+        assert!(!app.scripts.loaded);
     }
 
     #[test]
@@ -2033,7 +2240,7 @@ mod smoke_tests {
     fn populated_app() -> App {
         let mut app = test_app();
         let perk = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
-        let mut m = modforge_core::model::ModData::new(
+        let mut m = ModData::new(
             "smoke_mod",
             "Smoke Mod ő🐾",
             "desc",
