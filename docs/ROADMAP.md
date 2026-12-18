@@ -417,7 +417,7 @@ the current path hurts, then a before/after number.
 |---|---|---|
 | Archive-extraction hardening review: tar/7z symlink/hardlink containment, zip-bomb ratio limits, temp-dir + atomic move | M | Security-relevant; regression test per case. Highest in this tier |
 | Cross-platform path tests: case-insensitive FS, Windows reserved names (`CON`, `NUL`), long paths, NFC/NFD collisions | S | Cheap insurance |
-| Typed parsers' round-trip is semantic, not lossless: mixed text, comments, interleaved unknown children can move/vanish | M | Preserve ordered children/text, or flag lossy shapes as novel. Matters once editors write these files |
+| Perfect round-trip for everything parseable: Lua, `.ent`, `.mtl`, `.adb`, Prefab, `.cdf`, blend spaces, command lists, animation JSON, Skald, GameXml registry, cfg, localization XML, manifest, table XML (detail below) | L | Parse→serialize→parse identity everywhere; byte-level fidelity where feasible. Editors flag lossy shapes until then |
 | Per-page state structs (`PageCtx`); split giant page functions and `scan_paks` CLI module, one page at a time behind egui_kittest smoke tests | M | Pure refactor; do opportunistically when touching a page |
 | Split largest files (`app.rs`, config page, `cfg.rs`, `adb.rs`, `editors.rs`, `scan.rs`) into module directories | M | Pure moves; same opportunistic rule |
 | Full typed error kinds replacing `Error::Msg(String)` catch-all | M | Only when a caller needs to match on kinds |
@@ -438,6 +438,79 @@ the current path hurts, then a before/after number.
 | `Error::msg` prefix helpers (extends typed-errors item): repeated prefixes in archive/pak/mods, `Msg(Cow<'static,str>)` for literal sites, `tex/convert.rs:53-55` discards typed kinds via `to_string()` | S | No new kinds needed |
 | Coverage as trend: weekly job flags core-coverage drop beyond threshold | S | Reporting exists; alerting doesn't |
 | Valid RAR seed fixture for cargo-fuzz archive corpus | S | Needs a real RAR sample |
+
+### Perfect round-trip for everything parseable
+
+Goal: anything ModForge can parse, it can write back without loss —
+Lua, `.ent`, `.mtl`, `.adb`, Prefab, `.cdf`, blend spaces
+(`.bspace`/`.comb`), command lists, animation JSON, Skald
+quest/dialog `Database`, the GameXml registry roots, cfg,
+localization XML, `mod.manifest`, and table XML (typed rows and
+STORM). Two bars, in order:
+
+1. **Semantic identity (required):** parse→serialize→parse yields an
+   equal model, and an unedited file re-saved from any editor is
+   equivalent to the original. No element, attribute, row, or text
+   silently dropped, moved, or re-typed.
+2. **Byte-level fidelity (where feasible):** unedited re-save is
+   byte-identical — comments and processing instructions, whitespace
+   and indentation, attribute order and quoting, mixed text and
+   interleaved unknown children in original position, encoding/BOM/
+   CRLF, trailing newline, numeric formatting (`1.192093e-07` stays
+   that, not `0.0000001192093`), entity spelling. Edited regions may
+   normalize; untouched regions must not.
+
+Current state: typed parsers (`.adb`, `.mtl`, `formats.rs`) and the
+generic XML editor round-trip *semantically* on known shapes —
+unknown elements/attributes are preserved, but comments, mixed
+text, and interleaved unknown children can move or vanish, and
+serialization emits canonical layout (tab indent, self-closing
+leaves, `us-ascii` declaration). cfg preserves comments and line
+shape but normalizes spacing/markers. Lua is plain text and must
+stay that way: edit/save preserves the file exactly, never
+reformatting — same for `.ent` XML. Manifest save drops unknown
+fields (bug-debt table above); localization and table XML are
+regenerated from models, so original layout is lost.
+
+Per-format gaps to close:
+
+| Format | Gap |
+|---|---|
+| Lua / `.ent` | Guarantee byte-exact save (encoding, CRLF, trailing newline); `.ent` structural edits patch in place, not re-serialize whole tree |
+| `.mtl` / `.adb` | Comments/PIs, mixed text, interleaved unknown children in position; declaration/encoding preserved, not forced `us-ascii` |
+| Prefab / `.cdf` / blend / commands | Same XML fidelity; rootless command fragments keep fragment form |
+| Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
+| Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
+| cfg | Byte-exact unedited lines (spacing, markers, BOM/non-UTF8); see cfg bug-debt row |
+| Localization XML | Preserve row order, unused cells, comments; only edited rows rewritten |
+| Manifest | Unknown fields/elements preserved, patch known fields in place |
+| Table XML / STORM | Unknown rows/attrs in position, verbatim ids/numbers, sparse enums; patch-table output stable across re-export |
+
+How: one ordered, trivia-preserving XML tree (children, text,
+comments, PIs as nodes; attribute order kept) under all XML
+formats instead of per-format `clean_node`/renderers (see
+"Four XML renderers → one" above — do that first, byte-output
+fixtures per format). Typed models project from that tree and
+write edits back into it rather than serializing from scratch.
+JSON/cfg get the same treatment at smaller scale (ordered keys,
+raw tokens).
+
+Verification: corpus round-trip tests over vanilla samples — the
+`--scan-paks --audit-unused` corpus is the fixture source: every
+parseable file in a full game install must satisfy bar 1, and
+bar 2 diffs are counted/reported per format until zero (or
+explicitly waived per shape). Fuzz round-trip (existing seeded
+parser fuzz) extended to serialize→parse identity. Until a format
+is perfect, its editor detects lossy shapes on load and warns
+before save (novel-shape reporting already exists — extend it to
+"this save will drop/move X"), and clone/extract always copies
+original bytes, never a re-serialization.
+
+Staged order: (1) lossy-shape detection + editor warnings and
+byte-exact Lua/`.ent`/cfg saves; (2) shared trivia-preserving XML
+tree + renderer unification; (3) `.mtl`/`.adb`/Prefab/`.cdf`/
+blend/commands on it; (4) Skald/GameXml/table/localization/
+manifest; (5) animation JSON; corpus diff report each stage.
 
 Deliberately not planned: `.properties` config migration (churn
 until a key must change incompatibly — that change is the trigger,
