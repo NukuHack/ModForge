@@ -374,14 +374,16 @@ mod tests {
         std::fs::create_dir_all(dir.join("Mods/my_mod/data")).unwrap();
         std::fs::create_dir_all(dir.join("Mods/my_mod/localization")).unwrap();
         let game = dir.to_string_lossy().into_owned();
+        // Case-insensitive filesystems resolve Data/ directly;
+        // compare canonicalized paths.
         assert_eq!(
-            mod_data_dir(&game, "my_mod"),
-            dir.join("Mods/my_mod/data"),
+            std::fs::canonicalize(mod_data_dir(&game, "my_mod")).unwrap(),
+            std::fs::canonicalize(dir.join("Mods/my_mod/data")).unwrap(),
             "existing lowercase dir is used, not duplicated"
         );
         assert_eq!(
-            mod_local_dir(&game, "my_mod"),
-            dir.join("Mods/my_mod/localization")
+            std::fs::canonicalize(mod_local_dir(&game, "my_mod")).unwrap(),
+            std::fs::canonicalize(dir.join("Mods/my_mod/localization")).unwrap()
         );
         // Nothing on disk yet: canonical spelling.
         assert_eq!(

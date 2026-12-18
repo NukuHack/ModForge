@@ -289,6 +289,7 @@ mod tests {
             std::fs::read_to_string(mod_dir.join("Mod.manifest")).unwrap(),
             original
         );
+        #[cfg(target_os = "linux")]
         assert!(!mod_dir.join("mod.manifest").exists());
         // Edited save: known fields patched, unknown kept.
         m.name = "New".into();
@@ -465,7 +466,9 @@ mod tests {
         assert_eq!(m.icons.len(), 1);
         export_mod(&m, game.to_str().unwrap(), &config).unwrap();
 
-        // Canonical pak stem, old casing gone, nothing lost.
+        // Canonical pak stem, old casing gone (on
+        // case-sensitive filesystems), nothing lost.
+        #[cfg(target_os = "linux")]
         assert!(!mod_dir.join("Data/tables.pak").exists());
         let entries = read_entries(&mod_dir.join("Data/Tables.pak")).unwrap();
         let by_name: std::collections::BTreeMap<&str, &[u8]> = entries

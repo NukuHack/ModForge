@@ -351,6 +351,7 @@ mod tests {
             std::fs::read_to_string(dir.join("Mod.CFG")).unwrap(),
             original
         );
+        #[cfg(target_os = "linux")]
         assert!(!dir.join("mod.cfg").exists());
         // Edited save: setting patched in place, everything
         // the model does not represent survives.
