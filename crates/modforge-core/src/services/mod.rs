@@ -238,6 +238,52 @@ mod tests {
     }
 
     #[test]
+    fn manifest_patch_preserves_unknown_fields() {
+        let (dir, game) = game_fixture("manifest-patch");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        let original = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- hand written -->\n<kcd_mod custom=\"kept\">\n  <info>\n    <name>Old</name>\n    <modid>my_mod</modid>\n    <future_field answer=\"42\">keep me</future_field>\n    <version>1.0</version>\n  </info>\n  <supports><version>1.0</version><future_support>x</future_support></supports>\n  <extra_section a=\"1\">text</extra_section>\n</kcd_mod>\n";
+        std::fs::write(mod_dir.join("Mod.manifest"), original).unwrap();
+        let mut m = load_mod_manifest(&mod_dir).unwrap();
+        assert_eq!(m.name, "Old");
+        // Unedited save: byte-identical (comments too), and
+        // the existing file casing is kept.
+        write_manifest(game.to_str().unwrap(), &m).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(mod_dir.join("Mod.manifest")).unwrap(),
+            original
+        );
+        assert!(!mod_dir.join("mod.manifest").exists());
+        // Edited save: known fields patched, unknown kept.
+        m.name = "New".into();
+        m.supports_game_versions = vec!["1.1".into(), "1.2".into()];
+        write_manifest(game.to_str().unwrap(), &m).unwrap();
+        let text = std::fs::read_to_string(mod_dir.join("Mod.manifest")).unwrap();
+        for kept in [
+            "custom=\"kept\"",
+            "<future_field answer=\"42\">keep me</future_field>",
+            "<future_support>x</future_support>",
+            "<extra_section a=\"1\">text</extra_section>",
+            "<name>New</name>",
+            "<version>1.1</version>",
+            "<version>1.2</version>",
+        ] {
+            assert!(text.contains(kept), "{kept} in {text}");
+        }
+        let back = load_mod_manifest(&mod_dir).unwrap();
+        assert_eq!(back.name, "New");
+        assert_eq!(back.supports_game_versions, ["1.1", "1.2"]);
+        // Unparseable manifest is refused, not overwritten.
+        std::fs::write(mod_dir.join("Mod.manifest"), "not xml at all").unwrap();
+        write_manifest(game.to_str().unwrap(), &m).unwrap_err();
+        assert_eq!(
+            std::fs::read_to_string(mod_dir.join("Mod.manifest")).unwrap(),
+            "not xml at all"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn output_paths() {
         let p = output_file(
             "/game",

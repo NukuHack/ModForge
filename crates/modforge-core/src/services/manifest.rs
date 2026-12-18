@@ -1,8 +1,8 @@
 use crate::cfg::load_mod_config;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::localization::load_game_localizations;
 use crate::model::ModData;
-use crate::paths::mod_folder;
+use crate::paths::{existing_child_ci, mod_folder};
 use crate::util::random_string;
 use crate::xml::{parse, XmlNode};
 use std::path::Path;
@@ -87,35 +87,147 @@ pub fn render_manifest(mod_data: &ModData) -> String {
     )
 }
 
-/// Write `mod.manifest` (and create Data/). Unchanged content is
-/// left alone. (Was a bool success code; the io error is kept now.)
-pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<()> {
-    let folder = mod_folder(game_dir, &mod_data.id);
-    std::fs::create_dir_all(folder.join("Data"))?;
-    let manifest = folder.join("mod.manifest");
-    let content = render_manifest(mod_data);
-    if let Ok(existing) = std::fs::read_to_string(&manifest) {
-        let normalize = |s: &str| {
-            let mut out = String::new();
-            let mut chars = s.chars().peekable();
-            while let Some(c) = chars.next() {
-                out.push(c);
-                if c == '>' {
-                    while chars.peek().is_some_and(|n| n.is_whitespace()) {
-                        chars.next();
-                    }
-                    if chars.peek() == Some(&'<') {
-                        out.push('\n');
-                    }
+fn manifest_fields_equal(a: &ModData, b: &ModData) -> bool {
+    a.id == b.id
+        && a.name == b.name
+        && a.description == b.description
+        && a.author == b.author
+        && a.mod_version == b.mod_version
+        && a.created_on == b.created_on
+        && a.modifies_level == b.modifies_level
+        && a.supports_game_versions == b.supports_game_versions
+}
+
+fn find_deep_mut<'a>(node: &'a mut XmlNode, tag: &str) -> Option<&'a mut XmlNode> {
+    if node.tag == tag {
+        return Some(node);
+    }
+    node.children.iter_mut().find_map(|c| find_deep_mut(c, tag))
+}
+
+/// Set one known field in place: the existing element (where
+/// ever it sits, attrs/children kept), duplicates removed, or
+/// a new element appended to `<info>`.
+fn patch_field(root: &mut XmlNode, info_index: usize, tag: &str, value: &str) {
+    fn remove_duplicates(node: &mut XmlNode, tag: &str, kept: &mut bool) {
+        node.children.retain(|c| {
+            if c.tag == tag {
+                if *kept {
+                    return false;
                 }
+                *kept = true;
             }
-            out
-        };
-        if normalize(&existing) == normalize(&content) {
-            return Ok(());
+            true
+        });
+        for child in &mut node.children {
+            remove_duplicates(child, tag, kept);
         }
     }
-    crate::util::write_atomic(&manifest, content.as_bytes())
+    let mut kept = false;
+    remove_duplicates(root, tag, &mut kept);
+    if let Some(el) = find_deep_mut(root, tag) {
+        value.clone_into(&mut el.text);
+    } else {
+        let mut el = XmlNode::new(tag);
+        value.clone_into(&mut el.text);
+        root.children[info_index].children.push(el);
+    }
+}
+
+/// Patch known fields into the existing manifest tree,
+/// preserving unknown elements/attributes and their order.
+/// (Comments/formatting are not in the tree; an unedited
+/// manifest is never rewritten at all, see write_manifest.)
+fn patch_manifest(root: &mut XmlNode, mod_data: &ModData) {
+    let info_index = if let Some(i) = root.children.iter().position(|c| c.tag == "info") {
+        i
+    } else {
+        root.children.insert(0, XmlNode::new("info"));
+        0
+    };
+    for (tag, value) in [
+        ("name", &mod_data.name),
+        ("description", &mod_data.description),
+        ("author", &mod_data.author),
+        ("version", &mod_data.mod_version),
+        ("created_on", &mod_data.created_on),
+        ("modid", &mod_data.id),
+    ] {
+        patch_field(root, info_index, tag, value);
+    }
+    patch_field(
+        root,
+        info_index,
+        "modifies_level",
+        &mod_data.modifies_level.to_string(),
+    );
+    // Supported versions: replace version/kcd_version children
+    // of <supports> in place, keep unknown children. Stray
+    // <kcd_version> outside <supports> is represented too.
+    fn remove_tag(node: &mut XmlNode, tag: &str) {
+        node.children.retain(|c| c.tag != tag);
+        for child in &mut node.children {
+            remove_tag(child, tag);
+        }
+    }
+    let supports_index = if let Some(i) = root.children.iter().position(|c| c.tag == "supports") {
+        i
+    } else {
+        root.children.push(XmlNode::new("supports"));
+        root.children.len() - 1
+    };
+    for (i, child) in root.children.iter_mut().enumerate() {
+        if i != supports_index {
+            remove_tag(child, "kcd_version");
+        }
+    }
+    let supports = &mut root.children[supports_index];
+    let insert_at = supports
+        .children
+        .iter()
+        .position(|c| c.tag == "version" || c.tag == "kcd_version")
+        .unwrap_or(supports.children.len());
+    supports
+        .children
+        .retain(|c| c.tag != "version" && c.tag != "kcd_version");
+    for (offset, version) in mod_data.supports_game_versions.iter().enumerate() {
+        let mut el = XmlNode::new("version");
+        el.text.clone_from(version);
+        supports.children.insert(insert_at + offset, el);
+    }
+}
+
+/// Write `mod.manifest` (and create Data/). An existing
+/// manifest whose fields already match the model is left
+/// byte-for-byte alone; otherwise known fields are patched
+/// in place so unknown fields/elements survive. An existing
+/// non-empty manifest that does not parse is an error, never
+/// a silent overwrite.
+pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<()> {
+    let folder = mod_folder(game_dir, &mod_data.id);
+    std::fs::create_dir_all(existing_child_ci(&folder, "Data"))?;
+    let manifest = existing_child_ci(&folder, "mod.manifest");
+    if let Ok(bytes) = std::fs::read(&manifest) {
+        if let Some(existing) = parse_manifest(&bytes) {
+            if manifest_fields_equal(&existing, mod_data) {
+                return Ok(());
+            }
+            let mut root = parse(&bytes).expect("parse_manifest succeeded");
+            patch_manifest(&mut root, mod_data);
+            let content = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}",
+                root.render(0)
+            );
+            return crate::util::write_atomic(&manifest, content.as_bytes());
+        }
+        if !bytes.iter().all(u8::is_ascii_whitespace) {
+            return Err(Error::msg(format!(
+                "refusing to overwrite unparseable manifest {}",
+                manifest.display()
+            )));
+        }
+    }
+    crate::util::write_atomic(&manifest, render_manifest(mod_data).as_bytes())
 }
 
 fn create_from_path(mod_path: &Path) -> ModData {
@@ -132,7 +244,7 @@ fn create_from_path(mod_path: &Path) -> ModData {
 /// None when a manifest exists but its modid is blank.
 #[must_use]
 pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
-    let manifest = mod_path.join("mod.manifest");
+    let manifest = existing_child_ci(mod_path, "mod.manifest");
     if !manifest.exists() {
         return Some(create_from_path(mod_path));
     }

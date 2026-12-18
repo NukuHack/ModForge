@@ -68,7 +68,7 @@ pub fn workshop_dir(game_dir: &Path) -> Option<PathBuf> {
 
 #[must_use]
 pub fn manifest_name(mod_dir: &Path) -> Option<String> {
-    let bytes = std::fs::read(mod_dir.join("mod.manifest")).ok()?;
+    let bytes = std::fs::read(crate::paths::existing_child_ci(mod_dir, "mod.manifest")).ok()?;
     let text = crate::xml::decode_bytes(&bytes)?;
     // ascii-only: unicode lowercase can change byte lengths and break slicing
     let lo = text.to_ascii_lowercase();

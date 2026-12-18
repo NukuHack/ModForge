@@ -258,7 +258,10 @@ impl App {
                 let path = self.edit_mod.and_then(|index| {
                     self.forge.as_ref().and_then(|f| {
                         (!f.user_config.game_dir.trim().is_empty()).then(|| {
-                            mod_folder(&f.user_config.game_dir, &f.mods[index].id).join("mod.cfg")
+                            modforge_core::paths::existing_child_ci(
+                                &mod_folder(&f.user_config.game_dir, &f.mods[index].id),
+                                "mod.cfg",
+                            )
                         })
                     })
                 });

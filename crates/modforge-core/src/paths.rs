@@ -56,7 +56,7 @@ pub fn is_mods_only_workspace(game: &str) -> bool {
         && !root.join("Mods").is_dir()
         && std::fs::read_dir(&root).is_ok_and(|rd| {
             rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .any(|p| p.is_dir() && p.join("mod.manifest").is_file())
+                .any(|p| p.is_dir() && existing_child_ci(&p, "mod.manifest").is_file())
         })
 }
 
@@ -88,7 +88,7 @@ pub fn mod_folder(game: &str, mod_id: &str) -> PathBuf {
             .collect();
         dirs.sort();
         for dir in dirs {
-            if std::fs::read_to_string(dir.join("mod.manifest"))
+            if std::fs::read_to_string(existing_child_ci(&dir, "mod.manifest"))
                 .is_ok_and(|t| manifest_modid(&t).is_some_and(|id| id == mod_id))
             {
                 return dir;
