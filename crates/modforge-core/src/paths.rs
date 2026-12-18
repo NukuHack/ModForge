@@ -184,7 +184,12 @@ mod tests {
         )
         .unwrap();
         let game = dir.to_string_lossy().into_owned();
-        assert_eq!(mod_folder(&game, "bacchus"), dir.join("Mods/Bacchus"));
+        // Case-insensitive filesystems (Windows/macOS) resolve
+        // Mods/bacchus directly; compare canonicalized paths.
+        assert_eq!(
+            std::fs::canonicalize(mod_folder(&game, "bacchus")).unwrap(),
+            std::fs::canonicalize(dir.join("Mods/Bacchus")).unwrap()
+        );
         assert_eq!(
             mod_folder(&game, "veteran_od_kosova_pole"),
             dir.join("Mods/kosovo")
