@@ -446,6 +446,26 @@
 		<Cell>"— 未找到模组 —"</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_mods_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— 未加载模组 —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_mods</Cell>
+		<Cell/>
+		<Cell>加载模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_items_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— 未加载物品 —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_items</Cell>
+		<Cell/>
+		<Cell>加载物品</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>复制键</Cell>

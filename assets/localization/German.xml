@@ -446,6 +446,26 @@
 		<Cell>"— keine Mods gefunden —"</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_mods_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— keine Mods geladen —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_mods</Cell>
+		<Cell/>
+		<Cell>Mods laden</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_items_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— keine Gegenstände geladen —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_items</Cell>
+		<Cell/>
+		<Cell>Gegenstände laden</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>Schlüssel kopieren</Cell>

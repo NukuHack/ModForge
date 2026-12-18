@@ -446,6 +446,26 @@
 		<Cell>"— aucun mod trouvé —"</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_mods_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— aucun mod chargé —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_mods</Cell>
+		<Cell/>
+		<Cell>Charger les mods</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_items_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— aucun objet chargé —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_items</Cell>
+		<Cell/>
+		<Cell>Charger les objets</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>Copier la clé</Cell>

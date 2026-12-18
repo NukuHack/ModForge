@@ -446,6 +446,26 @@
 		<Cell>"— моды не найдены —"</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_mods_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— моды не загружены —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_mods</Cell>
+		<Cell/>
+		<Cell>Загрузить моды</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_items_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— предметы не загружены —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_items</Cell>
+		<Cell/>
+		<Cell>Загрузить предметы</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>Копировать ключ</Cell>

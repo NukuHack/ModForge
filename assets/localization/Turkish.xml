@@ -446,6 +446,26 @@
 		<Cell>"— mod bulunamadı —"</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_mods_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— yüklü mod yok —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_mods</Cell>
+		<Cell/>
+		<Cell>Modları yükle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_items_not_loaded</Cell>
+		<Cell/>
+		<Cell>"— yüklü öğe yok —"</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_items</Cell>
+		<Cell/>
+		<Cell>Öğeleri yükle</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>Anahtarı Kopyala</Cell>

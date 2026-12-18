@@ -1,11 +1,11 @@
 //! items page.
 
 use super::{
-    danger_button, header, icon_rgba_by_id, mod_folder, muted_label, muted_small, related_row,
-    related_section, search_field, section_label, small_hover_button, starting_inventory_read,
-    starting_inventory_write, truncate_ellipsis, vscroll_min, App, BundleIds, BundleScope,
-    ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal, RelationCache, ACCENT,
-    MUTED,
+    danger_button, header, icon_rgba_by_id, load_button, mod_folder, muted_label, muted_small,
+    related_row, related_section, search_field, section_label, small_hover_button,
+    starting_inventory_read, starting_inventory_write, truncate_ellipsis, vscroll_min, App,
+    BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal,
+    RelationCache, ACCENT, MUTED,
 };
 
 impl App {
@@ -88,16 +88,28 @@ impl App {
         let Some((filter_key, items)) = self.filter_cache.take() else {
             return;
         };
+        // A mod's items arrive with the mod scan (a selectable mod
+        // is by construction loaded); base-game items need the
+        // game-data load. Selector changes load nothing — the
+        // empty-state Load button below is the deliberate trigger,
+        // same as Materials/Files.
+        let source_loaded = self.item_source.is_some() || self.forge().game_data_loaded;
+        let mut load_clicked = false;
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.42).max(280.0);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);
                 {
-                    if items.is_empty() {
+                    if !source_loaded {
+                        muted_label(ui, self.t("ui_items_not_loaded"));
+                        if load_button(ui, &self.t("ui_load_items")) {
+                            load_clicked = true;
+                        }
+                    } else if items.is_empty() {
                         muted_label(ui, self.t("ui_no_items_to_display"));
                     }
-                    let row_count = items.len();
+                    let row_count = if source_loaded { items.len() } else { 0 };
                     let mut clicked: Option<usize> = None;
                     vscroll_min("items_list", 320.0, self.page_list_height(150.0)).show_rows(
                         ui,
@@ -154,8 +166,32 @@ impl App {
                 self.item_detail(ui);
             });
         });
+        if load_clicked {
+            self.load_base_items();
+            return;
+        }
         if self.filter_cache.is_none() && self.filter_key_matches(&filter_key) {
             self.filter_cache = Some((filter_key, items));
+        }
+    }
+
+    /// Items page Load button (base game selected, game data not
+    /// loaded yet): load game data only — mods keep whatever
+    /// state they had — on a worker, splash meanwhile, same
+    /// take-forge pattern as Settings reload.
+    pub(super) fn load_base_items(&mut self) {
+        if self.busy.is_some() || self.game_dir_or_warn().is_none() {
+            return;
+        }
+        if let Some(mut forge) = self.forge.take() {
+            self.spawn_job_with_recovery(
+                "ui_loading",
+                crate::app::JobRecovery::RestoreForge,
+                move |tx| {
+                    forge.load_game_data();
+                    let _ = tx.send(JobMsg::Reloaded(Box::new(forge)));
+                },
+            );
         }
     }
 

@@ -18,7 +18,16 @@ pub struct Forge {
     pub config_dir: PathBuf,
     pub user_config: UserConfig,
     pub game: ModData,
+    /// Base-game data was actually loaded (startup toggle, Load
+    /// now, or the Items page Load button). False with empty
+    /// `game.items` means "not loaded", not "loaded but empty" —
+    /// the Items page keys its empty state on this.
+    pub game_data_loaded: bool,
     pub mods: Vec<ModData>,
+    /// The Mods folder was actually scanned. False with empty
+    /// `mods` means "not loaded" (load-mods off), not "none
+    /// found" — the Mods page keys its empty state on this.
+    pub mods_loaded: bool,
     pub ui: crate::localization::UiStrings,
 }
 
@@ -33,7 +42,9 @@ impl Forge {
             config_dir,
             user_config,
             game: ModData::game(),
+            game_data_loaded: false,
             mods: Vec::new(),
+            mods_loaded: false,
             ui: crate::localization::UiStrings::load(),
         }
     }
@@ -74,6 +85,7 @@ impl Forge {
             &icons_pak(&game_dir),
             IconLoading::from_bool(self.user_config.load_all_icons),
         );
+        self.game_data_loaded = true;
     }
 
     /// Load one game language on demand (Lang page).
@@ -89,6 +101,7 @@ impl Forge {
 
     pub fn scan_mods(&mut self) {
         self.mods.clear();
+        self.mods_loaded = false;
         let game_dir = self.user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
             return;
@@ -109,6 +122,7 @@ impl Forge {
                 self.mods.push(mod_data);
             }
         }
+        self.mods_loaded = true;
     }
 
     pub fn save_user_config(&self) -> Result<()> {
@@ -124,5 +138,31 @@ impl Forge {
     #[must_use]
     pub fn text_ref<'a>(&'a self, key: &'a str) -> std::borrow::Cow<'a, str> {
         self.ui.get_ref(self.user_config.language, key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Forge;
+
+    #[test]
+    fn loaded_flags_distinguish_not_loaded_from_loaded_empty() {
+        let dir = std::env::temp_dir().join(format!("modforge-forge-flags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let mut forge = Forge::new(dir.clone());
+        forge.user_config.auto_load_game_data = false;
+        forge.user_config.load_mods = false;
+        forge.user_config.game_dir = dir.to_string_lossy().into_owned();
+        forge.init();
+        assert!(!forge.game_data_loaded, "toggle off: not loaded");
+        assert!(!forge.mods_loaded, "toggle off: not loaded");
+        // Explicit loads against an empty game dir: loaded, but empty.
+        forge.load_game_data();
+        forge.scan_mods();
+        assert!(forge.game_data_loaded);
+        assert!(forge.mods_loaded);
+        assert!(forge.mods.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

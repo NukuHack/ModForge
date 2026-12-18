@@ -390,13 +390,15 @@ Game directory (or mods-only folder, see above), author name, UI language,
 auto-load game data on startup, Nexus mods folder, refresh. **Load
 materials/audio/LUA/files/adb at startup** pre-load those pages from the game Data folder
 and work even when auto-load game data is off; each startup toggle has a
-**Load now** button beside it (game data, mods, materials, LUA, audio, files) — the
-pages themselves no longer carry load/reload buttons. Opening a page never loads its data by itself:
+**Load now** button beside it (game data, mods, materials, LUA, audio, files).
+Opening a page never loads its data by itself:
 without a startup toggle it shows an empty state with a Load button until
 you click it, Load now here, or open a folder/file on the page. Changing a
 source/language selector never loads anything by itself. **Load mods at startup**
-(on by default) scans the Mods folder; off starts with no mods loaded until
-Load now / Refresh all. **Load all
+(on by default) scans the Mods folder; off, the Mods page says "no mods
+loaded" (not "no mods found") with a **Load mods** button in the list area.
+Likewise the Items page shows **Load items** in its list area while base-game
+data is not loaded; a selected mod's items arrive with the mod scan. **Load all
 icons** scans every UI texture out of the game/mod paks and keeps it in RAM
 for the items list; turn it off to save memory/startup time, and only the
 placeholder fallback icon (the searching bunny shown for `0`/`replaceme`

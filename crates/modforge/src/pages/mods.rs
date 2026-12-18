@@ -2,11 +2,11 @@
 
 use super::{
     bump_version, card, cfg, check_mod_items, danger_button, dropped_files, export_mod,
-    filled_frame, form_row, generate_mod_id, header, is_user_mod, load_mod, mod_folder,
-    mod_id_valid, mods_dir, muted_label, muted_small, open_in_file_manager, pak_fingerprint,
-    primary_button, search_field, section_label, trash_list, trash_move, trash_restore,
-    write_manifest, App, ConfirmAction, GameRunningGate, JobMsg, ModData, ModForm, ModItem, Modal,
-    Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
+    filled_frame, form_row, generate_mod_id, header, is_user_mod, load_button, load_mod,
+    mod_folder, mod_id_valid, mods_dir, muted_label, muted_small, open_in_file_manager,
+    pak_fingerprint, primary_button, search_field, section_label, trash_list, trash_move,
+    trash_restore, write_manifest, App, ConfirmAction, GameRunningGate, JobMsg, ModData, ModForm,
+    ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -68,9 +68,20 @@ impl App {
             })
             .collect();
         let mut open: Option<usize> = None;
+        let mut load_clicked = false;
         card(ui, "", |ui| {
             if mods.is_empty() {
-                muted_label(ui, self.t("ui_mods_not_Found"));
+                if self.forge().mods_loaded {
+                    muted_label(ui, self.t("ui_mods_not_Found"));
+                } else {
+                    // Not scanned yet (load-mods off): say so, and
+                    // offer the deliberate load here in the list
+                    // area, like the other pages.
+                    muted_label(ui, self.t("ui_mods_not_loaded"));
+                    if load_button(ui, &self.t("ui_load_mods")) {
+                        load_clicked = true;
+                    }
+                }
             }
             for &(i, editable) in &mods {
                 let m = &self.forge().mods[i];
@@ -114,6 +125,11 @@ impl App {
                 ui.add_space(6.0);
             }
         });
+        if load_clicked && self.game_dir_or_warn().is_some() {
+            self.rescan_mods();
+            let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
+            self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
+        }
         if let Some(i) = open {
             self.open_mod_edit(i);
         }
