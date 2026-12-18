@@ -92,11 +92,24 @@ impl IndexedFile {
     }
 
     /// Type filter match: extension or kind, case-insensitive.
+    /// Comma-separated alternatives match any of them (`lua,ent`
+    /// for the Browser Scripts preset, `dds,dds.*` for split
+    /// textures); blank alternatives are ignored, so an all-blank
+    /// needle matches everything like the empty one.
     #[must_use]
     pub fn matches_type(&self, needle: &str) -> bool {
-        needle.is_empty()
-            || self.extension().eq_ignore_ascii_case(needle)
-            || self.kind.eq_ignore_ascii_case(needle)
+        let mut any = false;
+        for alt in needle.split(',') {
+            let alt = alt.trim();
+            if alt.is_empty() {
+                continue;
+            }
+            any = true;
+            if self.extension().eq_ignore_ascii_case(alt) || self.kind.eq_ignore_ascii_case(alt) {
+                return true;
+            }
+        }
+        !any
     }
 }
 
@@ -536,6 +549,25 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"two");
         write_preserving(&data, "../escape.xml", b"x", true).unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matches_type_accepts_comma_alternatives() {
+        let file = |inner: &str| IndexedFile::new(None, "loose".into(), inner.to_owned(), 1, None);
+        // Browser generic-view presets.
+        assert!(file("Scripts/a.lua").matches_type("lua,ent"));
+        assert!(file("Entities/b.ent").matches_type("lua,ent"));
+        assert!(!file("Libs/c.xml").matches_type("lua,ent"));
+        assert!(file("Objects/tex.dds").matches_type("dds,dds.*"));
+        assert!(file("Objects/tex.dds.1").matches_type("dds,dds.*"));
+        assert!(file("Objects/tex.dds.a").matches_type("dds,dds.*"));
+        assert!(!file("Objects/tex.png").matches_type("dds,dds.*"));
+        // Single needle, kind match, blanks, case: unchanged.
+        assert!(file("Libs/c.mtl").matches_type("xml"));
+        assert!(file("Dialog/d.ogg").matches_type("Audio"));
+        assert!(file("Libs/c.xml").matches_type(""));
+        assert!(file("Libs/c.xml").matches_type(" , "));
+        assert!(file("Scripts/a.lua").matches_type(" LUA , ent "));
     }
 
     #[test]

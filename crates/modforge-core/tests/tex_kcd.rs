@@ -368,3 +368,29 @@ fn import_normal_float_tiff_unpacks_to_bc5() {
     assert!((i32::from(decoded.pixels[0]) - 128).abs() <= 2, "x ~ 0");
     assert!((i32::from(decoded.pixels[1]) - 128).abs() <= 2, "y ~ 0");
 }
+
+#[test]
+fn assemble_parts_from_memory_matches_direct_decode() {
+    // Browser Textures preview path: parts read out of a pak,
+    // no sibling files for kcd::load to walk.
+    let dir = tmp("assemble-parts");
+    let rgba = gradient(64, 64, |x, y| [(x * 4) as u8, (y * 4) as u8, 64, 255]);
+    let full = encode_dds(&rgba, 64, 64, Target::Bc3, true).unwrap();
+    let expected = decode_dds(&full).unwrap();
+    let base = dir.join("rock_dif.dds");
+    write_split(&full, Target::Bc3, &base, 2, false, false);
+    let main = fs::read(&base).unwrap();
+    // Chunks largest first (.N .. .1), as collect_mips returns.
+    let mut chunks = Vec::new();
+    for n in (1..=63).rev() {
+        let p = dir.join(format!("rock_dif.dds.{n}"));
+        if p.exists() {
+            chunks.push(fs::read(p).unwrap());
+        }
+    }
+    assert!(!chunks.is_empty(), "split fixture has mip parts");
+    let dds = modforge_core::tex::kcd::assemble_parts(main, false, &chunks).unwrap();
+    let decoded = modforge_core::tex::codec::decode_dds_obj(&dds).unwrap();
+    assert_eq!((decoded.width, decoded.height), (64, 64));
+    assert_eq!(decoded.pixels, expected.pixels);
+}

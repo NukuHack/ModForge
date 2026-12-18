@@ -109,6 +109,25 @@ fn assemble(file: Vec<u8>, trimmed_magic: bool, chunks: &[Vec<u8>], what: &str) 
     Ok(dds)
 }
 
+/// Assemble one split texture from in-memory parts (the Browser
+/// Textures preview reads them out of a pak, where [`load`]'s
+/// sibling-file walk cannot go): `main` is the `.dds` (or the
+/// magic-trimmed `.dds.a` with `trimmed_magic`), `chunks` the
+/// larger-mip payloads largest first (`.N` .. `.1` order, as
+/// `collect_mips` returns them).
+pub fn assemble_parts(main: Vec<u8>, trimmed_magic: bool, chunks: &[Vec<u8>]) -> Result<Dds> {
+    assemble(
+        main,
+        trimmed_magic,
+        chunks,
+        if trimmed_magic {
+            "alpha texture"
+        } else {
+            "colour texture"
+        },
+    )
+}
+
 pub fn load(base: &Path) -> Result<KcdTexture> {
     let main = std::fs::read(base)?;
     let (chunks, color_mips) = collect_mips(base, false)?;
