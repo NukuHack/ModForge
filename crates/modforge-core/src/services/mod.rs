@@ -225,6 +225,42 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_rows_and_non_tree_children_survive() {
+        // Duplicate class+id rows and an unknown child of a
+        // flat row: both used to drop on load.
+        let xml = r#"<database><perks version="1">
+          <perk perk_id="p1" perk_name="One"><future_child x="1">text</future_child></perk>
+          <perk perk_id="p1" perk_name="Two"/>
+        </perks></database>"#;
+        let mut items = Vec::new();
+        read_items_from_xml(
+            xml.as_bytes(),
+            "Tables.pak:Libs/Tables/rpg/perk.xml",
+            &mut items,
+        );
+        assert_eq!(items.len(), 2, "duplicate rows kept");
+        let (dir, game) = game_fixture("dup-rows");
+        let mut m = my_mod();
+        m.items = items;
+        write_mod_items(&m, &game.to_string_lossy()).unwrap();
+        let main = std::fs::read_to_string(
+            game.join("Mods/my_mod/Data/_stage/Tables/Libs/Tables/rpg/perk__my_mod.xml"),
+        )
+        .unwrap();
+        assert!(main.contains("perk_name=\"One\""), "{main}");
+        assert!(
+            main.contains("<future_child x=\"1\">text</future_child>"),
+            "{main}"
+        );
+        let dup = std::fs::read_to_string(
+            game.join("Mods/my_mod/Data/_stage/my_mod_dup2/Libs/Tables/rpg/perk__my_mod.xml"),
+        )
+        .unwrap();
+        assert!(dup.contains("perk_name=\"Two\""), "{dup}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn manifest_round_trip() {
         let mut m = ModData::new("my_mod", "My <Mod>", "desc", "me", "1.0", "2026-01-01");
         m.supports_game_versions = vec!["1.0".into(), "1.1".into()];

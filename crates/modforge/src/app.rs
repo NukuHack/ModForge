@@ -2271,6 +2271,7 @@ mod smoke_tests {
                 inner: "Animations/Mannequin/ADB/smoke.adb".to_owned(),
                 source: "Animations.pak".to_owned(),
                 loose: None,
+                pak: None,
                 size: 128,
                 db,
             },

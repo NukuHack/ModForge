@@ -290,12 +290,41 @@ pub struct FileDetail {
     pub show_raw: bool,
 }
 
-/// A clone/extract write parked behind the overwrite confirm.
+/// A clone/extract write parked behind the overwrite
+/// confirm. One or more files: a split-DDS set clones as a
+/// unit, so the confirm covers the whole set and nothing is
+/// written until it is answered.
 pub struct PendingFileWrite {
     pub base: PathBuf,
-    pub inner: String,
-    pub bytes: Vec<u8>,
+    pub files: Vec<(String, Vec<u8>)>,
     pub done_message: String,
+}
+
+impl PendingFileWrite {
+    pub fn single(base: PathBuf, inner: String, bytes: Vec<u8>, done_message: String) -> Self {
+        PendingFileWrite {
+            base,
+            files: vec![(inner, bytes)],
+            done_message,
+        }
+    }
+
+    /// First target that already exists, if any.
+    pub fn existing_target(&self) -> Option<PathBuf> {
+        self.files.iter().find_map(|(inner, _)| {
+            let target = self
+                .base
+                .join(modforge_core::paths::canonical_inner_path(inner));
+            target.exists().then_some(target)
+        })
+    }
+
+    pub fn write_all(&self, overwrite: bool) -> modforge_core::error::Result<()> {
+        for (inner, bytes) in &self.files {
+            modforge_core::files::write_preserving(&self.base, inner, bytes, overwrite)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]

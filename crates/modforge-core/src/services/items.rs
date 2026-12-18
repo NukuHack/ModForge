@@ -31,17 +31,24 @@ fn item_from_element(
     element: &XmlNode,
     entry: &'static ItemEntry,
     source_path: &ItemPath,
+    preserve_children: bool,
 ) -> ModItem {
+    // Tree rows always keep children; flat rows keep them too
+    // on the mod load (preserve_children), so an unknown child
+    // of a known row is not lost on export. The base-game
+    // load skips them (read-only reference data, and the
+    // streaming parser does not collect them).
+    let keep_children = entry.is_tree || preserve_children;
     let mut attributes: Vec<Attribute> = Vec::with_capacity(
         element.attrs.len()
-            + if entry.is_tree {
+            + if keep_children {
                 element.children.len()
             } else {
                 0
             },
     );
     attributes.extend(element.attrs.iter().map(|(n, v)| Attribute::create(n, v)));
-    if entry.is_tree {
+    if keep_children {
         attributes.extend(tree_child_attributes(element));
     }
     ModItem::with_attributes(entry, entry.id_of(element), *source_path, attributes)
@@ -193,29 +200,14 @@ fn generic_entry(
 /// skips them to keep startup/memory bounded).
 pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModItem>) {
     if let Some(root) = parse(bytes) {
-        let mut fresh = Vec::new();
+        // No dedupe: duplicate class+id rows in a mod table
+        // are data (export keeps them in _dup paks), not
+        // noise to drop on load.
         read_items_from_root(
             &root,
             &ItemPath::parse(source_path),
-            &mut fresh,
+            sink,
             GenericItems::Include,
-        );
-        // Dedupe against the sink and within the fresh rows,
-        // borrowed keys only (no id clones).
-        let mut seen: crate::util::FastSet<(&str, &str, ItemPath)> = sink
-            .iter()
-            .map(|i| (i.entry.class, i.id.as_str(), i.path))
-            .collect();
-        let mut keep = vec![false; fresh.len()];
-        for (i, item) in fresh.iter().enumerate() {
-            keep[i] = seen.insert((item.entry.class, item.id.as_str(), item.path));
-        }
-        drop(seen);
-        sink.extend(
-            fresh
-                .into_iter()
-                .zip(keep)
-                .filter_map(|(item, keep)| keep.then_some(item)),
         );
     }
 }
@@ -255,21 +247,18 @@ pub(super) fn read_items_from_root(
             )
         } else if entry.is_file_handler() {
             // weapon classes: Java dropped attributes and could not write
-            // them back; keep the attributes so they round-trip.
-            let mut item = item_from_element(root, entry, source_path);
+            // them back; keep attributes and children (tree
+            // attributes) so they round-trip.
+            let mut item = item_from_element(root, entry, source_path, true);
             let root_id = entry.id_of(root);
             item.id = if root_id.trim_matches('+').is_empty() {
                 format!("storm_{}", random_string(8))
             } else {
                 root_id
             };
-            // children become tree attributes so nothing is lost
-            if let Some(attrs) = item.attributes_mut() {
-                attrs.extend(tree_child_attributes(root));
-            }
             item
         } else {
-            item_from_element(root, entry, source_path)
+            item_from_element(root, entry, source_path, generic == GenericItems::Include)
         };
         item.path = *source_path;
         sink.push(item);
@@ -294,7 +283,12 @@ pub(super) fn read_items_from_root(
                 }
                 None => continue,
             };
-            let item = item_from_element(element, entry, source_path);
+            let item = item_from_element(
+                element,
+                entry,
+                source_path,
+                generic == GenericItems::Include,
+            );
             sink.push(item);
         }
     }
@@ -585,19 +579,24 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> Vec<Mo
         done.sort_by_key(|(slot, _)| *slot);
         done.into_iter().map(|(_, items)| items).collect()
     };
-    merge_item_parts(parts)
+    merge_item_parts(parts, generic == GenericItems::Skip)
 }
 
 /// Merge per-pak/per-entry item lists in order, dropping exact
 /// duplicates. Capacities are reserved up front: at base-game
 /// scale the merge Vec/set otherwise regrow through ~73k rows.
-fn merge_item_parts(parts: Vec<Vec<ModItem>>) -> Vec<ModItem> {
+fn merge_item_parts(parts: Vec<Vec<ModItem>>, dedupe: bool) -> Vec<ModItem> {
     let total: usize = parts.iter().map(Vec::len).sum();
     let mut items = Vec::with_capacity(total);
     for part in parts {
         items.extend(part);
     }
-    dedupe_items(items)
+    // Base-game load dedupes; mod load keeps duplicate rows.
+    if dedupe {
+        dedupe_items(items)
+    } else {
+        items
+    }
 }
 
 /// Base-game entry filter: only XML that can hold registered table
@@ -666,7 +665,7 @@ fn load_pak_items(pak: &Path, generic: GenericItems, budget: usize) -> Vec<ModIt
         },
         budget,
     );
-    merge_item_parts(parts)
+    merge_item_parts(parts, generic == GenericItems::Skip)
 }
 
 /// Deep-copy an item into another mod (path filename becomes base form).

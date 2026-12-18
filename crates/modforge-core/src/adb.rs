@@ -1430,6 +1430,9 @@ pub struct CollectedAdb {
     pub source: String,
     /// Loose file on disk when editable in place.
     pub loose: Option<std::path::PathBuf>,
+    /// Pak the entry lives in, when not loose (raw re-read
+    /// for clone/save-as without reserializing).
+    pub pak: Option<std::path::PathBuf>,
     /// File size in bytes (entry size in a pak, file size loose).
     pub size: u64,
     pub db: AnimDb,
@@ -1445,6 +1448,24 @@ impl CollectedAdb {
             format!("{}:{}", self.source, self.inner)
         }
     }
+}
+
+/// Raw bytes of a collected `.adb` (loose read, or the pak
+/// entry): clone/save-as of an unedited database writes
+/// these verbatim instead of reserializing the model.
+pub fn read_collected_adb(entry: &CollectedAdb) -> crate::error::Result<Vec<u8>> {
+    if let Some(path) = &entry.loose {
+        return Ok(std::fs::read(path)?);
+    }
+    if let Some(pak) = &entry.pak
+        && let Some(data) = crate::pak::read_entry(pak, &entry.inner)?
+    {
+        return Ok(data);
+    }
+    Err(crate::error::Error::msg(format!(
+        "{} not readable (missing or over the size cap)",
+        entry.location()
+    )))
 }
 
 fn is_adb(name: &str) -> bool {
@@ -1490,6 +1511,7 @@ pub fn collect_adbs(root: &std::path::Path) -> (Vec<CollectedAdb>, usize) {
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
                     source: String::new(),
                     loose: Some(root.to_path_buf()),
+                    pak: None,
                     size: bytes.len() as u64,
                     db,
                 });
@@ -1553,6 +1575,7 @@ pub fn collect_adbs(root: &std::path::Path) -> (Vec<CollectedAdb>, usize) {
                                                 .replace('\\', "/"),
                                             source: String::new(),
                                             loose: Some(path.clone()),
+                                            pak: None,
                                             size,
                                             db,
                                         });
@@ -1596,6 +1619,7 @@ fn collect_adb_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedAdb>) -> u
                 inner: entry.name,
                 source: source.clone(),
                 loose: None,
+                pak: Some(pak.to_path_buf()),
                 db,
             }),
             None => skipped += 1,
@@ -1790,6 +1814,8 @@ mod tests {
         assert_eq!(packed.inner, "Animations/Mannequin/ADB/packed.adb");
         assert!(packed.loose.is_none());
         assert!(packed.db.fragment_count() > 0);
+        // Raw re-read for unedited clone/save-as.
+        assert_eq!(read_collected_adb(packed).unwrap(), SAMPLE.as_bytes());
         let loose = entries.iter().find(|e| e.loose.is_some()).unwrap();
         assert_eq!(loose.inner, "Animations/loose.adb");
         // Single file / single pak roots.

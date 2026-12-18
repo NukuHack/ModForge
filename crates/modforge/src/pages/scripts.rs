@@ -1156,9 +1156,12 @@ impl App {
         let Some(m) = forge.mods.get(index) else {
             return;
         };
-        let path = mod_folder(&forge.user_config.game_dir, &m.id)
-            .join("Data/Scripts/Mods")
-            .join(format!("{}.lua", m.id));
+        let path = modforge_core::paths::existing_child_ci(
+            &mod_folder(&forge.user_config.game_dir, &m.id),
+            "Data",
+        )
+        .join("Scripts/Mods")
+        .join(format!("{}.lua", m.id));
         if path.exists() {
             self.warn("Entry point already exists".to_owned());
             return;
@@ -1190,9 +1193,11 @@ impl App {
         let dest: &std::path::Path = if let Some(p) = &script.loose {
             p
         } else {
-            fallback = mod_folder(&forge.user_config.game_dir, mod_id)
-                .join("Data")
-                .join(&script.inner);
+            fallback = modforge_core::paths::existing_child_ci(
+                &mod_folder(&forge.user_config.game_dir, mod_id),
+                "Data",
+            )
+            .join(modforge_core::paths::canonical_inner_path(&script.inner));
             &fallback
         };
         // Atomic: fs::write truncates in place, so a crash

@@ -63,7 +63,17 @@ rows kept from several mods into `<modid>_dup<N>.pak`),
 packs loose files under `Data/` into `data.pak` and removes the packed
 loose copies (re-export carries the pak), voiceover `.ogg` into the matching
 `<Language>.pak` (stored uncompressed, as the game expects for audio), and bumps
-the mod version automatically if the exported paks actually changed.
+the mod version automatically if the exported paks actually changed. Export is
+no-loss for content the model does not represent: entries already in a
+destination pak that are not regenerated table/storm XML, model icons or
+generated localisation (split DDS, audio, `.mtl`/`.adb`/`.ent`/`.lua`, unknown
+files, other localisation/voiceover entries) carry forward verbatim, an
+unedited localisation pak is preserved byte-for-byte, and a stale pak holding
+such entries is rewritten without the represented ones instead of being
+pruned whole. Written pak stems and known inner-path segments use canonical
+vanilla casing (`Tables.pak`, `Libs/Tables`, `Libs/UI/Textures/Icons`,
+`Scripts/Mods`, `Localization/<Language>/Dialog`); lookups stay
+case-insensitive and existing on-disk folder/file casing is kept.
 
 ### Loadouts
 A mod list per save file (5 slots): enable/order mods, apply, see the summed buff

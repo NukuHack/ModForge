@@ -597,7 +597,10 @@ impl App {
         let Some(m) = forge.mods.get(mod_index) else {
             return;
         };
-        let base = mod_folder(&forge.user_config.game_dir, &m.id).join("Data");
+        let base = modforge_core::paths::existing_child_ci(
+            &mod_folder(&forge.user_config.game_dir, &m.id),
+            "Data",
+        );
         let done = format!("Cloned {inner} into mod {}", m.id);
         self.write_audio_preserving(base, inner, &entry, done);
     }
@@ -640,12 +643,8 @@ impl App {
             Ok(true) => self.success(done_message),
             Ok(false) => {
                 let target = base.join(&inner);
-                self.audio.pending_write = Some(PendingFileWrite {
-                    base,
-                    inner,
-                    bytes,
-                    done_message,
-                });
+                self.audio.pending_write =
+                    Some(PendingFileWrite::single(base, inner, bytes, done_message));
                 self.confirm(
                     "Overwrite existing file?".to_owned(),
                     format!("{} already exists. Overwrite it?", target.display()),
@@ -660,13 +659,8 @@ impl App {
         let Some(pending) = self.audio.pending_write.take() else {
             return;
         };
-        match modforge_core::files::write_preserving(
-            &pending.base,
-            &pending.inner,
-            &pending.bytes,
-            true,
-        ) {
-            Ok(_) => self.success(pending.done_message),
+        match pending.write_all(true) {
+            Ok(()) => self.success(pending.done_message),
             Err(e) => self.error(e.to_string()),
         }
     }

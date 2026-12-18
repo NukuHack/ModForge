@@ -11,12 +11,14 @@ use super::{
     FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
 };
 use modforge_core::files::{
-    collect_file_index, read_indexed, read_indexed_prefix, write_preserving, GenericXml,
+    clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml,
 };
 use modforge_core::xml::XmlNode;
 
 /// Preview/editor read cap: bigger files show metadata and can
 /// still be cloned/extracted (those read the full bytes).
+type ClonePayload = Vec<(String, Vec<u8>)>;
+
 const PREVIEW_CAP: u64 = 8 * 1024 * 1024;
 const TEXT_PREVIEW_CHARS: usize = 256 * 1024;
 
@@ -688,11 +690,34 @@ impl App {
         }
     }
 
+    /// Clone/extract payload: the selected file (edited XML
+    /// when dirty) plus, for a split DDS, the whole set.
+    fn selected_set_bytes(&mut self) -> Option<(modforge_core::files::IndexedFile, ClonePayload)> {
+        let (entry, bytes) = self.selected_bytes()?;
+        let mut bytes = Some(bytes);
+        let set = clone_set(&self.files.entries, &entry);
+        let mut files = Vec::with_capacity(set.len());
+        for member in set {
+            if member.inner == entry.inner {
+                files.push((member.inner, bytes.take().unwrap_or_default()));
+            } else {
+                match read_indexed(&member) {
+                    Ok(member_bytes) => files.push((member.inner, member_bytes)),
+                    Err(e) => {
+                        self.error(e.to_string());
+                        return None;
+                    }
+                }
+            }
+        }
+        Some((entry, files))
+    }
+
     fn clone_selected_file(&mut self) {
         let Some(mod_index) = self.files.clone_mod else {
             return;
         };
-        let Some((entry, bytes)) = self.selected_bytes() else {
+        let Some((entry, files)) = self.selected_set_bytes() else {
             return;
         };
         let Some(forge) = self.forge.as_ref() else {
@@ -701,45 +726,64 @@ impl App {
         let Some(m) = forge.mods.get(mod_index) else {
             return;
         };
-        let base = mod_folder(&forge.user_config.game_dir, &m.id).join("Data");
-        let done = format!("Cloned {} into mod {}", entry.inner, m.id);
-        self.write_preserving_confirmed(base, entry.inner, bytes, done);
+        let base = modforge_core::paths::existing_child_ci(
+            &mod_folder(&forge.user_config.game_dir, &m.id),
+            "Data",
+        );
+        let done = if files.len() > 1 {
+            format!(
+                "Cloned {} (split-DDS set, {} files) into mod {}",
+                entry.inner,
+                files.len(),
+                m.id
+            )
+        } else {
+            format!("Cloned {} into mod {}", entry.inner, m.id)
+        };
+        self.write_preserving_confirmed(base, files, done);
     }
 
     fn extract_selected_file(&mut self) {
-        let Some((entry, bytes)) = self.selected_bytes() else {
+        let Some((entry, files)) = self.selected_set_bytes() else {
             return;
         };
         let Some(dir) = pick_folder() else {
             return;
         };
         let done = format!("Extracted {} to {}", entry.inner, dir.display());
-        self.write_preserving_confirmed(dir, entry.inner, bytes, done);
+        self.write_preserving_confirmed(dir, files, done);
     }
 
     fn write_preserving_confirmed(
         &mut self,
         base: PathBuf,
-        inner: String,
-        bytes: Vec<u8>,
+        files: ClonePayload,
         done_message: String,
     ) {
-        match write_preserving(&base, &inner, &bytes, false) {
-            Ok(true) => self.success(done_message),
-            Ok(false) => {
-                let target = base.join(&inner);
-                self.files.pending_write = Some(PendingFileWrite {
-                    base,
-                    inner,
-                    bytes,
-                    done_message,
-                });
-                self.confirm(
-                    "Overwrite existing file?".to_owned(),
-                    format!("{} already exists. Overwrite it?", target.display()),
-                    ConfirmAction::OverwriteFile,
-                );
-            }
+        let pending = PendingFileWrite {
+            base,
+            files,
+            done_message,
+        };
+        if let Some(target) = pending.existing_target() {
+            let count = pending.files.len();
+            self.files.pending_write = Some(pending);
+            self.confirm(
+                "Overwrite existing file?".to_owned(),
+                if count > 1 {
+                    format!(
+                        "{} already exists. Overwrite the whole set ({count} files)?",
+                        target.display()
+                    )
+                } else {
+                    format!("{} already exists. Overwrite it?", target.display())
+                },
+                ConfirmAction::OverwriteFile,
+            );
+            return;
+        }
+        match pending.write_all(false) {
+            Ok(()) => self.success(pending.done_message),
             Err(e) => self.error(e.to_string()),
         }
     }
@@ -748,8 +792,8 @@ impl App {
         let Some(pending) = self.files.pending_write.take() else {
             return;
         };
-        match write_preserving(&pending.base, &pending.inner, &pending.bytes, true) {
-            Ok(_) => self.success(pending.done_message),
+        match pending.write_all(true) {
+            Ok(()) => self.success(pending.done_message),
             Err(e) => self.error(e.to_string()),
         }
     }

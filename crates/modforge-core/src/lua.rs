@@ -28,7 +28,14 @@ impl LuaScript {
             && let Some(data) =
                 crate::pak::read_entry(pak, &self.inner).map_err(std::io::Error::other)?
         {
-            return Ok(String::from_utf8_lossy(&data).into_owned());
+            // Strict, like the loose read: lossy conversion
+            // would silently mangle the script on save.
+            return String::from_utf8(data).map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("script {} is not valid UTF-8: {e}", self.inner),
+                )
+            });
         }
         Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -757,6 +764,35 @@ pub fn entry_point_template(mod_id: &str, mod_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pak_script_read_is_strict_utf8() {
+        let dir = crate::util::temp_dir("lua-utf8");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pak = dir.join("Scripts.pak");
+        crate::pak::write_pak(
+            &pak,
+            &[
+                ("Scripts/good.lua".into(), b"print('hi')\r\n".to_vec()),
+                ("Scripts/bad.lua".into(), vec![0xE9, b'\n']),
+            ],
+        )
+        .unwrap();
+        let good = LuaScript {
+            inner: "Scripts/good.lua".into(),
+            loose: None,
+            pak: Some(pak.clone()),
+        };
+        assert_eq!(good.read().unwrap(), "print('hi')\r\n");
+        let bad = LuaScript {
+            inner: "Scripts/bad.lua".into(),
+            loose: None,
+            pak: Some(pak),
+        };
+        let err = bad.read().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn refs_and_syntax() {

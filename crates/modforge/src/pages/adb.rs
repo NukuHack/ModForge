@@ -913,10 +913,27 @@ impl App {
         else {
             return;
         };
+        // Unedited: raw bytes verbatim, no reserialize.
+        let raw = if entry.cached_dirty {
+            None
+        } else {
+            match modforge_core::adb::read_collected_adb(&entry.collected) {
+                Ok(bytes) => Some(bytes),
+                Err(e) => {
+                    self.error(e.to_string());
+                    return;
+                }
+            }
+        };
         let text = entry.collected.db.serialize();
-        match modforge_core::util::write_xml(&text, &path) {
+        let written = match &raw {
+            Some(bytes) => modforge_core::util::write_atomic(&path, bytes),
+            None => modforge_core::util::write_xml(&text, &path),
+        };
+        match written {
             Ok(()) => {
                 entry.collected.loose = Some(path.clone());
+                entry.collected.pak = None;
                 entry.saved_text = Some(text);
                 entry.cached_dirty = false;
                 self.adb.refresh_dirty();
@@ -942,25 +959,34 @@ impl App {
             .strip_prefix("Data/")
             .unwrap_or(&entry.collected.inner)
             .to_owned();
-        let bytes = entry.collected.db.serialize().into_bytes();
+        // Unedited: clone the raw bytes, not a reserialize.
+        let bytes = if entry.cached_dirty {
+            entry.collected.db.serialize().into_bytes()
+        } else {
+            match modforge_core::adb::read_collected_adb(&entry.collected) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    self.error(e.to_string());
+                    return;
+                }
+            }
+        };
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
         let Some(m) = forge.mods.get(mod_index) else {
             return;
         };
-        let base = mod_folder(&forge.user_config.game_dir, &m.id).join("Data");
+        let base = modforge_core::paths::existing_child_ci(
+            &mod_folder(&forge.user_config.game_dir, &m.id),
+            "Data",
+        );
         let done = format!("Cloned {inner} into mod {}", m.id);
         match modforge_core::files::write_preserving(&base, &inner, &bytes, false) {
             Ok(true) => self.success(done),
             Ok(false) => {
                 let target = base.join(&inner);
-                self.adb.pending_write = Some(PendingFileWrite {
-                    base,
-                    inner,
-                    bytes,
-                    done_message: done,
-                });
+                self.adb.pending_write = Some(PendingFileWrite::single(base, inner, bytes, done));
                 self.confirm(
                     "Overwrite existing file?".to_owned(),
                     format!("{} already exists. Overwrite it?", target.display()),
@@ -975,13 +1001,8 @@ impl App {
         let Some(pending) = self.adb.pending_write.take() else {
             return;
         };
-        match modforge_core::files::write_preserving(
-            &pending.base,
-            &pending.inner,
-            &pending.bytes,
-            true,
-        ) {
-            Ok(_) => self.success(pending.done_message),
+        match pending.write_all(true) {
+            Ok(()) => self.success(pending.done_message),
             Err(e) => self.error(e.to_string()),
         }
     }

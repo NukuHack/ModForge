@@ -336,6 +336,58 @@ pub fn read_indexed_prefix(file: &IndexedFile, limit: u64) -> Result<Vec<u8>> {
     })
 }
 
+/// Base inner path of a split-DDS set member: `x.dds`,
+/// `x.dds.1`, `x.dds.a`, `x.dds.12a` all map to `x.dds`
+/// (original casing kept). `None` for non-DDS files.
+#[must_use]
+pub fn split_dds_base(inner: &str) -> Option<String> {
+    let lower = inner.to_lowercase();
+    let pos = lower.rfind(".dds")?;
+    let suffix = &lower[pos + 4..];
+    if suffix.is_empty() {
+        return Some(inner.to_owned());
+    }
+    let part = suffix.strip_prefix('.')?;
+    let digits = part.trim_end_matches('a');
+    let alpha = part.len() - digits.len();
+    let is_part = alpha <= 1
+        && ((digits.is_empty() && alpha == 1)
+            || (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())));
+    is_part.then(|| inner[..pos + 4].to_owned())
+}
+
+/// Files a clone/extract of `selected` must carry: a split
+/// DDS is one texture, so cloning any part clones the whole
+/// set from the same source (same pak, or same loose folder);
+/// anything else clones alone. Main `.dds` first.
+#[must_use]
+pub fn clone_set(entries: &[IndexedFile], selected: &IndexedFile) -> Vec<IndexedFile> {
+    let Some(base) = split_dds_base(&selected.inner) else {
+        return vec![selected.clone()];
+    };
+    let same_source = |e: &IndexedFile| match (&e.pak, &selected.pak) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => {
+            e.loose.as_ref().and_then(|p| p.parent())
+                == selected.loose.as_ref().and_then(|p| p.parent())
+        }
+        _ => false,
+    };
+    let mut set: Vec<IndexedFile> = entries
+        .iter()
+        .filter(|e| {
+            same_source(e)
+                && split_dds_base(&e.inner).is_some_and(|b| b.eq_ignore_ascii_case(&base))
+        })
+        .cloned()
+        .collect();
+    if set.is_empty() {
+        return vec![selected.clone()];
+    }
+    set.sort_by_key(|e| e.inner.len());
+    set
+}
+
 /// Where cloning `inner` into a mod lands:
 /// `<mod>/Data/<inner>` (existing `data/` spelling kept,
 /// known inner segments canonicalized), path-safety checked.
@@ -483,6 +535,57 @@ mod tests {
         assert!(write_preserving(&data, "Libs/Tables/rpg/perk.xml", b"two", true).unwrap());
         assert_eq!(std::fs::read(&target).unwrap(), b"two");
         write_preserving(&data, "../escape.xml", b"x", true).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clone_set_carries_whole_split_dds() {
+        let dir = fixture("clone-set");
+        let data = dir.join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        crate::pak::write_pak(
+            &data.join("Textures.pak"),
+            &[
+                ("Objects/tex.dds".into(), b"main".to_vec()),
+                ("Objects/tex.dds.1".into(), b"mip".to_vec()),
+                ("Objects/tex.dds.a".into(), b"alpha".to_vec()),
+                ("Objects/tex.dds.1a".into(), b"alpha-mip".to_vec()),
+                ("Objects/other.dds".into(), b"other".to_vec()),
+                ("Objects/readme.txt".into(), b"hi".to_vec()),
+            ],
+        )
+        .unwrap();
+        let (index, skipped) = collect_file_index(&data);
+        assert_eq!(skipped, 0);
+        // Cloning a part clones the set, main first.
+        let part = index
+            .iter()
+            .find(|f| f.inner == "Objects/tex.dds.1")
+            .unwrap();
+        let set = clone_set(&index, part);
+        let names: Vec<&str> = set.iter().map(|f| f.inner.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Objects/tex.dds",
+                "Objects/tex.dds.1",
+                "Objects/tex.dds.a",
+                "Objects/tex.dds.1a"
+            ]
+        );
+        // Non-DDS clones alone; canonical clone target.
+        let readme = index
+            .iter()
+            .find(|f| f.inner.ends_with("readme.txt"))
+            .unwrap();
+        assert_eq!(clone_set(&index, readme).len(), 1);
+        assert_eq!(
+            clone_target(&dir.join("my_mod"), "libs/ui/textures/icons/a.dds").unwrap(),
+            dir.join("my_mod/Data/Libs/UI/Textures/Icons/a.dds")
+        );
+        assert_eq!(split_dds_base("x.dds.12a").as_deref(), Some("x.dds"));
+        assert_eq!(split_dds_base("x.dds.bak"), None);
+        assert_eq!(split_dds_base("x.png"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

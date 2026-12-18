@@ -400,7 +400,7 @@ the current path hurts, then a before/after number.
 | Failed staging cleanup resurrects deleted rows (table merge into leftover staging) | S | Propagate cleanup failure or write tables fresh |
 | Multi-mod archive install partial + same-modid roots overwrite (see archive atomicity below) | S–M | Validate/dedupe before placing |
 | Merge execute trusts stale plan: missing entries vanish, bad winner index panics, FNV-only identical check | S | Re-validate at execute, size+hash |
-| Manifest save drops unknown fields; corrupt manifest resets to defaults then overwrites | M | Preserve tree, patch known fields; surface parse failure |
+| Corrupt manifest load resets to defaults (save now refuses to overwrite an unparseable manifest; unknown fields patch-preserve) | M | Surface parse failure on load instead of the folder-name fallback |
 | Failed export leaves unrecorded paks never pruned; localization export deletes user files in `<Lang>_xml/` | S | Record exported-so-far; delete only generated files |
 | `save_mod_config` drops bind/command/comment lines, `;` in value truncates | M | Preserve via CfgDocument (empty-save clearing fixed 2026-12-17) |
 | Bundle clone: id collisions across classes, rewrites unrelated text, 50-cap silent truncation | M | Remap per (class,id), reference attrs only, surface truncation |
@@ -466,11 +466,17 @@ unknown elements/attributes are preserved, but comments, mixed
 text, and interleaved unknown children can move or vanish, and
 serialization emits canonical layout (tab indent, self-closing
 leaves, `us-ascii` declaration). cfg preserves comments and line
-shape but normalizes spacing/markers. Lua is plain text and must
-stay that way: edit/save preserves the file exactly, never
-reformatting — same for `.ent` XML. Manifest save drops unknown
-fields (bug-debt table above); localization and table XML are
-regenerated from models, so original layout is lost.
+shape but normalizes spacing/markers; `save_mod_config` patches
+settings into the existing document (binds/raw/comments survive,
+unedited file byte-identical, non-UTF8 refused). Lua is plain
+text: pak reads are strict UTF-8 (no lossy mangling on save).
+Manifest save patch-preserves unknown fields/elements and leaves
+an unedited manifest byte-identical. Export carries unrepresented
+pak entries forward (see GUIDE) and preserves an unedited
+localisation pak byte-for-byte; edited localisation/table XML
+still regenerate from models, so their original layout is lost.
+Duplicate table rows and unknown children of flat rows survive
+load/export (duplicates into `_dup` paks).
 
 Per-format gaps to close:
 
@@ -482,9 +488,9 @@ Per-format gaps to close:
 | Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
 | Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
 | cfg | Byte-exact unedited lines (spacing, markers, BOM/non-UTF8); see cfg bug-debt row |
-| Localization XML | Preserve row order, unused cells, comments; only edited rows rewritten |
-| Manifest | Unknown fields/elements preserved, patch known fields in place |
-| Table XML / STORM | Unknown rows/attrs in position, verbatim ids/numbers, sparse enums; patch-table output stable across re-export |
+| Localization XML | Edited table still regenerates (row order, unused cells, comments lost in the generated table; other pak entries carry, unedited pak byte-preserved): only edited rows rewritten |
+| Manifest | Edited save loses comments/formatting (unknown fields/elements patch-preserved; unedited byte-identical) |
+| Table XML / STORM | Root/group attributes and non-row children, comments, row order normalization; verbatim ids/numbers, sparse enums (duplicate rows + unknown row children now preserved) |
 
 How: one ordered, trivia-preserving XML tree (children, text,
 comments, PIs as nodes; attribute order kept) under all XML
