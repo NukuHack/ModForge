@@ -512,6 +512,22 @@ tree + renderer unification; (3) `.mtl`/`.adb`/Prefab/`.cdf`/
 blend/commands on it; (4) Skald/GameXml/table/localization/
 manifest; (5) animation JSON; corpus diff report each stage.
 
+> **Footnote — XML comments are their own sub-item, not a detail
+> byte fidelity gets for free.** Parsers currently drop them, and
+> preserving them is where the bugs/edge cases concentrate:
+> comments inside elements, adjacent to attributes, before/after
+> the root, conditional-like content, invalid `--` inside a
+> comment, and comment-vs-text ordering. Editors that move, clone,
+> merge, or delete nodes must carry attached comments with them
+> (and decide what happens to a deleted node's comments), and
+> clone/merge must preserve them like any other content. Stage it
+> explicitly: (a) count comments in the audit corpus per format so
+> the scale is known; (b) comments as ordered trivia nodes in the
+> shared XML tree, parse + write, with corpus/fuzz round-trip
+> tests for every position above; (c) editor/merge attachment
+> rules + lossy-shape warnings until (b) lands. Until then, a
+> save that drops comments must say so — never silently.
+
 Deliberately not planned: `.properties` config migration (churn
 until a key must change incompatibly — that change is the trigger,
 not before), pedantic/nursery Clippy wholesale (selective lints
