@@ -82,6 +82,7 @@ editors must beat that to justify themselves.
 |---|---|---|
 | Lua autocomplete from official `script_bind` docs (muyuanjin/kcd2-mod-docs mirror + `lua_dump_state`) through the existing generator, instead of vanilla call sites only | M | Generator input swap; coverage count vs current |
 | Blacksmith recipe-builder wizard: guided form generating Document sketch + `BlacksmithRecipes` + perk + perk_script + `ui_nm/ui_in_recipe_*` rows, ingredient picker, vanilla templates, build-all validation (gap vs KCD2 Recipe Builder 0.2 by jigsawpizzle; derive catalogue from vanilla data, not its unlicensed bundled JSON) | L | 🎮 Generated bundle applies in game; tables already editable individually, this is guided UX |
+| DDS browser/editor page + DDS handling hardening (detail below): browse/preview/clone/convert/replace textures in place, instead of file-at-a-time Exporter/Importer | M–L | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
 | Prefab editor; `.cdf` editor | M each | 🖥️ GUI eyeball |
 | BehaviorTree / level-Objects / database-table / Mannequin-companion editors on the generic registry | M each | Only where generic editor is demonstrably painful |
 | Skald quest/dialog graph editor | L | Graph UX is its own project; Files-page viewer covers inspection meanwhile |
@@ -92,6 +93,73 @@ editors must beat that to justify themselves.
 | Blender → KCD2 round-trip: add-on exports FBX/DAE, official `rc.exe` compiles `.cgf` / `.skin` + `.mtl` / `.cdf` / DDS (detail below) | L | 🎮🖥️ Edited static and rigged models load and behave in game, helpers/physics included |
 | Native (ASI) mod awareness: recognise/package/install `.asi`/DLL + config mods alongside pak mods, DetourModKit + KCD2Tools as references (detail below) | M | 🎮🖥️ Windows game install with a real ASI mod; read-only recognition first, no building/hooking |
 | Framework authoring support, if warranted: KCD2Tools Sound Framework / Animation Framework validation or scaffolding (detail below) | M | Only if their formats are documented/stable and authors ask; otherwise detect-and-link-out |
+
+### DDS page and DDS handling
+
+Current state (GUIDE, not duplicated here): the KCD Texture
+Exporter/Importer page + `tex convert`/`tex import`/`tex info` CLI
+already assemble split DDS (`x.dds` + `.1…N` mips + `.a` alpha) to
+TIFF/PNG/complete DDS and back, BC1/BC3/BC5/BC7/RGBA8 via
+`rusty_dds`, format profile by suffix (`_dif` BC7 sRGB, `_ddna` BC5,
+`_id` bit-exact), normal Z reconstruction, gloss split/merge, batch
+recursive. Merge treats a split set as one unit. What's missing is
+*browsing and in-place work*: today you must already know the file
+and convert it out and back by hand.
+
+**Page** (Files/Materials pattern, no autoload): source selector
+(base game Data / mod), Load button in the list area, search by
+path, fixed-width virtualized list, detail pane. A split-DDS set is
+one row/unit everywhere (`.dds` + `.1`/`.a`/`.1a` parts never
+listed, cloned, renamed or converted separately).
+
+- Detail preview: decoded image (checkerboard alpha, zoom/pan,
+  channel view R/G/B/A, mip-level selector), dimensions, format/BC
+  type, mip count, alpha presence, file/part sizes, source pak +
+  inner path, novel/odd header notes.
+- Actions: clone into mod at `Data/<inner>` (whole set, overwrite
+  confirm), extract set preserving paths, convert/export
+  PNG/TGA/TIFF (existing engine), import/replace texture from
+  PNG/TGA/TIFF/JPEG — encode BC1/3/4/5/7 as supported by the
+  engine/profile, mip generation, split output (`.1…N`/`.a`) or
+  combined, profile by suffix with manual override.
+- Compare vanilla vs mod version side by side (dimensions/format/
+  size diff, blink/slider), bulk convert a selection/folder with
+  per-file error report.
+- Cross-links: icon textures reachable from the item/perk/buff that
+  references them (and back: which items use this icon);
+  `.mtl` texture refs (Diffuse/Bumpmap/…) jump to the DDS page
+  entry and back to Materials.
+
+**Handling hardening** (core, page-independent; S–M each, do the
+first two before the page so preview/validation share them):
+
+- Header parsing robustness: truncated/lying headers, DX10 vs
+  legacy FourCC, unknown formats reported not panicked on, fuzz
+  corpus entries for the DDS header parser.
+- Format detection shared by page/CLI/merge (one place deciding
+  BC type, sRGB, alpha, split-set membership from name+header,
+  not name alone).
+- Thumbnail caching + lazy decode at base-game scale: index from
+  central directories only, decode smallest mip first for list
+  thumbnails, bounded cache, worker-thread decode, no full-res
+  decode for off-screen rows.
+- `.dds.*` part assembly/disassembly as a typed core unit
+  (missing/extra/orphan parts diagnosed, part order/mip sizes
+  validated), reused by page, tex CLI, merge and export packing.
+- Validation: power-of-two dimensions where the profile requires
+  it, complete mip chain down to 1×1 (or the game's floor),
+  alpha companion present when profile expects gloss/alpha,
+  warnings surfaced in page + `--validate` (Tier 2) instead of
+  failing silently in game.
+- Open format questions stay gated: BC5 `_ddna` UNORM vs SNORM
+  (GUIDE) needs a real file/`tex info`; BC4/BC7 encode quality
+  vs `rc.exe` output is 🎮 in-game comparison before claiming
+  parity for replaced textures.
+
+Order: header/format/assembly core → read-only page (browse,
+preview, clone, extract, convert out) → replace/import + compare
++ bulk → cross-links. Each stage useful alone; replace is the
+🎮-gated one.
 
 ### Model / Blender pipeline
 
