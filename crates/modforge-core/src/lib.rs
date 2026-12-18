@@ -37,6 +37,7 @@ pub mod lua;
 pub mod lua_api;
 pub mod material;
 pub mod model;
+pub mod mod_merge;
 pub mod mods;
 pub mod pak;
 pub mod paths;

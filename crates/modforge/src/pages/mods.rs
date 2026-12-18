@@ -607,9 +607,22 @@ impl App {
         // manifest first, like Java
         let _ = write_manifest(&game_dir, &m);
         let _ = cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config);
+        // Merge-mods hands over loose files (Data/, voiceovers) to copy first.
+        let prefiles = if self.merge.pending_copies.as_ref().is_some_and(|(id, _)| *id == m.id) {
+            self.merge.pending_copies.take().map(|(_, c)| c).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         self.spawn_job("ui_loading", move |tx| {
             // roadmap: automatic version bump when the build changes
             let folder = mod_folder(&game_dir, &m.id);
+            for (src, rel) in prefiles {
+                let dest = folder.join(rel);
+                if let Some(parent) = dest.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::copy(&src, &dest);
+            }
             let before = pak_fingerprint(&folder);
             let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
             let exported = export_mod(&m, &game_dir, &config_dir);

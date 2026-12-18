@@ -421,6 +421,21 @@ pub struct MergeState {
     pub identical: usize,
     pub choices: std::collections::HashMap<String, usize>,
     pub output: String,
+    /// Merge-mods section: ids of the loaded mods ticked for merging.
+    pub mod_sel: std::collections::HashSet<String>,
+    pub mod_plan: Option<modforge_core::mod_merge::ModMergePlan>,
+    /// Selection (in plan order) the current plan was made for.
+    pub mod_plan_ids: Vec<String>,
+    pub mod_choices: std::collections::HashMap<
+        modforge_core::mod_merge::ConflictKey,
+        modforge_core::mod_merge::Choice,
+    >,
+    /// Text buffers for the "custom value" fields.
+    pub mod_custom: std::collections::HashMap<modforge_core::mod_merge::ConflictKey, String>,
+    pub mod_name: String,
+    pub mod_id: String,
+    /// Loose files the next export of this mod id must copy first.
+    pub pending_copies: Option<(String, Vec<(PathBuf, PathBuf)>)>,
 }
 
 /// Scripts page source: not yet picked (first visit inherits the

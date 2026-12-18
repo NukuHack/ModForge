@@ -1,6 +1,29 @@
 //! merge page.
 
-use super::{header, muted_label, pick_folder, vscroll, App, JobMsg, MergeState, PathBuf, WARNING};
+use super::{
+    card, cfg_badge, filled_frame, generate_mod_id, header, muted_label, muted_small, pick_folder,
+    primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeState,
+    ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TITLEBAR, WARNING,
+};
+use modforge_core::mod_merge::{self as mm, Choice, ConflictKey, ConflictKind, MergeMeta};
+
+fn mod_title(m: &ModData) -> String {
+    if m.name.trim().is_empty() {
+        m.id.clone()
+    } else {
+        m.name.clone()
+    }
+}
+
+struct ModRow {
+    index: usize,
+    id: String,
+    title: String,
+    items: usize,
+    config: usize,
+    text: usize,
+    icons: usize,
+}
 
 impl App {
     pub(crate) fn merge_add_sources(&mut self, files: Vec<PathBuf>) {
@@ -13,9 +36,473 @@ impl App {
         self.merge.choices.clear();
     }
 
+    fn merge_mods_section(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Merge mods", |ui| self.merge_mods_body(ui));
+    }
+
+    fn selected_mod_ids(&self) -> Vec<String> {
+        self.forge
+            .as_ref()
+            .map(|f| {
+                f.mods
+                    .iter()
+                    .filter(|m| self.merge.mod_sel.contains(&m.id))
+                    .map(|m| m.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn merge_mods_reset_plan(&mut self) {
+        self.merge.mod_plan = None;
+        self.merge.mod_plan_ids.clear();
+        self.merge.mod_choices.clear();
+        self.merge.mod_custom.clear();
+    }
+
+    fn merge_mods_analyze(&mut self) {
+        let Some(game_dir) = self.game_dir_or_warn() else {
+            return;
+        };
+        let ids = self.selected_mod_ids();
+        let plan = {
+            let forge = self.forge();
+            let sel: Vec<&ModData> = ids
+                .iter()
+                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
+                .collect();
+            mm::plan(&sel, &game_dir)
+        };
+        self.merge_mods_reset_plan();
+        self.merge.mod_plan = Some(plan);
+        self.merge.mod_plan_ids = ids;
+    }
+
+    fn merge_mods_run(&mut self) {
+        let Some(game_dir) = self.game_dir_or_warn() else {
+            return;
+        };
+        let ids = self.merge.mod_plan_ids.clone();
+        let meta = MergeMeta {
+            id: self.merge.mod_id.trim().to_owned(),
+            name: self.merge.mod_name.trim().to_owned(),
+            author: self.forge().user_config.user_name.clone(),
+            version: "1.0".into(),
+            created: modforge_core::util::today(),
+        };
+        let result = {
+            let forge = self.forge();
+            let sel: Vec<&ModData> = ids
+                .iter()
+                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
+                .collect();
+            if sel.len() != ids.len() {
+                Err("A selected mod is no longer loaded. Analyze again.".to_owned())
+            } else {
+                mm::build(&sel, &game_dir, &self.merge.mod_choices, &meta)
+            }
+        };
+        match result {
+            Ok(out) => {
+                let id = meta.id.clone();
+                let forge = self.forge_mut();
+                forge.mods.push(out.data);
+                let idx = forge.mods.len() - 1;
+                self.mark_unexported(idx);
+                self.merge.pending_copies = Some((id, out.copies));
+                self.merge_mods_reset_plan();
+                self.merge.mod_sel.clear();
+                self.merge.mod_id.clear();
+                self.start_export(idx, GameRunningGate::Ask);
+            }
+            Err(body) => {
+                // Stale plan (a mod changed since Analyze) → refresh it.
+                if body.contains("no longer loaded") {
+                    self.merge_mods_reset_plan();
+                }
+                self.modal = Some(Modal::Message {
+                    title: "Merge failed".into(),
+                    body,
+                });
+            }
+        }
+    }
+
+    fn merge_mods_body(&mut self, ui: &mut egui::Ui) {
+        muted_small(
+            ui,
+            "Combine loaded mods into one new mod. Whatever only one mod touches, or where \
+             mods agree, merges on its own. Where they disagree you pick the winner per \
+             key / attribute, like a git merge. Your original mods stay untouched.",
+        );
+        ui.add_space(6.0);
+        if !self.forge.as_ref().is_some_and(|f| f.mods_loaded) {
+            muted_label(ui, "Mods aren't loaded yet.");
+            if ui.button("Load mods").clicked() && self.game_dir_or_warn().is_some() {
+                self.rescan_mods_announcing(true);
+            }
+            return;
+        }
+        let rows: Vec<ModRow> = self
+            .forge()
+            .mods
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| !m.id.is_empty() && m.id != "kdc2")
+            .map(|(index, m)| ModRow {
+                index,
+                id: m.id.clone(),
+                title: mod_title(m),
+                items: m.items.len(),
+                config: m.config.len(),
+                text: m.localizations.values().map(|e| e.len()).sum(),
+                icons: m.icons.len(),
+            })
+            .collect();
+        if rows.len() < 2 {
+            muted_label(ui, "You need at least two loaded mods to merge.");
+            return;
+        }
+        // Mods that disappeared (rescan/delete) drop out of the selection.
+        self.merge.mod_sel.retain(|id| rows.iter().any(|r| &r.id == id));
+
+        // ── 1. pick mods ────────────────────────────────────────────
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("1 · Pick mods").strong().color(ACCENT));
+            if small_hover_button(ui, "All", "Select every loaded mod") {
+                self.merge.mod_sel = rows.iter().map(|r| r.id.clone()).collect();
+            }
+            if small_hover_button(ui, "None", "Clear the selection") {
+                self.merge.mod_sel.clear();
+            }
+            cfg_badge(ui, &format!("{} selected", self.merge.mod_sel.len()), MUTED);
+        });
+        let mut open_mod: Option<usize> = None;
+        vscroll("merge_mod_rows", 210.0).show(ui, |ui| {
+            for row in &rows {
+                filled_frame(TITLEBAR, 6.0, (8, 4)).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        let mut on = self.merge.mod_sel.contains(&row.id);
+                        if ui
+                            .checkbox(&mut on, egui::RichText::new(&row.title).strong())
+                            .changed()
+                        {
+                            if on {
+                                self.merge.mod_sel.insert(row.id.clone());
+                            } else {
+                                self.merge.mod_sel.remove(&row.id);
+                            }
+                        }
+                        muted_small(ui, row.id.clone());
+                        for (n, label) in [
+                            (row.items, "items"),
+                            (row.config, "config"),
+                            (row.text, "text"),
+                            (row.icons, "icons"),
+                        ] {
+                            if n > 0 {
+                                cfg_badge(ui, &format!("{n} {label}"), MUTED);
+                            }
+                        }
+                        if small_hover_button(ui, "Edit", "Open this mod in the editor") {
+                            open_mod = Some(row.index);
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+            }
+        });
+        if let Some(i) = open_mod {
+            self.open_mod_edit(i);
+            return;
+        }
+        let ids = self.selected_mod_ids();
+        if self.merge.mod_plan.is_some() && ids != self.merge.mod_plan_ids {
+            self.merge_mods_reset_plan(); // selection changed: plan is stale
+        }
+
+        // ── 2. analyze ──────────────────────────────────────────────
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("2 · Analyze").strong().color(ACCENT));
+            let can = ids.len() >= 2 && self.busy.is_none();
+            if ui
+                .add_enabled(can, egui::Button::new("Find conflicts"))
+                .on_hover_text("Compares the selected mods; nothing is changed yet")
+                .clicked()
+            {
+                self.merge_mods_analyze();
+            }
+            if ids.len() < 2 {
+                muted_small(ui, "select at least two mods");
+            }
+            if ui
+                .button("Open Conflict Checker")
+                .on_hover_text(
+                    "Scans installed paks for files several mods ship. Run it for the full picture, including mods outside your selection.",
+                )
+                .clicked()
+            {
+                self.navigate(Page::Conflicts);
+            }
+        });
+        // Overlap data from the last Conflict Checker scan, if any.
+        if let Some(report) = &self.conflict_report {
+            let labels: Vec<String> = self
+                .forge()
+                .mods
+                .iter()
+                .filter(|m| self.merge.mod_sel.contains(&m.id))
+                .map(mod_title)
+                .collect();
+            let is_sel = |l: &str| labels.iter().any(|n| l.ends_with(n.as_str()));
+            let (mut inside, mut outside) = (0usize, 0usize);
+            for (mods, files) in &report.groups {
+                let sel = mods.iter().filter(|l| is_sel(l)).count();
+                if sel == 0 {
+                    continue;
+                }
+                if sel < mods.len() {
+                    outside += files.len();
+                } else {
+                    inside += files.len();
+                }
+            }
+            muted_small(
+                ui,
+                format!(
+                    "Last Conflict Checker scan: {inside} pak file(s) shared between your selected mods, {outside} also shipped by mods outside the selection (those stay conflicts after merging)."
+                ),
+            );
+        } else {
+            muted_small(ui, "Tip: run the Conflict Checker once to also see pak-file overlaps with other installed mods.");
+        }
+
+        let Some(plan) = self.merge.mod_plan.take() else {
+            return;
+        };
+        let labels: Vec<String> = self
+            .merge
+            .mod_plan_ids
+            .iter()
+            .map(|id| {
+                self.forge()
+                    .mods
+                    .iter()
+                    .find(|m| &m.id == id)
+                    .map_or_else(|| id.clone(), mod_title)
+            })
+            .collect();
+        self.merge_mods_plan_ui(ui, &plan, &labels);
+        self.merge.mod_plan = Some(plan);
+    }
+
+    fn merge_mods_plan_ui(&mut self, ui: &mut egui::Ui, plan: &mm::ModMergePlan, labels: &[String]) {
+        let st = &plan.stats;
+        let unresolved = plan
+            .conflicts
+            .iter()
+            .filter(|c| !self.merge.mod_choices.contains_key(&c.key))
+            .count();
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            cfg_badge(ui, &format!("{} items", st.items), MUTED);
+            cfg_badge(ui, &format!("{} config", st.config), MUTED);
+            cfg_badge(ui, &format!("{} text", st.localization), MUTED);
+            cfg_badge(ui, &format!("{} icons", st.icons), MUTED);
+            cfg_badge(ui, &format!("{} files", st.files), MUTED);
+            if st.identical > 0 {
+                cfg_badge(ui, &format!("{} identical duplicates", st.identical), SUCCESS);
+            }
+            if st.auto_merged_items > 0 {
+                cfg_badge(ui, &format!("{} items auto-merged", st.auto_merged_items), SUCCESS);
+            }
+            if plan.conflicts.is_empty() {
+                cfg_badge(ui, "no conflicts", SUCCESS);
+            } else if unresolved == 0 {
+                cfg_badge(ui, "all conflicts resolved", SUCCESS);
+            } else {
+                cfg_badge(ui, &format!("{unresolved} of {} to resolve", plan.conflicts.len()), CFG_RED);
+            }
+        });
+        if !plan.warnings.is_empty() {
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(
+                egui::RichText::new(format!("⚠ {} warning(s)", plan.warnings.len())).color(WARNING),
+            )
+            .id_salt("merge_mods_warnings")
+            .show(ui, |ui| {
+                for w in &plan.warnings {
+                    muted_small(ui, format!("• {w}"));
+                }
+                if ui.small_button("Open Conflict Checker").clicked() {
+                    self.navigate(Page::Conflicts);
+                }
+            });
+        }
+
+        // ── 3. conflicts (git-diff style hunks) ─────────────────────
+        if !plan.conflicts.is_empty() {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("3 · Resolve").strong().color(ACCENT));
+                muted_small(ui, "Green + wins, red − is dropped. Pick a line, or type your own value where allowed.");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Take everything from:");
+                for (mi, label) in labels.iter().enumerate() {
+                    if small_hover_button(ui, label.as_str(), "Resolve every open conflict with this mod's version") {
+                        for c in &plan.conflicts {
+                            if !self.merge.mod_choices.contains_key(&c.key)
+                                && c.candidates.iter().any(|x| x.mod_index == mi)
+                            {
+                                self.merge.mod_choices.insert(c.key.clone(), Choice::Mod(mi));
+                            }
+                        }
+                    }
+                }
+                if small_hover_button(ui, "Reset", "Forget all picks") {
+                    self.merge.mod_choices.clear();
+                    self.merge.mod_custom.clear();
+                }
+            });
+            vscroll("merge_mods_conflicts", self.page_list_height(520.0).min(380.0)).show(ui, |ui| {
+                for c in &plan.conflicts {
+                    self.merge_conflict_hunk(ui, c, labels);
+                    ui.add_space(4.0);
+                }
+            });
+        }
+
+        // ── 4. merge ────────────────────────────────────────────────
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("4 · Merge").strong().color(ACCENT));
+        if self.merge.mod_name.trim().is_empty() {
+            self.merge.mod_name = "Merged Mod".into();
+        }
+        if self.merge.mod_id.trim().is_empty() {
+            self.merge.mod_id = generate_mod_id("merged_mod", 8);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Name:");
+            ui.add(egui::TextEdit::singleline(&mut self.merge.mod_name).desired_width(200.0));
+            ui.label("Id:");
+            ui.add(egui::TextEdit::singleline(&mut self.merge.mod_id).desired_width(200.0));
+            if small_hover_button(ui, "↻", "New random id") {
+                let base = self.merge.mod_name.clone();
+                self.merge.mod_id = generate_mod_id(&base, 8);
+            }
+        });
+        let id = self.merge.mod_id.trim().to_owned();
+        let problem: Option<String> = if !modforge_core::mods::mod_id_valid(&id) {
+            Some("Id must be lowercase letters and underscores, starting with a letter.".into())
+        } else if self.forge().mods.iter().any(|m| m.id == id) {
+            Some("A loaded mod already uses this id.".into())
+        } else if self
+            .forge
+            .as_ref()
+            .map(|f| f.user_config.game_dir.clone())
+            .filter(|g| !g.trim().is_empty())
+            .is_some_and(|g| modforge_core::paths::mod_folder(&g, &id).exists())
+        {
+            Some("A mod folder with this id already exists.".into())
+        } else if self.merge.mod_name.trim().is_empty() {
+            Some("Give the merged mod a name.".into())
+        } else if unresolved > 0 {
+            Some(format!("{unresolved} conflict(s) still need a pick."))
+        } else {
+            None
+        };
+        ui.horizontal(|ui| {
+            let can = problem.is_none() && self.busy.is_none();
+            if ui
+                .add_enabled_ui(can, |ui| primary_button(ui, "Merge into new mod"))
+                .inner
+                .clicked()
+            {
+                self.merge_mods_run();
+            }
+            if let Some(p) = &problem {
+                muted_small(ui, p.clone());
+            } else {
+                muted_small(ui, "Creates the mod and exports it right away.");
+            }
+        });
+    }
+
+    fn merge_conflict_hunk(&mut self, ui: &mut egui::Ui, c: &mm::Conflict, labels: &[String]) {
+        let current = self.merge.mod_choices.get(&c.key).cloned();
+        filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                cfg_badge(ui, c.kind.label(), if matches!(c.kind, ConflictKind::Config) { ACCENT } else { MUTED });
+                ui.label(egui::RichText::new(&c.title).strong().color(ACCENT).monospace());
+                muted_small(ui, c.context.clone());
+                if current.is_some() {
+                    cfg_badge(ui, "resolved", SUCCESS);
+                } else {
+                    cfg_badge(ui, "pick one", CFG_RED);
+                }
+            });
+            for cand in &c.candidates {
+                let selected = current == Some(Choice::Mod(cand.mod_index));
+                let (sign, color, fill) = if selected {
+                    ("+", SUCCESS, egui::Color32::from_rgba_unmultiplied(80, 220, 120, 26))
+                } else {
+                    ("−", CFG_RED, egui::Color32::from_rgba_unmultiplied(255, 60, 60, 24))
+                };
+                filled_frame(fill, 4.0, (6, 3)).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.radio(selected, "Keep").clicked() {
+                            self.merge.mod_choices.insert(c.key.clone(), Choice::Mod(cand.mod_index));
+                        }
+                        let who = labels.get(cand.mod_index).map_or("?", String::as_str);
+                        ui.label(
+                            egui::RichText::new(format!("{sign} {who}: {}", cand.value))
+                                .color(color)
+                                .monospace(),
+                        );
+                    });
+                });
+            }
+            if c.editable {
+                let is_custom = matches!(current, Some(Choice::Custom(_)));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.radio(is_custom, "Custom").clicked() && !is_custom {
+                        let seed = self
+                            .merge
+                            .mod_custom
+                            .get(&c.key)
+                            .cloned()
+                            .or_else(|| c.candidates.first().map(|x| x.value.clone()))
+                            .unwrap_or_default();
+                        self.merge.mod_custom.insert(c.key.clone(), seed.clone());
+                        self.merge.mod_choices.insert(c.key.clone(), Choice::Custom(seed));
+                    }
+                    let buf = self.merge.mod_custom.entry(c.key.clone()).or_default();
+                    let resp = ui.add(egui::TextEdit::singleline(&mut *buf).hint_text("your own value").desired_width(260.0));
+                    if resp.changed() {
+                        let text = buf.clone();
+                        if text.is_empty() {
+                            self.merge.mod_choices.remove(&c.key);
+                        } else {
+                            self.merge.mod_choices.insert(c.key.clone(), Choice::Custom(text));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     pub(super) fn merge_page(&mut self, ui: &mut egui::Ui) {
         header(ui, &self.t("ui_merge"));
+        self.merge_mods_section(ui);
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new("Merge .pak files").strong().size(16.0));
         muted_label(ui, "Merge several .pak files into one. Identical duplicates merge automatically; entries with different content are conflicts you resolve by picking the winning source.");
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Add paks…").clicked()
                 && let Some(files) = rfd::FileDialog::new()

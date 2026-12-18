@@ -1,0 +1,1223 @@
+diff --git a/crates/modforge-core/src/lib.rs b/crates/modforge-core/src/lib.rs
+index 53d0b78..3a5f335 100644
+--- a/crates/modforge-core/src/lib.rs
++++ b/crates/modforge-core/src/lib.rs
+@@ -37,6 +37,7 @@ pub mod lua;
+ pub mod lua_api;
+ pub mod material;
+ pub mod model;
++pub mod mod_merge;
+ pub mod mods;
+ pub mod pak;
+ pub mod paths;
+diff --git a/crates/modforge-core/src/mod_merge.rs b/crates/modforge-core/src/mod_merge.rs
+new file mode 100644
+index 0000000..b09cebd
+--- /dev/null
++++ b/crates/modforge-core/src/mod_merge.rs
+@@ -0,0 +1,643 @@
++//! Merge several loaded mods into one new mod.
++//!
++//! Git-style, without a base: everything that appears in only one mod or is
++//! identical across mods merges silently; the rest becomes a [`Conflict`]
++//! the user resolves by picking one mod's value (or typing a custom value
++//! for plain text / number fields). Conflicts are granular: config keys,
++//! localization keys, single item *attributes*, icons and loose files, so a
++//! "3 vs 4" on one attribute does not drag in the rest of the item.
++
++use crate::language::Language;
++use crate::model::{AttrValue, Attribute, ItemBody, ItemPath, ModData};
++use crate::paths::{mod_data_dir, mod_local_dir};
++use std::collections::{HashMap, HashSet};
++use std::hash::{Hash as _, Hasher as _};
++use std::path::PathBuf;
++
++#[derive(Debug, Clone, PartialEq, Eq, Hash)]
++pub enum ConflictKey {
++    /// lowercased cvar name
++    Config(String),
++    /// language pak stem, key
++    Loc(String, String),
++    Icon(String),
++    /// "class|id|path", attribute name
++    ItemAttr(String, String),
++    /// "class|id|path"
++    ItemBody(String),
++    /// relative path (lowercased, `/` separators)
++    File(String),
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum ConflictKind {
++    Config,
++    Localization,
++    Icon,
++    ItemAttribute,
++    ItemBody,
++    File,
++}
++
++impl ConflictKind {
++    #[must_use]
++    pub const fn label(self) -> &'static str {
++        match self {
++            ConflictKind::Config => "Config",
++            ConflictKind::Localization => "Text",
++            ConflictKind::Icon => "Icon",
++            ConflictKind::ItemAttribute => "Item attribute",
++            ConflictKind::ItemBody => "Item",
++            ConflictKind::File => "File",
++        }
++    }
++}
++
++#[derive(Debug, Clone)]
++pub struct Candidate {
++    /// index into the `mods` slice given to [`plan`] / [`build`]
++    pub mod_index: usize,
++    pub value: String,
++}
++
++#[derive(Debug, Clone)]
++pub struct Conflict {
++    pub key: ConflictKey,
++    pub kind: ConflictKind,
++    pub title: String,
++    pub context: String,
++    pub candidates: Vec<Candidate>,
++    /// a custom value may be typed instead of picking a candidate
++    pub editable: bool,
++}
++
++#[derive(Debug, Clone, PartialEq)]
++pub enum Choice {
++    Mod(usize),
++    Custom(String),
++}
++
++#[derive(Debug, Default, Clone)]
++pub struct MergeStats {
++    pub items: usize,
++    pub config: usize,
++    pub localization: usize,
++    pub icons: usize,
++    pub files: usize,
++    /// entries present in several mods with identical content
++    pub identical: usize,
++    /// items present in several mods that merged without a conflict
++    pub auto_merged_items: usize,
++}
++
++#[derive(Debug, Default, Clone)]
++pub struct ModMergePlan {
++    pub conflicts: Vec<Conflict>,
++    pub warnings: Vec<String>,
++    pub stats: MergeStats,
++    /// mods with nothing loaded (probably not loaded yet)
++    pub empty_mods: Vec<usize>,
++}
++
++#[derive(Debug, Clone)]
++pub struct MergeMeta {
++    pub id: String,
++    pub name: String,
++    pub author: String,
++    pub version: String,
++    pub created: String,
++}
++
++#[derive(Debug)]
++pub struct MergeOutput {
++    pub data: ModData,
++    /// loose files to copy into the new mod folder (source, relative dest)
++    pub copies: Vec<(PathBuf, PathBuf)>,
++    pub stats: MergeStats,
++}
++
++#[derive(Default)]
++struct Run {
++    conflicts: Vec<Conflict>,
++    warnings: Vec<String>,
++    errors: Vec<String>,
++    stats: MergeStats,
++}
++
++fn item_key(class: &str, id: &str, path: &ItemPath) -> String {
++    format!("{class}|{id}|{path}")
++}
++
++fn fingerprint(data: &[u8]) -> u64 {
++    let mut h = std::collections::hash_map::DefaultHasher::new();
++    data.hash(&mut h);
++    h.finish()
++}
++
++fn mod_label(m: &ModData) -> String {
++    if m.name.trim().is_empty() {
++        m.id.clone()
++    } else {
++        m.name.clone()
++    }
++}
++
++/// Resolve a text-like field. Identical values pass; differing ones need a
++/// choice, otherwise a conflict is recorded and the first value stands in.
++#[allow(clippy::too_many_arguments)]
++fn pick_text(
++    r: &mut Run,
++    key: ConflictKey,
++    kind: ConflictKind,
++    title: &str,
++    context: &str,
++    vals: &[(usize, String)],
++    choices: &HashMap<ConflictKey, Choice>,
++) -> String {
++    let first = vals[0].1.clone();
++    if vals.iter().all(|(_, v)| *v == first) {
++        if vals.len() > 1 {
++            r.stats.identical += 1;
++        }
++        return first;
++    }
++    match choices.get(&key) {
++        Some(Choice::Custom(s)) => return s.clone(),
++        Some(Choice::Mod(i)) => {
++            if let Some((_, v)) = vals.iter().find(|(m, _)| m == i) {
++                return v.clone();
++            }
++        }
++        None => {}
++    }
++    r.conflicts.push(Conflict {
++        key,
++        kind,
++        title: title.to_owned(),
++        context: context.to_owned(),
++        candidates: vals
++            .iter()
++            .map(|(m, v)| Candidate {
++                mod_index: *m,
++                value: v.clone(),
++            })
++            .collect(),
++        editable: true,
++    });
++    first
++}
++
++fn run(mods: &[&ModData], game_dir: &str, choices: &HashMap<ConflictKey, Choice>, out: &mut ModData) -> (Run, Vec<(PathBuf, PathBuf)>) {
++    let mut r = Run::default();
++
++    // ── config (cvar names are case-insensitive) ─────────────────────
++    let mut order: Vec<String> = Vec::new();
++    let mut groups: HashMap<String, (String, Vec<(usize, String)>)> = HashMap::new();
++    for (mi, m) in mods.iter().enumerate() {
++        for (k, v) in &m.config {
++            let lk = k.to_ascii_lowercase();
++            if !groups.contains_key(&lk) {
++                order.push(lk.clone());
++                groups.insert(lk.clone(), (k.clone(), Vec::new()));
++            }
++            if let Some(g) = groups.get_mut(&lk) {
++                g.1.push((mi, v.clone()));
++            }
++        }
++    }
++    for lk in &order {
++        let Some((display, vals)) = groups.get(lk) else {
++            continue;
++        };
++        let v = pick_text(&mut r, ConflictKey::Config(lk.clone()), ConflictKind::Config, display, "mod.cfg", vals, choices);
++        out.config.insert(display.clone(), v);
++        r.stats.config += 1;
++    }
++
++    // ── localization ─────────────────────────────────────────────────
++    let mut langs: HashMap<String, Language> = HashMap::new();
++    let mut loc_order: Vec<(String, String)> = Vec::new();
++    let mut loc: HashMap<(String, String), Vec<(usize, String)>> = HashMap::new();
++    for (mi, m) in mods.iter().enumerate() {
++        for (lang, entries) in &m.localizations {
++            let stem = lang.pak_stem().to_owned();
++            langs.insert(stem.clone(), *lang);
++            for (k, v) in entries {
++                let key = (stem.clone(), k.clone());
++                if !loc.contains_key(&key) {
++                    loc_order.push(key.clone());
++                }
++                loc.entry(key).or_default().push((mi, v.clone()));
++            }
++        }
++    }
++    for key in &loc_order {
++        let Some(vals) = loc.get(key) else {
++            continue;
++        };
++        let v = pick_text(
++            &mut r,
++            ConflictKey::Loc(key.0.clone(), key.1.clone()),
++            ConflictKind::Localization,
++            &key.1,
++            &key.0,
++            vals,
++            choices,
++        );
++        if let Some(lang) = langs.get(&key.0) {
++            out.localizations.entry(*lang).or_default().insert(key.1.clone(), v);
++            r.stats.localization += 1;
++        }
++    }
++
++    // ── icons ────────────────────────────────────────────────────────
++    let mut icon_order: Vec<ItemPath> = Vec::new();
++    let mut icons: HashMap<ItemPath, Vec<(usize, usize)>> = HashMap::new();
++    for (mi, m) in mods.iter().enumerate() {
++        for (ii, icon) in m.icons.iter().enumerate() {
++            if !icons.contains_key(&icon.path) {
++                icon_order.push(icon.path);
++            }
++            icons.entry(icon.path).or_default().push((mi, ii));
++        }
++    }
++    for path in &icon_order {
++        let Some(refs) = icons.get(path) else {
++            continue;
++        };
++        let (fm, fi) = refs[0];
++        let first = &mods[fm].icons[fi];
++        let fp = fingerprint(&first.data);
++        let same = refs.iter().all(|(m, i)| fingerprint(&mods[*m].icons[*i].data) == fp);
++        let chosen = if same {
++            if refs.len() > 1 {
++                r.stats.identical += 1;
++            }
++            first
++        } else {
++            let key = ConflictKey::Icon(path.to_string());
++            match choices.get(&key) {
++                Some(Choice::Mod(want)) if refs.iter().any(|(m, _)| m == want) => {
++                    let (m, i) = refs.iter().find(|(m, _)| m == want).copied().unwrap_or((fm, fi));
++                    &mods[m].icons[i]
++                }
++                _ => {
++                    r.conflicts.push(Conflict {
++                        key,
++                        kind: ConflictKind::Icon,
++                        title: path.to_string(),
++                        context: "icon".into(),
++                        candidates: refs
++                            .iter()
++                            .map(|(m, i)| Candidate {
++                                mod_index: *m,
++                                value: format!("{} bytes · #{:08x}", mods[*m].icons[*i].data.len(), fingerprint(&mods[*m].icons[*i].data) & 0xffff_ffff),
++                            })
++                            .collect(),
++                        editable: false,
++                    });
++                    first
++                }
++            }
++        };
++        out.icons.push(chosen.clone());
++        r.stats.icons += 1;
++    }
++
++    // ── items ────────────────────────────────────────────────────────
++    let mut item_order: Vec<(String, String, ItemPath)> = Vec::new();
++    let mut items: HashMap<(String, String, ItemPath), Vec<(usize, usize)>> = HashMap::new();
++    let mut by_id: HashMap<(String, String), Vec<(usize, ItemPath)>> = HashMap::new();
++    for (mi, m) in mods.iter().enumerate() {
++        for (ii, item) in m.items.iter().enumerate() {
++            let key = (item.entry.class.to_owned(), item.id.clone(), item.path);
++            if !items.contains_key(&key) {
++                item_order.push(key.clone());
++            }
++            items.entry(key).or_default().push((mi, ii));
++            by_id.entry((item.entry.class.to_owned(), item.id.clone())).or_default().push((mi, item.path));
++        }
++    }
++    for key in &item_order {
++        let Some(refs) = items.get(key) else {
++            continue;
++        };
++        let (fm, fi) = refs[0];
++        let first = &mods[fm].items[fi];
++        let all_same = refs.iter().all(|(m, i)| first.same_content(&mods[*m].items[*i]));
++        r.stats.items += 1;
++        if all_same {
++            if refs.len() > 1 {
++                r.stats.identical += 1;
++            }
++            out.items.push(first.clone());
++            continue;
++        }
++        let ikey = item_key(&key.0, &key.1, &key.2);
++        let all_attrs = refs.iter().all(|(m, i)| matches!(mods[*m].items[*i].body, ItemBody::Attributes(_)));
++        if !all_attrs {
++            // Storm / mixed bodies: whole-item pick.
++            let ckey = ConflictKey::ItemBody(ikey);
++            let picked = match choices.get(&ckey) {
++                Some(Choice::Mod(want)) => refs.iter().find(|(m, _)| m == want).copied(),
++                _ => None,
++            };
++            if let Some((m, i)) = picked {
++                out.items.push(mods[m].items[i].clone());
++            } else {
++                r.conflicts.push(Conflict {
++                    key: ckey,
++                    kind: ConflictKind::ItemBody,
++                    title: key.1.clone(),
++                    context: format!("{} · {}", key.0, key.2),
++                    candidates: refs
++                        .iter()
++                        .map(|(m, i)| Candidate {
++                            mod_index: *m,
++                            value: match &mods[*m].items[*i].body {
++                                ItemBody::Attributes(a) => format!("{} attributes", a.len()),
++                                ItemBody::Storm(_) => "STORM definition".into(),
++                            },
++                        })
++                        .collect(),
++                    editable: false,
++                });
++                out.items.push(first.clone());
++            }
++            continue;
++        }
++        // Attribute-level merge: union of attribute names, per-attribute pick.
++        let mut names: Vec<&'static str> = Vec::new();
++        for (m, i) in refs {
++            if let ItemBody::Attributes(attrs) = &mods[*m].items[*i].body {
++                for a in attrs {
++                    if !names.contains(&a.name) {
++                        names.push(a.name);
++                    }
++                }
++            }
++        }
++        let mut merged: Vec<Attribute> = Vec::new();
++        for name in names {
++            let mut have: Vec<(usize, &Attribute)> = Vec::new();
++            for (m, i) in refs {
++                if let ItemBody::Attributes(attrs) = &mods[*m].items[*i].body
++                    && let Some(a) = attrs.iter().find(|a| a.name == name)
++                {
++                    have.push((*m, a));
++                }
++            }
++            let fa = have[0].1;
++            if have.iter().all(|(_, a)| a.value == fa.value) {
++                merged.push(fa.clone());
++                continue;
++            }
++            let ckey = ConflictKey::ItemAttr(ikey.clone(), name.to_owned());
++            let editable = matches!(fa.value, AttrValue::Double(_) | AttrValue::Str(_));
++            let resolved = match choices.get(&ckey) {
++                Some(Choice::Mod(want)) => have.iter().find(|(m, _)| m == want).map(|(_, a)| (*a).clone()),
++                Some(Choice::Custom(text)) if editable => match &fa.value {
++                    AttrValue::Double(_) => match text.trim().parse::<f64>() {
++                        Ok(n) => Some(Attribute { name, value: AttrValue::Double(n) }),
++                        Err(_) => {
++                            r.errors.push(format!("'{text}' is not a number ({} / {name})", key.1));
++                            None
++                        }
++                    },
++                    _ => Some(Attribute { name, value: AttrValue::Str(text.clone()) }),
++                },
++                _ => None,
++            };
++            if let Some(a) = resolved {
++                merged.push(a);
++            } else {
++                r.conflicts.push(Conflict {
++                    key: ckey,
++                    kind: ConflictKind::ItemAttribute,
++                    title: format!("{} · {name}", key.1),
++                    context: format!("{} · {}", key.0, key.2),
++                    candidates: have
++                        .iter()
++                        .map(|(m, a)| Candidate {
++                            mod_index: *m,
++                            value: a.display_value(),
++                        })
++                        .collect(),
++                    editable,
++                });
++                merged.push(fa.clone());
++            }
++        }
++        let mut item = first.clone();
++        item.body = ItemBody::Attributes(merged);
++        out.items.push(item);
++        r.stats.auto_merged_items += 1;
++    }
++    // same id, different path: both load in game
++    let mut shown = 0usize;
++    for ((class, id), list) in &by_id {
++        let mods_seen: HashSet<usize> = list.iter().map(|(m, _)| *m).collect();
++        let paths: HashSet<&ItemPath> = list.iter().map(|(_, p)| p).collect();
++        if mods_seen.len() > 1 && paths.len() > 1 {
++            shown += 1;
++            if shown <= 25 {
++                r.warnings.push(format!("{class} '{id}' exists in several mods under different paths; both versions will load in game."));
++            }
++        }
++    }
++    if shown > 25 {
++        r.warnings.push(format!("…and {} more items with the same id under different paths.", shown - 25));
++    }
++
++    // ── loose files (Data/**, Localization/**.ogg) ───────────────────
++    let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
++    if !game_dir.trim().is_empty() {
++        let mut file_order: Vec<String> = Vec::new();
++        let mut files: HashMap<String, Vec<(usize, PathBuf, PathBuf)>> = HashMap::new();
++        for (mi, m) in mods.iter().enumerate() {
++            let data = mod_data_dir(game_dir, &m.id);
++            let local = mod_local_dir(game_dir, &m.id);
++            for (root, top, only_ogg) in [(data, "Data", false), (local, "Localization", true)] {
++                let mut list = Vec::new();
++                crate::pak::collect_files(&root, &mut list);
++                for f in list {
++                    let Ok(rel) = f.strip_prefix(&root) else {
++                        continue;
++                    };
++                    let rel_s = rel.to_string_lossy().replace('\\', "/");
++                    let low = rel_s.to_ascii_lowercase();
++                    let skip = if only_ogg {
++                        !low.ends_with(".ogg")
++                    } else {
++                        low.starts_with("_stage/") || low.ends_with(".pak")
++                    };
++                    if skip {
++                        continue;
++                    }
++                    let key = format!("{}/{}", top.to_ascii_lowercase(), low);
++                    if !files.contains_key(&key) {
++                        file_order.push(key.clone());
++                    }
++                    files
++                        .entry(key)
++                        .or_default()
++                        .push((mi, f.clone(), PathBuf::from(top).join(rel)));
++                }
++            }
++        }
++        for key in &file_order {
++            let Some(srcs) = files.get(key) else {
++                continue;
++            };
++            let first = &srcs[0];
++            let same = srcs.len() == 1 || {
++                let a = std::fs::read(&first.1).ok();
++                srcs.iter().skip(1).all(|s| std::fs::read(&s.1).ok() == a)
++            };
++            r.stats.files += 1;
++            if same {
++                if srcs.len() > 1 {
++                    r.stats.identical += 1;
++                }
++                copies.push((first.1.clone(), first.2.clone()));
++                continue;
++            }
++            let ckey = ConflictKey::File(key.clone());
++            let picked = match choices.get(&ckey) {
++                Some(Choice::Mod(want)) => srcs.iter().find(|s| s.0 == *want),
++                _ => None,
++            };
++            if let Some(s) = picked {
++                copies.push((s.1.clone(), s.2.clone()));
++            } else {
++                r.conflicts.push(Conflict {
++                    key: ckey,
++                    kind: ConflictKind::File,
++                    title: first.2.to_string_lossy().replace('\\', "/"),
++                    context: "loose file".into(),
++                    candidates: srcs
++                        .iter()
++                        .map(|s| Candidate {
++                            mod_index: s.0,
++                            value: format!("{} bytes", std::fs::metadata(&s.1).map_or(0, |m| m.len())),
++                        })
++                        .collect(),
++                    editable: false,
++                });
++                copies.push((first.1.clone(), first.2.clone()));
++            }
++        }
++    }
++    (r, copies)
++}
++
++fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
++    let names: Vec<String> = mods.iter().map(|m| mod_label(m)).collect();
++    let mut out = ModData::new(
++        &meta.id,
++        &meta.name,
++        &format!("Merged from: {}", names.join(", ")),
++        &meta.author,
++        &meta.version,
++        &meta.created,
++    );
++    for m in mods {
++        for v in &m.supports_game_versions {
++            if !out.supports_game_versions.contains(v) {
++                out.supports_game_versions.push(v.clone());
++            }
++        }
++        out.modifies_level |= m.modifies_level;
++    }
++    out
++}
++
++/// Analyze: what merges silently, what conflicts, what looks odd.
++#[must_use]
++pub fn plan(mods: &[&ModData], game_dir: &str) -> ModMergePlan {
++    let meta = MergeMeta {
++        id: "merged".into(),
++        name: "merged".into(),
++        author: String::new(),
++        version: "1.0".into(),
++        created: String::new(),
++    };
++    let mut out = base_output(mods, &meta);
++    let (r, _) = run(mods, game_dir, &HashMap::new(), &mut out);
++    let mut warnings = r.warnings;
++    let empty_mods: Vec<usize> = mods
++        .iter()
++        .enumerate()
++        .filter(|(_, m)| m.items.is_empty() && m.config.is_empty() && m.localizations.is_empty() && m.icons.is_empty())
++        .map(|(i, _)| i)
++        .collect();
++    for i in &empty_mods {
++        warnings.push(format!("'{}' has no loaded content (nothing to merge from it).", mod_label(mods[*i])));
++    }
++    for m in mods {
++        if m.modifies_level {
++            warnings.push(format!("'{}' modifies a level; the merged mod will be flagged the same way.", mod_label(m)));
++        }
++    }
++    ModMergePlan {
++        conflicts: r.conflicts,
++        warnings,
++        stats: r.stats,
++        empty_mods,
++    }
++}
++
++/// Build the merged mod. Fails while any conflict is unresolved.
++pub fn build(
++    mods: &[&ModData],
++    game_dir: &str,
++    choices: &HashMap<ConflictKey, Choice>,
++    meta: &MergeMeta,
++) -> Result<MergeOutput, String> {
++    if mods.len() < 2 {
++        return Err("Select at least two mods to merge.".into());
++    }
++    let mut out = base_output(mods, meta);
++    let (r, copies) = run(mods, game_dir, choices, &mut out);
++    if let Some(e) = r.errors.first() {
++        return Err(e.clone());
++    }
++    if !r.conflicts.is_empty() {
++        return Err(format!("{} conflict(s) still unresolved.", r.conflicts.len()));
++    }
++    Ok(MergeOutput {
++        data: out,
++        copies,
++        stats: r.stats,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn cfg_mod(id: &str, kv: &[(&str, &str)]) -> ModData {
++        let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
++        for (k, v) in kv {
++            m.config.insert((*k).to_owned(), (*v).to_owned());
++        }
++        m
++    }
++
++    #[test]
++    fn config_conflict_pick_and_custom() {
++        let a = cfg_mod("a", &[("x", "3"), ("only_a", "1")]);
++        let b = cfg_mod("b", &[("X", "4"), ("same", "1")]);
++        let c = cfg_mod("c", &[("same", "1")]);
++        let mods = [&a, &b, &c];
++        let p = plan(&mods, "");
++        assert_eq!(p.conflicts.len(), 1);
++        let meta = MergeMeta { id: "m".into(), name: "m".into(), author: String::new(), version: "1".into(), created: String::new() };
++        assert!(build(&mods, "", &HashMap::new(), &meta).is_err());
++        let mut ch = HashMap::new();
++        ch.insert(p.conflicts[0].key.clone(), Choice::Custom("5".into()));
++        let out = build(&mods, "", &ch, &meta).unwrap();
++        assert_eq!(out.data.config.get("x").map(String::as_str), Some("5"));
++        assert_eq!(out.data.config.len(), 3);
++    }
++}
+diff --git a/crates/modforge/src/pages/merge.rs b/crates/modforge/src/pages/merge.rs
+index beef069..0152bde 100644
+--- a/crates/modforge/src/pages/merge.rs
++++ b/crates/modforge/src/pages/merge.rs
+@@ -1,6 +1,29 @@
+ //! merge page.
+ 
+-use super::{header, muted_label, pick_folder, vscroll, App, JobMsg, MergeState, PathBuf, WARNING};
++use super::{
++    card, cfg_badge, filled_frame, generate_mod_id, header, muted_label, muted_small, pick_folder,
++    primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeState,
++    ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TITLEBAR, WARNING,
++};
++use modforge_core::mod_merge::{self as mm, Choice, ConflictKey, ConflictKind, MergeMeta};
++
++fn mod_title(m: &ModData) -> String {
++    if m.name.trim().is_empty() {
++        m.id.clone()
++    } else {
++        m.name.clone()
++    }
++}
++
++struct ModRow {
++    index: usize,
++    id: String,
++    title: String,
++    items: usize,
++    config: usize,
++    text: usize,
++    icons: usize,
++}
+ 
+ impl App {
+     pub(crate) fn merge_add_sources(&mut self, files: Vec<PathBuf>) {
+@@ -13,9 +36,473 @@ impl App {
+         self.merge.choices.clear();
+     }
+ 
++    fn merge_mods_section(&mut self, ui: &mut egui::Ui) {
++        card(ui, "Merge mods", |ui| self.merge_mods_body(ui));
++    }
++
++    fn selected_mod_ids(&self) -> Vec<String> {
++        self.forge
++            .as_ref()
++            .map(|f| {
++                f.mods
++                    .iter()
++                    .filter(|m| self.merge.mod_sel.contains(&m.id))
++                    .map(|m| m.id.clone())
++                    .collect()
++            })
++            .unwrap_or_default()
++    }
++
++    fn merge_mods_reset_plan(&mut self) {
++        self.merge.mod_plan = None;
++        self.merge.mod_plan_ids.clear();
++        self.merge.mod_choices.clear();
++        self.merge.mod_custom.clear();
++    }
++
++    fn merge_mods_analyze(&mut self) {
++        let Some(game_dir) = self.game_dir_or_warn() else {
++            return;
++        };
++        let ids = self.selected_mod_ids();
++        let plan = {
++            let forge = self.forge();
++            let sel: Vec<&ModData> = ids
++                .iter()
++                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
++                .collect();
++            mm::plan(&sel, &game_dir)
++        };
++        self.merge_mods_reset_plan();
++        self.merge.mod_plan = Some(plan);
++        self.merge.mod_plan_ids = ids;
++    }
++
++    fn merge_mods_run(&mut self) {
++        let Some(game_dir) = self.game_dir_or_warn() else {
++            return;
++        };
++        let ids = self.merge.mod_plan_ids.clone();
++        let meta = MergeMeta {
++            id: self.merge.mod_id.trim().to_owned(),
++            name: self.merge.mod_name.trim().to_owned(),
++            author: self.forge().user_config.user_name.clone(),
++            version: "1.0".into(),
++            created: modforge_core::util::today(),
++        };
++        let result = {
++            let forge = self.forge();
++            let sel: Vec<&ModData> = ids
++                .iter()
++                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
++                .collect();
++            if sel.len() != ids.len() {
++                Err("A selected mod is no longer loaded. Analyze again.".to_owned())
++            } else {
++                mm::build(&sel, &game_dir, &self.merge.mod_choices, &meta)
++            }
++        };
++        match result {
++            Ok(out) => {
++                let id = meta.id.clone();
++                let forge = self.forge_mut();
++                forge.mods.push(out.data);
++                let idx = forge.mods.len() - 1;
++                self.mark_unexported(idx);
++                self.merge.pending_copies = Some((id, out.copies));
++                self.merge_mods_reset_plan();
++                self.merge.mod_sel.clear();
++                self.merge.mod_id.clear();
++                self.start_export(idx, GameRunningGate::Ask);
++            }
++            Err(body) => {
++                // Stale plan (a mod changed since Analyze) → refresh it.
++                if body.contains("no longer loaded") {
++                    self.merge_mods_reset_plan();
++                }
++                self.modal = Some(Modal::Message {
++                    title: "Merge failed".into(),
++                    body,
++                });
++            }
++        }
++    }
++
++    fn merge_mods_body(&mut self, ui: &mut egui::Ui) {
++        muted_small(
++            ui,
++            "Combine loaded mods into one new mod. Whatever only one mod touches, or where \
++             mods agree, merges on its own. Where they disagree you pick the winner per \
++             key / attribute, like a git merge. Your original mods stay untouched.",
++        );
++        ui.add_space(6.0);
++        if !self.forge.as_ref().is_some_and(|f| f.mods_loaded) {
++            muted_label(ui, "Mods aren't loaded yet.");
++            if ui.button("Load mods").clicked() && self.game_dir_or_warn().is_some() {
++                self.rescan_mods_announcing(true);
++            }
++            return;
++        }
++        let rows: Vec<ModRow> = self
++            .forge()
++            .mods
++            .iter()
++            .enumerate()
++            .filter(|(_, m)| !m.id.is_empty() && m.id != "kdc2")
++            .map(|(index, m)| ModRow {
++                index,
++                id: m.id.clone(),
++                title: mod_title(m),
++                items: m.items.len(),
++                config: m.config.len(),
++                text: m.localizations.values().map(|e| e.len()).sum(),
++                icons: m.icons.len(),
++            })
++            .collect();
++        if rows.len() < 2 {
++            muted_label(ui, "You need at least two loaded mods to merge.");
++            return;
++        }
++        // Mods that disappeared (rescan/delete) drop out of the selection.
++        self.merge.mod_sel.retain(|id| rows.iter().any(|r| &r.id == id));
++
++        // ── 1. pick mods ────────────────────────────────────────────
++        ui.horizontal(|ui| {
++            ui.label(egui::RichText::new("1 · Pick mods").strong().color(ACCENT));
++            if small_hover_button(ui, "All", "Select every loaded mod") {
++                self.merge.mod_sel = rows.iter().map(|r| r.id.clone()).collect();
++            }
++            if small_hover_button(ui, "None", "Clear the selection") {
++                self.merge.mod_sel.clear();
++            }
++            cfg_badge(ui, &format!("{} selected", self.merge.mod_sel.len()), MUTED);
++        });
++        let mut open_mod: Option<usize> = None;
++        vscroll("merge_mod_rows", 210.0).show(ui, |ui| {
++            for row in &rows {
++                filled_frame(TITLEBAR, 6.0, (8, 4)).show(ui, |ui| {
++                    ui.set_min_width(ui.available_width());
++                    ui.horizontal_wrapped(|ui| {
++                        let mut on = self.merge.mod_sel.contains(&row.id);
++                        if ui
++                            .checkbox(&mut on, egui::RichText::new(&row.title).strong())
++                            .changed()
++                        {
++                            if on {
++                                self.merge.mod_sel.insert(row.id.clone());
++                            } else {
++                                self.merge.mod_sel.remove(&row.id);
++                            }
++                        }
++                        muted_small(ui, row.id.clone());
++                        for (n, label) in [
++                            (row.items, "items"),
++                            (row.config, "config"),
++                            (row.text, "text"),
++                            (row.icons, "icons"),
++                        ] {
++                            if n > 0 {
++                                cfg_badge(ui, &format!("{n} {label}"), MUTED);
++                            }
++                        }
++                        if small_hover_button(ui, "Edit", "Open this mod in the editor") {
++                            open_mod = Some(row.index);
++                        }
++                    });
++                });
++                ui.add_space(2.0);
++            }
++        });
++        if let Some(i) = open_mod {
++            self.open_mod_edit(i);
++            return;
++        }
++        let ids = self.selected_mod_ids();
++        if self.merge.mod_plan.is_some() && ids != self.merge.mod_plan_ids {
++            self.merge_mods_reset_plan(); // selection changed: plan is stale
++        }
++
++        // ── 2. analyze ──────────────────────────────────────────────
++        ui.add_space(8.0);
++        ui.horizontal(|ui| {
++            ui.label(egui::RichText::new("2 · Analyze").strong().color(ACCENT));
++            let can = ids.len() >= 2 && self.busy.is_none();
++            if ui
++                .add_enabled(can, egui::Button::new("Find conflicts"))
++                .on_hover_text("Compares the selected mods; nothing is changed yet")
++                .clicked()
++            {
++                self.merge_mods_analyze();
++            }
++            if ids.len() < 2 {
++                muted_small(ui, "select at least two mods");
++            }
++            if ui
++                .button("Open Conflict Checker")
++                .on_hover_text(
++                    "Scans installed paks for files several mods ship. Run it for the full picture, including mods outside your selection.",
++                )
++                .clicked()
++            {
++                self.navigate(Page::Conflicts);
++            }
++        });
++        // Overlap data from the last Conflict Checker scan, if any.
++        if let Some(report) = &self.conflict_report {
++            let labels: Vec<String> = self
++                .forge()
++                .mods
++                .iter()
++                .filter(|m| self.merge.mod_sel.contains(&m.id))
++                .map(mod_title)
++                .collect();
++            let is_sel = |l: &str| labels.iter().any(|n| l.ends_with(n.as_str()));
++            let (mut inside, mut outside) = (0usize, 0usize);
++            for (mods, files) in &report.groups {
++                let sel = mods.iter().filter(|l| is_sel(l)).count();
++                if sel == 0 {
++                    continue;
++                }
++                if sel < mods.len() {
++                    outside += files.len();
++                } else {
++                    inside += files.len();
++                }
++            }
++            muted_small(
++                ui,
++                format!(
++                    "Last Conflict Checker scan: {inside} pak file(s) shared between your selected mods, {outside} also shipped by mods outside the selection (those stay conflicts after merging)."
++                ),
++            );
++        } else {
++            muted_small(ui, "Tip: run the Conflict Checker once to also see pak-file overlaps with other installed mods.");
++        }
++
++        let Some(plan) = self.merge.mod_plan.take() else {
++            return;
++        };
++        let labels: Vec<String> = self
++            .merge
++            .mod_plan_ids
++            .iter()
++            .map(|id| {
++                self.forge()
++                    .mods
++                    .iter()
++                    .find(|m| &m.id == id)
++                    .map_or_else(|| id.clone(), mod_title)
++            })
++            .collect();
++        self.merge_mods_plan_ui(ui, &plan, &labels);
++        self.merge.mod_plan = Some(plan);
++    }
++
++    fn merge_mods_plan_ui(&mut self, ui: &mut egui::Ui, plan: &mm::ModMergePlan, labels: &[String]) {
++        let st = &plan.stats;
++        let unresolved = plan
++            .conflicts
++            .iter()
++            .filter(|c| !self.merge.mod_choices.contains_key(&c.key))
++            .count();
++        ui.add_space(6.0);
++        ui.horizontal_wrapped(|ui| {
++            cfg_badge(ui, &format!("{} items", st.items), MUTED);
++            cfg_badge(ui, &format!("{} config", st.config), MUTED);
++            cfg_badge(ui, &format!("{} text", st.localization), MUTED);
++            cfg_badge(ui, &format!("{} icons", st.icons), MUTED);
++            cfg_badge(ui, &format!("{} files", st.files), MUTED);
++            if st.identical > 0 {
++                cfg_badge(ui, &format!("{} identical duplicates", st.identical), SUCCESS);
++            }
++            if st.auto_merged_items > 0 {
++                cfg_badge(ui, &format!("{} items auto-merged", st.auto_merged_items), SUCCESS);
++            }
++            if plan.conflicts.is_empty() {
++                cfg_badge(ui, "no conflicts", SUCCESS);
++            } else if unresolved == 0 {
++                cfg_badge(ui, "all conflicts resolved", SUCCESS);
++            } else {
++                cfg_badge(ui, &format!("{unresolved} of {} to resolve", plan.conflicts.len()), CFG_RED);
++            }
++        });
++        if !plan.warnings.is_empty() {
++            ui.add_space(4.0);
++            egui::CollapsingHeader::new(
++                egui::RichText::new(format!("⚠ {} warning(s)", plan.warnings.len())).color(WARNING),
++            )
++            .id_salt("merge_mods_warnings")
++            .show(ui, |ui| {
++                for w in &plan.warnings {
++                    muted_small(ui, format!("• {w}"));
++                }
++                if ui.small_button("Open Conflict Checker").clicked() {
++                    self.navigate(Page::Conflicts);
++                }
++            });
++        }
++
++        // ── 3. conflicts (git-diff style hunks) ─────────────────────
++        if !plan.conflicts.is_empty() {
++            ui.add_space(8.0);
++            ui.horizontal_wrapped(|ui| {
++                ui.label(egui::RichText::new("3 · Resolve").strong().color(ACCENT));
++                muted_small(ui, "Green + wins, red − is dropped. Pick a line, or type your own value where allowed.");
++            });
++            ui.horizontal_wrapped(|ui| {
++                ui.label("Take everything from:");
++                for (mi, label) in labels.iter().enumerate() {
++                    if small_hover_button(ui, label.as_str(), "Resolve every open conflict with this mod's version") {
++                        for c in &plan.conflicts {
++                            if !self.merge.mod_choices.contains_key(&c.key)
++                                && c.candidates.iter().any(|x| x.mod_index == mi)
++                            {
++                                self.merge.mod_choices.insert(c.key.clone(), Choice::Mod(mi));
++                            }
++                        }
++                    }
++                }
++                if small_hover_button(ui, "Reset", "Forget all picks") {
++                    self.merge.mod_choices.clear();
++                    self.merge.mod_custom.clear();
++                }
++            });
++            vscroll("merge_mods_conflicts", self.page_list_height(520.0).min(380.0)).show(ui, |ui| {
++                for c in &plan.conflicts {
++                    self.merge_conflict_hunk(ui, c, labels);
++                    ui.add_space(4.0);
++                }
++            });
++        }
++
++        // ── 4. merge ────────────────────────────────────────────────
++        ui.add_space(8.0);
++        ui.label(egui::RichText::new("4 · Merge").strong().color(ACCENT));
++        if self.merge.mod_name.trim().is_empty() {
++            self.merge.mod_name = "Merged Mod".into();
++        }
++        if self.merge.mod_id.trim().is_empty() {
++            self.merge.mod_id = generate_mod_id("merged_mod", 8);
++        }
++        ui.horizontal_wrapped(|ui| {
++            ui.label("Name:");
++            ui.add(egui::TextEdit::singleline(&mut self.merge.mod_name).desired_width(200.0));
++            ui.label("Id:");
++            ui.add(egui::TextEdit::singleline(&mut self.merge.mod_id).desired_width(200.0));
++            if small_hover_button(ui, "↻", "New random id") {
++                let base = self.merge.mod_name.clone();
++                self.merge.mod_id = generate_mod_id(&base, 8);
++            }
++        });
++        let id = self.merge.mod_id.trim().to_owned();
++        let problem: Option<String> = if !modforge_core::mods::mod_id_valid(&id) {
++            Some("Id must be lowercase letters and underscores, starting with a letter.".into())
++        } else if self.forge().mods.iter().any(|m| m.id == id) {
++            Some("A loaded mod already uses this id.".into())
++        } else if self
++            .forge
++            .as_ref()
++            .map(|f| f.user_config.game_dir.clone())
++            .filter(|g| !g.trim().is_empty())
++            .is_some_and(|g| modforge_core::paths::mod_folder(&g, &id).exists())
++        {
++            Some("A mod folder with this id already exists.".into())
++        } else if self.merge.mod_name.trim().is_empty() {
++            Some("Give the merged mod a name.".into())
++        } else if unresolved > 0 {
++            Some(format!("{unresolved} conflict(s) still need a pick."))
++        } else {
++            None
++        };
++        ui.horizontal(|ui| {
++            let can = problem.is_none() && self.busy.is_none();
++            if ui
++                .add_enabled_ui(can, |ui| primary_button(ui, "Merge into new mod"))
++                .inner
++                .clicked()
++            {
++                self.merge_mods_run();
++            }
++            if let Some(p) = &problem {
++                muted_small(ui, p.clone());
++            } else {
++                muted_small(ui, "Creates the mod and exports it right away.");
++            }
++        });
++    }
++
++    fn merge_conflict_hunk(&mut self, ui: &mut egui::Ui, c: &mm::Conflict, labels: &[String]) {
++        let current = self.merge.mod_choices.get(&c.key).cloned();
++        filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
++            ui.set_min_width(ui.available_width());
++            ui.horizontal_wrapped(|ui| {
++                cfg_badge(ui, c.kind.label(), if matches!(c.kind, ConflictKind::Config) { ACCENT } else { MUTED });
++                ui.label(egui::RichText::new(&c.title).strong().color(ACCENT).monospace());
++                muted_small(ui, c.context.clone());
++                if current.is_some() {
++                    cfg_badge(ui, "resolved", SUCCESS);
++                } else {
++                    cfg_badge(ui, "pick one", CFG_RED);
++                }
++            });
++            for cand in &c.candidates {
++                let selected = current == Some(Choice::Mod(cand.mod_index));
++                let (sign, color, fill) = if selected {
++                    ("+", SUCCESS, egui::Color32::from_rgba_unmultiplied(80, 220, 120, 26))
++                } else {
++                    ("−", CFG_RED, egui::Color32::from_rgba_unmultiplied(255, 60, 60, 24))
++                };
++                filled_frame(fill, 4.0, (6, 3)).show(ui, |ui| {
++                    ui.set_min_width(ui.available_width());
++                    ui.horizontal_wrapped(|ui| {
++                        if ui.radio(selected, "Keep").clicked() {
++                            self.merge.mod_choices.insert(c.key.clone(), Choice::Mod(cand.mod_index));
++                        }
++                        let who = labels.get(cand.mod_index).map_or("?", String::as_str);
++                        ui.label(
++                            egui::RichText::new(format!("{sign} {who}: {}", cand.value))
++                                .color(color)
++                                .monospace(),
++                        );
++                    });
++                });
++            }
++            if c.editable {
++                let is_custom = matches!(current, Some(Choice::Custom(_)));
++                ui.horizontal_wrapped(|ui| {
++                    if ui.radio(is_custom, "Custom").clicked() && !is_custom {
++                        let seed = self
++                            .merge
++                            .mod_custom
++                            .get(&c.key)
++                            .cloned()
++                            .or_else(|| c.candidates.first().map(|x| x.value.clone()))
++                            .unwrap_or_default();
++                        self.merge.mod_custom.insert(c.key.clone(), seed.clone());
++                        self.merge.mod_choices.insert(c.key.clone(), Choice::Custom(seed));
++                    }
++                    let buf = self.merge.mod_custom.entry(c.key.clone()).or_default();
++                    let resp = ui.add(egui::TextEdit::singleline(&mut *buf).hint_text("your own value").desired_width(260.0));
++                    if resp.changed() {
++                        let text = buf.clone();
++                        if text.is_empty() {
++                            self.merge.mod_choices.remove(&c.key);
++                        } else {
++                            self.merge.mod_choices.insert(c.key.clone(), Choice::Custom(text));
++                        }
++                    }
++                });
++            }
++        });
++    }
++
+     pub(super) fn merge_page(&mut self, ui: &mut egui::Ui) {
+         header(ui, &self.t("ui_merge"));
++        self.merge_mods_section(ui);
++        ui.add_space(12.0);
++        ui.label(egui::RichText::new("Merge .pak files").strong().size(16.0));
+         muted_label(ui, "Merge several .pak files into one. Identical duplicates merge automatically; entries with different content are conflicts you resolve by picking the winning source.");
++        ui.add_space(6.0);
+         ui.horizontal(|ui| {
+             if ui.button("Add paks…").clicked()
+                 && let Some(files) = rfd::FileDialog::new()
+diff --git a/crates/modforge/src/pages/mod.rs b/crates/modforge/src/pages/mod.rs
+index 893913b..6acf663 100644
+--- a/crates/modforge/src/pages/mod.rs
++++ b/crates/modforge/src/pages/mod.rs
+@@ -421,6 +421,21 @@ pub struct MergeState {
+     pub identical: usize,
+     pub choices: std::collections::HashMap<String, usize>,
+     pub output: String,
++    /// Merge-mods section: ids of the loaded mods ticked for merging.
++    pub mod_sel: std::collections::HashSet<String>,
++    pub mod_plan: Option<modforge_core::mod_merge::ModMergePlan>,
++    /// Selection (in plan order) the current plan was made for.
++    pub mod_plan_ids: Vec<String>,
++    pub mod_choices: std::collections::HashMap<
++        modforge_core::mod_merge::ConflictKey,
++        modforge_core::mod_merge::Choice,
++    >,
++    /// Text buffers for the "custom value" fields.
++    pub mod_custom: std::collections::HashMap<modforge_core::mod_merge::ConflictKey, String>,
++    pub mod_name: String,
++    pub mod_id: String,
++    /// Loose files the next export of this mod id must copy first.
++    pub pending_copies: Option<(String, Vec<(PathBuf, PathBuf)>)>,
+ }
+ 
+ /// Scripts page source: not yet picked (first visit inherits the
+diff --git a/crates/modforge/src/pages/mods.rs b/crates/modforge/src/pages/mods.rs
+index 1a61a52..84ba6a0 100644
+--- a/crates/modforge/src/pages/mods.rs
++++ b/crates/modforge/src/pages/mods.rs
+@@ -607,9 +607,22 @@ impl App {
+         // manifest first, like Java
+         let _ = write_manifest(&game_dir, &m);
+         let _ = cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config);
++        // Merge-mods hands over loose files (Data/, voiceovers) to copy first.
++        let prefiles = if self.merge.pending_copies.as_ref().is_some_and(|(id, _)| *id == m.id) {
++            self.merge.pending_copies.take().map(|(_, c)| c).unwrap_or_default()
++        } else {
++            Vec::new()
++        };
+         self.spawn_job("ui_loading", move |tx| {
+             // roadmap: automatic version bump when the build changes
+             let folder = mod_folder(&game_dir, &m.id);
++            for (src, rel) in prefiles {
++                let dest = folder.join(rel);
++                if let Some(parent) = dest.parent() {
++                    let _ = std::fs::create_dir_all(parent);
++                }
++                let _ = std::fs::copy(&src, &dest);
++            }
+             let before = pak_fingerprint(&folder);
+             let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
+             let exported = export_mod(&m, &game_dir, &config_dir);
