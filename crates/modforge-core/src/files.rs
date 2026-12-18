@@ -337,18 +337,28 @@ pub fn read_indexed_prefix(file: &IndexedFile, limit: u64) -> Result<Vec<u8>> {
 }
 
 /// Where cloning `inner` into a mod lands:
-/// `<mod>/Data/<inner>`, path-safety checked.
+/// `<mod>/Data/<inner>` (existing `data/` spelling kept,
+/// known inner segments canonicalized), path-safety checked.
 #[must_use]
 pub fn clone_target(mod_folder: &Path, inner: &str) -> Option<PathBuf> {
-    crate::pak::safe_join(&mod_folder.join("Data"), inner)
+    crate::pak::safe_join(
+        &crate::paths::existing_child_ci(mod_folder, "Data"),
+        &crate::paths::canonical_inner_path(inner),
+    )
 }
 
-/// Write `bytes` to `base/<inner>` preserving the inner path,
-/// creating directories. Returns `Ok(false)` without writing
-/// when the target exists and `overwrite` is false (the GUI
-/// confirms, then retries with `overwrite`).
+/// Write `bytes` to `base/<inner>` preserving the inner path
+/// (known KCD2 segments in canonical casing), creating
+/// directories. Returns `Ok(false)` without writing when the
+/// target exists and `overwrite` is false (the GUI confirms,
+/// then retries with `overwrite`).
 pub fn write_preserving(base: &Path, inner: &str, bytes: &[u8], overwrite: bool) -> Result<bool> {
-    crate::pak::write_file_under(base, inner, bytes, overwrite)
+    crate::pak::write_file_under(
+        base,
+        &crate::paths::canonical_inner_path(inner),
+        bytes,
+        overwrite,
+    )
 }
 
 /// Generic XML document for the Files editor: any well-formed

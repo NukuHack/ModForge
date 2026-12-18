@@ -477,13 +477,14 @@ fn fnv1a_update(mut hash: u64, data: &[u8]) -> u64 {
     hash
 }
 
-/// Entries in canonical write order: normalized (`/` separators)
-/// names, sorted. Shared by the writer and read-back verification
-/// so both agree on what a correct pak contains.
+/// Entries in canonical write order: normalized (`/`
+/// separators, known KCD2 directory segments in vanilla
+/// casing) names, sorted. Shared by the writer and read-back
+/// verification so both agree on what a correct pak contains.
 fn canonical_entries(entries: &[(String, Vec<u8>)]) -> Vec<(String, &[u8])> {
     let mut sorted: Vec<(String, &[u8])> = entries
         .iter()
-        .map(|(name, data)| (name.replace('\\', "/"), data.as_slice()))
+        .map(|(name, data)| (crate::paths::canonical_inner_path(name), data.as_slice()))
         .collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     sorted

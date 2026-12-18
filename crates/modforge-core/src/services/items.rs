@@ -4,8 +4,7 @@ use crate::pak::{map_entries_parallel_budget, safe_join};
 use crate::paths::mod_staging;
 use crate::storm::Storm;
 use crate::util::{
-    capital_start, mod_xml_file, os_string, random_string, stem_of, write_xml, XmlFileNaming,
-    STORM_HEADER,
+    mod_xml_file, os_string, random_string, stem_of, write_xml, XmlFileNaming, STORM_HEADER,
 };
 use crate::xml::{parse, XmlNode};
 use indexmap::IndexMap;
@@ -695,22 +694,16 @@ pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
 /// into `<modid>.pak` instead of recreating every source pak.
 #[must_use]
 pub fn export_stem(item_path: &ItemPath, mod_id: &str) -> String {
-    const VANILLA: &[&str] = &[
-        "tables",
-        "ipl_gamedata",
-        "ipl_textures",
-        "scripts",
-        "animations",
-        "textures",
-        "sounds",
-        "shaders",
-        "music",
-        "data",
-    ];
     match item_path.pak_stem() {
+        // Vanilla origin paks keep their name, in canonical
+        // casing (`tables.pak` exports as `Tables.pak`).
+        Some(stem) if crate::paths::canonical_pak_stem(stem).is_some() => {
+            crate::paths::canonical_pak_stem(stem)
+                .expect("checked is_some")
+                .to_owned()
+        }
         Some(stem)
-            if VANILLA.iter().any(|v| stem.eq_ignore_ascii_case(v))
-                || stem == mod_id
+            if stem == mod_id
                 || stem
                     .strip_prefix(mod_id)
                     .is_some_and(|rest| rest.starts_with("_dup")) =>
@@ -740,11 +733,13 @@ pub fn output_file(game_dir: &str, item_path: &ItemPath, mod_id: &str) -> PathBu
         .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
         .collect();
     let stage = mod_staging(game_dir, mod_id).join(safe_stem);
-    let inner = if dir_suffix.is_empty() {
+    // Canonical casing for known segments (`libs/tables` ->
+    // `Libs/Tables`), not just a capital first letter.
+    let inner = crate::paths::canonical_inner_path(&if dir_suffix.is_empty() {
         file_name.to_owned()
     } else {
-        format!("{}/{file_name}", capital_start(dir_suffix))
-    };
+        format!("{dir_suffix}/{file_name}")
+    });
     safe_join(&stage, &inner).unwrap_or_else(|| stage.join("apple.txt"))
 }
 

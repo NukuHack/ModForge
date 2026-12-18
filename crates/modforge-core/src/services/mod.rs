@@ -245,7 +245,7 @@ mod tests {
             "my_mod",
         );
         assert!(
-            p.ends_with("Mods/my_mod/Data/_stage/my_mod/Libs/tables/item.xml"),
+            p.ends_with("Mods/my_mod/Data/_stage/my_mod/Libs/Tables/item.xml"),
             "{}",
             p.display()
         );
@@ -309,6 +309,158 @@ mod tests {
             loaded.localizations[&Language::ENGLISH]["xx_my_apple"],
             "My Apple"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Load -> export must not lose anything the model does
+    /// not represent: split DDS, audio, .mtl/.adb/.ent/.lua,
+    /// unknown entries in a staged pak, other localization
+    /// entries, packed voiceover entries. Unedited
+    /// localization pak bytes are preserved exactly, pak
+    /// stems/inner paths come out canonical, and deleting
+    /// the last item rescues the pak's other entries instead
+    /// of pruning the pak whole.
+    #[test]
+    fn export_carries_unrepresented_entries() {
+        let (dir, game) = game_fixture("export-carry");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("Localization/Dialog")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        let perk_xml = br#"<database><perks version="1"><perk perk_id="p1" perk_name="P"/></perks></database>"#.to_vec();
+        crate::pak::write_pak(
+            &mod_dir.join("Data/tables.pak"),
+            &[
+                ("libs/tables/rpg/perk.xml".into(), perk_xml),
+                ("Objects/tex.dds".into(), b"DDS-main".to_vec()),
+                ("Objects/tex.dds.1".into(), b"DDS-mip".to_vec()),
+                ("Objects/tex.dds.a".into(), b"DDS-alpha".to_vec()),
+                ("audio/hit.wav".into(), b"WAV".to_vec()),
+                ("Objects/thing.mtl".into(), b"<Material/>".to_vec()),
+                (
+                    "Animations/Mannequin/ADB/x.adb".into(),
+                    b"<AnimDB/>".to_vec(),
+                ),
+                ("Objects/thing.ent".into(), b"<Entity/>".to_vec()),
+                ("Scripts/Mods/my_mod.lua".into(), b"print(1)".to_vec()),
+                ("unknown/blob.zzz".into(), vec![0u8, 1, 2]),
+                ("libs/ui/textures/icons/a.dds".into(), b"ICON".to_vec()),
+            ],
+        )
+        .unwrap();
+        let loc_table = b"<!-- keep me --><Table><Row><Cell>k2</Cell><Cell>extra</Cell><Cell>v2</Cell><Cell>cell4</Cell></Row><Row><Cell>k1</Cell><Cell/><Cell>v1</Cell></Row></Table>".to_vec();
+        crate::pak::write_pak(
+            &mod_dir.join("Localization/English_xml.pak"),
+            &[
+                ("text__my_mod.xml".into(), loc_table),
+                (
+                    "other.xml".into(),
+                    b"<Table><Row><Cell>k3</Cell><Cell/><Cell>v3</Cell></Row></Table>".to_vec(),
+                ),
+                ("notes.txt".into(), b"translator notes".to_vec()),
+            ],
+        )
+        .unwrap();
+        crate::pak::write_pak(
+            &mod_dir.join("Localization/English.pak"),
+            &[
+                ("Dialog/packed.ogg".into(), b"PACKED".to_vec()),
+                ("Dialog/notes.txt".into(), b"voice notes".to_vec()),
+                ("music.bank".into(), b"BANK".to_vec()),
+            ],
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("Localization/Dialog/loose.ogg"), b"LOOSE").unwrap();
+        let loc_bytes_before = std::fs::read(mod_dir.join("Localization/English_xml.pak")).unwrap();
+
+        let mut m = load_mod(&mod_dir).unwrap();
+        assert_eq!(m.items.len(), 1, "{:?}", m.items.len());
+        assert_eq!(m.icons.len(), 1);
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+
+        // Canonical pak stem, old casing gone, nothing lost.
+        assert!(!mod_dir.join("Data/tables.pak").exists());
+        let entries = read_entries(&mod_dir.join("Data/Tables.pak")).unwrap();
+        let by_name: std::collections::BTreeMap<&str, &[u8]> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.data.as_slice()))
+            .collect();
+        for (name, bytes) in [
+            ("Objects/tex.dds", &b"DDS-main"[..]),
+            ("Objects/tex.dds.1", &b"DDS-mip"[..]),
+            ("Objects/tex.dds.a", &b"DDS-alpha"[..]),
+            ("audio/hit.wav", &b"WAV"[..]),
+            ("Objects/thing.mtl", &b"<Material/>"[..]),
+            ("Animations/Mannequin/ADB/x.adb", &b"<AnimDB/>"[..]),
+            ("Objects/thing.ent", &b"<Entity/>"[..]),
+            ("Scripts/Mods/my_mod.lua", &b"print(1)"[..]),
+            ("unknown/blob.zzz", &b"\x00\x01\x02"[..]),
+            ("Libs/UI/Textures/Icons/a.dds", &b"ICON"[..]),
+        ] {
+            assert_eq!(by_name.get(name), Some(&bytes), "{name} in {by_name:?}");
+        }
+        assert!(
+            by_name.contains_key("Libs/Tables/rpg/perk__my_mod.xml"),
+            "{by_name:?}"
+        );
+        // Unedited localization pak: byte-identical.
+        assert_eq!(
+            std::fs::read(mod_dir.join("Localization/English_xml.pak")).unwrap(),
+            loc_bytes_before
+        );
+        // Voiceover: loose packed, packed/non-ogg carried.
+        let voice = read_entries(&mod_dir.join("Localization/English.pak")).unwrap();
+        let voice_names: Vec<&str> = voice.iter().map(|e| e.name.as_str()).collect();
+        for name in [
+            "Dialog/loose.ogg",
+            "Dialog/packed.ogg",
+            "Dialog/notes.txt",
+            "music.bank",
+        ] {
+            assert!(voice_names.contains(&name), "{name} in {voice_names:?}");
+        }
+
+        // Edited localization: generated tables regenerate,
+        // other entries still carry.
+        m.localizations
+            .get_mut(&Language::ENGLISH)
+            .unwrap()
+            .insert("k1".into(), "v1-edited".into());
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        let loc = read_entries(&mod_dir.join("Localization/English_xml.pak")).unwrap();
+        let loc_names: Vec<&str> = loc.iter().map(|e| e.name.as_str()).collect();
+        assert!(loc_names.contains(&"other.xml"), "{loc_names:?}");
+        assert!(loc_names.contains(&"notes.txt"), "{loc_names:?}");
+        let generated = loc.iter().find(|e| e.name == "text__my_mod.xml").unwrap();
+        assert!(
+            String::from_utf8_lossy(&generated.data).contains("v1-edited"),
+            "{}",
+            String::from_utf8_lossy(&generated.data)
+        );
+
+        // Deleting the last item/icon must not prune the pak
+        // whole: represented entries go, the rest stays.
+        m.items.clear();
+        m.icons.clear();
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        let entries = read_entries(&mod_dir.join("Data/Tables.pak")).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(
+            !names.contains(&"Libs/Tables/rpg/perk__my_mod.xml"),
+            "{names:?}"
+        );
+        for name in [
+            "Objects/tex.dds.1",
+            "Scripts/Mods/my_mod.lua",
+            "unknown/blob.zzz",
+        ] {
+            assert!(names.contains(&name), "{name} in {names:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

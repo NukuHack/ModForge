@@ -110,13 +110,150 @@ fn manifest_modid(text: &str) -> Option<String> {
     let end = text[start..].find("</modid>")? + start;
     Some(text[start..end].trim().to_owned())
 }
+/// Existing child of `parent` named `name`, matched
+/// case-insensitively when the exact name is absent (a mod
+/// shipped with `data/` or `localization/` on a case-sensitive
+/// filesystem must not grow a second `Data/` beside it).
+/// Falls back to `parent/name` when nothing matches, so
+/// not-yet-created paths keep their canonical spelling. No
+/// on-disk rename is ever implied by this lookup.
+#[must_use]
+pub fn existing_child_ci(parent: &std::path::Path, name: &str) -> PathBuf {
+    let exact = parent.join(name);
+    if exact.symlink_metadata().is_ok() {
+        return exact;
+    }
+    if let Ok(rd) = std::fs::read_dir(parent) {
+        let mut matches: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+            })
+            .collect();
+        matches.sort();
+        if let Some(found) = matches.into_iter().next() {
+            return found;
+        }
+    }
+    exact
+}
+
+/// Canonical casing for a pak inner path: known KCD2
+/// directory segments get their vanilla spelling
+/// (`libs/tables` -> `Libs/Tables`, `libs/ui/textures/icons`
+/// -> `Libs/UI/Textures/Icons`), everything else — unknown
+/// directories and the file name itself — is verbatim.
+/// Lookup everywhere stays case-insensitive; this only
+/// decides what ModForge *writes*.
+#[must_use]
+pub fn canonical_inner_path(inner: &str) -> String {
+    // (parent segment lowercased, segment lowercased) ->
+    // canonical; "" parent = pak root. Context matters: a
+    // bare `tables/` folder is not `Libs/Tables`.
+    const SEGMENTS: &[(&str, &str, &str)] = &[
+        ("", "libs", "Libs"),
+        ("", "scripts", "Scripts"),
+        ("", "localization", "Localization"),
+        ("", "data", "Data"),
+        ("", "objects", "Objects"),
+        ("", "animations", "Animations"),
+        ("", "sounds", "Sounds"),
+        ("", "music", "Music"),
+        ("", "levels", "Levels"),
+        ("data", "libs", "Libs"),
+        ("data", "scripts", "Scripts"),
+        ("data", "objects", "Objects"),
+        ("data", "animations", "Animations"),
+        ("data", "sounds", "Sounds"),
+        ("data", "music", "Music"),
+        ("libs", "tables", "Tables"),
+        ("libs", "ui", "UI"),
+        ("libs", "flownodes", "FlowNodes"),
+        ("libs", "storm", "Storm"),
+        ("ui", "textures", "Textures"),
+        ("textures", "icons", "Icons"),
+        ("scripts", "mods", "Mods"),
+        ("scripts", "entities", "Entities"),
+        ("scripts", "quests", "Quests"),
+        ("animations", "mannequin", "Mannequin"),
+        ("mannequin", "adb", "ADB"),
+        ("localization", "dialog", "Dialog"),
+    ];
+    let normalized = inner.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').collect();
+    let dir_count = parts.len().saturating_sub(1);
+    let mut out: Vec<String> = Vec::with_capacity(parts.len());
+    for (i, part) in parts.iter().enumerate() {
+        if i >= dir_count {
+            out.push((*part).to_owned());
+            continue;
+        }
+        let parent = if i == 0 {
+            String::new()
+        } else {
+            parts[i - 1].to_lowercase()
+        };
+        let canonical = SEGMENTS
+            .iter()
+            .find(|(p, lower, _)| *p == parent && part.eq_ignore_ascii_case(lower))
+            .map(|(_, _, canonical)| *canonical)
+            .or_else(|| {
+                // Localization/<Language>/Dialog
+                (parent == "localization")
+                    .then(|| {
+                        Language::valid().find(|l| {
+                            l.pak_stem().eq_ignore_ascii_case(part)
+                                || l.name().eq_ignore_ascii_case(part)
+                        })
+                    })
+                    .flatten()
+                    .map(|l| l.pak_stem())
+            })
+            .or_else(|| {
+                // Dialog directly under a language folder.
+                Language::valid()
+                    .any(|l| l.pak_stem().eq_ignore_ascii_case(&parent))
+                    .then_some("Dialog")
+                    .filter(|_| part.eq_ignore_ascii_case("dialog"))
+            });
+        out.push(canonical.unwrap_or(part).to_owned());
+    }
+    out.join("/")
+}
+
+/// Canonical stem for a vanilla pak (`tables` -> `Tables`,
+/// `ipl_gamedata` -> `IPL_GameData`); `None` for non-vanilla
+/// stems, which keep their own spelling.
+#[must_use]
+pub fn canonical_pak_stem(stem: &str) -> Option<&'static str> {
+    const VANILLA: &[(&str, &str)] = &[
+        ("tables", "Tables"),
+        ("ipl_gamedata", "IPL_GameData"),
+        ("ipl_textures", "IPL_Textures"),
+        ("scripts", "Scripts"),
+        ("animations", "Animations"),
+        ("textures", "Textures"),
+        ("sounds", "Sounds"),
+        ("shaders", "Shaders"),
+        ("music", "Music"),
+        // The loose-files pak is lowercase in the wild and in
+        // every ModForge export so far; keep it.
+        ("data", "data"),
+    ];
+    VANILLA
+        .iter()
+        .find(|(lower, _)| stem.eq_ignore_ascii_case(lower))
+        .map(|(_, canonical)| *canonical)
+}
+
 #[must_use]
 pub fn mod_data_dir(game: &str, mod_id: &str) -> PathBuf {
-    mod_folder(game, mod_id).join("Data")
+    existing_child_ci(&mod_folder(game, mod_id), "Data")
 }
 #[must_use]
 pub fn mod_local_dir(game: &str, mod_id: &str) -> PathBuf {
-    mod_folder(game, mod_id).join("Localization")
+    existing_child_ci(&mod_folder(game, mod_id), "Localization")
 }
 #[must_use]
 pub fn mod_staging(game: &str, mod_id: &str) -> PathBuf {
@@ -195,6 +332,62 @@ mod tests {
             dir.join("Mods/kosovo")
         );
         assert_eq!(mod_folder(&game, "new_mod"), dir.join("Mods/new_mod"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canonical_casing() {
+        assert_eq!(
+            canonical_inner_path("libs/tables/rpg/perk.xml"),
+            "Libs/Tables/rpg/perk.xml"
+        );
+        assert_eq!(
+            canonical_inner_path(r"LIBS\UI\textures\ICONS\Perks\a.dds"),
+            "Libs/UI/Textures/Icons/Perks/a.dds"
+        );
+        assert_eq!(
+            canonical_inner_path("scripts/mods/my_mod.lua"),
+            "Scripts/Mods/my_mod.lua"
+        );
+        assert_eq!(
+            canonical_inner_path("localization/english/dialog/line.ogg"),
+            "Localization/English/Dialog/line.ogg"
+        );
+        // Unknown segments and the file name stay verbatim.
+        assert_eq!(
+            canonical_inner_path("Objects/MyThing/Custom.XML"),
+            "Objects/MyThing/Custom.XML"
+        );
+        assert_eq!(canonical_inner_path("readme.txt"), "readme.txt");
+        // Context-free segments are not canonicalized.
+        assert_eq!(canonical_inner_path("tables/items.tbl"), "tables/items.tbl");
+        assert_eq!(canonical_pak_stem("tables"), Some("Tables"));
+        assert_eq!(canonical_pak_stem("TABLES"), Some("Tables"));
+        assert_eq!(canonical_pak_stem("ipl_gamedata"), Some("IPL_GameData"));
+        assert_eq!(canonical_pak_stem("data"), Some("data"));
+        assert_eq!(canonical_pak_stem("my_mod"), None);
+    }
+
+    #[test]
+    fn existing_child_ci_finds_lowercase_dirs() {
+        let dir = crate::util::temp_dir("child-ci");
+        std::fs::create_dir_all(dir.join("Mods/my_mod/data")).unwrap();
+        std::fs::create_dir_all(dir.join("Mods/my_mod/localization")).unwrap();
+        let game = dir.to_string_lossy().into_owned();
+        assert_eq!(
+            mod_data_dir(&game, "my_mod"),
+            dir.join("Mods/my_mod/data"),
+            "existing lowercase dir is used, not duplicated"
+        );
+        assert_eq!(
+            mod_local_dir(&game, "my_mod"),
+            dir.join("Mods/my_mod/localization")
+        );
+        // Nothing on disk yet: canonical spelling.
+        assert_eq!(
+            mod_data_dir(&game, "new_mod"),
+            dir.join("Mods/new_mod/Data")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
