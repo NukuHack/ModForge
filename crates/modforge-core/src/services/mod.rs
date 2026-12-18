@@ -158,7 +158,7 @@ mod tests {
         item.body = crate::model::ItemBody::Storm(Storm::default());
         m.items.push(item);
         write_mod_items(&m, &game.to_string_lossy()).unwrap();
-        let staged = game.join("Mods/my_mod/Data/_stage/x/Libs/Storm/my__custom_storm.xml");
+        let staged = game.join("Mods/my_mod/Data/_stage/my_mod/Libs/Storm/my__custom_storm.xml");
         assert!(staged.exists(), "{}", staged.display());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -245,7 +245,7 @@ mod tests {
             "my_mod",
         );
         assert!(
-            p.ends_with("Mods/my_mod/Data/_stage/Weapons/Libs/tables/item.xml"),
+            p.ends_with("Mods/my_mod/Data/_stage/my_mod/Libs/tables/item.xml"),
             "{}",
             p.display()
         );
@@ -260,7 +260,7 @@ mod tests {
             &ItemPath::parse("x.pak:Libs/UI/Textures/../../../../pwn.dds"),
             "my_mod",
         );
-        assert!(p.ends_with("_stage/x/apple.txt"), "{}", p.display());
+        assert!(p.ends_with("_stage/my_mod/apple.txt"), "{}", p.display());
         let p = output_file("/game", &ItemPath::parse("x.pak:/etc/passwd"), "my_mod");
         assert!(p.to_string_lossy().contains("_stage"), "{}", p.display());
     }

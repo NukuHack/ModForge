@@ -375,13 +375,18 @@ fn export_parity_exclusions_and_languages() {
         entry_names(&mod_dir.join("Data/data.pak")).unwrap(),
         ["Libs/Tables/rpg/perk.xml", "Objects/a.dds"]
     );
-    // second export after removing sources prunes stale paks
+    // packed loose sources are removed; data.pak is the copy now
+    assert!(!mod_dir.join("Data/Objects/a.dds").exists());
+    assert!(!mod_dir.join("Data/Libs/Tables/rpg/perk.xml").exists());
+    // second export carries data.pak (not pruned), stale
+    // voiceover pak prunes after its sources are removed
     std::fs::remove_dir_all(mod_dir.join("Localization/German")).unwrap();
-    std::fs::remove_file(mod_dir.join("Data/Objects/a.dds")).unwrap();
-    std::fs::remove_file(mod_dir.join("Data/Libs/Tables/rpg/perk.xml")).unwrap();
     export_mod(&m, &game.to_string_lossy(), &dir.join("config")).unwrap();
     assert!(!mod_dir.join("Localization/German.pak").exists());
-    assert!(!mod_dir.join("Data/data.pak").exists());
+    assert_eq!(
+        entry_names(&mod_dir.join("Data/data.pak")).unwrap(),
+        ["Libs/Tables/rpg/perk.xml", "Objects/a.dds"]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

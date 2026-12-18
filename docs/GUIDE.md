@@ -57,8 +57,11 @@ imported.
 
 *Technical:* rows are fingerprinted by sorted attribute name/value pairs; identity
 is (table class, id). Export stages files under `Data/_stage/`, packs patch tables
-as `<table>__<modid>.xml` inside origin-named paks (`Tables.pak`, `data.pak`, …),
-packs loose files under `Data/` into `data.pak`, voiceover `.ogg` into the matching
+as `<table>__<modid>.xml` inside origin-named vanilla paks (`Tables.pak`, …;
+rows from a source mod's pak consolidate into `<modid>.pak`, duplicate-id
+rows kept from several mods into `<modid>_dup<N>.pak`),
+packs loose files under `Data/` into `data.pak` and removes the packed
+loose copies (re-export carries the pak), voiceover `.ogg` into the matching
 `<Language>.pak` (stored uncompressed, as the game expects for audio), and bumps
 the mod version automatically if the exported paks actually changed.
 
@@ -470,10 +473,11 @@ Settings also has the **Check for updates on startup** toggle (inert while
   `mod_order.txt`, config files — a mod made here is a normal mod, and mods made
   elsewhere load here. Data formats match the original Java version too, so old
   configs/settings carry over.
-- **Deliberate non-compliance:** paks stay deflated with origin names
+- **Deliberate non-compliance:** paks stay deflated with vanilla origin names
   (`Tables.pak`, `data.pak`) instead of the Workshop's stored single
   `<modid>.pak` — the game allows hundreds of paks per mod, and origin names make
-  conflicts readable. Use Merge Paks if you need the Workshop form.
+  conflicts readable. Source-mod paks from a merge consolidate into
+  `<modid>.pak`. Use Merge Paks if you need the Workshop form.
 - **Safety caps:** archive entry count/size limits, path-escape protection,
   mod-id rule (`^[a-z][a-z_]{0,63}$`) enforced before the game can ignore your mod.
 - **Update check / network:** see [SECURITY.md](SECURITY.md). Local/dev

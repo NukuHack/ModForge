@@ -71,7 +71,44 @@ pub fn mods_dir(game: &str) -> PathBuf {
 }
 #[must_use]
 pub fn mod_folder(game: &str, mod_id: &str) -> PathBuf {
-    mods_dir(game).join(mod_id)
+    let root = mods_dir(game);
+    let exact = root.join(mod_id);
+    if exact.is_dir() {
+        return exact;
+    }
+    // Folder name need not equal modid (Bacchus/ vs bacchus,
+    // kosovo/ vs veteran_od_kosova_pole): resolve by manifest
+    // modid, then case-insensitive folder name, so merge/export
+    // find the real folder on case-sensitive filesystems.
+    let mut case_match = None;
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        let mut dirs: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            if std::fs::read_to_string(dir.join("mod.manifest"))
+                .is_ok_and(|t| manifest_modid(&t).is_some_and(|id| id == mod_id))
+            {
+                return dir;
+            }
+            if case_match.is_none()
+                && dir
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(mod_id))
+            {
+                case_match = Some(dir);
+            }
+        }
+    }
+    case_match.unwrap_or(exact)
+}
+
+fn manifest_modid(text: &str) -> Option<String> {
+    let start = text.find("<modid>")? + "<modid>".len();
+    let end = text[start..].find("</modid>")? + start;
+    Some(text[start..end].trim().to_owned())
 }
 #[must_use]
 pub fn mod_data_dir(game: &str, mod_id: &str) -> PathBuf {
@@ -128,6 +165,31 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         assert!(!is_mods_only_workspace(&empty.to_string_lossy()));
         assert_eq!(mods_dir(&empty.to_string_lossy()), empty.join("Mods"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mod_folder_resolves_folder_name_mismatch() {
+        let dir = crate::util::temp_dir("folder-resolve");
+        std::fs::create_dir_all(dir.join("Mods/Bacchus")).unwrap();
+        std::fs::write(
+            dir.join("Mods/Bacchus/mod.manifest"),
+            "<kcd_mod><info><modid>bacchus</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("Mods/kosovo")).unwrap();
+        std::fs::write(
+            dir.join("Mods/kosovo/mod.manifest"),
+            "<kcd_mod><info><modid>veteran_od_kosova_pole</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        let game = dir.to_string_lossy().into_owned();
+        assert_eq!(mod_folder(&game, "bacchus"), dir.join("Mods/Bacchus"));
+        assert_eq!(
+            mod_folder(&game, "veteran_od_kosova_pole"),
+            dir.join("Mods/kosovo")
+        );
+        assert_eq!(mod_folder(&game, "new_mod"), dir.join("Mods/new_mod"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

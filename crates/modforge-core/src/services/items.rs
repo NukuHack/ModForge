@@ -689,10 +689,42 @@ pub fn deep_copy_item(src: &ModItem, target_mod: &ModData) -> ModItem {
 
 // ── Item writing / export staging ─────────────────────────────────────────
 
+/// Export pak stem for an item/icon: vanilla origin paks keep
+/// their name (conflicts stay readable); anything else — a
+/// source mod's pak carried through a merge — consolidates
+/// into `<modid>.pak` instead of recreating every source pak.
+#[must_use]
+pub fn export_stem(item_path: &ItemPath, mod_id: &str) -> String {
+    const VANILLA: &[&str] = &[
+        "tables",
+        "ipl_gamedata",
+        "ipl_textures",
+        "scripts",
+        "animations",
+        "textures",
+        "sounds",
+        "shaders",
+        "music",
+        "data",
+    ];
+    match item_path.pak_stem() {
+        Some(stem)
+            if VANILLA.iter().any(|v| stem.eq_ignore_ascii_case(v))
+                || stem == mod_id
+                || stem
+                    .strip_prefix(mod_id)
+                    .is_some_and(|rest| rest.starts_with("_dup")) =>
+        {
+            stem.to_owned()
+        }
+        _ => mod_id.to_owned(),
+    }
+}
+
 /// Staging path for an item/icon path: `_stage/<pakStem>/<dir>/<file>`.
 #[must_use]
 pub fn output_file(game_dir: &str, item_path: &ItemPath, mod_id: &str) -> PathBuf {
-    let pak_stem = item_path.pak_stem().unwrap_or(mod_id).to_owned();
+    let pak_stem = export_stem(item_path, mod_id);
     let inner = item_path.inner();
     let (dir_suffix, file_name) = inner
         .rfind('/')
@@ -892,15 +924,36 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
     items.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
     // group table rows by staging file (IndexMap: deterministic order)
     let mut by_file: IndexMap<PathBuf, Vec<&ModItem>> = IndexMap::new();
+    // Duplicate class+id rows kept from several source mods must
+    // not collapse into one patch file (write_table_file replaces
+    // same tag+id): extras stage into `<modid>_dup<N>` paks.
+    let mut seen: std::collections::HashMap<(PathBuf, &'static str, String), usize> =
+        std::collections::HashMap::new();
+    let mut dup_items: Vec<ModItem> = Vec::new();
     for item in items {
         if item.entry.is_file_handler() {
             write_file_handler_item(game_dir, mod_data, item)?;
         } else {
-            by_file
-                .entry(table_output_file(game_dir, mod_data, item))
-                .or_default()
-                .push(item);
+            let out = table_output_file(game_dir, mod_data, item);
+            let n = seen
+                .entry((out.clone(), item.entry.class, item.id.clone()))
+                .or_insert(0);
+            *n += 1;
+            if *n > 1 {
+                let mut dup = item.clone();
+                dup.path
+                    .set_pak(Some(&format!("{}_dup{}.pak", mod_data.id, *n)));
+                dup_items.push(dup);
+            } else {
+                by_file.entry(out).or_default().push(item);
+            }
         }
+    }
+    for item in &dup_items {
+        by_file
+            .entry(table_output_file(game_dir, mod_data, item))
+            .or_default()
+            .push(item);
     }
     for (out, rows) in &by_file {
         write_table_file(out, rows)?;

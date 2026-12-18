@@ -1740,6 +1740,18 @@ mod tests {
         let config = dir.join("config");
         let a = perk_mod("a", "Tables.pak:Libs/Tables/rpg/perk.xml", "one");
         let b = perk_mod("b", "Other.pak:Libs/Tables/rpg/perk.xml", "two");
+        for (id, rel, body) in [
+            (
+                "a",
+                "Data/Libs/UI/Textures/Icons/Perks/a.dds",
+                b"DDS-A" as &[u8],
+            ),
+            ("b", "Data/Scripts/b.lua", b"-- b"),
+        ] {
+            let path = dir.join(format!("Mods/{id}/{rel}"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
         let p = plan(&[&a, &b], &game);
         let mut ch = HashMap::new();
         for c in &p.conflicts {
@@ -1752,6 +1764,17 @@ mod tests {
         apply_copies(&folder, &out.copies, &out.provenance).unwrap();
         crate::services::write_manifest(&game, &out.data).unwrap();
         crate::services::export_mod(&out.data, &game, &config).unwrap();
+        // Consolidated: no source pak recreated, duplicate row in
+        // its own dup pak, loose files packed into data.pak and
+        // their loose copies removed.
+        let mut paks: Vec<String> = std::fs::read_dir(folder.join("Data"))
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .filter(|n| crate::util::ends_with_ignore_case(n, ".pak"))
+            .collect();
+        paks.sort();
+        assert_eq!(paks, ["Tables.pak", "data.pak", "merged.pak"]);
+        assert!(!folder.join("Data/Libs").exists(), "loose DDS packed away");
         let loaded = crate::services::load_mod(&folder).unwrap();
         assert_eq!(
             loaded.items.len(),

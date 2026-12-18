@@ -10,7 +10,7 @@ use crate::util::os_string;
 use std::path::{Path, PathBuf};
 
 use super::icons::write_mod_icons;
-use super::items::write_mod_items;
+use super::items::{export_stem, write_mod_items};
 
 // ── Export ────────────────────────────────────────────────────────────────
 
@@ -45,9 +45,7 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
     if !mod_data.items.is_empty() || !mod_data.icons.is_empty() {
         let mut stems: Vec<String> = Vec::new();
         let mut add_stem = |path: &crate::model::ItemPath| {
-            let stem = path
-                .pak_stem()
-                .unwrap_or(&mod_data.id)
+            let stem = export_stem(path, &mod_data.id)
                 .chars()
                 .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
                 .collect::<String>();
@@ -114,11 +112,13 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
     }
     // Loose Data/ files pack into data.pak.
     let data = mod_data_dir(game_dir, &mod_data.id);
-    if data.is_dir()
-        && any_file(&data, |f| {
-            f.strip_prefix(&data)
-                .is_ok_and(|r| loose_data_included(&data, &r.to_string_lossy().replace('\\', "/")))
-        })
+    if data.join("data.pak").is_file()
+        || (data.is_dir()
+            && any_file(&data, |f| {
+                f.strip_prefix(&data).is_ok_and(|r| {
+                    loose_data_included(&data, &r.to_string_lossy().replace('\\', "/"))
+                })
+            }))
     {
         writes.push(data.join("data.pak"));
     }
@@ -453,7 +453,15 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
             .is_ok_and(|r| loose_data_included(&data, &r.to_string_lossy().replace('\\', "/")))
     });
     if !has_loose {
-        return Ok(Vec::new());
+        // Already packed by an earlier export (loose sources are
+        // removed after packing): carry data.pak so stale-prune
+        // does not delete the mod's only copy.
+        let dest = data.join("data.pak");
+        return Ok(if dest.is_file() {
+            vec![dest]
+        } else {
+            Vec::new()
+        });
     }
     // Collect entries ourselves so each loose patch-table XML
     // gets its 0-byte .tbl shadow generated into the pak (unless
@@ -464,17 +472,33 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     files.sort();
     let dest = data.join("data.pak");
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    for file in files {
-        if file == dest {
+    // Carry entries packed by an earlier export (their loose
+    // sources are gone); new loose files override by path.
+    if dest.is_file() {
+        let mut carried = Vec::new();
+        let _ = crate::pak::read_entries_each(
+            &dest,
+            |_| true,
+            |name, data| {
+                if let Some(Ok(data)) = data {
+                    carried.push((name.to_owned(), data));
+                }
+            },
+        );
+        entries.extend(carried);
+    }
+    for file in &files {
+        if *file == dest {
             continue;
         }
         let rel = file
             .strip_prefix(&data)
-            .unwrap_or(&file)
+            .unwrap_or(file)
             .to_string_lossy()
             .replace('\\', "/");
         if loose_data_included(&data, &rel) {
-            entries.push((rel, std::fs::read(&file)?));
+            entries.retain(|(n, _)| !n.eq_ignore_ascii_case(&rel));
+            entries.push((rel, std::fs::read(file)?));
         }
     }
     let existing: Vec<String> = entries.iter().map(|(n, _)| n.to_lowercase()).collect();
@@ -496,5 +520,34 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
             .map(|tbl| (tbl, Vec::new())),
     );
     crate::pak::write_pak(&dest, &entries)?;
+    // Packed loose sources are removed (like localization
+    // staging): the pak is the copy now, leaving both duplicates
+    // every DDS/script in the folder. Only files that went into
+    // the pak; excluded files (binary .tbl etc.) stay.
+    for file in &files {
+        if *file == dest {
+            continue;
+        }
+        let rel = file
+            .strip_prefix(&data)
+            .unwrap_or(file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if loose_data_included(&data, &rel) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    prune_empty_dirs(&data);
     Ok(vec![dest])
+}
+
+fn prune_empty_dirs(dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.filter_map(|e| e.ok().map(|e| e.path())) {
+            if entry.is_dir() {
+                prune_empty_dirs(&entry);
+                let _ = std::fs::remove_dir(&entry);
+            }
+        }
+    }
 }
