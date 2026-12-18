@@ -181,12 +181,6 @@ enum FileSrcKind {
 }
 
 impl FileSrc {
-    fn identity(&self) -> String {
-        match &self.kind {
-            FileSrcKind::Loose(p) => p.to_string_lossy().into_owned(),
-            FileSrcKind::Pak(p, inner) => format!("{}:{inner}", p.display()),
-        }
-    }
     fn read(&self) -> Vec<u8> {
         match &self.kind {
             FileSrcKind::Loose(p) => std::fs::read(p).unwrap_or_default(),
@@ -195,6 +189,36 @@ impl FileSrc {
                 .flatten()
                 .unwrap_or_default(),
         }
+    }
+    /// Streamed content hash (never holds a large file in RAM).
+    fn content_hash(&self) -> u64 {
+        use std::io::Read as _;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let feed = |hash: &mut u64, data: &[u8]| {
+            for byte in data {
+                *hash ^= u64::from(*byte);
+                *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        match &self.kind {
+            FileSrcKind::Loose(p) => {
+                if let Ok(mut f) = std::fs::File::open(p) {
+                    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+                    loop {
+                        match f.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => feed(&mut hash, &buf[..n]),
+                        }
+                    }
+                }
+            }
+            FileSrcKind::Pak(p, inner) => {
+                if let Ok(Some((h, _))) = crate::pak::hash_entry(p, inner) {
+                    return h;
+                }
+            }
+        }
+        hash
     }
     fn to_copy(&self, dest: PathBuf) -> LooseCopy {
         match &self.kind {
@@ -211,6 +235,10 @@ pub struct MergeStats {
     pub localization: usize,
     pub icons: usize,
     pub files: usize,
+    /// subset of `files`: textures (.dds incl. split parts, .png, …)
+    pub textures: usize,
+    /// subset of `files`: audio (.ogg/.wav/.bank/…)
+    pub audio: usize,
     /// entries present in several mods with identical content
     pub identical: usize,
     /// items present in several mods that merged without a conflict
@@ -387,7 +415,10 @@ fn sum_by_content(
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let xml = matches!(ext.as_str(), "xml" | "html" | "htm");
+    let xml = matches!(
+        ext.as_str(),
+        "xml" | "html" | "htm" | "ent" | "mtl" | "adb" | "manifest" | "ui"
+    );
     let prefix = comment_prefix(dest).unwrap_or("");
     let line = |text: &str| -> String {
         if xml {
@@ -411,6 +442,57 @@ fn sum_by_content(
         }
     }
     out.into_bytes()
+}
+
+/// Split-DDS part suffix of a dest path: `tex.dds` -> "",
+/// `tex.dds.1` / `tex.dds.a` / `tex.dds.12a` -> ".1" / ".a" /
+/// ".12a", anything else -> None. The whole set (main + mips +
+/// alpha) is one texture and must merge as a unit: picking or
+/// renaming one part without the rest corrupts the texture.
+fn dds_part_suffix(dest: &std::path::Path) -> Option<String> {
+    let name = dest.file_name()?.to_str()?.to_ascii_lowercase();
+    let pos = name.rfind(".dds")?;
+    let suffix = &name[pos + 4..];
+    if suffix.is_empty() {
+        return Some(String::new());
+    }
+    let part = suffix.strip_prefix('.')?;
+    let digits = part.trim_end_matches('a');
+    let alpha = part.len() - digits.len();
+    (alpha <= 1
+        && (digits.is_empty() && alpha == 1
+            || !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())))
+    .then(|| suffix.to_owned())
+}
+
+/// Base dest of a split-DDS part (`tex.dds.1` -> `tex.dds`).
+fn dds_base(dest: &std::path::Path) -> PathBuf {
+    match dds_part_suffix(dest) {
+        Some(suffix) if !suffix.is_empty() => {
+            let text = dest.to_string_lossy();
+            PathBuf::from(&text[..text.len() - suffix.len()])
+        }
+        _ => dest.to_path_buf(),
+    }
+}
+
+fn count_file(stats: &mut MergeStats, dest: &std::path::Path) {
+    stats.files += 1;
+    let name = dest
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().to_ascii_lowercase());
+    if dds_part_suffix(dest).is_some()
+        || [".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tif", ".tiff"]
+            .iter()
+            .any(|e| name.ends_with(e))
+    {
+        stats.textures += 1;
+    } else if [".ogg", ".wav", ".bank", ".mp3", ".flac"]
+        .iter()
+        .any(|e| name.ends_with(e))
+    {
+        stats.audio += 1;
+    }
 }
 
 fn run<S: std::hash::BuildHasher>(
@@ -952,108 +1034,199 @@ fn run<S: std::hash::BuildHasher>(
                 kind,
             });
         }
+        // Group dests into merge units: a split-DDS set
+        // (tex.dds + .1/.a/.1a parts) is one unit, everything
+        // else is a single-file unit. Collision, identical
+        // dedupe and strategies all act on the whole unit, so
+        // a texture is never half one mod's and half another's,
+        // and keep-all renames every part together.
+        let mut unit_order: Vec<String> = Vec::new();
+        // unit key -> per-mod variants: (mod, [(suffix, src)])
+        type Variant = (usize, Vec<(String, FileSrc)>);
+        let mut units: HashMap<String, Vec<Variant>> = HashMap::new();
+        for key in &file_order {
+            let Some(srcs) = files.get(key) else { continue };
+            for src in srcs {
+                let (unit_key, suffix) = match dds_part_suffix(&src.dest) {
+                    Some(suffix) => (
+                        dds_base(&src.dest)
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .to_ascii_lowercase(),
+                        suffix,
+                    ),
+                    None => (key.clone(), String::new()),
+                };
+                if !units.contains_key(&unit_key) {
+                    unit_order.push(unit_key.clone());
+                }
+                let variants = units.entry(unit_key).or_default();
+                match variants.iter_mut().find(|(m, _)| *m == src.mod_index) {
+                    Some((_, parts)) => {
+                        // same mod, same part twice (loose + pak):
+                        // keep the first, they target one dest
+                        if !parts.iter().any(|(suf, _)| *suf == suffix) {
+                            parts.push((suffix, src.clone()));
+                        }
+                    }
+                    None => variants.push((src.mod_index, vec![(suffix, src.clone())])),
+                }
+            }
+        }
         // every dest name that exists, so keep-all renames never
         // collide with a real file or each other
         let mut reserved: HashSet<String> = file_order.iter().cloned().collect();
-        let (mut n_whatever, mut n_keep_all, mut n_sum_by, mut n_binary_fallback) =
-            (0usize, 0usize, 0usize, 0usize);
-        for key in &file_order {
-            let Some(srcs) = files.get(key) else {
+        let (mut n_whatever, mut n_keep_all, mut n_sum_by) = (0usize, 0usize, 0usize);
+        for unit_key in &unit_order {
+            let Some(variants) = units.get(unit_key) else {
                 continue;
             };
-            // same mod listed twice / same source file: dedupe first
-            let mut uniq: Vec<&FileSrc> = Vec::new();
-            for s in srcs {
-                if !uniq.iter().any(|u| u.identity() == s.identity()) {
-                    uniq.push(s);
+            // group identical variants: same part set, same sizes,
+            // same streamed hashes — size checked before hashing,
+            // contents never held in RAM (sum-by text excepted)
+            type Sig = Vec<(String, u64, u64)>;
+            let sig_of = |parts: &[(String, FileSrc)]| -> Sig {
+                let mut sig: Sig = parts
+                    .iter()
+                    .map(|(suf, src)| (suf.clone(), src.size, src.content_hash()))
+                    .collect();
+                sig.sort();
+                sig
+            };
+            let mut groups: Vec<(Sig, Vec<&Variant>)> = Vec::new();
+            if variants.len() == 1 {
+                groups.push((Vec::new(), vec![&variants[0]]));
+            } else {
+                for v in variants {
+                    // cheap pre-check: differing part/size layout
+                    // cannot be identical, skip hashing those
+                    let layout: Vec<(String, u64)> = {
+                        let mut l: Vec<_> =
+                            v.1.iter()
+                                .map(|(suf, src)| (suf.clone(), src.size))
+                                .collect();
+                        l.sort();
+                        l
+                    };
+                    let found = groups.iter_mut().find(|g| {
+                        g.0.len() == layout.len()
+                            && g.0
+                                .iter()
+                                .zip(&layout)
+                                .all(|(a, b)| a.0 == b.0 && a.1 == b.1)
+                            && g.0 == sig_of(&v.1)
+                    });
+                    match found {
+                        Some(g) => g.1.push(v),
+                        None => groups.push((sig_of(&v.1), vec![v])),
+                    }
                 }
             }
-            let first = uniq[0];
-            // group identical contents: dedupe under every strategy
-            // size first: only same-size candidates are read and
-            // compared, so a huge unique pak entry is never
-            // decompressed just to prove it does not collide
-            let mut groups: Vec<(Vec<u8>, Vec<&FileSrc>)> = Vec::new();
-            for s in &uniq {
-                if uniq.len() == 1 {
-                    groups.push((Vec::new(), vec![s]));
-                    break;
+            let first_variant = &groups[0].1[0].1;
+            let base_dest = dds_base(&first_variant[0].1.dest);
+            let dest_s = base_dest.to_string_lossy().replace('\\', "/");
+            let is_dds_set = first_variant.len() > 1
+                || variants.iter().any(|(_, parts)| parts.len() > 1)
+                || dds_part_suffix(&first_variant[0].1.dest).is_some_and(|suf| !suf.is_empty());
+            let emit = |r: &mut Run,
+                        copies: &mut Vec<LooseCopy>,
+                        parts: &[(String, FileSrc)],
+                        rename_base: Option<PathBuf>| {
+                for (suffix, src) in parts {
+                    let dest = match &rename_base {
+                        Some(base) => {
+                            let mut text = base.to_string_lossy().into_owned();
+                            text.push_str(suffix);
+                            PathBuf::from(text)
+                        }
+                        None => src.dest.clone(),
+                    };
+                    count_file(&mut r.stats, &dest);
+                    copies.push(src.to_copy(dest));
                 }
-                let data = s.read();
-                if let Some(g) = groups.iter_mut().find(|g| g.0 == data) {
-                    g.1.push(s);
-                } else {
-                    groups.push((data, vec![s]));
-                }
-            }
+            };
             if groups.len() == 1 {
-                if uniq.len() > 1 {
+                if variants.len() > 1 {
                     r.stats.identical += 1;
                 }
-                r.stats.files += 1;
-                copies.push(first.to_copy(first.dest.clone()));
+                emit(&mut r, &mut copies, first_variant, None);
                 continue;
             }
-            let ckey = ConflictKey::File(key.clone());
-            // per-file pick/strategy overrides the apply-all strategy
+            let ckey = ConflictKey::File(unit_key.clone());
             let strategy = match choices.get(&ckey) {
                 Some(Choice::Loose(s)) => *s,
                 _ => options.loose,
             };
             if let Some(Choice::Mod(want)) = choices.get(&ckey)
-                && let Some(s) = uniq.iter().find(|s| s.mod_index == *want)
+                && let Some((_, parts)) = variants.iter().find(|(m, _)| m == want)
             {
-                r.stats.files += 1;
-                copies.push(s.to_copy(s.dest.clone()));
+                emit(&mut r, &mut copies, parts, None);
                 continue;
             }
-            let dest_s = first.dest.to_string_lossy().replace('\\', "/");
+            let variant_label = |parts: &[(String, FileSrc)]| -> String {
+                let bytes: u64 = parts.iter().map(|(_, s)| s.size).sum();
+                if parts.len() > 1 {
+                    format!("{} parts · {bytes} bytes", parts.len())
+                } else {
+                    format!("{bytes} bytes")
+                }
+            };
             match strategy {
                 LooseStrategy::Manual => {
-                    r.stats.files += 1;
                     r.conflicts.push(Conflict {
                         key: ckey,
                         kind: ConflictKind::File,
                         title: dest_s,
-                        context: "loose file".into(),
-                        candidates: uniq
+                        context: if is_dds_set {
+                            "split-DDS texture (whole set)".into()
+                        } else {
+                            "loose file".into()
+                        },
+                        candidates: groups
                             .iter()
-                            .map(|s| Candidate {
-                                mod_index: s.mod_index,
-                                value: format!("{} bytes", s.size),
+                            .map(|g| Candidate {
+                                mod_index: g.1[0].0,
+                                value: variant_label(&g.1[0].1),
                             })
                             .collect(),
                         editable: false,
                     });
-                    copies.push(first.to_copy(first.dest.clone()));
+                    emit(&mut r, &mut copies, first_variant, None);
                 }
                 LooseStrategy::Whatever => {
-                    // last distinct version in merge order wins
-                    let winner = groups.last().expect("groups non-empty").1[0];
+                    let winner = &groups.last().expect("groups non-empty").1[0];
                     n_whatever += 1;
                     r.loose_notes.push(format!(
                         "whatever: {dest_s} <- {} (last in merge order; {} version(s) overwritten)",
-                        mods[winner.mod_index].id,
+                        mods[winner.0].id,
                         groups.len() - 1
                     ));
-                    r.stats.files += 1;
-                    copies.push(winner.to_copy(winner.dest.clone()));
+                    emit(&mut r, &mut copies, &winner.1, None);
                 }
                 LooseStrategy::KeepAll | LooseStrategy::SumBy => {
-                    let all_text = groups.iter().all(|g| is_text(&g.0));
-                    if strategy == LooseStrategy::SumBy && all_text {
-                        n_sum_by += 1;
-                        let parts: Vec<(String, String, Vec<u8>)> = groups
+                    // sum-by: single text file only; a DDS set or
+                    // binary falls back to keep-all for the unit
+                    let single_text: Option<Vec<(String, String, Vec<u8>)>> = if strategy
+                        == LooseStrategy::SumBy
+                        && groups.iter().all(|g| g.1[0].1.len() == 1)
+                    {
+                        let parts: Vec<_> = groups
                             .iter()
                             .map(|g| {
-                                let s = g.1[0];
+                                let (mi, parts) = g.1[0];
                                 (
-                                    mods[s.mod_index].id.clone(),
-                                    mod_label(mods[s.mod_index]),
-                                    g.0.clone(),
+                                    mods[*mi].id.clone(),
+                                    mod_label(mods[*mi]),
+                                    parts[0].1.read(),
                                 )
                             })
                             .collect();
+                        parts.iter().all(|p| is_text(&p.2)).then_some(parts)
+                    } else {
+                        None
+                    };
+                    if let Some(parts) = single_text {
+                        n_sum_by += 1;
                         r.loose_notes.push(format!(
                             "sum-by: {dest_s} <- combined {}",
                             parts
@@ -1062,30 +1235,40 @@ fn run<S: std::hash::BuildHasher>(
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         ));
-                        r.stats.files += 1;
+                        count_file(&mut r.stats, &base_dest);
                         copies.push(LooseCopy::generated(
-                            first.dest.clone(),
-                            sum_by_content(&first.dest, &parts),
+                            base_dest.clone(),
+                            sum_by_content(&base_dest, &parts),
                         ));
                     } else {
                         if strategy == LooseStrategy::SumBy {
-                            n_binary_fallback += 1;
                             r.warnings.push(format!(
-                                "{dest_s} is binary, so sum-by fell back to keep-all renaming for it."
+                                "{dest_s} is binary{}, so sum-by fell back to keep-all renaming for it.",
+                                if is_dds_set { " (split-DDS set)" } else { "" }
                             ));
                         }
                         n_keep_all += 1;
                         for g in &groups {
-                            let s = g.1[0];
-                            let mut dest = keep_all_dest(&s.dest, &mods[s.mod_index].id);
+                            let (mi, parts) = g.1[0];
+                            // rename the base, parts follow with
+                            // their suffixes: tex__a.dds, tex__a.dds.1
+                            let mut base = keep_all_dest(&base_dest, &mods[*mi].id);
                             let mut n = 2;
-                            while !reserved.insert(
-                                dest.to_string_lossy()
-                                    .replace('\\', "/")
-                                    .to_ascii_lowercase(),
-                            ) {
-                                let base = keep_all_dest(&s.dest, &mods[s.mod_index].id);
-                                let name = base
+                            let collides = |base: &PathBuf, reserved: &HashSet<String>| {
+                                parts.iter().any(|(suffix, _)| {
+                                    reserved.contains(
+                                        &format!(
+                                            "{}{}",
+                                            base.to_string_lossy().replace('\\', "/"),
+                                            suffix
+                                        )
+                                        .to_ascii_lowercase(),
+                                    )
+                                })
+                            };
+                            while collides(&base, &reserved) {
+                                let stem = keep_all_dest(&base_dest, &mods[*mi].id);
+                                let name = stem
                                     .file_name()
                                     .map_or_else(String::new, |x| x.to_string_lossy().into_owned());
                                 let renamed = match name.rfind('.') {
@@ -1094,16 +1277,30 @@ fn run<S: std::hash::BuildHasher>(
                                     }
                                     _ => format!("{name}__{n}"),
                                 };
-                                dest = base.with_file_name(renamed);
+                                base = stem.with_file_name(renamed);
                                 n += 1;
                             }
+                            for (suffix, _) in parts {
+                                reserved.insert(
+                                    format!(
+                                        "{}{}",
+                                        base.to_string_lossy().replace('\\', "/"),
+                                        suffix
+                                    )
+                                    .to_ascii_lowercase(),
+                                );
+                            }
                             r.loose_notes.push(format!(
-                                "keep-all: {dest_s} ({}) -> {}",
-                                mods[s.mod_index].id,
-                                dest.to_string_lossy().replace('\\', "/")
+                                "keep-all: {dest_s} ({}) -> {}{}",
+                                mods[*mi].id,
+                                base.to_string_lossy().replace('\\', "/"),
+                                if parts.len() > 1 {
+                                    format!(" (+{} parts)", parts.len() - 1)
+                                } else {
+                                    String::new()
+                                }
                             ));
-                            r.stats.files += 1;
-                            copies.push(s.to_copy(dest));
+                            emit(&mut r, &mut copies, parts, Some(base));
                         }
                     }
                 }
@@ -1124,7 +1321,6 @@ fn run<S: std::hash::BuildHasher>(
                 "Loose files (sum-by): {n_sum_by} text collision(s) combined into one file each; the game will not parse the combined form."
             ));
         }
-        let _ = n_binary_fallback;
     }
     (r, copies)
 }
@@ -1872,6 +2068,148 @@ mod tests {
         );
         assert_eq!(p.stats.files, 3);
         assert_eq!(p.stats.identical, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn split_dds_merges_as_one_texture() {
+        let dir = crate::util::temp_dir("merge-dds");
+        let game = dir.to_string_lossy().into_owned();
+        // a: loose split set; b: same main, different .1, no alpha;
+        // c: identical to a. One conflict for the whole texture.
+        let (a, b, c) = loose_mods(
+            &dir,
+            &[
+                ("a", "Data/Objects/tex.dds", b"\x00main"),
+                ("a", "Data/Objects/tex.dds.1", b"\x00mip-a"),
+                ("a", "Data/Objects/tex.dds.a", b"\x00alpha"),
+                ("a", "Data/Objects/tex.dds.1a", b"\x00alpha-mip"),
+                ("b", "Data/Objects/tex.dds", b"\x00main"),
+                ("b", "Data/Objects/tex.dds.1", b"\x00mip-b"),
+                ("c", "Data/Objects/tex.dds", b"\x00main"),
+                ("c", "Data/Objects/tex.dds.1", b"\x00mip-a"),
+                ("c", "Data/Objects/tex.dds.a", b"\x00alpha"),
+                ("c", "Data/Objects/tex.dds.1a", b"\x00alpha-mip"),
+            ],
+        );
+        let mods = [&a, &b, &c];
+        let p = plan(&mods, &game);
+        assert_eq!(p.conflicts.len(), 1, "{:?}", p.conflicts);
+        assert_eq!(p.conflicts[0].title, "Data/Objects/tex.dds");
+        assert!(p.conflicts[0].context.contains("split-DDS"));
+        assert_eq!(p.conflicts[0].candidates.len(), 2, "a/c identical deduped");
+        // manual pick b: whole b set, no a alpha parts mixed in
+        let mut ch = HashMap::new();
+        ch.insert(p.conflicts[0].key.clone(), Choice::Mod(1));
+        let out = build(&mods, &game, &ch, &meta()).unwrap();
+        let dests: Vec<String> = out
+            .copies
+            .iter()
+            .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            dests,
+            ["Data/Objects/tex.dds", "Data/Objects/tex.dds.1"],
+            "{dests:?}"
+        );
+        assert_eq!(out.stats.textures, 2);
+        // keep-all: parts renamed together
+        let opts = MergeOptions {
+            loose: LooseStrategy::KeepAll,
+        };
+        let out = build_with(&mods, &game, &HashMap::new(), opts, &meta()).unwrap();
+        let mut dests: Vec<String> = out
+            .copies
+            .iter()
+            .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
+            .collect();
+        dests.sort();
+        assert_eq!(
+            dests,
+            [
+                "Data/Objects/tex__a.dds",
+                "Data/Objects/tex__a.dds.1",
+                "Data/Objects/tex__a.dds.1a",
+                "Data/Objects/tex__a.dds.a",
+                "Data/Objects/tex__b.dds",
+                "Data/Objects/tex__b.dds.1",
+            ],
+            "{dests:?}"
+        );
+        // sum-by falls back to keep-all for the set
+        let opts = MergeOptions {
+            loose: LooseStrategy::SumBy,
+        };
+        let p = plan_with(&mods, &game, opts);
+        assert!(p.conflicts.is_empty());
+        assert!(
+            p.warnings.iter().any(|w| w.contains("split-DDS")),
+            "{:?}",
+            p.warnings
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_mtl_unknown_binary_loose_and_pak() {
+        let dir = crate::util::temp_dir("merge-kinds");
+        let game = dir.to_string_lossy().into_owned();
+        let (a, b, _) = loose_mods(
+            &dir,
+            &[
+                ("a", "Data/Music/theme.ogg", b"\x00ogg-a"),
+                ("b", "Data/Music/theme.ogg", b"\x00ogg-b"),
+                ("a", "Data/Sounds/hit.wav", b"\x00wav"),
+                ("b", "Data/Sounds/hit.wav", b"\x00wav"),
+                ("a", "Data/Objects/thing.mtl", b"<Material/>"),
+                ("a", "Data/Objects/thing.ent", b"<Entity/>"),
+                ("a", "Data/Animations/x.adb", b"<AnimDB/>"),
+                ("a", "Data/blob.zzz", b"\x00\x01\x02"),
+            ],
+        );
+        // b also ships a .bank + unknown binary inside a pak
+        let b_data = dir.join("Mods/b/Data");
+        crate::pak::write_pak(
+            &b_data.join("data.pak"),
+            &[
+                ("Sounds/voice.bank".into(), b"\x00bank".to_vec()),
+                ("Objects/pakthing.mtl".into(), b"<Material/>".to_vec()),
+            ],
+        )
+        .unwrap();
+        let mods = [&a, &b];
+        let p = plan(&mods, &game);
+        assert_eq!(
+            p.conflicts.len(),
+            1,
+            "only the ogg collides: {:?}",
+            p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+        );
+        assert_eq!(p.stats.identical, 1, "identical wav deduped");
+        let mut ch = HashMap::new();
+        ch.insert(p.conflicts[0].key.clone(), Choice::Mod(0));
+        let out = build(&mods, &game, &ch, &meta()).unwrap();
+        let dests: Vec<String> = out
+            .copies
+            .iter()
+            .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
+            .collect();
+        for want in [
+            "Data/Music/theme.ogg",
+            "Data/Sounds/hit.wav",
+            "Data/Sounds/voice.bank",
+            "Data/Objects/thing.mtl",
+            "Data/Objects/thing.ent",
+            "Data/Animations/x.adb",
+            "Data/Objects/pakthing.mtl",
+            "Data/blob.zzz",
+        ] {
+            assert!(
+                dests.contains(&want.to_owned()),
+                "missing {want}: {dests:?}"
+            );
+        }
+        assert_eq!(out.stats.audio, 3, "ogg + wav + bank");
+        assert_eq!(out.stats.files, dests.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

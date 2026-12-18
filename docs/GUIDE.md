@@ -297,7 +297,17 @@ dedupe. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
 startup). Entries inside source `.pak` files merge like loose files:
 table XML, icons and localization text already loaded merge through
 items/icons/text, everything else (scripts, materials, audio, …) is
-carried at its inner path through the same collision handling; only
+carried at its inner path through the same collision handling. Supported
+kinds are everything a mod can ship: items/config/text/icons merge
+semantically, and all other files — DDS textures, audio
+(.ogg/.wav/.bank), materials, .adb, entities, Lua, unknown binaries —
+merge as files, loose or pak entry alike. A split-DDS texture
+(`tex.dds` + `.1`/`.a`/`.1a` mip parts) is one merge unit: one
+conflict/strategy decision for the whole set, keep-all renames every
+part together, sum-by falls back to keep-all; a texture is never half
+one mod's and half another's. Identical checks compare size then a
+streamed hash, so large files are never held in memory to prove they
+match. Only
 genuinely unmergeable entries (unsafe inner paths, unreadable paks,
 0-byte vanilla `.tbl`) are skipped, each warned individually. Loose-file
 collisions default to a manual per-file pick; automated strategies can

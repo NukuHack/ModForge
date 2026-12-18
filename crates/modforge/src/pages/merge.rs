@@ -358,6 +358,12 @@ impl App {
             cfg_badge(ui, &format!("{} text", st.localization), MUTED);
             cfg_badge(ui, &format!("{} icons", st.icons), MUTED);
             cfg_badge(ui, &format!("{} files", st.files), MUTED);
+            if st.textures > 0 {
+                cfg_badge(ui, &format!("{} textures", st.textures), MUTED);
+            }
+            if st.audio > 0 {
+                cfg_badge(ui, &format!("{} audio", st.audio), MUTED);
+            }
             if st.identical > 0 {
                 cfg_badge(
                     ui,

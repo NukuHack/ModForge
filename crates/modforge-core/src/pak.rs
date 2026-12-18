@@ -138,6 +138,45 @@ fn read_entry_limited(path: &Path, inner: &str, limit: Option<u64>) -> Result<Op
     Ok(None)
 }
 
+/// Streamed FNV-1a hash + size of one entry, without holding it
+/// in memory (merge identical-checks on large textures/audio).
+/// Central-directory scan only until the match, then one
+/// decompression pass in chunks.
+pub fn hash_entry(path: &Path, inner: &str) -> Result<Option<(u64, u64)>> {
+    use std::io::Read as _;
+    let mut zip = open_pak(path)?;
+    let mut idx = None;
+    for i in 0..zip.len() {
+        let hit = zip
+            .by_index_data(i)
+            .ok()
+            .and_then(|e| {
+                e.name()
+                    .ok()
+                    .map(|n| normalized(&n).eq_ignore_ascii_case(inner))
+            })
+            .unwrap_or(false);
+        if hit {
+            idx = Some(i);
+            break;
+        }
+    }
+    let Some(i) = idx else { return Ok(None) };
+    let mut entry = zip.by_index(i)?;
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut size = 0u64;
+    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+    loop {
+        let n = entry.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash = fnv1a_update(hash, &buf[..n]);
+        size += n as u64;
+    }
+    Ok(Some((hash, size)))
+}
+
 pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
     let mut zip = open_pak(path)?;
     // Two phases: scan names via by_index_data (central directory only; by_index_raw would seek to every local header
