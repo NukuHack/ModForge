@@ -432,6 +432,8 @@ pub struct MergeState {
     >,
     /// Text buffers for the "custom value" fields.
     pub mod_custom: std::collections::HashMap<modforge_core::mod_merge::ConflictKey, String>,
+    /// Apply-all loose-file collision strategy (manual default).
+    pub loose_strategy: modforge_core::mod_merge::LooseStrategy,
     pub mod_name: String,
     pub mod_id: String,
     /// Loose files the next export of this mod must copy first.
@@ -441,7 +443,7 @@ pub struct MergeState {
 /// Merged loose files waiting for the merged mod's first export.
 pub struct PendingMergeCopies {
     pub mod_id: String,
-    pub copies: Vec<(PathBuf, PathBuf)>,
+    pub copies: Vec<modforge_core::mod_merge::LooseCopy>,
     pub provenance: String,
 }
 

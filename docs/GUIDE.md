@@ -294,8 +294,20 @@ per key/attribute/file — nothing is silently dropped. The same item id under
 different paths in several mods is a duplicate-id conflict: keep both paths
 (both load in game, as before) or keep one mod's version; identical rows
 dedupe. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
-startup); source `.pak` files are rebuilt from merged content, so pak-only
-content beyond items/icons/text/loose files is warned about, not carried.
+startup). Entries inside source `.pak` files merge like loose files:
+table XML, icons and localization text already loaded merge through
+items/icons/text, everything else (scripts, materials, audio, …) is
+carried at its inner path through the same collision handling; only
+genuinely unmergeable entries (unsafe inner paths, unreadable paks,
+0-byte vanilla `.tbl`) are skipped, each warned individually. Loose-file
+collisions default to a manual per-file pick; automated strategies can
+apply to all of them (or per file): *whatever* (last mod in merge order
+wins), *keep-all* (every version renamed `name__<modid>.ext` — good for
+licences/docs, renamed game files won't load under the original path),
+and *sum-by* (text files combined into one with a header and a section
+per mod, binary falls back to keep-all — documentation form, the game
+won't parse it). Identical files dedupe under every strategy, and the
+provenance file records the strategy and original→merged mapping.
 Supported game versions keep only what every source claims. The merged mod
 is a normal mod folder (manifest, patch tables, localization, loose files,
 plus a `merge-provenance.txt` the game ignores): it reopens in the editor,

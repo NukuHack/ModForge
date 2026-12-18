@@ -5,7 +5,9 @@ use super::{
     primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeState, ModData,
     Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TITLEBAR, WARNING,
 };
-use modforge_core::mod_merge::{self as mm, Choice, ConflictKind, MergeMeta};
+use modforge_core::mod_merge::{
+    self as mm, Choice, ConflictKind, LooseStrategy, MergeMeta, MergeOptions,
+};
 
 fn mod_title(m: &ModData) -> String {
     if m.name.trim().is_empty() {
@@ -71,7 +73,13 @@ impl App {
                 .iter()
                 .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
                 .collect();
-            mm::plan(&sel, &game_dir)
+            mm::plan_with(
+                &sel,
+                &game_dir,
+                MergeOptions {
+                    loose: self.merge.loose_strategy,
+                },
+            )
         };
         self.merge_mods_reset_plan();
         self.merge.mod_plan = Some(plan);
@@ -97,7 +105,15 @@ impl App {
                 .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
                 .collect();
             if sel.len() == ids.len() {
-                mm::build(&sel, &game_dir, &self.merge.mod_choices, &meta)
+                mm::build_with(
+                    &sel,
+                    &game_dir,
+                    &self.merge.mod_choices,
+                    MergeOptions {
+                        loose: self.merge.loose_strategy,
+                    },
+                    &meta,
+                )
             } else {
                 Err("A selected mod is no longer loaded. Analyze again.".to_owned())
             }
@@ -230,6 +246,25 @@ impl App {
 
         // ── 2. analyze ──────────────────────────────────────────────
         ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Loose-file collisions:");
+            for (strategy, hint) in [
+                (LooseStrategy::Manual, "Pick the winner per file (default, nothing silent)"),
+                (LooseStrategy::Whatever, "Last mod in merge order wins, others overwritten"),
+                (LooseStrategy::KeepAll, "Keep every version renamed name__<modid>.ext (licences/docs; renamed game files won't load under the original path)"),
+                (LooseStrategy::SumBy, "Combine text files into one with a section per mod (documentation; binary falls back to keep-all)"),
+            ] {
+                if ui
+                    .radio(self.merge.loose_strategy == strategy, strategy.label())
+                    .on_hover_text(hint)
+                    .clicked()
+                    && self.merge.loose_strategy != strategy
+                {
+                    self.merge.loose_strategy = strategy;
+                    self.merge_mods_reset_plan();
+                }
+            }
+        });
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("2 · Analyze").strong().color(ACCENT));
             let can = ids.len() >= 2 && self.busy.is_none();
@@ -523,6 +558,25 @@ impl App {
                         .insert(c.key.clone(), Choice::KeepBoth);
                 }
                 muted_small(ui, "…or keep only one mod's version:");
+            }
+            if c.kind == ConflictKind::File {
+                ui.horizontal_wrapped(|ui| {
+                    muted_small(ui, "…or automated for this file:");
+                    for strategy in [
+                        LooseStrategy::Whatever,
+                        LooseStrategy::KeepAll,
+                        LooseStrategy::SumBy,
+                    ] {
+                        if ui
+                            .radio(current == Some(Choice::Loose(strategy)), strategy.label())
+                            .clicked()
+                        {
+                            self.merge
+                                .mod_choices
+                                .insert(c.key.clone(), Choice::Loose(strategy));
+                        }
+                    }
+                });
             }
             for cand in &c.candidates {
                 let selected = current == Some(Choice::Mod(cand.mod_index));

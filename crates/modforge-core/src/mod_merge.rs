@@ -81,6 +81,127 @@ pub enum Choice {
     Custom(String),
     /// duplicate-id conflicts only: keep every path's version
     KeepBoth,
+    /// loose-file conflicts only: automated strategy for this file
+    Loose(LooseStrategy),
+}
+
+/// Automated handling for loose files several mods ship at the
+/// same path with different content. `Manual` (default) is the
+/// existing behaviour: a conflict the user picks per file, never
+/// a silent drop. The others apply to every loose collision
+/// unless a per-file [`Choice`] overrides them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum LooseStrategy {
+    #[default]
+    Manual,
+    /// Last mod in merge order wins (load-order intuition:
+    /// later overrides earlier), the rest are overwritten.
+    Whatever,
+    /// Keep every version, renamed `name__<modid>.ext`.
+    /// Renamed game files no longer load under the original
+    /// path — good for licences/docs, not for game data.
+    KeepAll,
+    /// One combined file at the original path: header plus a
+    /// section per mod. Text files only; binary falls back to
+    /// [`LooseStrategy::KeepAll`] with a warning. Documentation
+    /// value; the game will not parse the combined form.
+    SumBy,
+}
+
+impl LooseStrategy {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            LooseStrategy::Manual => "Manual pick",
+            LooseStrategy::Whatever => "Whatever (last wins)",
+            LooseStrategy::KeepAll => "Keep all (rename)",
+            LooseStrategy::SumBy => "Sum by (combine text)",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MergeOptions {
+    pub loose: LooseStrategy,
+}
+
+/// One loose file to write into the merged folder: copied from
+/// `source`, or generated `content` (sum-by combined files).
+#[derive(Debug, Clone)]
+pub struct LooseCopy {
+    pub source: Option<PathBuf>,
+    /// entry inside a source `.pak` (pak path, inner path),
+    /// extracted at apply time instead of copied loose
+    pub pak_entry: Option<(PathBuf, String)>,
+    pub dest: PathBuf,
+    pub content: Option<Vec<u8>>,
+}
+
+impl LooseCopy {
+    const fn copy(source: PathBuf, dest: PathBuf) -> Self {
+        Self {
+            source: Some(source),
+            pak_entry: None,
+            dest,
+            content: None,
+        }
+    }
+    const fn pak(pak: PathBuf, inner: String, dest: PathBuf) -> Self {
+        Self {
+            source: None,
+            pak_entry: Some((pak, inner)),
+            dest,
+            content: None,
+        }
+    }
+    const fn generated(dest: PathBuf, content: Vec<u8>) -> Self {
+        Self {
+            source: None,
+            pak_entry: None,
+            dest,
+            content: Some(content),
+        }
+    }
+}
+
+/// One loose-file candidate: a file on disk or an entry inside
+/// a source mod's `.pak`, both headed for the same dest path.
+#[derive(Clone)]
+struct FileSrc {
+    mod_index: usize,
+    dest: PathBuf,
+    size: u64,
+    kind: FileSrcKind,
+}
+
+#[derive(Clone)]
+enum FileSrcKind {
+    Loose(PathBuf),
+    Pak(PathBuf, String),
+}
+
+impl FileSrc {
+    fn identity(&self) -> String {
+        match &self.kind {
+            FileSrcKind::Loose(p) => p.to_string_lossy().into_owned(),
+            FileSrcKind::Pak(p, inner) => format!("{}:{inner}", p.display()),
+        }
+    }
+    fn read(&self) -> Vec<u8> {
+        match &self.kind {
+            FileSrcKind::Loose(p) => std::fs::read(p).unwrap_or_default(),
+            FileSrcKind::Pak(p, inner) => crate::pak::read_entry(p, inner)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        }
+    }
+    fn to_copy(&self, dest: PathBuf) -> LooseCopy {
+        match &self.kind {
+            FileSrcKind::Loose(p) => LooseCopy::copy(p.clone(), dest),
+            FileSrcKind::Pak(p, inner) => LooseCopy::pak(p.clone(), inner.clone(), dest),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -119,8 +240,8 @@ pub struct MergeMeta {
 #[derive(Debug)]
 pub struct MergeOutput {
     pub data: ModData,
-    /// loose files to copy into the new mod folder (source, relative dest)
-    pub copies: Vec<(PathBuf, PathBuf)>,
+    /// loose files to write into the new mod folder
+    pub copies: Vec<LooseCopy>,
     pub stats: MergeStats,
     /// human-readable provenance for `merge-provenance.txt` in the
     /// merged folder (ignored by the game; the editor does not need it)
@@ -133,6 +254,8 @@ struct Run {
     warnings: Vec<String>,
     errors: Vec<String>,
     stats: MergeStats,
+    /// loose-file strategy mapping lines for the provenance file
+    loose_notes: Vec<String>,
 }
 
 fn item_key(class: &str, id: &str, path: &ItemPath) -> String {
@@ -182,7 +305,7 @@ fn pick_text<S: std::hash::BuildHasher>(
                 return v.clone();
             }
         }
-        None | Some(Choice::KeepBoth) => {}
+        None | Some(Choice::KeepBoth | Choice::Loose(_)) => {}
     }
     r.conflicts.push(Conflict {
         key,
@@ -201,12 +324,102 @@ fn pick_text<S: std::hash::BuildHasher>(
     first
 }
 
+fn sanitize_modid(id: &str) -> String {
+    let clean: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "mod".into()
+    } else {
+        clean
+    }
+}
+
+/// `dir/name.ext` + modid -> `dir/name__<modid>.ext`
+/// (no extension: `dir/name__<modid>`; dotfiles keep their name).
+fn keep_all_dest(dest: &std::path::Path, modid: &str) -> PathBuf {
+    let name = dest
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let renamed = match name.rfind('.') {
+        Some(dot) if dot > 0 => format!(
+            "{}__{}{}",
+            &name[..dot],
+            sanitize_modid(modid),
+            &name[dot..]
+        ),
+        _ => format!("{name}__{}", sanitize_modid(modid)),
+    };
+    dest.with_file_name(renamed)
+}
+
+fn is_text(data: &[u8]) -> bool {
+    !data.contains(&0)
+        && std::str::from_utf8(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data)).is_ok()
+}
+
+/// Comment prefix for sum-by headers/separators, by extension.
+fn comment_prefix(dest: &std::path::Path) -> Option<&'static str> {
+    let ext = dest.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "lua" | "sql" => "-- ",
+        "cfg" | "ini" => "; ",
+        "txt" | "md" | "py" | "sh" | "toml" | "yaml" | "yml" | "properties" => "# ",
+        "js" | "ts" | "java" | "c" | "h" | "cpp" | "hpp" | "rs" | "cs" => "// ",
+        _ => return None,
+    })
+}
+
+fn sum_by_content(
+    dest: &std::path::Path,
+    parts: &[(String, String, Vec<u8>)], // (modid, label, content)
+) -> Vec<u8> {
+    let path = dest.to_string_lossy().replace('\\', "/");
+    let ext = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let xml = matches!(ext.as_str(), "xml" | "html" | "htm");
+    let prefix = comment_prefix(dest).unwrap_or("");
+    let line = |text: &str| -> String {
+        if xml {
+            format!("<!-- {text} -->\n")
+        } else {
+            format!("{prefix}{text}\n")
+        }
+    };
+    let mut out = String::new();
+    out.push_str(&line(&format!("Merged by ModForge: {path}")));
+    out.push_str(&line(&format!(
+        "Combined from {} mod(s); sections below, in merge order. Documentation form — the game will not parse this combined file.",
+        parts.len()
+    )));
+    for (modid, label, content) in parts {
+        out.push('\n');
+        out.push_str(&line(&format!("===== {modid} ({label}) =====")));
+        out.push_str(&String::from_utf8_lossy(content));
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out.into_bytes()
+}
+
 fn run<S: std::hash::BuildHasher>(
     mods: &[&ModData],
     game_dir: &str,
     choices: &HashMap<ConflictKey, Choice, S>,
+    options: MergeOptions,
     out: &mut ModData,
-) -> (Run, Vec<(PathBuf, PathBuf)>) {
+) -> (Run, Vec<LooseCopy>) {
     let mut r = Run::default();
 
     // ── config (cvar names are case-insensitive) ─────────────────────
@@ -578,16 +791,21 @@ fn run<S: std::hash::BuildHasher>(
 
     // ── loose files ──────────────────────────────────────────────────
     // Everything under Data/ and Localization/, plus extra files at
-    // the mod root (readmes etc.), preserving paths. Represented
-    // content is not copied twice: manifest/config are regenerated,
-    // generated localization tables come from the merged text, and
-    // exported .paks are rebuilt from merged items/icons/text —
-    // a source pak with other content is warned about, not carried.
-    let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
+    // the mod root (readmes etc.), preserving paths — including
+    // entries inside source .paks, which merge like loose files.
+    // Represented content is not copied twice: manifest/config are
+    // regenerated, table XML / icons / localization text already
+    // loaded into ModData merge through items/icons/text, and
+    // generated localization tables come from the merged text.
+    // Only genuinely unmergeable entries (unsafe inner paths,
+    // unreadable paks, 0-byte vanilla .tbl) are skipped, each
+    // warned individually — never a whole pak.
+    let mut copies: Vec<LooseCopy> = Vec::new();
     if !game_dir.trim().is_empty() {
         let mut file_order: Vec<String> = Vec::new();
-        let mut files: HashMap<String, Vec<(usize, PathBuf, PathBuf)>> = HashMap::new();
-        let mut warned_paks: HashSet<String> = HashSet::new();
+        let mut files: HashMap<String, Vec<FileSrc>> = HashMap::new();
+        // (mod, top, rel, kind, size) candidates before classification
+        let mut candidates: Vec<(usize, &'static str, String, FileSrcKind, u64)> = Vec::new();
         for (mi, m) in mods.iter().enumerate() {
             let folder = mod_folder(game_dir, &m.id);
             let roots = [
@@ -598,144 +816,315 @@ fn run<S: std::hash::BuildHasher>(
             for (root, top) in roots {
                 let mut list = Vec::new();
                 crate::pak::collect_files(&root, &mut list);
+                list.sort();
                 for f in list {
                     let Ok(rel) = f.strip_prefix(&root) else {
                         continue;
                     };
                     let rel_s = rel.to_string_lossy().replace('\\', "/");
                     let low = rel_s.to_ascii_lowercase();
-                    if top.is_empty() {
-                        // root: only top-level extras; Data/Localization
-                        // handled above, manifest/config regenerated
-                        if rel_s.contains('/')
+                    if top.is_empty()
+                        && (rel_s.contains('/')
                             || matches!(
                                 low.as_str(),
                                 "mod.manifest" | "mod.cfg" | "merge-provenance.txt"
-                            )
-                        {
-                            continue;
-                        }
+                            ))
+                    {
+                        continue;
                     }
                     if low.starts_with("_stage/") {
                         continue;
                     }
                     if crate::util::ends_with_ignore_case(&low, ".pak") {
-                        if warned_paks.insert(format!("{}:{low}", m.id)) {
-                            r.warnings.push(format!(
-                                "'{}' ships {top}/{rel_s}; exported paks are rebuilt from merged content, so anything in it beyond items/icons/text/loose files is not carried over.",
+                        match crate::pak::entry_index(&f) {
+                            Ok(entries) => {
+                                for (inner, size) in entries {
+                                    let inner = inner.replace('\\', "/");
+                                    if inner.is_empty() || inner.ends_with('/') {
+                                        continue;
+                                    }
+                                    candidates.push((
+                                        mi,
+                                        if top.is_empty() { "Data" } else { top },
+                                        inner.clone(),
+                                        FileSrcKind::Pak(f.clone(), inner),
+                                        size,
+                                    ));
+                                }
+                            }
+                            Err(e) => r.warnings.push(format!(
+                                "'{}' ships {top}/{rel_s} but it cannot be read ({e}); its entries are skipped.",
                                 mod_label(m)
-                            ));
+                            )),
                         }
                         continue;
                     }
-                    // generated localization tables: merged text regenerates them
-                    let file_name = low.rsplit('/').next().unwrap_or(&low);
-                    if top == "Localization"
-                        && (file_name.starts_with("text__") || file_name.contains("_xml__"))
-                        && crate::util::ends_with_ignore_case(&low, ".xml")
-                    {
-                        continue;
-                    }
-                    // 0-byte vanilla-named .tbl crashes startup (1.5.6):
-                    // never carry it into the merged mod.
                     let size = std::fs::metadata(&f).map_or(0, |md| md.len());
-                    if low.starts_with("libs/tables/")
-                        && crate::util::ends_with_ignore_case(&low, ".tbl")
-                    {
-                        let stem = file_name.strip_suffix(".tbl").unwrap_or(file_name);
-                        if size == 0 && !stem.contains("__") {
-                            r.warnings.push(format!(
-                                "'{}' has 0-byte Data/{rel_s} (vanilla table name): it crashes game startup, so it is dropped from the merge.",
-                                mod_label(m)
-                            ));
-                            continue;
-                        }
-                        if size > 0 {
-                            r.warnings.push(format!(
-                                "'{}' has binary Data/{rel_s}; it is preserved in the folder but export does not pack non-empty .tbl files.",
-                                mod_label(m)
-                            ));
-                        }
-                    }
-                    if low.starts_with("libs/tables/")
-                        && crate::util::ends_with_ignore_case(&low, ".xml")
-                    {
-                        let stem = file_name.strip_suffix(".xml").unwrap_or(file_name);
-                        if !stem.contains("__") {
-                            r.warnings.push(format!(
-                                "'{}' loose Data/{rel_s} overrides a whole vanilla table (not a __patch); it is carried as-is.",
-                                mod_label(m)
-                            ));
-                        }
-                    }
-                    let dest = if top.is_empty() {
-                        PathBuf::from(rel)
-                    } else {
-                        PathBuf::from(top).join(rel)
-                    };
-                    let key = dest
-                        .to_string_lossy()
-                        .replace('\\', "/")
-                        .to_ascii_lowercase();
-                    if !files.contains_key(&key) {
-                        file_order.push(key.clone());
-                    }
-                    files.entry(key).or_default().push((mi, f.clone(), dest));
+                    candidates.push((mi, top, rel_s, FileSrcKind::Loose(f), size));
                 }
             }
         }
+        for (mi, top, rel_s, kind, size) in candidates {
+            let m = mods[mi];
+            let low = rel_s.to_ascii_lowercase();
+            let is_pak = matches!(kind, FileSrcKind::Pak(..));
+            // unsafe inner path (pak entry escaping the folder)
+            if rel_s.starts_with('/') || rel_s.split('/').any(|c| c == ".." || c.contains(':')) {
+                r.warnings.push(format!(
+                    "'{}' has unsafe path {top}/{rel_s}; skipped.",
+                    mod_label(m)
+                ));
+                continue;
+            }
+            if low.starts_with("_stage/") {
+                continue;
+            }
+            let file_name = low.rsplit('/').next().unwrap_or(&low);
+            // generated localization tables: merged text regenerates them
+            if top == "Localization"
+                && (file_name.starts_with("text__") || file_name.contains("_xml__"))
+                && crate::util::ends_with_ignore_case(&low, ".xml")
+            {
+                continue;
+            }
+            if is_pak {
+                // already represented in ModData: table/storm XML
+                // parsed into items, localization text into text,
+                // loaded icons into icons — merging those again as
+                // loose files would duplicate them on export.
+                let represented = (top == "Data"
+                    && (low.starts_with("libs/tables/") || low.starts_with("libs/storm/"))
+                    && crate::util::ends_with_ignore_case(&low, ".xml"))
+                    || (top == "Localization" && crate::util::ends_with_ignore_case(&low, ".xml"))
+                    || (top == "Data"
+                        && low.starts_with("libs/ui/textures")
+                        && crate::util::ends_with_ignore_case(&low, ".dds")
+                        && m.icons
+                            .iter()
+                            .any(|i| i.path.inner().eq_ignore_ascii_case(&rel_s)));
+                if represented {
+                    continue;
+                }
+            }
+            // 0-byte vanilla-named .tbl crashes startup (1.5.6):
+            // never carry it into the merged mod.
+            if low.starts_with("libs/tables/") && crate::util::ends_with_ignore_case(&low, ".tbl") {
+                let stem = file_name.strip_suffix(".tbl").unwrap_or(file_name);
+                if size == 0 && !stem.contains("__") {
+                    r.warnings.push(format!(
+                        "'{}' has 0-byte {top}/{rel_s} (vanilla table name): it crashes game startup, so it is dropped from the merge.",
+                        mod_label(m)
+                    ));
+                    continue;
+                }
+                if size > 0 {
+                    r.warnings.push(format!(
+                        "'{}' has binary {top}/{rel_s}; it is preserved in the folder but export does not pack non-empty .tbl files.",
+                        mod_label(m)
+                    ));
+                }
+            }
+            if low.starts_with("libs/tables/") && crate::util::ends_with_ignore_case(&low, ".xml") {
+                let stem = file_name.strip_suffix(".xml").unwrap_or(file_name);
+                if !stem.contains("__") {
+                    r.warnings.push(format!(
+                        "'{}' loose {top}/{rel_s} overrides a whole vanilla table (not a __patch); it is carried as-is.",
+                        mod_label(m)
+                    ));
+                }
+            }
+            let dest = if top.is_empty() {
+                PathBuf::from(&rel_s)
+            } else {
+                PathBuf::from(top).join(&rel_s)
+            };
+            let key = dest
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            if !files.contains_key(&key) {
+                file_order.push(key.clone());
+            }
+            files.entry(key).or_default().push(FileSrc {
+                mod_index: mi,
+                dest,
+                size,
+                kind,
+            });
+        }
+        // every dest name that exists, so keep-all renames never
+        // collide with a real file or each other
+        let mut reserved: HashSet<String> = file_order.iter().cloned().collect();
+        let (mut n_whatever, mut n_keep_all, mut n_sum_by, mut n_binary_fallback) =
+            (0usize, 0usize, 0usize, 0usize);
         for key in &file_order {
             let Some(srcs) = files.get(key) else {
                 continue;
             };
             // same mod listed twice / same source file: dedupe first
-            let mut uniq: Vec<&(usize, PathBuf, PathBuf)> = Vec::new();
+            let mut uniq: Vec<&FileSrc> = Vec::new();
             for s in srcs {
-                if !uniq.iter().any(|u| u.1 == s.1) {
+                if !uniq.iter().any(|u| u.identity() == s.identity()) {
                     uniq.push(s);
                 }
             }
             let first = uniq[0];
-            let same = uniq.len() == 1 || {
-                let a = std::fs::read(&first.1).ok();
-                uniq.iter().skip(1).all(|s| std::fs::read(&s.1).ok() == a)
-            };
-            r.stats.files += 1;
-            if same {
+            // group identical contents: dedupe under every strategy
+            // size first: only same-size candidates are read and
+            // compared, so a huge unique pak entry is never
+            // decompressed just to prove it does not collide
+            let mut groups: Vec<(Vec<u8>, Vec<&FileSrc>)> = Vec::new();
+            for s in &uniq {
+                if uniq.len() == 1 {
+                    groups.push((Vec::new(), vec![s]));
+                    break;
+                }
+                let data = s.read();
+                if let Some(g) = groups.iter_mut().find(|g| g.0 == data) {
+                    g.1.push(s);
+                } else {
+                    groups.push((data, vec![s]));
+                }
+            }
+            if groups.len() == 1 {
                 if uniq.len() > 1 {
                     r.stats.identical += 1;
                 }
-                copies.push((first.1.clone(), first.2.clone()));
+                r.stats.files += 1;
+                copies.push(first.to_copy(first.dest.clone()));
                 continue;
             }
             let ckey = ConflictKey::File(key.clone());
-            let picked = match choices.get(&ckey) {
-                Some(Choice::Mod(want)) => uniq.iter().find(|s| s.0 == *want).copied(),
-                _ => None,
+            // per-file pick/strategy overrides the apply-all strategy
+            let strategy = match choices.get(&ckey) {
+                Some(Choice::Loose(s)) => *s,
+                _ => options.loose,
             };
-            if let Some(s) = picked {
-                copies.push((s.1.clone(), s.2.clone()));
-            } else {
-                r.conflicts.push(Conflict {
-                    key: ckey,
-                    kind: ConflictKind::File,
-                    title: first.2.to_string_lossy().replace('\\', "/"),
-                    context: "loose file".into(),
-                    candidates: uniq
-                        .iter()
-                        .map(|s| Candidate {
-                            mod_index: s.0,
-                            value: format!(
-                                "{} bytes",
-                                std::fs::metadata(&s.1).map_or(0, |md| md.len())
-                            ),
-                        })
-                        .collect(),
-                    editable: false,
-                });
-                copies.push((first.1.clone(), first.2.clone()));
+            if let Some(Choice::Mod(want)) = choices.get(&ckey)
+                && let Some(s) = uniq.iter().find(|s| s.mod_index == *want)
+            {
+                r.stats.files += 1;
+                copies.push(s.to_copy(s.dest.clone()));
+                continue;
+            }
+            let dest_s = first.dest.to_string_lossy().replace('\\', "/");
+            match strategy {
+                LooseStrategy::Manual => {
+                    r.stats.files += 1;
+                    r.conflicts.push(Conflict {
+                        key: ckey,
+                        kind: ConflictKind::File,
+                        title: dest_s,
+                        context: "loose file".into(),
+                        candidates: uniq
+                            .iter()
+                            .map(|s| Candidate {
+                                mod_index: s.mod_index,
+                                value: format!("{} bytes", s.size),
+                            })
+                            .collect(),
+                        editable: false,
+                    });
+                    copies.push(first.to_copy(first.dest.clone()));
+                }
+                LooseStrategy::Whatever => {
+                    // last distinct version in merge order wins
+                    let winner = groups.last().expect("groups non-empty").1[0];
+                    n_whatever += 1;
+                    r.loose_notes.push(format!(
+                        "whatever: {dest_s} <- {} (last in merge order; {} version(s) overwritten)",
+                        mods[winner.mod_index].id,
+                        groups.len() - 1
+                    ));
+                    r.stats.files += 1;
+                    copies.push(winner.to_copy(winner.dest.clone()));
+                }
+                LooseStrategy::KeepAll | LooseStrategy::SumBy => {
+                    let all_text = groups.iter().all(|g| is_text(&g.0));
+                    if strategy == LooseStrategy::SumBy && all_text {
+                        n_sum_by += 1;
+                        let parts: Vec<(String, String, Vec<u8>)> = groups
+                            .iter()
+                            .map(|g| {
+                                let s = g.1[0];
+                                (
+                                    mods[s.mod_index].id.clone(),
+                                    mod_label(mods[s.mod_index]),
+                                    g.0.clone(),
+                                )
+                            })
+                            .collect();
+                        r.loose_notes.push(format!(
+                            "sum-by: {dest_s} <- combined {}",
+                            parts
+                                .iter()
+                                .map(|p| p.0.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                        r.stats.files += 1;
+                        copies.push(LooseCopy::generated(
+                            first.dest.clone(),
+                            sum_by_content(&first.dest, &parts),
+                        ));
+                    } else {
+                        if strategy == LooseStrategy::SumBy {
+                            n_binary_fallback += 1;
+                            r.warnings.push(format!(
+                                "{dest_s} is binary, so sum-by fell back to keep-all renaming for it."
+                            ));
+                        }
+                        n_keep_all += 1;
+                        for g in &groups {
+                            let s = g.1[0];
+                            let mut dest = keep_all_dest(&s.dest, &mods[s.mod_index].id);
+                            let mut n = 2;
+                            while !reserved.insert(
+                                dest.to_string_lossy()
+                                    .replace('\\', "/")
+                                    .to_ascii_lowercase(),
+                            ) {
+                                let base = keep_all_dest(&s.dest, &mods[s.mod_index].id);
+                                let name = base
+                                    .file_name()
+                                    .map_or_else(String::new, |x| x.to_string_lossy().into_owned());
+                                let renamed = match name.rfind('.') {
+                                    Some(dot) if dot > 0 => {
+                                        format!("{}__{}{}", &name[..dot], n, &name[dot..])
+                                    }
+                                    _ => format!("{name}__{n}"),
+                                };
+                                dest = base.with_file_name(renamed);
+                                n += 1;
+                            }
+                            r.loose_notes.push(format!(
+                                "keep-all: {dest_s} ({}) -> {}",
+                                mods[s.mod_index].id,
+                                dest.to_string_lossy().replace('\\', "/")
+                            ));
+                            r.stats.files += 1;
+                            copies.push(s.to_copy(dest));
+                        }
+                    }
+                }
             }
         }
+        if n_whatever > 0 {
+            r.warnings.push(format!(
+                "Loose files (whatever): {n_whatever} collision(s) resolved last-in-merge-order wins; overwritten versions are not in the merged mod."
+            ));
+        }
+        if n_keep_all > 0 {
+            r.warnings.push(format!(
+                "Loose files (keep-all): {n_keep_all} collision(s) renamed name__<modid>.ext; renamed game files will not load under the original path."
+            ));
+        }
+        if n_sum_by > 0 {
+            r.warnings.push(format!(
+                "Loose files (sum-by): {n_sum_by} text collision(s) combined into one file each; the game will not parse the combined form."
+            ));
+        }
+        let _ = n_binary_fallback;
     }
     (r, copies)
 }
@@ -780,6 +1169,11 @@ fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
 /// Analyze: what merges silently, what conflicts, what looks odd.
 #[must_use]
 pub fn plan(mods: &[&ModData], game_dir: &str) -> ModMergePlan {
+    plan_with(mods, game_dir, MergeOptions::default())
+}
+
+#[must_use]
+pub fn plan_with(mods: &[&ModData], game_dir: &str, options: MergeOptions) -> ModMergePlan {
     let meta = MergeMeta {
         id: "merged".into(),
         name: "merged".into(),
@@ -788,7 +1182,7 @@ pub fn plan(mods: &[&ModData], game_dir: &str) -> ModMergePlan {
         created: String::new(),
     };
     let mut out = base_output(mods, &meta);
-    let (r, _) = run(mods, game_dir, &HashMap::new(), &mut out);
+    let (r, _) = run(mods, game_dir, &HashMap::new(), options, &mut out);
     let mut warnings = r.warnings;
     let empty_mods: Vec<usize> = mods
         .iter()
@@ -845,11 +1239,21 @@ pub fn build<S: std::hash::BuildHasher>(
     choices: &HashMap<ConflictKey, Choice, S>,
     meta: &MergeMeta,
 ) -> Result<MergeOutput, String> {
+    build_with(mods, game_dir, choices, MergeOptions::default(), meta)
+}
+
+pub fn build_with<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    options: MergeOptions,
+    meta: &MergeMeta,
+) -> Result<MergeOutput, String> {
     if mods.len() < 2 {
         return Err("Select at least two mods to merge.".into());
     }
     let mut out = base_output(mods, meta);
-    let (r, copies) = run(mods, game_dir, choices, &mut out);
+    let (r, copies) = run(mods, game_dir, choices, options, &mut out);
     if let Some(e) = r.errors.first() {
         return Err(e.clone());
     }
@@ -889,6 +1293,17 @@ pub fn build<S: std::hash::BuildHasher>(
             r.stats.duplicate_ids
         );
     }
+    if options.loose != LooseStrategy::Manual || !r.loose_notes.is_empty() {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            provenance,
+            "Loose-file strategy: {} (per-file picks override).",
+            options.loose.label()
+        );
+        for note in &r.loose_notes {
+            let _ = writeln!(provenance, "  {note}");
+        }
+    }
     Ok(MergeOutput {
         data: out,
         copies,
@@ -903,10 +1318,11 @@ pub fn build<S: std::hash::BuildHasher>(
 /// removed again so no half-merged output is left behind.
 pub fn apply_copies(
     folder: &std::path::Path,
-    copies: &[(PathBuf, PathBuf)],
+    copies: &[LooseCopy],
     provenance: &str,
 ) -> Result<(), String> {
-    for (src, rel) in copies {
+    for copy in copies {
+        let rel = &copy.dest;
         if rel.is_absolute()
             || rel
                 .components()
@@ -914,18 +1330,40 @@ pub fn apply_copies(
         {
             return Err(format!("unsafe merge destination: {}", rel.display()));
         }
-        std::fs::metadata(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+        if let Some(src) = &copy.source {
+            std::fs::metadata(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+        }
+        if let Some((pak, _)) = &copy.pak_entry {
+            std::fs::metadata(pak).map_err(|e| format!("cannot read {}: {e}", pak.display()))?;
+        }
     }
     let mut done: Vec<PathBuf> = Vec::new();
     let attempt = |done: &mut Vec<PathBuf>| -> Result<(), String> {
-        for (src, rel) in copies {
-            let dest = folder.join(rel);
+        for copy in copies {
+            let dest = folder.join(&copy.dest);
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
             }
             let tmp = dest.with_extension("merge-tmp");
-            std::fs::copy(src, &tmp).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+            match (&copy.source, &copy.pak_entry, &copy.content) {
+                (_, _, Some(content)) => std::fs::write(&tmp, content)
+                    .map_err(|e| format!("cannot write {}: {e}", dest.display()))?,
+                (Some(src), _, None) => {
+                    std::fs::copy(src, &tmp)
+                        .map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+                }
+                (None, Some((pak, inner)), None) => {
+                    let data = crate::pak::read_entry(pak, inner)
+                        .map_err(|e| format!("cannot read {}:{inner}: {e}", pak.display()))?
+                        .ok_or_else(|| format!("missing pak entry {}:{inner}", pak.display()))?;
+                    std::fs::write(&tmp, &data)
+                        .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+                }
+                (None, None, None) => {
+                    return Err(format!("empty merge copy: {}", dest.display()));
+                }
+            }
             std::fs::rename(&tmp, &dest)
                 .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
             done.push(dest);
@@ -1067,18 +1505,21 @@ mod tests {
             ch.insert(c.key.clone(), Choice::Mod(1));
         }
         let out = build(&mods, &game, &ch, &meta()).unwrap();
-        assert!(out.copies.iter().any(|(_, d)| d.ends_with("Scripts/x.lua")));
+        assert!(out.copies.iter().any(|c| c.dest.ends_with("Scripts/x.lua")));
         assert!(
-            out.copies.iter().any(|(_, d)| d.ends_with("readme.txt")),
+            out.copies.iter().any(|c| c.dest.ends_with("readme.txt")),
             "root extras carried"
         );
         assert!(
             !out.copies
                 .iter()
-                .any(|(_, d)| d.to_string_lossy().ends_with(".tbl")),
+                .any(|c| c.dest.to_string_lossy().ends_with(".tbl")),
             "crasher dropped"
         );
-        assert_eq!(out.data.localizations[&Language::ENGLISH]["test_key_x"], "Pear");
+        assert_eq!(
+            out.data.localizations[&Language::ENGLISH]["test_key_x"],
+            "Pear"
+        );
         // apply + rollback on missing source
         let folder = dir.join("Mods/merged");
         std::fs::create_dir_all(&folder).unwrap();
@@ -1088,7 +1529,10 @@ mod tests {
             "bbb"
         );
         assert!(folder.join("merge-provenance.txt").exists());
-        let bad = vec![(dir.join("nope.lua"), PathBuf::from("Data/nope.lua"))];
+        let bad = vec![LooseCopy::copy(
+            dir.join("nope.lua"),
+            PathBuf::from("Data/nope.lua"),
+        )];
         assert!(apply_copies(&folder, &bad, "x").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1119,6 +1563,315 @@ mod tests {
             "duplicate-id rows survive export+reload"
         );
         assert_eq!(loaded.id, "merged");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    fn loose_mods(
+        dir: &std::path::Path,
+        files: &[(&str, &str, &[u8])],
+    ) -> (ModData, ModData, ModData) {
+        for (id, rel, body) in files {
+            let path = dir.join(format!("Mods/{id}/{rel}"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        (cfg_mod("a", &[]), cfg_mod("b", &[]), cfg_mod("c", &[]))
+    }
+
+    #[test]
+    fn loose_strategies_whatever_keep_all_sum_by() {
+        let dir = crate::util::temp_dir("merge-strategies");
+        let game = dir.to_string_lossy().into_owned();
+        let (a, b, c) = loose_mods(
+            &dir,
+            &[
+                ("a", "Data/Scripts/x.lua", b"-- a\nprint(1)\n"),
+                ("b", "Data/Scripts/x.lua", b"-- b\nprint(2)\n"),
+                // c identical to a: dedupes under every strategy
+                ("c", "Data/Scripts/x.lua", b"-- a\nprint(1)\n"),
+                ("a", "LICENSE", b"license a"),
+                ("b", "LICENSE", b"license b"),
+                // pre-existing rename target forces __2 suffix
+                ("a", "Data/Scripts/x__a.lua", b"other"),
+            ],
+        );
+        let mods = [&a, &b, &c];
+        let opts = |loose| MergeOptions { loose };
+
+        // whatever: last distinct version (b) wins, no conflict
+        let p = plan_with(&mods, &game, opts(LooseStrategy::Whatever));
+        assert!(
+            p.conflicts.is_empty(),
+            "{:?}",
+            p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+        );
+        let out = build_with(
+            &mods,
+            &game,
+            &HashMap::new(),
+            opts(LooseStrategy::Whatever),
+            &meta(),
+        )
+        .unwrap();
+        let folder = dir.join("Mods/merged-whatever");
+        std::fs::create_dir_all(&folder).unwrap();
+        apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join("Data/Scripts/x.lua")).unwrap(),
+            "-- b\nprint(2)\n"
+        );
+        assert!(
+            out.provenance.contains("whatever: Data/Scripts/x.lua <- b"),
+            "{}",
+            out.provenance
+        );
+
+        // keep-all: renamed per modid, identical a/c one file, no ext handled, __2 on collision
+        let out = build_with(
+            &mods,
+            &game,
+            &HashMap::new(),
+            opts(LooseStrategy::KeepAll),
+            &meta(),
+        )
+        .unwrap();
+        let dests: Vec<String> = out
+            .copies
+            .iter()
+            .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert!(
+            dests.contains(&"Data/Scripts/x__a__2.lua".to_owned()),
+            "{dests:?}"
+        );
+        assert!(
+            dests.contains(&"Data/Scripts/x__b.lua".to_owned()),
+            "{dests:?}"
+        );
+        assert!(dests.contains(&"LICENSE__a".to_owned()), "{dests:?}");
+        assert!(dests.contains(&"LICENSE__b".to_owned()), "{dests:?}");
+        assert!(
+            !dests.iter().any(|d| d.contains("__c")),
+            "identical deduped, no c copy: {dests:?}"
+        );
+        assert!(out.provenance.contains("keep-all:"), "{}", out.provenance);
+
+        // sum-by: combined text with lua comment header + sections, identical once
+        let out = build_with(
+            &mods,
+            &game,
+            &HashMap::new(),
+            opts(LooseStrategy::SumBy),
+            &meta(),
+        )
+        .unwrap();
+        let combined = out
+            .copies
+            .iter()
+            .find(|c| c.dest.ends_with("Scripts/x.lua"))
+            .unwrap();
+        let text = String::from_utf8(combined.content.clone().unwrap()).unwrap();
+        assert!(
+            text.starts_with("-- Merged by ModForge: Data/Scripts/x.lua"),
+            "{text}"
+        );
+        assert!(text.contains("-- ===== a (a) ====="), "{text}");
+        assert!(text.contains("-- ===== b (b) ====="), "{text}");
+        assert_eq!(
+            text.matches("print(1)").count(),
+            1,
+            "identical section once: {text}"
+        );
+        assert!(out.provenance.contains("sum-by:"), "{}", out.provenance);
+
+        // per-file strategy choice overrides manual default
+        let p = plan(&mods, &game);
+        let file_conflicts: Vec<_> = p
+            .conflicts
+            .iter()
+            .filter(|c| c.kind == ConflictKind::File)
+            .collect();
+        assert_eq!(file_conflicts.len(), 2);
+        let mut ch = HashMap::new();
+        for c in file_conflicts {
+            ch.insert(c.key.clone(), Choice::Loose(LooseStrategy::KeepAll));
+        }
+        let out = build(&mods, &game, &ch, &meta()).unwrap();
+        assert!(out.copies.iter().any(|c| c.dest.ends_with("x__b.lua")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sum_by_binary_falls_back_to_keep_all() {
+        let dir = crate::util::temp_dir("merge-sumby-binary");
+        let game = dir.to_string_lossy().into_owned();
+        let (a, b, _) = loose_mods(
+            &dir,
+            &[
+                ("a", "Data/tex.dds", b"\x00\x01a"),
+                ("b", "Data/tex.dds", b"\x00\x02b"),
+            ],
+        );
+        let mods = [&a, &b];
+        let opts = MergeOptions {
+            loose: LooseStrategy::SumBy,
+        };
+        let p = plan_with(&mods, &game, opts);
+        assert!(p.conflicts.is_empty());
+        assert!(
+            p.warnings.iter().any(|w| w.contains("binary")),
+            "{:?}",
+            p.warnings
+        );
+        let out = build_with(&mods, &game, &HashMap::new(), opts, &meta()).unwrap();
+        let dests: Vec<String> = out
+            .copies
+            .iter()
+            .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert!(dests.contains(&"Data/tex__a.dds".to_owned()), "{dests:?}");
+        assert!(dests.contains(&"Data/tex__b.dds".to_owned()), "{dests:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn pak_entries_merge_like_loose_files() {
+        let dir = crate::util::temp_dir("merge-pak");
+        let game = dir.to_string_lossy().into_owned();
+        // mod a: everything inside a pak (script, material, table
+        // xml represented as items, 0-byte vanilla tbl crasher)
+        let a_data = dir.join("Mods/a/Data");
+        std::fs::create_dir_all(&a_data).unwrap();
+        crate::pak::write_pak(
+            &a_data.join("data.pak"),
+            &[
+                ("Scripts/from_pak.lua".into(), b"print('a')".to_vec()),
+                ("Objects/thing.mtl".into(), b"<Material/>".to_vec()),
+                (
+                    "Libs/Tables/rpg/perk__a.xml".into(),
+                    b"<database/>".to_vec(),
+                ),
+                (
+                    "Libs/Tables/rpg/perk2perk_exclusivity.tbl".into(),
+                    Vec::new(),
+                ),
+            ],
+        )
+        .unwrap();
+        // mod b: loose script colliding with a's pak script + own file
+        let b_scripts = dir.join("Mods/b/Data/Scripts");
+        std::fs::create_dir_all(&b_scripts).unwrap();
+        std::fs::write(b_scripts.join("from_pak.lua"), "print('b')").unwrap();
+        std::fs::write(b_scripts.join("only_b.lua"), "print('only b')").unwrap();
+        let a = cfg_mod("a", &[]);
+        let b = cfg_mod("b", &[]);
+        let mods = [&a, &b];
+
+        // manual: pak-vs-loose collision is a normal file conflict;
+        // no-conflict pak entries carried; represented/crasher/unsafe not
+        let p = plan(&mods, &game);
+        assert_eq!(
+            p.conflicts.len(),
+            1,
+            "{:?}",
+            p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+        );
+        assert_eq!(p.conflicts[0].kind, ConflictKind::File);
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.contains("crashes game startup")),
+            "{:?}",
+            p.warnings
+        );
+        assert!(
+            !p.warnings.iter().any(|w| w.contains("not carried")),
+            "{:?}",
+            p.warnings
+        );
+        let mut ch = HashMap::new();
+        ch.insert(p.conflicts[0].key.clone(), Choice::Mod(0));
+        let out = build(&mods, &game, &ch, &meta()).unwrap();
+        let dests: Vec<String> = out
+            .copies
+            .iter()
+            .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert!(
+            dests.contains(&"Data/Objects/thing.mtl".to_owned()),
+            "{dests:?}"
+        );
+        assert!(
+            dests.contains(&"Data/Scripts/only_b.lua".to_owned()),
+            "{dests:?}"
+        );
+        assert!(
+            !dests.iter().any(|d| d.contains("perk__a")),
+            "table xml represented, not loose: {dests:?}"
+        );
+        assert!(
+            !dests
+                .iter()
+                .any(|d| d.to_ascii_lowercase().ends_with(".tbl")),
+            "{dests:?}"
+        );
+        let folder = dir.join("Mods/merged");
+        std::fs::create_dir_all(&folder).unwrap();
+        apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join("Data/Scripts/from_pak.lua")).unwrap(),
+            "print('a')"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join("Data/Objects/thing.mtl")).unwrap(),
+            "<Material/>"
+        );
+
+        // strategy applies to pak collisions too
+        let opts = MergeOptions {
+            loose: LooseStrategy::KeepAll,
+        };
+        let out = build_with(&mods, &game, &HashMap::new(), opts, &meta()).unwrap();
+        let dests: Vec<String> = out
+            .copies
+            .iter()
+            .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert!(
+            dests.contains(&"Data/Scripts/from_pak__a.lua".to_owned()),
+            "{dests:?}"
+        );
+        assert!(
+            dests.contains(&"Data/Scripts/from_pak__b.lua".to_owned()),
+            "{dests:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pak_vs_pak_identical_dedupes_and_no_conflict_carries() {
+        let dir = crate::util::temp_dir("merge-pak-pak");
+        let game = dir.to_string_lossy().into_owned();
+        for (id, extra) in [("a", "Scripts/a.lua"), ("b", "Scripts/b.lua")] {
+            let data = dir.join(format!("Mods/{id}/Data"));
+            std::fs::create_dir_all(&data).unwrap();
+            crate::pak::write_pak(
+                &data.join("data.pak"),
+                &[
+                    ("Scripts/shared.lua".into(), b"same".to_vec()),
+                    (extra.into(), b"own".to_vec()),
+                ],
+            )
+            .unwrap();
+        }
+        let a = cfg_mod("a", &[]);
+        let b = cfg_mod("b", &[]);
+        let p = plan(&[&a, &b], &game);
+        assert!(
+            p.conflicts.is_empty(),
+            "{:?}",
+            p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+        );
+        assert_eq!(p.stats.files, 3);
+        assert_eq!(p.stats.identical, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
