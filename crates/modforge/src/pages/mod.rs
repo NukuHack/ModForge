@@ -434,8 +434,15 @@ pub struct MergeState {
     pub mod_custom: std::collections::HashMap<modforge_core::mod_merge::ConflictKey, String>,
     pub mod_name: String,
     pub mod_id: String,
-    /// Loose files the next export of this mod id must copy first.
-    pub pending_copies: Option<(String, Vec<(PathBuf, PathBuf)>)>,
+    /// Loose files the next export of this mod must copy first.
+    pub pending_copies: Option<PendingMergeCopies>,
+}
+
+/// Merged loose files waiting for the merged mod's first export.
+pub struct PendingMergeCopies {
+    pub mod_id: String,
+    pub copies: Vec<(PathBuf, PathBuf)>,
+    pub provenance: String,
 }
 
 /// Scripts page source: not yet picked (first visit inherits the

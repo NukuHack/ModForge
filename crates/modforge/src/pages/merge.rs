@@ -2,10 +2,10 @@
 
 use super::{
     card, cfg_badge, filled_frame, generate_mod_id, header, muted_label, muted_small, pick_folder,
-    primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeState,
-    ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TITLEBAR, WARNING,
+    primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeState, ModData,
+    Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TITLEBAR, WARNING,
 };
-use modforge_core::mod_merge::{self as mm, Choice, ConflictKey, ConflictKind, MergeMeta};
+use modforge_core::mod_merge::{self as mm, Choice, ConflictKind, MergeMeta};
 
 fn mod_title(m: &ModData) -> String {
     if m.name.trim().is_empty() {
@@ -96,20 +96,24 @@ impl App {
                 .iter()
                 .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
                 .collect();
-            if sel.len() != ids.len() {
-                Err("A selected mod is no longer loaded. Analyze again.".to_owned())
-            } else {
+            if sel.len() == ids.len() {
                 mm::build(&sel, &game_dir, &self.merge.mod_choices, &meta)
+            } else {
+                Err("A selected mod is no longer loaded. Analyze again.".to_owned())
             }
         };
         match result {
             Ok(out) => {
-                let id = meta.id.clone();
+                let id = meta.id;
                 let forge = self.forge_mut();
                 forge.mods.push(out.data);
                 let idx = forge.mods.len() - 1;
                 self.mark_unexported(idx);
-                self.merge.pending_copies = Some((id, out.copies));
+                self.merge.pending_copies = Some(super::PendingMergeCopies {
+                    mod_id: id,
+                    copies: out.copies,
+                    provenance: out.provenance,
+                });
                 self.merge_mods_reset_plan();
                 self.merge.mod_sel.clear();
                 self.merge.mod_id.clear();
@@ -155,7 +159,7 @@ impl App {
                 title: mod_title(m),
                 items: m.items.len(),
                 config: m.config.len(),
-                text: m.localizations.values().map(|e| e.len()).sum(),
+                text: m.localizations.values().map(indexmap::IndexMap::len).sum(),
                 icons: m.icons.len(),
             })
             .collect();
@@ -164,7 +168,9 @@ impl App {
             return;
         }
         // Mods that disappeared (rescan/delete) drop out of the selection.
-        self.merge.mod_sel.retain(|id| rows.iter().any(|r| &r.id == id));
+        self.merge
+            .mod_sel
+            .retain(|id| rows.iter().any(|r| &r.id == id));
 
         // ── 1. pick mods ────────────────────────────────────────────
         ui.horizontal(|ui| {
@@ -298,7 +304,12 @@ impl App {
         self.merge.mod_plan = Some(plan);
     }
 
-    fn merge_mods_plan_ui(&mut self, ui: &mut egui::Ui, plan: &mm::ModMergePlan, labels: &[String]) {
+    fn merge_mods_plan_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        plan: &mm::ModMergePlan,
+        labels: &[String],
+    ) {
         let st = &plan.stats;
         let unresolved = plan
             .conflicts
@@ -313,17 +324,32 @@ impl App {
             cfg_badge(ui, &format!("{} icons", st.icons), MUTED);
             cfg_badge(ui, &format!("{} files", st.files), MUTED);
             if st.identical > 0 {
-                cfg_badge(ui, &format!("{} identical duplicates", st.identical), SUCCESS);
+                cfg_badge(
+                    ui,
+                    &format!("{} identical duplicates", st.identical),
+                    SUCCESS,
+                );
+            }
+            if st.duplicate_ids > 0 {
+                cfg_badge(ui, &format!("{} duplicate ids", st.duplicate_ids), WARNING);
             }
             if st.auto_merged_items > 0 {
-                cfg_badge(ui, &format!("{} items auto-merged", st.auto_merged_items), SUCCESS);
+                cfg_badge(
+                    ui,
+                    &format!("{} items auto-merged", st.auto_merged_items),
+                    SUCCESS,
+                );
             }
             if plan.conflicts.is_empty() {
                 cfg_badge(ui, "no conflicts", SUCCESS);
             } else if unresolved == 0 {
                 cfg_badge(ui, "all conflicts resolved", SUCCESS);
             } else {
-                cfg_badge(ui, &format!("{unresolved} of {} to resolve", plan.conflicts.len()), CFG_RED);
+                cfg_badge(
+                    ui,
+                    &format!("{unresolved} of {} to resolve", plan.conflicts.len()),
+                    CFG_RED,
+                );
             }
         });
         if !plan.warnings.is_empty() {
@@ -352,13 +378,37 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Take everything from:");
                 for (mi, label) in labels.iter().enumerate() {
-                    if small_hover_button(ui, label.as_str(), "Resolve every open conflict with this mod's version") {
+                    if small_hover_button(
+                        ui,
+                        label.as_str(),
+                        "Resolve every open conflict with this mod's version",
+                    ) {
                         for c in &plan.conflicts {
                             if !self.merge.mod_choices.contains_key(&c.key)
                                 && c.candidates.iter().any(|x| x.mod_index == mi)
                             {
-                                self.merge.mod_choices.insert(c.key.clone(), Choice::Mod(mi));
+                                self.merge
+                                    .mod_choices
+                                    .insert(c.key.clone(), Choice::Mod(mi));
                             }
+                        }
+                    }
+                }
+                if plan
+                    .conflicts
+                    .iter()
+                    .any(|c| c.kind == ConflictKind::DuplicateId)
+                    && small_hover_button(
+                        ui,
+                        "Keep both (all duplicate ids)",
+                        "Keep every path's version; both load in game",
+                    )
+                {
+                    for c in &plan.conflicts {
+                        if c.kind == ConflictKind::DuplicateId {
+                            self.merge
+                                .mod_choices
+                                .insert(c.key.clone(), Choice::KeepBoth);
                         }
                     }
                 }
@@ -367,7 +417,11 @@ impl App {
                     self.merge.mod_custom.clear();
                 }
             });
-            vscroll("merge_mods_conflicts", self.page_list_height(520.0).min(380.0)).show(ui, |ui| {
+            vscroll(
+                "merge_mods_conflicts",
+                self.page_list_height(520.0).min(380.0),
+            )
+            .show(ui, |ui| {
                 for c in &plan.conflicts {
                     self.merge_conflict_hunk(ui, c, labels);
                     ui.add_space(4.0);
@@ -436,8 +490,21 @@ impl App {
         filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                cfg_badge(ui, c.kind.label(), if matches!(c.kind, ConflictKind::Config) { ACCENT } else { MUTED });
-                ui.label(egui::RichText::new(&c.title).strong().color(ACCENT).monospace());
+                cfg_badge(
+                    ui,
+                    c.kind.label(),
+                    if matches!(c.kind, ConflictKind::Config) {
+                        ACCENT
+                    } else {
+                        MUTED
+                    },
+                );
+                ui.label(
+                    egui::RichText::new(&c.title)
+                        .strong()
+                        .color(ACCENT)
+                        .monospace(),
+                );
                 muted_small(ui, c.context.clone());
                 if current.is_some() {
                     cfg_badge(ui, "resolved", SUCCESS);
@@ -445,18 +512,40 @@ impl App {
                     cfg_badge(ui, "pick one", CFG_RED);
                 }
             });
+            if c.kind == ConflictKind::DuplicateId {
+                let selected = current == Some(Choice::KeepBoth);
+                if ui
+                    .radio(selected, "Keep both paths (both load in game)")
+                    .clicked()
+                {
+                    self.merge
+                        .mod_choices
+                        .insert(c.key.clone(), Choice::KeepBoth);
+                }
+                muted_small(ui, "…or keep only one mod's version:");
+            }
             for cand in &c.candidates {
                 let selected = current == Some(Choice::Mod(cand.mod_index));
                 let (sign, color, fill) = if selected {
-                    ("+", SUCCESS, egui::Color32::from_rgba_unmultiplied(80, 220, 120, 26))
+                    (
+                        "+",
+                        SUCCESS,
+                        egui::Color32::from_rgba_unmultiplied(80, 220, 120, 26),
+                    )
                 } else {
-                    ("−", CFG_RED, egui::Color32::from_rgba_unmultiplied(255, 60, 60, 24))
+                    (
+                        "−",
+                        CFG_RED,
+                        egui::Color32::from_rgba_unmultiplied(255, 60, 60, 24),
+                    )
                 };
                 filled_frame(fill, 4.0, (6, 3)).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         if ui.radio(selected, "Keep").clicked() {
-                            self.merge.mod_choices.insert(c.key.clone(), Choice::Mod(cand.mod_index));
+                            self.merge
+                                .mod_choices
+                                .insert(c.key.clone(), Choice::Mod(cand.mod_index));
                         }
                         let who = labels.get(cand.mod_index).map_or("?", String::as_str);
                         ui.label(
@@ -479,16 +568,24 @@ impl App {
                             .or_else(|| c.candidates.first().map(|x| x.value.clone()))
                             .unwrap_or_default();
                         self.merge.mod_custom.insert(c.key.clone(), seed.clone());
-                        self.merge.mod_choices.insert(c.key.clone(), Choice::Custom(seed));
+                        self.merge
+                            .mod_choices
+                            .insert(c.key.clone(), Choice::Custom(seed));
                     }
                     let buf = self.merge.mod_custom.entry(c.key.clone()).or_default();
-                    let resp = ui.add(egui::TextEdit::singleline(&mut *buf).hint_text("your own value").desired_width(260.0));
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut *buf)
+                            .hint_text("your own value")
+                            .desired_width(260.0),
+                    );
                     if resp.changed() {
                         let text = buf.clone();
                         if text.is_empty() {
                             self.merge.mod_choices.remove(&c.key);
                         } else {
-                            self.merge.mod_choices.insert(c.key.clone(), Choice::Custom(text));
+                            self.merge
+                                .mod_choices
+                                .insert(c.key.clone(), Choice::Custom(text));
                         }
                     }
                 });

@@ -286,6 +286,25 @@ alpha. If the file has no color chunk, one is generated (white RGB, alpha set) a
 offsets fixed up — same as the original tool. Parsing is bounds-checked; the
 original trusted the file.
 
+### Merge mods
+Combine loaded mods into one new mod, git-style: unique or identical content
+(items, config, text, icons, loose files under `Data/`/`Localization/` and
+mod-root extras) merges on its own; disagreements are conflicts you resolve
+per key/attribute/file — nothing is silently dropped. The same item id under
+different paths in several mods is a duplicate-id conflict: keep both paths
+(both load in game, as before) or keep one mod's version; identical rows
+dedupe. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
+startup); source `.pak` files are rebuilt from merged content, so pak-only
+content beyond items/icons/text/loose files is warned about, not carried.
+Supported game versions keep only what every source claims. The merged mod
+is a normal mod folder (manifest, patch tables, localization, loose files,
+plus a `merge-provenance.txt` the game ignores): it reopens in the editor,
+edits and exports like any mod, duplicate-id rows included. What is lost is
+only per-source provenance inside the data itself (which mod each row came
+from — the provenance file lists the sources) and whatever a conflict pick
+dropped. Original mods stay untouched; a failed file copy aborts the export
+and rolls back instead of shipping a half-merged mod.
+
 ### Merge Paks
 Merge many paks into one, git-style: entries that are unique or identical merge
 automatically; entries with the same path but different content are *conflicts*
