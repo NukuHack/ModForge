@@ -90,6 +90,8 @@ editors must beat that to justify themselves.
 | Model export MVP: static `.cgf` (+ `.cgfm` companion) → GLB / Open in Blender via an external converter (detail below) | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
 | Rigged model export: `.cdf` / `.skin` / `.chr` → GLB / Blender with skeleton, weights, UVs and multi-part characters (detail below) | M–L | 🖥️ Character/animal opens rigged in Blender; proxies segregated, duplicate armatures merged |
 | Blender → KCD2 round-trip: add-on exports FBX/DAE, official `rc.exe` compiles `.cgf` / `.skin` + `.mtl` / `.cdf` / DDS (detail below) | L | 🎮🖥️ Edited static and rigged models load and behave in game, helpers/physics included |
+| Native (ASI) mod awareness: recognise/package/install `.asi`/DLL + config mods alongside pak mods, DetourModKit + KCD2Tools as references (detail below) | M | 🎮🖥️ Windows game install with a real ASI mod; read-only recognition first, no building/hooking |
+| Framework authoring support, if warranted: KCD2Tools Sound Framework / Animation Framework validation or scaffolding (detail below) | M | Only if their formats are documented/stable and authors ask; otherwise detect-and-link-out |
 
 ### Model / Blender pipeline
 
@@ -101,6 +103,20 @@ Windows/Python/Qt workbench with a Blender bridge) and
 `KCD2-Convertor.exe`). Credit both in the README/notices if this lands;
 the design below ports ideas and, where useful, MIT-licensed ModMaster
 logic with attribution — it does not copy GPL converter code.
+
+Also evaluate, added 2026-12-18:
+[LuneMods/KCD2-Blender-Toolkit](https://github.com/LuneMods/KCD2-Blender-Toolkit)
+(WIP Blender 4.3 add-on; no licence file in the repo, so reference /
+detect-and-invoke only, never copy). It imports `.skin` / `.cgf`
+directly in Blender (vertex colours RGB+alpha) and exports back to
+`.skin` / `.cgf` through its custom BCry Exporter branch — a possible
+alternative or complement to the converter + `rc.exe` path below,
+reported working mostly for weapons, helmets, clothing and body
+meshes. Before stage 1/3, compare it on real KCD2 models against that
+path (geometry, weights, vertex colours, material slots, helper /
+physics handling, Blender version range) and decide whether ModForge
+should detect/launch it, recommend it, or ignore it in favour of
+GLB + `rc.exe`.
 
 Current ModForge state: the Files page can extract/clone raw binary
 models (`.cgf`, `.cgfm`, `.cga`, `.chr`, `.skin`, `.cax`) from paks,
@@ -195,6 +211,47 @@ Open questions / validation owed before calling any stage done:
   and physics proxy, rigged clothing/animal on the game skeleton,
   hiding groups still correct after recompile, and animations playing
   unchanged.
+
+### Native (ASI) mods and frameworks
+
+References added 2026-12-18, to evaluate — not commitments, and not
+before the pak/editor work above. ModForge today edits data mods
+(paks, XML, Lua, textures); these cover the other half of KCD2
+modding, native code loaded into the game, which is Windows-only and
+has a different crash/security surface.
+
+- [tkhquang/DetourModKit](https://github.com/tkhquang/DetourModKit)
+  (MIT; C++23, Windows x64): memory scanning/patching, function and
+  vtable hooking, signatures meant to survive game patches, config /
+  input handling and DLL lifecycle for ASI-style mods. Not a
+  dependency ModForge would link (Rust, cross-platform editor); its
+  value here is showing what native mods look like in the wild —
+  `.asi`/DLL + INI layout, install location, game-version fragility —
+  so ModForge can recognise, package and install them next to pak
+  mods, warn on version sensitivity, and attribute crashes/conflicts
+  correctly. Building, injecting or hooking from ModForge would be a
+  separate decision, not implied by this item.
+- [tkhquang/KCD2Tools](https://github.com/tkhquang/KCD2Tools) (MIT):
+  a collection of such mods (third-person camera, Henry's Senses
+  highlighting, Engine Tweaks; TPVToggle is built on DetourModKit),
+  plus two frameworks other mods author against. Sound Framework adds
+  sounds/voice lines (subtitles, lip sync, facial moods, replacements)
+  without code; Animation Framework merges mods shipping the same
+  animation files and adds/replaces clips without shipping the whole
+  clip index, with author tools (clip compiler, checker, action
+  maker, mocap retargeting, Blender add-on). Evaluate framework-aware
+  validation/scaffolding in ModForge only if those formats are
+  documented and stable enough and authors actually ask; until then,
+  detecting a framework dependency and linking out is the honest
+  scope. The repo also hosts Warhorse's Lua scriptbind documentation
+  (2025-01-14) — check it as another input source for the Lua
+  autocomplete item above, against the muyuanjin mirror's freshness.
+
+Gate for any of this: 🎮🖥️ a Windows game install with a real ASI mod
+(and a framework-consuming mod) to test recognition/install against.
+Why not now: Tier 1–3 data-mod work first; native support done
+half-way (installing DLLs ModForge cannot validate) is worse than
+linking out.
 
 ## Tier 4 — Distribution and UX
 
