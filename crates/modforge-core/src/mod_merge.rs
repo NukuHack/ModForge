@@ -988,32 +988,31 @@ fn run<S: std::hash::BuildHasher>(
                     continue;
                 }
             }
-            // 0-byte vanilla-named .tbl crashes startup (1.5.6):
-            // never carry it into the merged mod.
-            if low.starts_with("libs/tables/") && crate::util::ends_with_ignore_case(&low, ".tbl") {
-                let stem = file_name.strip_suffix(".tbl").unwrap_or(file_name);
-                if size == 0 && !stem.contains("__") {
+            // Shared PTF classification (validate.rs): a 0-byte
+            // vanilla-named .tbl crashes startup (1.5.6), so it
+            // is never carried into the merged mod; binary .tbl
+            // and whole-table XML overrides warn and carry.
+            match crate::validate::classify_table_entry(&rel_s, size) {
+                Some(crate::validate::FindingKind::EmptyVanillaTbl) => {
                     r.warnings.push(format!(
                         "'{}' has 0-byte {top}/{rel_s} (vanilla table name): it crashes game startup, so it is dropped from the merge.",
                         mod_label(m)
                     ));
                     continue;
                 }
-                if size > 0 {
+                Some(crate::validate::FindingKind::BinaryTbl) => {
                     r.warnings.push(format!(
                         "'{}' has binary {top}/{rel_s}; it is preserved in the folder but export does not pack non-empty .tbl files.",
                         mod_label(m)
                     ));
                 }
-            }
-            if low.starts_with("libs/tables/") && crate::util::ends_with_ignore_case(&low, ".xml") {
-                let stem = file_name.strip_suffix(".xml").unwrap_or(file_name);
-                if !stem.contains("__") {
+                Some(crate::validate::FindingKind::VanillaTableOverride) => {
                     r.warnings.push(format!(
                         "'{}' loose {top}/{rel_s} overrides a whole vanilla table (not a __patch); it is carried as-is.",
                         mod_label(m)
                     ));
                 }
+                _ => {}
             }
             let dest = if top.is_empty() {
                 PathBuf::from(&rel_s)

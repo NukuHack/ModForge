@@ -16,7 +16,7 @@ TODOs — don't start them without the gate.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| PTF checker: flag 0-byte vanilla-named `Libs/Tables/**/*.tbl` and full-file table overrides in imported paks/loose mods, offer in-place fix (detail below) | M | Fixture paks per class; fix never rewrites silently |
+| PTF checker GUI surface: show the shipped checker findings (core + `--validate`, see GUIDE) when importing/loading a mod and offer in-place fix (detail below) | S–M | 🖥️ Fix flow on a real imported mod; fix never rewrites silently, exact entries shown first |
 | PTF converter: full-file override → patched table with only differing rows/attrs (Warbox "Save Patch" is the reference; modding.wiki PTF guide) | M | 🎮 Converted mod loads *and applies*; delete-all-rows question answered first (below) |
 | Real binary `.tbl` writer: reverse format from vanilla `.tbl`/XML pairs, round-trip, generate valid (incl. empty) tables | L | 🎮 Only route making a vanilla-named override certainly apply; also load-time optimisation |
 
@@ -38,8 +38,11 @@ From the 2026-12-17 anyperk crash (game 1.5.6):
   XML without `.tbl` was not tested.)
 - Checker classification: patch table (`<table>__<mod>`, appears
   harmless, nothing vanilla to shadow) vs vanilla-named
-  (startup-crash risk). Fix: drop the `.tbl`, optionally clean
-  dummy empty-id rows, re-pack; show exact entries first.
+  (startup-crash risk). Shipped as the core checker behind
+  `--validate` (loose + pak entries, dummy-row and table-XML
+  checks too; GUIDE). Remaining fix offer: drop the `.tbl`,
+  optionally clean dummy empty-id rows, re-pack; show exact
+  entries first, never rewrite silently.
 - Converter open question: can a patch express deleting every row
   (the exclusivity-removal case), or is a zero-row patch ignored?
   Check the PTF guide / official tools before promising conversion
@@ -57,14 +60,15 @@ From the 2026-12-17 anyperk crash (game 1.5.6):
 ## Tier 2 — Headless CLI
 
 The GUI covers these; scripts/CI can't. `--scan-paks`,
-`--export-plan`, `--settings`/`--set` and `tex` exist; the rest of
-the mod lifecycle doesn't.
+`--export-plan`, `--list-mods`, `--conflicts`, `--validate`,
+`--settings`/`--set` and `tex` exist; the rest of the mod
+lifecycle doesn't.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
 | Extract one core `export_mod_full` first: GUI still orchestrates manifest/config write, fingerprint and version bump around core packing (`pages/mods.rs` `start_export` vs `services/export.rs`); errors now abort/warn instead of being swallowed (2026-12-19), but headless export on core packing alone would still silently differ | M | Pin version-bump semantics by test; GUI keeps game-running gate + jobs |
 | `--export <mod>` silent pack (KCD-Mod-Builder `-silent PresetName` is the reference) | M | Exit code + `--json` report; same output as GUI export |
-| `--validate <mod>`: manifest, table XML, localisation keys, PTF checker findings | M | Depends on Tier 1 checker for full value; usable in CI |
+| `--validate` localisation-key checks (manifest, table XML and PTF findings shipped; GUIDE) | S | Fixture mod with missing/extra keys; same exit-code scheme |
 | Export presets (named option sets) → silent pack by preset name | S | After `--export`; presets stored in config |
 | Copy `modding_eula.txt` into new mods, if the game requires it | S | 🎮 Confirm requirement first |
 | Pak size splitting on export (configurable limit, `name-part0.pak`…; kcd-toolkit PAK Builder does this) | M | 🎮 Split paks load in game |
@@ -144,7 +148,7 @@ first two before the page so preview/validation share them):
 - Validation: power-of-two dimensions where the profile requires
   it, complete mip chain down to 1×1 (or the game's floor),
   alpha companion present when profile expects gloss/alpha,
-  warnings surfaced in page + `--validate` (Tier 2) instead of
+  warnings surfaced in page + `--validate` (shipped; DDS findings would join it) instead of
   failing silently in game.
 - Open format questions stay gated: BC5 `_ddna` UNORM vs SNORM
   (GUIDE) needs a real file/`tex info`; BC4/BC7 encode quality

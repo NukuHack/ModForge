@@ -50,6 +50,7 @@ ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursiv
 ModForge --export-plan <mod-id>          # dry-run: what exporting would write/prune
 ModForge --list-mods [--json]            # mods in the configured game dir
 ModForge --conflicts [--json]            # files shipped by >1 mod (exit 1 if any)
+ModForge --validate <mod-folder> [--json]  # manifest + PTF/table checks (exit 1 on errors)
 ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
                                          # later: --diff snap.json (exit 1 on
                                          # new parse failures)
@@ -65,7 +66,7 @@ ModForge tex info rock_dif.dds
 
 No telemetry, no accounts, no tracking; two optional network calls
 (update check, Steam Workshop titles), both removable. Details:
-[docs/SECURITY.md](docs/SECURITY.md).
+[docs/README.md](docs/README.md#security-and-privacy).
 
 ## Where ModForge keeps its files
 
@@ -76,8 +77,9 @@ whitelist, `Trash/` and `Backups/`.
 ## Build from source
 
 Rust 1.95+; full setup, contributing, translations and CI/releases:
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). How the pieces fit together:
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+[docs/README.md](docs/README.md#development-and-contributing).
+How the pieces fit together:
+[docs/README.md](docs/README.md#architecture).
 
 ## Credits
 

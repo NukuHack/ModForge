@@ -300,11 +300,8 @@ fn loose_entry(rel_lower: &str) -> Option<String> {
 }
 
 fn is_patch_table(normalized_entry: &str) -> bool {
-    let base = normalized_entry
-        .rsplit('/')
-        .next()
-        .unwrap_or(normalized_entry);
-    base.contains("__") && crate::util::ends_with_ignore_case(base, ".xml")
+    crate::validate::is_patch_table_name(normalized_entry)
+        && crate::util::ends_with_ignore_case(normalized_entry, ".xml")
 }
 
 #[derive(Debug, Clone)]

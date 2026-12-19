@@ -52,6 +52,7 @@ pub mod tex;
 pub mod update;
 pub mod user_config;
 pub mod util;
+pub mod validate;
 pub mod xml;
 
 pub use error::{Error, Result};

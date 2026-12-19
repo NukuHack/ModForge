@@ -2,7 +2,7 @@
 
 What every page does, why it exists, and a little of how it works underneath.
 This is the canonical feature description; verification status is at the end.
-For building/hacking see [DEVELOPMENT.md](DEVELOPMENT.md).
+For building/hacking see [README.md](README.md#development-and-contributing).
 
 ## First: point ModForge at something
 
@@ -582,6 +582,30 @@ Settings also has the **Check for updates on startup** toggle (inert while
 `MODFORGE_NO_UPDATE_CHECK` is set) and shows how much disk `Trash/` and
 `Backups/` use, with empty/clear buttons.
 
+### Validate a mod (headless)
+
+`ModForge --validate <mod-folder> [--json]` checks one mod folder
+without opening the GUI — for scripts/CI and for vetting a downloaded
+mod before enabling it. It reports, sorted by severity with the exact
+loose path or `Data/<pak>:<inner>` location: a missing/unparseable
+`mod.manifest` (error), a 0-byte vanilla-named `Libs/Tables/**/*.tbl`
+(error: it crashes game startup on 1.5.6, no XML fallback), table XML
+that does not parse and unreadable `Data/*.pak` files (errors), and as
+warnings a non-empty `.tbl` (export does not pack loose binary
+tables), a vanilla-named table XML that overrides the whole vanilla
+table instead of patching it (`__<mod>` suffix), dummy rows with an
+empty `id`, and a manifest modid outside the id rule (kept verbatim).
+The harmless 0-byte `__<mod>` patch-table `.tbl` shadow export
+generates is listed as info. Nothing is rewritten.
+
+*Technical:* loose `Data/` files plus `Data/*.pak` entries are
+classified from name + size alone (central directory); only table XML
+is decompressed, for the well-formedness and dummy-row checks.
+Staging (`_stage/`) is skipped. Exit codes match the other headless
+commands: 0 clean or warnings/info only, 1 on any error finding (or
+an unscannable folder), 2 on usage errors. `--json` prints the same
+findings machine-readably (severity, kind, path, origin, message).
+
 ## Things that are true everywhere
 
 - **Pages use the window.** Main lists (Browser kinds, Config, Loadouts,
@@ -605,7 +629,7 @@ Settings also has the **Check for updates on startup** toggle (inert while
   `<modid>.pak`. Use Merge Paks if you need the Workshop form.
 - **Safety caps:** archive entry count/size limits, path-escape protection,
   mod-id rule (`^[a-z][a-z_]{0,63}$`) enforced before the game can ignore your mod.
-- **Update check / network:** see [SECURITY.md](SECURITY.md). Local/dev
+- **Update check / network:** see [README.md](README.md#security-and-privacy). Local/dev
   builds never nag.
 
 ## Verification status
@@ -642,7 +666,7 @@ tried by hand; the logic underneath is tested.
 | Copy console command (`wh_cheat_addItem`, `AddPerk`, `AddBuff`) from item detail/editor | Tested (command generation), Manual (button) |
 | Animation database (`.adb`) typed parser: fragment groups/variants, anim/proc layers, procedurals (61 kinds), blend lists, SubADBs; semantic round-trip, novel-shape detection | Tested |
 | `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb`/`.mtl`/format shapes grouped by signature with `Data/<pak>:<inner>` examples (`--json` too) | Tested |
-| Headless CLI exit codes (`--scan-paks`, `--list-mods`, `--conflicts`, `--export-plan`, `--settings`/`--set`, `tex`): 0 success, 1 runtime error or findings (new `--diff` failures, remaining conflicts), 2 usage error (`--scan-paks` validates usage before checking the root exists), so scripts/CI can tell "called wrong" from "found something" | Tested |
+| Headless CLI exit codes (`--scan-paks`, `--list-mods`, `--conflicts`, `--validate`, `--export-plan`, `--settings`/`--set`, `tex`): 0 success, 1 runtime error or findings (new `--diff` failures, remaining conflicts, `--validate` error findings), 2 usage error (`--scan-paks` validates usage before checking the root exists), so scripts/CI can tell "called wrong" from "found something" | Tested |
 | Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions, Skald quest/dialog Database parser, generic game XML registry (115 roots: BehaviorTrees, level Objects, unregistered database tables, Head, chrparams, Mannequin companions, config/library tail); `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed | Tested |
 
 ### Load order and conflicts
@@ -653,6 +677,7 @@ tried by hand; the logic underneath is tested.
 | Summed buff parameters of a loadout | Tested (logic) |
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
 | Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |
+| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id rows, table XML well-formedness, unreadable pak — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors | Tested (fixture folders/paks per class) |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
 | `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-command game-patch re-audit (docs/DEVELOPMENT.md checklist).
+"""One-command game-patch re-audit (docs/README.md#after-a-kcd2-game-patch checklist).
 
 After a KCD2 patch, against the updated game data:
 

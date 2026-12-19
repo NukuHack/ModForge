@@ -137,6 +137,7 @@ fn main() -> std::process::ExitCode {
         Some("--export-plan") => return export_plan_cli(&args[2..]),
         Some("--list-mods") => return list_mods_cli(&args[2..]),
         Some("--conflicts") => return conflicts_cli(&args[2..]),
+        Some("--validate") => return validate_cli(&args[2..]),
         Some("--set") => return set_setting(&args[2..]),
         Some("--settings") => return show_settings(),
         Some("--help" | "-h") => {
@@ -150,6 +151,11 @@ fn main() -> std::process::ExitCode {
                  and prune, without writing anything (dry-run)\n  \
                  ModForge --list-mods [--json] list mods in the configured game dir\n                               \
                  ModForge --conflicts [--json] report files shipped by more than one mod\n                               \
+                 ModForge --validate <mod-folder> [--json]\n                               \
+                               check one mod folder: manifest, PTF table shapes\n                               \
+                               (0-byte vanilla .tbl crash risk, whole-table\n                               \
+                               overrides), table XML well-formedness; exit 1\n                               \
+                               on errors, 0 when clean or warnings only\n                               \
                  ModForge --set KEY=VALUE     update one setting (see --settings)\n  \
                  ModForge --settings          show current settings and keys\n  \
                  ModForge --version           print version",
@@ -720,6 +726,34 @@ fn conflicts_cli(args: &[String]) -> std::process::ExitCode {
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS
+    }
+}
+
+/// Validate one mod folder (manifest + PTF checker + table
+/// XML checks over loose `Data/` files and `Data/*.pak`
+/// entries). Exit 1 when any error-severity finding exists
+/// (or the folder cannot be scanned), 0 when clean or
+/// warnings/info only, 2 on usage errors — the same code
+/// scheme as the other headless commands, for CI.
+fn validate_cli(args: &[String]) -> std::process::ExitCode {
+    let Some((folder, json)) = modforge_core::validate::parse_validate_args(args) else {
+        eprintln!("usage: ModForge --validate <mod-folder> [--json]");
+        return std::process::ExitCode::from(2);
+    };
+    match modforge_core::validate::validate_mod_folder(&folder) {
+        Ok(report) => {
+            if json {
+                println!("{}", report.to_json());
+            } else {
+                print!("{}", report.to_text());
+            }
+            if report.has_errors() {
+                std::process::ExitCode::FAILURE
+            } else {
+                std::process::ExitCode::SUCCESS
+            }
+        }
+        Err(e) => runtime_error(&e.to_string()),
     }
 }
 

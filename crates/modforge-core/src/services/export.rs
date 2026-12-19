@@ -9,6 +9,7 @@ use crate::paths::{
     canonical_inner_path, existing_child_ci, mod_data_dir, mod_folder, mod_local_dir, mod_staging,
 };
 use crate::util::os_string;
+use crate::validate::is_patch_table_name;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -702,15 +703,6 @@ fn pack_voiceovers(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(exported)
-}
-
-/// PTF patch-table file name: `<table>__<mod>.xml` (or `.tbl`).
-/// Anything else under `Libs/Tables` carries a vanilla table
-/// name and shadows the base game's table of that name.
-fn is_patch_table_name(rel: &str) -> bool {
-    let file = rel.rsplit('/').next().unwrap_or(rel);
-    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    stem.contains("__")
 }
 
 /// Loose files under the mod's `Data/` pack into `Data/data.pak`
