@@ -428,7 +428,12 @@ impl App {
         });
     }
 
-    pub(super) fn validate_mod_form(&mut self) -> bool {
+    /// Full form validation, duplicate id included: save and
+    /// export both run this BEFORE applying the form, so a
+    /// rejected form never mutates the stored mod (exporting
+    /// with another mod's id used to apply first and then
+    /// write into that mod's folder).
+    pub(super) fn validate_mod_form(&mut self, index: usize) -> bool {
         if self.mod_form.name.trim().is_empty() {
             self.error_key("ui_error_mod_name_required", &[]);
             return false;
@@ -461,14 +466,8 @@ impl App {
                 return false;
             }
         }
-        true
-    }
-
-    pub(super) fn save_mod(&mut self, index: usize) -> bool {
-        if !self.validate_mod_form() {
-            return false;
-        }
-        // renaming onto another mod's id would overwrite it
+        // Renaming/exporting onto another mod's id would
+        // write into that mod's folder.
         if self.forge.as_ref().is_some_and(|f| {
             f.mods
                 .iter()
@@ -479,30 +478,58 @@ impl App {
             self.error(msg);
             return false;
         }
-        {
-            let Some(forge) = self.forge.as_mut() else {
-                return false;
-            };
-            let Some(slot) = forge.mods.get_mut(index) else {
-                return false;
-            };
-            self.mod_form.apply(slot);
+        true
+    }
+
+    /// Apply the (validated) form to the stored mod, moving
+    /// the unexported flag across an id rename so it cannot
+    /// strand under the old id.
+    pub(super) fn apply_mod_form(&mut self, index: usize) {
+        let Some(old_id) = self
+            .forge
+            .as_ref()
+            .and_then(|f| f.mods.get(index))
+            .map(|m| m.id.clone())
+        else {
+            return;
         };
+        if let Some(slot) = self.forge.as_mut().and_then(|f| f.mods.get_mut(index)) {
+            self.mod_form.apply(slot);
+        }
+        if old_id != self.mod_form.id && self.unexported.remove(&old_id).is_some() {
+            self.mark_unexported(index);
+        }
+    }
+
+    pub(crate) fn save_mod(&mut self, index: usize) -> bool {
+        if !self.validate_mod_form(index) {
+            return false;
+        }
         if self.forge().user_config.game_dir.trim().is_empty() {
             self.warn_key("ui_loadout_no_gamedir", &[]);
             return false;
         }
+        // Write from a candidate clone: the stored mod (and
+        // the form's dirty state against it) only changes
+        // once manifest + mod.cfg are actually on disk.
         let (ok, msg) = {
             let forge = self.forge();
-            let Some(m) = forge.mods.get(index) else {
+            let Some(mut candidate) = forge.mods.get(index).cloned() else {
                 return false;
             };
-            let manifest_ok = write_manifest(&forge.user_config.game_dir, m).is_ok();
-            let folder = mod_folder(&forge.user_config.game_dir, &m.id);
-            let cfg_result = cfg::save_mod_config(&folder, &m.id, &m.config);
+            self.mod_form.apply(&mut candidate);
+            let manifest_ok = write_manifest(&forge.user_config.game_dir, &candidate).is_ok();
+            let folder = mod_folder(&forge.user_config.game_dir, &candidate.id);
+            let cfg_result = cfg::save_mod_config(&folder, &candidate.id, &candidate.config);
             let ok = manifest_ok && cfg_result.is_ok();
-            (ok, ok.then(|| self.tf("ui_manifest_saved", &[&m.name])))
+            (
+                ok,
+                ok.then(|| self.tf("ui_manifest_saved", &[&candidate.name])),
+            )
         };
+        if ok {
+            self.apply_mod_form(index);
+        }
         if let Some(msg) = msg {
             self.success(msg);
         } else {
@@ -552,22 +579,22 @@ impl App {
         body
     }
 
-    pub(super) fn export_clicked(&mut self, index: usize) {
-        if !mod_id_valid(&self.mod_form.id) {
-            let msg = self.tf("ui_modid_invalid", &[&self.mod_form.id]);
-            self.error(msg);
+    pub(crate) fn export_clicked(&mut self, index: usize) {
+        // Validate (duplicate id included) before applying:
+        // a rejected form must not mutate the stored mod.
+        if !self.validate_mod_form(index) {
             return;
         }
-        // apply form first so checks run on what will be exported
-        // (Java checked the pre-edit state)
+        // Apply form so checks run on what will be exported
+        // (Java checked the pre-edit state), and mark it
+        // unexported: cancelling the preview must not leave
+        // applied edits looking clean.
+        self.apply_mod_form(index);
+        self.mark_unexported(index);
         let findings = {
-            let Some(forge) = self.forge.as_mut() else {
+            let Some(forge) = self.forge.as_ref() else {
                 return;
             };
-            let Some(slot) = forge.mods.get_mut(index) else {
-                return;
-            };
-            self.mod_form.apply(slot);
             let Some(m) = forge.mods.get(index) else {
                 return;
             };
@@ -625,6 +652,24 @@ impl App {
         let Some(mut m) = forge.mods.get(index).cloned() else {
             return;
         };
+        // Last-line guards for non-form callers (merge,
+        // preview confirm): never export an invalid id, and
+        // never into another loaded mod's folder.
+        if !mod_id_valid(&m.id) {
+            let msg = self.tf("ui_modid_invalid", &[&m.id]);
+            self.error(msg);
+            return;
+        }
+        if forge
+            .mods
+            .iter()
+            .enumerate()
+            .any(|(i, other)| i != index && other.id == m.id)
+        {
+            let msg = self.tf("ui_mod_already_exists", &[&m.id]);
+            self.error(msg);
+            return;
+        }
         let config_dir = forge.config_dir.clone();
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
@@ -651,6 +696,9 @@ impl App {
         } else {
             None
         };
+        // Dirty-generation snapshot: edits landing while the
+        // export runs keep the mod marked unexported.
+        let snapshot = self.unexported_snapshot(&m.id);
         self.spawn_job("ui_loading", move |tx| {
             // roadmap: automatic version bump when the build changes
             let folder = mod_folder(&game_dir, &m.id);
@@ -667,7 +715,7 @@ impl App {
                 let outcome = Err(modforge_core::Error::msg(format!(
                     "merge file copy failed, export aborted: {e}"
                 )));
-                let _ = tx.send(JobMsg::Exported(m.id, outcome));
+                let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome));
                 return;
             }
             let before = pak_fingerprint(&folder);
@@ -691,7 +739,7 @@ impl App {
                 bumped_version: bumped.flatten(),
                 backup_warning: bump_warning.or(done.backup_warning),
             });
-            let _ = tx.send(JobMsg::Exported(m.id, outcome));
+            let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome));
         });
     }
 

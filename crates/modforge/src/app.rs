@@ -543,8 +543,13 @@ pub struct App {
 
     // mods / mod edit
     pub edit_mod: Option<usize>,
-    /// Mod ids with in-memory edits not yet exported to disk.
-    pub unexported: std::collections::HashSet<String>,
+    /// Mod ids with in-memory edits not yet exported to disk,
+    /// each stamped with the generation of its latest edit:
+    /// an export snapshots the generation at start and its
+    /// completion clears the flag only if no edit landed
+    /// meanwhile.
+    pub unexported: std::collections::HashMap<String, u64>,
+    pub unexported_generation: u64,
     pub close_state: CloseState,
     pub recent: modforge_core::mods::RecentMods,
     pub mod_search: String,
@@ -719,6 +724,7 @@ impl App {
             page_height: 760.0,
             edit_mod: None,
             unexported: Default::default(),
+            unexported_generation: 0,
             close_state: CloseState::Open,
             recent: Default::default(),
             mod_search: String::new(),
@@ -1414,7 +1420,27 @@ impl App {
             .and_then(|f| f.mods.get(mod_index))
             .map(|m| m.id.clone())
         {
-            self.unexported.insert(id);
+            self.unexported_generation = self.unexported_generation.wrapping_add(1);
+            self.unexported.insert(id, self.unexported_generation);
+        }
+    }
+
+    /// Generation stamp of a mod's unexported edits at export
+    /// start (`None` = clean then).
+    pub fn unexported_snapshot(&self, mod_id: &str) -> Option<u64> {
+        self.unexported.get(mod_id).copied()
+    }
+
+    /// Clear a mod's unexported flag after a successful
+    /// export, unless an edit landed during it (generation
+    /// moved): those edits were not in the exported snapshot
+    /// and must stay marked. Returns true when cleared.
+    pub fn clear_unexported_if_unchanged(&mut self, mod_id: &str, snapshot: Option<u64>) -> bool {
+        if self.unexported_snapshot(mod_id) == snapshot {
+            self.unexported.remove(mod_id);
+            true
+        } else {
+            false
         }
     }
 
@@ -1800,10 +1826,14 @@ impl App {
                         self.pending_rescan_mods = true;
                     }
                 }
-                JobMsg::Exported(name, outcome) => {
+                JobMsg::Exported(name, snapshot, outcome) => {
                     let bumped = match outcome {
                         Ok(done) => {
-                            self.unexported.remove(&name);
+                            if !self.clear_unexported_if_unchanged(&name, snapshot) {
+                                self.warn(format!(
+                                    "{name} exported, but edits made during the export are not exported yet"
+                                ));
+                            }
                             self.success_key("ui_mod_exported", &[&name]);
                             if let Some(warning) = done.backup_warning {
                                 self.warn(warning);
@@ -1817,14 +1847,24 @@ impl App {
                     };
                     if let Some(version) = bumped {
                         self.info_key("ui_version_bumped", &[&version]);
-                        if self.edit_mod.is_some() {
-                            self.mod_form.version.clone_from(&version);
-                        }
+                        // Sync the form only when it edits this
+                        // mod and its version was not changed
+                        // during the export (it still equals the
+                        // slot's pre-bump version).
+                        let form_is_this_mod = self.edit_mod.is_some_and(|i| {
+                            self.forge
+                                .as_ref()
+                                .and_then(|f| f.mods.get(i))
+                                .is_some_and(|m| m.id == name)
+                        });
                         if let Some(m) = self
                             .forge
                             .as_mut()
                             .and_then(|f| f.mods.iter_mut().find(|m| m.id == name))
                         {
+                            if form_is_this_mod && self.mod_form.version == m.mod_version {
+                                self.mod_form.version.clone_from(&version);
+                            }
                             m.mod_version = version;
                         }
                     }
@@ -2606,6 +2646,84 @@ mod smoke_tests {
         assert!(app.scripts.dirty, "edits during load must survive");
         assert_eq!(app.scripts.text, "edited while loading");
         assert!(!app.scripts.loaded);
+    }
+
+    #[test]
+    fn export_completion_keeps_edits_made_during_export() {
+        let mut app = test_app();
+        let forge = app.forge.as_mut().expect("forge");
+        forge.mods = vec![ModData::new("my_mod", "My", "", "", "1.0", "")];
+        app.mark_unexported(0);
+        let snapshot = app.unexported_snapshot("my_mod");
+        assert!(snapshot.is_some());
+        // Edit lands while the export runs: generation moves.
+        app.mark_unexported(0);
+        let ctx = egui::Context::default();
+        app.tx
+            .send(JobMsg::Exported(
+                "my_mod".to_owned(),
+                snapshot,
+                Ok(ExportDone {
+                    bumped_version: None,
+                    backup_warning: None,
+                }),
+            ))
+            .expect("send exported");
+        app.poll_jobs(&ctx);
+        assert!(
+            app.unexported.contains_key("my_mod"),
+            "edits during export must stay unexported"
+        );
+        // No edit since the snapshot: completion clears.
+        let snapshot = app.unexported_snapshot("my_mod");
+        app.tx
+            .send(JobMsg::Exported(
+                "my_mod".to_owned(),
+                snapshot,
+                Ok(ExportDone {
+                    bumped_version: None,
+                    backup_warning: None,
+                }),
+            ))
+            .expect("send exported");
+        app.poll_jobs(&ctx);
+        assert!(!app.unexported.contains_key("my_mod"));
+    }
+
+    #[test]
+    fn mod_form_validates_before_applying() {
+        let mut app = test_app();
+        let forge = app.forge.as_mut().expect("forge");
+        forge.mods = vec![
+            ModData::new("my_mod", "My", "", "", "1.0", ""),
+            ModData::new("other_mod", "Other", "", "", "1.0", ""),
+        ];
+        app.edit_mod = Some(0);
+        app.mod_form = crate::pages::ModForm::from_mod(&app.forge.as_ref().expect("forge").mods[0]);
+        // Duplicate id: export and save both refuse, stored
+        // mod untouched (export used to write into other_mod).
+        app.mod_form.id = "other_mod".to_owned();
+        app.export_clicked(0);
+        assert_eq!(app.forge.as_ref().expect("forge").mods[0].id, "my_mod");
+        assert!(app.modal.is_none(), "no export preview on duplicate id");
+        assert!(!app.save_mod(0));
+        assert_eq!(app.forge.as_ref().expect("forge").mods[0].id, "my_mod");
+        // Invalid supported version: save refuses pre-apply.
+        app.mod_form.id = "my_mod".to_owned();
+        app.mod_form.supported = vec!["bogus".to_owned()];
+        assert!(!app.save_mod(0));
+        assert!(
+            app.forge.as_ref().expect("forge").mods[0]
+                .supports_game_versions
+                .is_empty(),
+            "rejected form must not mutate the stored mod"
+        );
+        // No game dir: save refuses pre-apply too.
+        app.mod_form.supported = Vec::new();
+        app.mod_form.name = "Renamed".to_owned();
+        assert!(!app.save_mod(0));
+        assert_eq!(app.forge.as_ref().expect("forge").mods[0].name, "My");
+        assert!(app.mod_form_dirty(), "form stays dirty for retry");
     }
 
     #[test]

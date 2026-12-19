@@ -31,7 +31,10 @@ pub enum JobMsg {
     /// old (name, Option<version>, Option<error>) triple had an
     /// unrepresentable both-set state) plus a rollback-backup
     /// warning when the backup failed but the export succeeded.
-    Exported(String, Result<ExportDone, Error>),
+    /// (mod id, unexported-generation snapshot at export
+    /// start, outcome): completion clears the unexported
+    /// flag only when no edit landed during the export.
+    Exported(String, Option<u64>, Result<ExportDone, Error>),
     ConflictScan(Box<ScanResult>),
     /// Modal body text, Ok = done title, Err = error title.
     ArchiveDone(Result<String, Error>),

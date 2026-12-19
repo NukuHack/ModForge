@@ -85,6 +85,12 @@ pruned whole. Written pak stems and known inner-path segments use canonical
 vanilla casing (`Tables.pak`, `Libs/Tables`, `Libs/UI/Textures/Icons`,
 `Scripts/Mods`, `Localization/<Language>/Dialog`); lookups stay
 case-insensitive and existing on-disk folder/file casing is kept.
+The mod form validates (name, version, id format, supported versions, and
+duplicate id against the other loaded mods) before anything is applied:
+Save writes manifest/`mod.cfg` from a candidate and only then updates the
+stored mod, and Export refuses a duplicate/invalid id instead of writing
+into another mod's folder. Edits made while an export runs stay marked
+unexported when it completes (dirty-generation snapshot), with a warning.
 Before export, a `supports` wildcard that claims every future game
 version (`*`, `1.*`) warns — pin it to the version the mod was made
 for (e.g. `1.5.*`) unless it was tested on newer, since the game
