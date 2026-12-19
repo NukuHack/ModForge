@@ -42,6 +42,21 @@ pub struct IndexedFile {
 }
 
 impl IndexedFile {
+    /// Build from a kind collector's parts (Materials/ADB/
+    /// Audio/Scripts entries), so the Browser Generic detail
+    /// can render the same file the Specific list selected —
+    /// same list, only the right side changes.
+    #[must_use]
+    pub fn from_parts(
+        pak: Option<PathBuf>,
+        source: String,
+        inner: String,
+        size: u64,
+        loose: Option<PathBuf>,
+    ) -> Self {
+        Self::new(pak.map(Arc::new), Arc::from(source), inner, size, loose)
+    }
+
     fn new(
         pak: Option<Arc<PathBuf>>,
         source: Arc<str>,
@@ -687,6 +702,38 @@ mod tests {
                 .count();
         }
         eprintln!("matches_path: {:?}/scan, {hits} hits", start.elapsed() / 5);
+        // Pre-optimization contains_ignore_case replica
+        // (every window compared) vs the candidate scan.
+        let old_contains = |h: &str, n: &str| {
+            h.as_bytes()
+                .windows(n.len())
+                .any(|w| w.eq_ignore_ascii_case(n.as_bytes()))
+        };
+        for needle in ["tex_9999", "area42", "zzz_no_match"] {
+            let start = std::time::Instant::now();
+            let mut hits = 0usize;
+            for _ in 0..5 {
+                hits = entries
+                    .iter()
+                    .filter(|e| old_contains(&e.inner, needle))
+                    .count();
+            }
+            eprintln!(
+                "old contains {needle:?}: {:?}/scan, {hits} hits",
+                start.elapsed() / 5
+            );
+            let start = std::time::Instant::now();
+            for _ in 0..5 {
+                hits = entries
+                    .iter()
+                    .filter(|e| crate::util::contains_ignore_case(&e.inner, needle))
+                    .count();
+            }
+            eprintln!(
+                "contains {needle:?}: {:?}/scan, {hits} hits",
+                start.elapsed() / 5
+            );
+        }
     }
 
     #[test]

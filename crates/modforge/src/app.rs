@@ -1855,16 +1855,12 @@ impl App {
                     }
                 }
                 JobMsg::FileDetailLoaded(location, detail) => {
+                    // detail_location was set at spawn (Files
+                    // selection or a kind's Generic entry);
+                    // pending match means it is still wanted.
                     if self.files.detail_pending.as_deref() == Some(location.as_str()) {
                         self.files.detail_pending = None;
-                        let still_selected = self
-                            .files
-                            .selected
-                            .and_then(|i| self.files.entries.get(i))
-                            .is_some_and(|e| e.location() == location);
-                        if still_selected {
-                            self.files.detail = Some(*detail);
-                        }
+                        self.files.detail = Some(*detail);
                     }
                 }
                 JobMsg::TexturePreviewLoaded(location, result) => {
@@ -1922,6 +1918,7 @@ impl App {
                     self.files.selected = None;
                     self.files.detail = None;
                     self.files.detail_pending = None;
+                    self.files.detail_location = None;
                     self.files.type_cache = None;
                     self.files.filter_cache = None;
                     self.files.source_label = label;

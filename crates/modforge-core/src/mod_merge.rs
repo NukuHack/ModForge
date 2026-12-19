@@ -193,7 +193,7 @@ impl FileSrc {
     /// Streamed content hash (never holds a large file in RAM).
     fn content_hash(&self) -> u64 {
         use std::io::Read as _;
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut hash = crate::util::fnv1a(&[]);
         let feed = |hash: &mut u64, data: &[u8]| {
             for byte in data {
                 *hash ^= u64::from(*byte);

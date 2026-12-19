@@ -136,53 +136,85 @@ pub struct AudioState {
     pub sink: Option<rodio::Sink>,
 }
 
-/// One loaded material plus its editor bookkeeping.
-pub struct MaterialEntryState {
-    pub collected: modforge_core::material::CollectedMaterial,
-    /// Serialized form as loaded/last saved, computed lazily
-    /// on first detail render (serializing every material at
-    /// load taxed the UI thread for files never opened).
-    pub saved_text: Option<String>,
-    /// Cached dirty flag, recomputed only on edit/save (not
-    /// per repaint: serializing per row taxed the frame).
-    pub cached_dirty: bool,
+/// One loaded kind entry plus editor bookkeeping, shared by
+/// Materials and ADB (they were twin structs with twin impls):
+/// baseline serialized on the collect worker so selecting
+/// never serializes on the click frame, dirty cached and
+/// recomputed only on edit/save (serializing per repaint
+/// taxed the frame at base-game scale).
+pub trait EntryDoc {
+    fn serialize_doc(&self) -> String;
+    /// Alloc-free search match; runs only on search change
+    /// (filtered indices are cached).
+    fn matches_search(&self, needle: &str) -> bool;
 }
 
-impl MaterialEntryState {
-    pub fn new(collected: modforge_core::material::CollectedMaterial) -> Self {
-        // Baseline serialized here: constructors run on the
-        // collect worker, so selecting a material never
-        // serializes on the click frame.
-        let saved_text = Some(collected.file.serialize());
-        MaterialEntryState {
-            collected,
-            saved_text,
-            cached_dirty: false,
-        }
+impl EntryDoc for modforge_core::material::CollectedMaterial {
+    fn serialize_doc(&self) -> String {
+        self.file.serialize()
     }
-    /// Search match over path/source/shader/surface/sub-names/
-    /// textures, alloc-free. Building a lowercased haystack
-    /// for every material at load taxed the collect; this runs
-    /// only when the search text changes (indices are cached).
-    pub fn matches_search(&self, needle: &str) -> bool {
+    fn matches_search(&self, needle: &str) -> bool {
         use modforge_core::util::contains_ignore_case;
         if needle.is_empty()
-            || contains_ignore_case(&self.collected.inner, needle)
-            || contains_ignore_case(&self.collected.source, needle)
+            || contains_ignore_case(&self.inner, needle)
+            || contains_ignore_case(&self.source, needle)
         {
             return true;
         }
-        self.collected.file.materials().iter().any(|m| {
+        self.file.materials().iter().any(|m| {
             [m.name(), m.shader(), m.surface_type()]
                 .into_iter()
                 .flatten()
                 .any(|v| contains_ignore_case(v, needle))
         }) || self
-            .collected
             .file
             .texture_files()
             .iter()
             .any(|t| contains_ignore_case(t, needle))
+    }
+}
+
+impl EntryDoc for modforge_core::adb::CollectedAdb {
+    fn serialize_doc(&self) -> String {
+        self.db.serialize()
+    }
+    fn matches_search(&self, needle: &str) -> bool {
+        use modforge_core::util::contains_ignore_case;
+        needle.is_empty()
+            || contains_ignore_case(&self.inner, needle)
+            || contains_ignore_case(&self.source, needle)
+            || self
+                .db
+                .groups()
+                .any(|g| contains_ignore_case(&g.id, needle))
+            || self
+                .db
+                .animation_names()
+                .iter()
+                .any(|n| contains_ignore_case(n, needle))
+    }
+}
+
+pub struct EntryState<T: EntryDoc> {
+    pub collected: T,
+    pub saved_text: Option<String>,
+    pub cached_dirty: bool,
+}
+
+pub type MaterialEntryState = EntryState<modforge_core::material::CollectedMaterial>;
+pub type AdbEntryState = EntryState<modforge_core::adb::CollectedAdb>;
+
+impl<T: EntryDoc> EntryState<T> {
+    pub fn new(collected: T) -> Self {
+        let saved_text = Some(collected.serialize_doc());
+        EntryState {
+            collected,
+            saved_text,
+            cached_dirty: false,
+        }
+    }
+    pub fn matches_search(&self, needle: &str) -> bool {
+        self.collected.matches_search(needle)
     }
     pub const fn dirty(&self) -> bool {
         self.cached_dirty
@@ -191,14 +223,14 @@ impl MaterialEntryState {
     /// can happen (detail render calls this first).
     pub fn ensure_saved_text(&mut self) {
         if self.saved_text.is_none() {
-            self.saved_text = Some(self.collected.file.serialize());
+            self.saved_text = Some(self.collected.serialize_doc());
         }
     }
     pub fn recompute_dirty(&mut self) {
         self.cached_dirty = self
             .saved_text
             .as_ref()
-            .is_some_and(|saved| self.collected.file.serialize() != *saved);
+            .is_some_and(|saved| self.collected.serialize_doc() != *saved);
     }
 }
 
@@ -348,6 +380,10 @@ pub struct FilesState {
     pub filter_cache: Option<((String, String), Vec<usize>)>,
     pub source_label: String,
     pub detail: Option<FileDetail>,
+    /// Location `detail` belongs to: the Generic detail of a
+    /// kind (Materials/ADB/Audio/Scripts) shares this slot, so
+    /// the Files detail must not render another kind's file.
+    pub detail_location: Option<String>,
     /// Location a preview/detail parse is running for on a
     /// worker; detail pane shows the loading placeholder and
     /// stale results are dropped.
@@ -369,58 +405,6 @@ pub struct FilesState {
 impl FilesState {
     pub fn dirty(&self) -> bool {
         self.detail.as_ref().is_some_and(|d| d.dirty)
-    }
-}
-
-/// One loaded `.adb` plus editor bookkeeping (mirrors
-/// MaterialEntryState: lazy baseline, cached dirty).
-pub struct AdbEntryState {
-    pub collected: modforge_core::adb::CollectedAdb,
-    pub saved_text: Option<String>,
-    pub cached_dirty: bool,
-}
-
-impl AdbEntryState {
-    pub fn new(collected: modforge_core::adb::CollectedAdb) -> Self {
-        let saved_text = Some(collected.db.serialize());
-        AdbEntryState {
-            collected,
-            saved_text,
-            cached_dirty: false,
-        }
-    }
-    /// Search match over path/source/fragment-group ids/
-    /// animation names, alloc-free; runs only on search change.
-    pub fn matches_search(&self, needle: &str) -> bool {
-        use modforge_core::util::contains_ignore_case;
-        needle.is_empty()
-            || contains_ignore_case(&self.collected.inner, needle)
-            || contains_ignore_case(&self.collected.source, needle)
-            || self
-                .collected
-                .db
-                .groups()
-                .any(|g| contains_ignore_case(&g.id, needle))
-            || self
-                .collected
-                .db
-                .animation_names()
-                .iter()
-                .any(|n| contains_ignore_case(n, needle))
-    }
-    pub const fn dirty(&self) -> bool {
-        self.cached_dirty
-    }
-    pub fn ensure_saved_text(&mut self) {
-        if self.saved_text.is_none() {
-            self.saved_text = Some(self.collected.db.serialize());
-        }
-    }
-    pub fn recompute_dirty(&mut self) {
-        self.cached_dirty = self
-            .saved_text
-            .as_ref()
-            .is_some_and(|saved| self.collected.db.serialize() != *saved);
     }
 }
 

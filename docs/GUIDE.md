@@ -118,12 +118,17 @@ Localization, Textures, Audio, Materials, ADB, Scripts** — and the big
   type filter preset to Storm; opening one reaches the STORM editor.
   Textures is the Files body preset to `dds,dds.*` plus a decoded
   preview (below).
-- **Generic** is the Files body preset to the kind's file types, for
-  every kind: structured XML tree editor, text preview, hex dump with
-  **Load next** paging, clone into mod, extract, save / save-as, copy
-  path. The preset is applied on a kind's first visit only and lives in
-  the type field, where you can edit or clear it (comma-separated
-  alternatives match any: `lua,ent`).
+- **Generic** shows the selected thing as a plain file: structured XML
+  tree editor, text preview, hex dump with **Load next** paging, clone
+  into mod, extract, save / save-as, copy path. For the file-backed
+  kinds (Audio, Materials, ADB, Scripts) the list on the left is the
+  kind's own list either way — the toggle swaps only the detail on the
+  right. Items/Storm/Localization rows are not files, so their Generic
+  view is the Files body preset to the containing table/lang XML; the
+  preset is applied on a kind's first visit only and lives in the type
+  field, where you can edit or clear it (comma-separated alternatives
+  match any: `lua,ent`). The Entities tab keeps its form in Generic
+  for now (`.ent` XML via the Files kind).
 
 | Kind | Specific | Generic type preset |
 |---|---|---|

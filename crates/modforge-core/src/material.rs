@@ -1071,6 +1071,11 @@ pub struct CollectedMaterial {
     pub source: String,
     /// Loose file on disk when editable in place.
     pub loose: Option<std::path::PathBuf>,
+    /// Pak the entry lives in, when not loose (raw re-read
+    /// for the Generic detail/clone without reserializing).
+    pub pak: Option<std::path::PathBuf>,
+    /// File size in bytes (entry size in a pak, file size loose).
+    pub size: u64,
     pub file: MaterialFile,
 }
 
@@ -1111,6 +1116,8 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
                     source: String::new(),
                     loose: Some(root.to_path_buf()),
+                    pak: None,
+                    size: bytes.len() as u64,
                     file,
                 });
             }
@@ -1182,9 +1189,9 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                         let skipped = match task {
                             Task::Pak(path) => collect_from_pak(path, &mut entries, entry_budget),
                             Task::Loose(path) => {
-                                let parsed = std::fs::read(path)
-                                    .ok()
-                                    .and_then(|bytes| MaterialFile::parse(&bytes));
+                                let bytes = std::fs::read(path).ok();
+                                let size = bytes.as_ref().map_or(0, |b| b.len() as u64);
+                                let parsed = bytes.and_then(|bytes| MaterialFile::parse(&bytes));
                                 match parsed {
                                     Some(file) => {
                                         entries.push(CollectedMaterial {
@@ -1195,6 +1202,8 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                                                 .replace('\\', "/"),
                                             source: String::new(),
                                             loose: Some(path.clone()),
+                                            pak: None,
+                                            size,
                                             file,
                                         });
                                         0
@@ -1254,6 +1263,8 @@ fn collect_from_pak(
                     inner: entry.name,
                     source: source.clone(),
                     loose: None,
+                    pak: Some(pak.to_path_buf()),
+                    size: entry.data.len() as u64,
                     file,
                 }),
                 None => skipped += 1,
@@ -1272,6 +1283,8 @@ fn collect_from_pak(
                 inner: name.to_owned(),
                 source: source.clone(),
                 loose: None,
+                pak: Some(pak.to_path_buf()),
+                size: data.len() as u64,
                 file,
             })
         },

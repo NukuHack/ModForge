@@ -4,6 +4,7 @@
 //! and the game does not care).
 
 use crate::error::{Error, Result};
+use crate::util::{fnv1a, fnv1a_update};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -163,7 +164,7 @@ pub fn hash_entry(path: &Path, inner: &str) -> Result<Option<(u64, u64)>> {
     }
     let Some(i) = idx else { return Ok(None) };
     let mut entry = zip.by_index(i)?;
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut hash = fnv1a(&[]);
     let mut size = 0u64;
     let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
     loop {
@@ -465,18 +466,6 @@ pub fn ensure_parent(path: &Path) -> Result<()> {
     }
 }
 
-fn fnv1a(data: &[u8]) -> u64 {
-    fnv1a_update(0xcbf2_9ce4_8422_2325, data)
-}
-
-fn fnv1a_update(mut hash: u64, data: &[u8]) -> u64 {
-    for byte in data {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
 /// Entries in canonical write order: normalized (`/`
 /// separators, known KCD2 directory segments in vanilla
 /// casing) names, sorted. Shared by the writer and read-back
@@ -527,7 +516,7 @@ pub fn verify_pak(path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
                 data.len()
             )));
         }
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut hash = fnv1a(&[]);
         loop {
             let read = entry.read(&mut buf).map_err(|e| {
                 Error::msg(format!("pak verification failed: {name} decompress: {e}"))

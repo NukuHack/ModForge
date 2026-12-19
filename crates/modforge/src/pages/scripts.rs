@@ -34,7 +34,7 @@ pub(super) fn collect_scripts_payload(
 }
 
 impl App {
-    pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui, generic: bool) {
         self.kind_header(
             ui,
             &self.t("ui_scripts"),
@@ -113,7 +113,7 @@ impl App {
         }
         let mod_id = std::mem::take(&mut self.scripts.mod_id);
         if self.scripts.tab == ScriptsTab::Entities {
-            self.entities_section(ui, &mod_id);
+            self.entities_section(ui, &mod_id, generic);
             self.scripts.mod_id = mod_id;
             return;
         }
@@ -286,20 +286,55 @@ impl App {
                         });
                     }
                 }
-                self.scripts_editor(ui);
-                for problem in self.scripts_syntax_problems() {
-                    ui.colored_label(DANGER, problem);
-                }
-                ui.horizontal(|ui| {
-                    if is_base {
-                        muted_label(
-                            ui,
-                            "Base game scripts are read-only — copy one into a mod to change it",
-                        );
-                    } else if primary_button(ui, "Save").clicked() {
-                        self.scripts_save(&mod_id);
+                if generic {
+                    // Same list/selection; only the right side
+                    // is the generic file view of this script.
+                    match self
+                        .scripts
+                        .selected
+                        .and_then(|i| self.scripts.scripts.get(i))
+                    {
+                        Some(script) => {
+                            let size = script
+                                .loose
+                                .as_ref()
+                                .and_then(|path| std::fs::metadata(path).ok())
+                                .map_or(self.scripts.text.len() as u64, |m| m.len());
+                            let source = script
+                                .pak
+                                .as_ref()
+                                .and_then(|path| path.file_name())
+                                .map_or_else(String::new, |n| {
+                                    n.to_string_lossy().into_owned()
+                                });
+                            let file = modforge_core::files::IndexedFile::from_parts(
+                                script.pak.clone(),
+                                source,
+                                script.inner.clone(),
+                                size,
+                                script.loose.clone(),
+                            );
+                            let height = self.page_list_height(210.0);
+                            self.generic_detail_ui(ui, height, &file);
+                        }
+                        None => muted_label(ui, "Select a script to inspect it."),
                     }
-                });
+                } else {
+                    self.scripts_editor(ui);
+                    for problem in self.scripts_syntax_problems() {
+                        ui.colored_label(DANGER, problem);
+                    }
+                    ui.horizontal(|ui| {
+                        if is_base {
+                            muted_label(
+                                ui,
+                                "Base game scripts are read-only — copy one into a mod to change it",
+                            );
+                        } else if primary_button(ui, "Save").clicked() {
+                            self.scripts_save(&mod_id);
+                        }
+                    });
+                }
             });
         });
         if load_clicked {
@@ -547,7 +582,7 @@ impl App {
     /// A script path that does not exist yet is a warning with a
     /// "Create script" button, never a rejection — the .ent can be
     /// made first and the Lua second, with made-up names throughout.
-    pub(super) fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str) {
+    pub(super) fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str, generic: bool) {
         use modforge_core::entities::{default_script_path, normalize_script_path};
         if !self.scripts.entities_loaded {
             // Tab switch does not load either: explicit click.
@@ -581,6 +616,12 @@ impl App {
             return;
         }
         let read_only = mod_id.is_empty();
+        if generic {
+            muted_label(
+                ui,
+                "Generic .ent XML view lives in the Files kind for now; this tab keeps the entity form.",
+            );
+        }
         muted_label(
             ui,
             "Entity classes: Data/Entities/<Name>.ent points at a Lua class script. \

@@ -542,7 +542,11 @@ impl Attribute {
             let weird = value.starts_with('+')
                 || (value.len() > 1
                     && value.starts_with('0')
-                    && value.as_bytes().get(1).is_some_and(u8::is_ascii_digit));
+                    && value.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+                // Underflow to zero (1e-400) and negative zero
+                // would serialize as plain 0: keep verbatim.
+                || (d == 0.0 && value.bytes().any(|b| b.is_ascii_digit() && b != b'0'))
+                || (d == 0.0 && d.is_sign_negative());
             if plain
                 && !weird
                 && d.is_finite()
@@ -1039,12 +1043,9 @@ impl ModData {
         // are verified against the real items, so collisions only
         // cost a comparison.
         fn key(class: &str, id: &str) -> u64 {
-            let mut hash = 0xcbf2_9ce4_8422_2325u64;
-            for byte in class.bytes().chain([0]).chain(id.bytes()) {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-            hash
+            let hash = crate::util::fnv1a(class.as_bytes());
+            let hash = crate::util::fnv1a_update(hash, &[0]);
+            crate::util::fnv1a_update(hash, id.as_bytes())
         }
         let mut index: IndexMap<u64, Vec<usize>> = IndexMap::with_capacity(self.items.len());
         for (i, item) in self.items.iter().enumerate() {
@@ -1102,6 +1103,16 @@ impl ModData {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numeric_attrs_that_would_lose_information_stay_verbatim() {
+        for value in ["1e-400", "-0", "-0.0", "5e999", "+3", "007"] {
+            let attr = Attribute::create("x", value);
+            assert_eq!(attr.serialize(), value, "{value}");
+        }
+        assert_eq!(Attribute::create("x", "0").serialize(), "0");
+        assert_eq!(Attribute::create("x", "1.5").serialize(), "1.5");
+    }
+
     use super::*;
 
     #[test]

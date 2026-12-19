@@ -13,7 +13,7 @@ use super::{
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 
 impl App {
-    pub(super) fn audio_page(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn audio_page(&mut self, ui: &mut egui::Ui, generic: bool) {
         // Natural end: sink drains, clear playing so the row
         // button returns to the play triangle. Repaint while
         // playing so this is noticed without input.
@@ -199,7 +199,24 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if self.audio.loaded_source == Some(self.audio.source) {
-                    self.audio_detail(ui);
+                    if generic {
+                        match self.audio.selected.and_then(|i| self.audio.entries.get(i)) {
+                            Some(entry) => {
+                                let file = modforge_core::files::IndexedFile::from_parts(
+                                    entry.pak.clone(),
+                                    entry.source.clone(),
+                                    entry.inner.clone(),
+                                    entry.size,
+                                    entry.loose.clone(),
+                                );
+                                let height = self.page_list_height(210.0);
+                                self.generic_detail_ui(ui, height, &file);
+                            }
+                            None => muted_label(ui, "Select an audio file to inspect it."),
+                        }
+                    } else {
+                        self.audio_detail(ui);
+                    }
                 } else {
                     muted_label(ui, "Select an audio file to inspect it.");
                 }
@@ -550,7 +567,7 @@ impl App {
         }
         match source {
             AudioSource::BaseGame => {
-                let data = PathBuf::from(&game_dir).join("Data");
+                let data = modforge_core::paths::data_dir(&game_dir);
                 self.load_audio_from(data, format!("{game_dir}/Data"));
             }
             AudioSource::Mod(index) => {

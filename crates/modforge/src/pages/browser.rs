@@ -49,12 +49,15 @@ impl App {
                 "dds,dds.*".clone_into(&mut self.files.type_filter);
                 self.files.filter_cache = None;
                 if self.files.loaded_source == Some(source) {
-                    let needle = basename(icon).to_ascii_lowercase();
-                    let stem = needle.trim_end_matches(".dds").to_owned();
-                    let found = self.files.entries.iter().position(|e| {
-                        let inner = e.inner.to_ascii_lowercase();
-                        inner.contains(&stem)
-                    });
+                    let needle = basename(icon);
+                    let stem = needle
+                        .strip_suffix(".dds")
+                        .or_else(|| needle.strip_suffix(".DDS"))
+                        .unwrap_or(&needle);
+                    let found =
+                        self.files.entries.iter().position(|e| {
+                            modforge_core::util::contains_ignore_case(&e.inner, stem)
+                        });
                     if let Some(idx) = found {
                         self.open_file(idx);
                     }
@@ -66,12 +69,12 @@ impl App {
                 self.files.type_filter.clear();
                 self.files.filter_cache = None;
                 if self.files.loaded_source.is_some() {
-                    let needle = path.replace('\\', "/").to_ascii_lowercase();
+                    let needle = path.replace('\\', "/");
                     let found = self.files.entries.iter().position(|e| {
-                        e.inner
-                            .replace('\\', "/")
-                            .to_ascii_lowercase()
-                            .ends_with(&needle)
+                        modforge_core::util::ends_with_ignore_case(
+                            &e.inner.replace('\\', "/"),
+                            &needle,
+                        )
                     });
                     if let Some(idx) = found {
                         self.open_file(idx);
@@ -83,12 +86,11 @@ impl App {
                 self.audio.filter_cache = None;
                 self.set_browser(BrowserKind::Audio, BrowserView::Specific);
                 if self.audio.loaded_source.is_some() {
-                    let needle = basename(name).to_ascii_lowercase();
-                    self.audio.selected = self
-                        .audio
-                        .entries
-                        .iter()
-                        .position(|e| e.inner.to_ascii_lowercase().contains(&needle));
+                    let needle = basename(name);
+                    self.audio.selected =
+                        self.audio.entries.iter().position(|e| {
+                            modforge_core::util::contains_ignore_case(&e.inner, &needle)
+                        });
                 }
             }
             AttrLink::Script(name) => {
@@ -100,12 +102,10 @@ impl App {
                 self.materials.filter_cache = None;
                 self.set_browser(BrowserKind::Materials, BrowserView::Specific);
                 if self.materials.loaded_source.is_some() {
-                    let needle = basename(path).to_ascii_lowercase();
-                    self.materials.selected = self
-                        .materials
-                        .entries
-                        .iter()
-                        .position(|e| e.collected.inner.to_ascii_lowercase().contains(&needle));
+                    let needle = basename(path);
+                    self.materials.selected = self.materials.entries.iter().position(|e| {
+                        modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)
+                    });
                 }
             }
             AttrLink::Adb(name) => {
@@ -113,12 +113,10 @@ impl App {
                 self.adb.filter_cache = None;
                 self.set_browser(BrowserKind::Adb, BrowserView::Specific);
                 if self.adb.loaded_source.is_some() {
-                    let needle = basename(name).to_ascii_lowercase();
-                    self.adb.selected = self
-                        .adb
-                        .entries
-                        .iter()
-                        .position(|e| e.collected.inner.to_ascii_lowercase().contains(&needle));
+                    let needle = basename(name);
+                    self.adb.selected = self.adb.entries.iter().position(|e| {
+                        modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)
+                    });
                 }
             }
             AttrLink::Unresolved => {}
@@ -200,8 +198,29 @@ impl App {
         }
         ui.add_space(4.0);
 
-        match self.browser.view {
-            BrowserView::Generic => {
+        // Specific/Generic changes only the right side: for
+        // file-backed kinds the kind body renders its own
+        // list either way and swaps just the detail. Items/
+        // Storm/Localization rows are not files, so their
+        // Generic view is the Files list preset to table/lang
+        // XML (containing file), documented in GUIDE.
+        let generic = self.browser.view == BrowserView::Generic;
+        match self.browser.kind {
+            BrowserKind::Files => {
+                let title = self.t("ui_files");
+                self.files_page(ui, &title, false);
+            }
+            BrowserKind::Textures if !generic => {
+                let title = self.t("ui_textures");
+                self.files_page(ui, &title, true);
+            }
+            BrowserKind::Audio => self.audio_page(ui, generic),
+            BrowserKind::Materials => self.materials_page(ui, generic),
+            BrowserKind::Adb => self.adb_page(ui, generic),
+            BrowserKind::Scripts => self.scripts_page(ui, generic),
+            BrowserKind::Items | BrowserKind::Storm if !generic => self.items_page(ui),
+            BrowserKind::Localization if !generic => self.lang_page(ui),
+            _ => {
                 let title = format!(
                     "{} — {} ({})",
                     self.t("ui_browser"),
@@ -210,22 +229,6 @@ impl App {
                 );
                 self.files_page(ui, &title, false);
             }
-            BrowserView::Specific => match self.browser.kind {
-                BrowserKind::Files => {
-                    let title = self.t("ui_files");
-                    self.files_page(ui, &title, false);
-                }
-                BrowserKind::Textures => {
-                    let title = self.t("ui_textures");
-                    self.files_page(ui, &title, true);
-                }
-                BrowserKind::Items | BrowserKind::Storm => self.items_page(ui),
-                BrowserKind::Localization => self.lang_page(ui),
-                BrowserKind::Audio => self.audio_page(ui),
-                BrowserKind::Materials => self.materials_page(ui),
-                BrowserKind::Adb => self.adb_page(ui),
-                BrowserKind::Scripts => self.scripts_page(ui),
-            },
         }
     }
 }

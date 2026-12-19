@@ -310,6 +310,73 @@ impl App {
         let Some(entry) = self.files.entries.get(selected).cloned() else {
             return;
         };
+        if self.files.detail_location.as_deref() != Some(entry.location().as_str())
+            && self.files.detail_pending.as_deref() != Some(entry.location().as_str())
+        {
+            // Detail slot holds another kind's Generic file;
+            // selecting in this list reloads it (open_file).
+            muted_label(ui, "Select a file to preview it.");
+            return;
+        }
+        self.file_detail_entry(ui, height, textures, &entry);
+    }
+
+    /// Generic detail for a kind entry (Materials/ADB/Audio/
+    /// Scripts): same list on the left, only this right side
+    /// changes with the Specific/Generic toggle. Detail loads
+    /// on a worker like `open_file`; dirty Generic edits are
+    /// never silently replaced by a new selection.
+    pub(super) fn generic_detail_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        entry: &IndexedFile,
+    ) {
+        let location = entry.location();
+        if self.files.detail_location.as_deref() != Some(location.as_str())
+            && self.files.detail_pending.as_deref() != Some(location.as_str())
+        {
+            if self.files.dirty() {
+                muted_label(
+                    ui,
+                    "Unsaved Generic edits for another file — save or discard them first.",
+                );
+                if ui.button("Discard Generic edits").clicked() {
+                    self.files.detail = None;
+                    self.files.detail_location = None;
+                }
+                return;
+            }
+            self.spawn_file_detail(entry.clone());
+        }
+        self.file_detail_entry(ui, height, false, entry);
+    }
+
+    fn spawn_file_detail(&mut self, entry: IndexedFile) {
+        self.files.drafts.clear();
+        self.files.detail = None;
+        let location = entry.location();
+        self.files.detail_location = Some(location.clone());
+        self.files.detail_pending = Some(location.clone());
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let detail = build_file_detail(&entry);
+            let _ = tx.send(JobMsg::FileDetailLoaded(location, Box::new(detail)));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn file_detail_entry(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        textures: bool,
+        entry: &IndexedFile,
+    ) {
+        let entry = entry.clone();
         ui.label(egui::RichText::new(entry.location()).strong().color(ACCENT));
         muted_small(
             ui,
@@ -401,8 +468,8 @@ impl App {
         // dump is Generic-view only.
         if textures && modforge_core::files::split_dds_base(&entry.inner).is_some() {
             match action {
-                Some(FileAction::Clone) => self.clone_selected_file(),
-                Some(FileAction::Extract) => self.extract_selected_file(),
+                Some(FileAction::Clone) => self.clone_file_entry(&entry),
+                Some(FileAction::Extract) => self.extract_file_entry(&entry),
                 _ => {}
             }
             return;
@@ -413,12 +480,12 @@ impl App {
             .max_height(height)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.file_detail_body(ui);
+                self.file_detail_body(ui, &entry);
             });
 
         match action {
-            Some(FileAction::Save) => self.save_file_xml(),
-            Some(FileAction::SaveAs) => self.save_file_xml_as(),
+            Some(FileAction::Save) => self.save_file_xml_entry(&entry),
+            Some(FileAction::SaveAs) => self.save_file_xml_as_entry(&entry),
             Some(FileAction::CopyXml) => {
                 if let Some(text) = self
                     .files
@@ -430,13 +497,13 @@ impl App {
                     self.success("XML copied.".to_owned());
                 }
             }
-            Some(FileAction::Clone) => self.clone_selected_file(),
-            Some(FileAction::Extract) => self.extract_selected_file(),
+            Some(FileAction::Clone) => self.clone_file_entry(&entry),
+            Some(FileAction::Extract) => self.extract_file_entry(&entry),
             None => {}
         }
     }
 
-    fn file_detail_body(&mut self, ui: &mut egui::Ui) {
+    fn file_detail_body(&mut self, ui: &mut egui::Ui, entry: &IndexedFile) {
         let Some(detail) = &mut self.files.detail else {
             return;
         };
@@ -477,11 +544,7 @@ impl App {
                 );
             }
             FilePreview::Hex { text, loaded } => {
-                let total = self
-                    .files
-                    .selected
-                    .and_then(|i| self.files.entries.get(i))
-                    .map_or(0, |e| e.size);
+                let total = entry.size;
                 muted_small(
                     ui,
                     format!(
@@ -513,7 +576,7 @@ impl App {
             FilePreview::Note(text) => muted_label(ui, text.clone()),
         }
         if load_more {
-            self.load_more_hex();
+            self.load_more_hex(entry);
         }
     }
 
@@ -635,7 +698,7 @@ impl App {
         }
         match source {
             FilesSource::BaseGame => {
-                let data = PathBuf::from(&game_dir).join("Data");
+                let data = modforge_core::paths::data_dir(&game_dir);
                 self.load_files_from(data, format!("{game_dir}/Data"));
             }
             FilesSource::Mod(index) => {
@@ -684,31 +747,13 @@ impl App {
             return;
         };
         self.files.selected = Some(index);
-        self.files.drafts.clear();
-        self.files.detail = None;
-        let location = entry.location();
-        self.files.detail_pending = Some(location.clone());
-        let tx = self.tx.clone();
-        let ctx = self.egui_ctx.clone();
-        std::thread::spawn(move || {
-            let detail = build_file_detail(&entry);
-            let _ = tx.send(JobMsg::FileDetailLoaded(location, Box::new(detail)));
-            if let Some(ctx) = ctx {
-                ctx.request_repaint();
-            }
-        });
+        self.spawn_file_detail(entry);
     }
 
     /// Page more binary bytes into the hex preview (chunk size
     /// from the shared KB input, kept across clicks/files).
-    fn load_more_hex(&mut self) {
-        let Some(entry) = self
-            .files
-            .selected
-            .and_then(|i| self.files.entries.get(i).cloned())
-        else {
-            return;
-        };
+    fn load_more_hex(&mut self, entry: &IndexedFile) {
+        let entry = entry.clone();
         let loaded = match self.files.detail.as_ref().map(|d| &d.preview) {
             Some(FilePreview::Hex { loaded, .. }) => *loaded,
             _ => return,
@@ -730,12 +775,18 @@ impl App {
 
     /// Ctrl+S / Save: write edited XML back to its loose file.
     pub fn save_file_xml(&mut self) {
-        let Some(selected) = self.files.selected else {
+        let Some(entry) = self
+            .files
+            .selected
+            .and_then(|i| self.files.entries.get(i).cloned())
+        else {
             return;
         };
-        let Some(entry) = self.files.entries.get(selected).cloned() else {
-            return;
-        };
+        self.save_file_xml_entry(&entry);
+    }
+
+    fn save_file_xml_entry(&mut self, entry: &IndexedFile) {
+        let entry = entry.clone();
         let Some(path) = entry.loose else {
             self.warn("This file is inside a pak — use Save as… or Clone into mod.".to_owned());
             return;
@@ -759,13 +810,8 @@ impl App {
         }
     }
 
-    fn save_file_xml_as(&mut self) {
-        let Some(selected) = self.files.selected else {
-            return;
-        };
-        let Some(entry) = self.files.entries.get(selected).cloned() else {
-            return;
-        };
+    fn save_file_xml_as_entry(&mut self, entry: &IndexedFile) {
+        let entry = entry.clone();
         let file_name = entry
             .inner
             .rsplit('/')
@@ -793,8 +839,8 @@ impl App {
 
     /// Bytes a clone/extract writes: edited XML when dirty,
     /// else the file's raw bytes.
-    fn selected_bytes(&mut self) -> Option<(IndexedFile, Vec<u8>)> {
-        let entry = self.files.entries.get(self.files.selected?)?.clone();
+    fn entry_bytes(&mut self, entry: &IndexedFile) -> Option<(IndexedFile, Vec<u8>)> {
+        let entry = entry.clone();
         if let Some(detail) = &self.files.detail
             && detail.dirty
             && let Some(xml) = &detail.xml
@@ -812,8 +858,8 @@ impl App {
 
     /// Clone/extract payload: the selected file (edited XML
     /// when dirty) plus, for a split DDS, the whole set.
-    fn selected_set_bytes(&mut self) -> Option<(IndexedFile, ClonePayload)> {
-        let (entry, bytes) = self.selected_bytes()?;
+    fn entry_set_bytes(&mut self, entry: &IndexedFile) -> Option<(IndexedFile, ClonePayload)> {
+        let (entry, bytes) = self.entry_bytes(entry)?;
         let mut bytes = Some(bytes);
         let set = clone_set(&self.files.entries, &entry);
         let mut files = Vec::with_capacity(set.len());
@@ -833,11 +879,11 @@ impl App {
         Some((entry, files))
     }
 
-    fn clone_selected_file(&mut self) {
+    fn clone_file_entry(&mut self, entry: &IndexedFile) {
         let Some(mod_index) = self.files.clone_mod else {
             return;
         };
-        let Some((entry, files)) = self.selected_set_bytes() else {
+        let Some((entry, files)) = self.entry_set_bytes(entry) else {
             return;
         };
         let Some(forge) = self.forge.as_ref() else {
@@ -863,8 +909,8 @@ impl App {
         self.write_preserving_confirmed(base, files, done);
     }
 
-    fn extract_selected_file(&mut self) {
-        let Some((entry, files)) = self.selected_set_bytes() else {
+    fn extract_file_entry(&mut self, entry: &IndexedFile) {
+        let Some((entry, files)) = self.entry_set_bytes(entry) else {
             return;
         };
         let Some(dir) = pick_folder() else {

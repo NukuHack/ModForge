@@ -479,6 +479,7 @@ impl App {
                 self.files.selected = None;
                 self.files.detail = None;
                 self.files.detail_pending = None;
+                self.files.detail_location = None;
                 self.files.loaded_source = None;
                 self.files.filter_cache = None;
                 self.files.type_cache = None;
@@ -602,7 +603,7 @@ impl App {
         if !load_materials && !load_audio && !load_files && !load_adb && !load_lua {
             return;
         }
-        let data = std::path::PathBuf::from(&game_dir).join("Data");
+        let data = modforge_core::paths::data_dir(&game_dir);
         let label = format!("{game_dir}/Data");
         let spawned = self.spawn_job("ui_loading", move |tx| {
             if load_materials {

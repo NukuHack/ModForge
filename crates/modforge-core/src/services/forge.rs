@@ -8,7 +8,7 @@ use crate::paths::{icons_pak, mods_dir};
 use crate::user_config::UserConfig;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::icons::{index_icons_from_pak_mode, IconLoading};
 use super::manifest::load_mod_with_icon_loading;
@@ -103,7 +103,7 @@ impl Forge {
                 game_dir,
                 [user_config.language, Language::ENGLISH],
             ),
-            items: load_items_inner(&Path::new(game_dir).join("Data"), GenericItems::Skip),
+            items: load_items_inner(&crate::paths::data_dir(game_dir), GenericItems::Skip),
             // Java passed the pak file to a directory scanner, so base icons
             // never loaded; index IPL_GameData.pak directly.
             icons: index_icons_from_pak_mode(

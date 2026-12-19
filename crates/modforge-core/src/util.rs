@@ -12,6 +12,22 @@ pub type FastSet<T> = std::collections::HashSet<T, rustc_hash::FxBuildHasher>;
 pub type FastIndexMap<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
 pub type FastIndexSet<T> = indexmap::IndexSet<T, rustc_hash::FxBuildHasher>;
 
+/// FNV-1a 64: one home for the pak fingerprint, entry hashes
+/// and GUI cache keys (was copied in pak.rs and widgets.rs).
+#[must_use]
+pub fn fnv1a(data: &[u8]) -> u64 {
+    fnv1a_update(0xcbf2_9ce4_8422_2325, data)
+}
+
+#[must_use]
+pub fn fnv1a_update(mut hash: u64, data: &[u8]) -> u64 {
+    for byte in data {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 pub const XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>";
 pub const STORM_HEADER: &str = "<!DOCTYPE storm SYSTEM \"storm.dtd\">";
 
@@ -28,7 +44,26 @@ pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
         if n.len() > h.len() {
             return false;
         }
-        return h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+        // Candidate scan on the first byte (both cases) instead
+        // of comparing every window: most windows die on byte
+        // one, and the iterator version paid a slice compare
+        // setup per position over ~1M index rows per keystroke.
+        let (lo, hi) = (n[0].to_ascii_lowercase(), n[0].to_ascii_uppercase());
+        let last = h.len() - n.len();
+        let mut i = 0;
+        while i <= last {
+            match h[i..=last].iter().position(|&b| b == lo || b == hi) {
+                Some(off) => {
+                    i += off;
+                    if h[i..i + n.len()].eq_ignore_ascii_case(n) {
+                        return true;
+                    }
+                    i += 1;
+                }
+                None => return false,
+            }
+        }
+        return false;
     }
     haystack.to_lowercase().contains(&needle.to_lowercase())
 }

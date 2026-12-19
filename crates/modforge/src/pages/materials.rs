@@ -37,7 +37,7 @@ fn attr_rows(
 }
 
 impl App {
-    pub(super) fn materials_page(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn materials_page(&mut self, ui: &mut egui::Ui, generic: bool) {
         self.kind_header(
             ui,
             &self.t("ui_materials"),
@@ -201,7 +201,28 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if self.materials.loaded_source == Some(self.materials.source) {
-                    self.material_detail(ui, list_height);
+                    if generic {
+                        match self
+                            .materials
+                            .selected
+                            .and_then(|i| self.materials.entries.get(i))
+                        {
+                            Some(entry) => {
+                                let c = &entry.collected;
+                                let file = modforge_core::files::IndexedFile::from_parts(
+                                    c.pak.clone(),
+                                    c.source.clone(),
+                                    c.inner.clone(),
+                                    c.size,
+                                    c.loose.clone(),
+                                );
+                                self.generic_detail_ui(ui, list_height, &file);
+                            }
+                            None => muted_label(ui, "Select a material to inspect it."),
+                        }
+                    } else {
+                        self.material_detail(ui, list_height);
+                    }
                 } else {
                     muted_label(ui, "Select a material to inspect it.");
                 }
@@ -487,7 +508,7 @@ impl App {
         }
         match source {
             super::MaterialsSource::BaseGame => {
-                let data = PathBuf::from(&game_dir).join("Data");
+                let data = modforge_core::paths::data_dir(&game_dir);
                 self.load_materials_from(data, format!("{game_dir}/Data"));
             }
             super::MaterialsSource::Mod(index) => {

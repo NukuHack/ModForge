@@ -3,14 +3,10 @@
 use super::{cfg, Language, PathBuf, ACCENT, DANGER, MUTED, SURFACE, TEXT, TITLEBAR};
 
 pub(in crate::pages) fn fnv_hash(parts: impl Iterator<Item = impl AsRef<[u8]>>) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut hash = modforge_core::util::fnv1a(&[]);
     for part in parts {
-        for &byte in part.as_ref() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash = modforge_core::util::fnv1a_update(hash, part.as_ref());
+        hash = modforge_core::util::fnv1a_update(hash, &[0xff]);
     }
     hash
 }
