@@ -63,7 +63,8 @@ fn cli_converts_reports_and_sets_exit_codes() {
         .args(["tex", "convert", dir.join("missing.dds").to_str().unwrap()])
         .output()
         .unwrap();
-    assert_eq!(bad.status.code(), Some(2));
+    // Missing input is a runtime failure (1), not usage (2).
+    assert_eq!(bad.status.code(), Some(1));
     let ver = std::process::Command::new(exe)
         .args(["tex", "--version"])
         .output()
@@ -73,6 +74,10 @@ fn cli_converts_reports_and_sets_exit_codes() {
         vec!["tex", "--version", "junk"],
         vec!["tex", "--help", "junk"],
         vec!["tex", "info", "a.dds", "junk"],
+        vec!["tex", "bogus"],
+        vec!["tex", "convert", "--bogus"],
+        vec!["tex", "convert"],
+        vec!["tex", "info"],
     ] {
         let out = std::process::Command::new(exe)
             .args(&args)

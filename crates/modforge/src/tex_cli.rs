@@ -39,19 +39,48 @@ enum TexDirection {
     Import,
 }
 
+/// CLI failure split, same as the main CLI: usage errors
+/// exit 2, runtime failures exit 1. Tex used to exit 2 for
+/// everything, so scripts could not tell a typo from a
+/// failed conversion.
+enum CliError {
+    Usage(String),
+    Runtime(Error),
+}
+
+impl From<Error> for CliError {
+    fn from(e: Error) -> Self {
+        CliError::Runtime(e)
+    }
+}
+
+impl From<modforge_core::tex::TexError> for CliError {
+    fn from(e: modforge_core::tex::TexError) -> Self {
+        CliError::Runtime(Error::from(e))
+    }
+}
+
+fn usage(msg: impl Into<String>) -> CliError {
+    CliError::Usage(msg.into())
+}
+
 pub fn main_entry(args: &[String]) -> ExitCode {
     match run(args) {
         Ok(code) => code,
-        Err(msg) => {
+        Err(CliError::Usage(msg)) => {
+            eprintln!("error: {msg}");
+            ExitCode::from(2)
+        }
+        Err(CliError::Runtime(msg)) => {
             modforge_core::log::LogFile::in_config_dir(&modforge_core::paths::config_dir())
                 .error(&msg.to_string());
             eprintln!("error: {msg}");
-            ExitCode::from(2)
+            ExitCode::FAILURE
         }
     }
 }
 
-fn run(args: &[String]) -> Result<ExitCode, Error> {
+fn run(args: &[String]) -> Result<ExitCode, CliError> {
     // Argument-less commands and `info` reject trailing junk
     // instead of silently ignoring it.
     let max_args = match args.first().map(String::as_str) {
@@ -60,7 +89,7 @@ fn run(args: &[String]) -> Result<ExitCode, Error> {
         _ => usize::MAX,
     };
     if args.len() > max_args {
-        return Err(Error::msg(format!(
+        return Err(usage(format!(
             "unexpected extra argument '{}' (try --help)",
             args[max_args]
         )));
@@ -74,16 +103,14 @@ fn run(args: &[String]) -> Result<ExitCode, Error> {
             println!("ModForge {}", modforge_core::update::app_version());
             Ok(ExitCode::SUCCESS)
         }
-        Some("info") => info(args.get(1).ok_or_else(|| Error::msg("info needs a file"))?),
+        Some("info") => info(args.get(1).ok_or_else(|| usage("info needs a file"))?),
         Some("convert") => convert_cmd(&args[1..], TexDirection::Convert),
         Some("import") => convert_cmd(&args[1..], TexDirection::Import),
-        Some(other) => Err(Error::msg(format!(
-            "unknown command '{other}' (try --help)"
-        ))),
+        Some(other) => Err(usage(format!("unknown command '{other}' (try --help)"))),
     }
 }
 
-fn info(path: &str) -> Result<ExitCode, Error> {
+fn info(path: &str) -> Result<ExitCode, CliError> {
     let tex = kcd::load(&PathBuf::from(path))?;
     let (w, h, _) = tex
         .color
@@ -99,7 +126,7 @@ fn info(path: &str) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Error> {
+fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, CliError> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut recursive = false;
@@ -108,11 +135,7 @@ fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Err
     while let Some(a) = it.next() {
         match a.as_str() {
             "-o" | "--output" => {
-                output = Some(
-                    it.next()
-                        .ok_or_else(|| Error::msg("-o needs a path"))?
-                        .into(),
-                );
+                output = Some(it.next().ok_or_else(|| usage("-o needs a path"))?.into());
             }
             "-r" | "--recursive" => recursive = true,
             "--raw" => opts.save_raw_dds = true,
@@ -120,18 +143,21 @@ fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Err
             "--delete" => opts.delete_sources = true,
             "--png" => opts.format = convert::ImageFormat::Png,
             s if s.starts_with('-') => {
-                return Err(Error::msg(format!("unknown option '{s}'")));
+                return Err(usage(format!("unknown option '{s}'")));
             }
             s => {
                 if input.replace(s.into()).is_some() {
-                    return Err(Error::msg("only one input is allowed"));
+                    return Err(usage("only one input is allowed"));
                 }
             }
         }
     }
-    let input = input.ok_or_else(|| Error::msg("convert needs an input file or folder"))?;
+    let input = input.ok_or_else(|| usage("convert needs an input file or folder"))?;
     if !input.exists() {
-        return Err(Error::msg(format!("{} does not exist", input.display())));
+        return Err(CliError::Runtime(Error::msg(format!(
+            "{} does not exist",
+            input.display()
+        ))));
     }
     if input.is_dir() {
         let run_batch = if direction == TexDirection::Import {
@@ -193,6 +219,6 @@ fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Err
             }
             Ok(ExitCode::SUCCESS)
         }
-        Err(e) => Err(Error::from(e)),
+        Err(e) => Err(CliError::from(e)),
     }
 }

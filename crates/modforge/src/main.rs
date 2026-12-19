@@ -103,7 +103,7 @@ fn main() -> std::process::ExitCode {
         }
         let (Some(archive), Some(staging)) = (os_args.get(2), os_args.get(3)) else {
             eprintln!("usage: ModForge --extract-rar <archive> <staging-dir>");
-            return std::process::ExitCode::FAILURE;
+            return std::process::ExitCode::from(2);
         };
         return match modforge_core::archive::extract_rar_to_staging(
             std::path::Path::new(archive),
