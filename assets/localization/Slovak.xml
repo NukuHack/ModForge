@@ -526,6 +526,11 @@
 		<Cell>Upraviť položku</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_edit_mod</Cell>
+		<Cell/>
+		<Cell>Upraviť</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_edit_lang</Cell>
 		<Cell/>
 		<Cell>Upraviť jazyk</Cell>

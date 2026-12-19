@@ -33,7 +33,8 @@ open the game folder. Nothing else — it is a landing pad, not a dashboard.
 
 The list of everything in the mods folder: search, create, import, install from
 archive (button or drag & drop `.zip/.7z/.rar/.tar/.tar.gz`), delete, restore from
-Trash, export. This is where a mod's life starts and ends.
+Trash, export. Each card has **Edit** (double-clicking the name works too)
+and **Copy ID** buttons. This is where a mod's life starts and ends.
 
 *Why:* KCD2 mods are folders with a `mod.manifest` plus `.pak` files (ZIP archives
 with a game-specific layout). Doing that by hand is error-prone: wrong mod id,
@@ -145,6 +146,18 @@ Localization, Textures, Audio, Materials, ADB, Scripts** — and the big
 | Materials | typed `.mtl` editor | `mtl` |
 | ADB | typed `.adb` editor | `adb` |
 | Scripts | Lua + Entities (.ent) editor | `lua,ent` |
+
+Every kind shares the same scaffold by default: fixed-height
+controls row, one always-allocated status line under it (source/count,
+or Scripts warnings, truncated with the full text on hover), then the
+fixed list/detail columns at the same position. A not-loaded kind (and
+the Mods page) shows the same prompt everywhere: **Load …** button with
+its explanatory note under it.
+
+Navigation history is unified across every page and kind: the
+**◀ ▶** arrows at the top of the sidebar (mouse side buttons and
+Alt+Left/Right too) walk back/forward through pages, kinds and
+selected items. It is in-memory only and clears when ModForge closes.
 
 Each kind keeps its own search, type filter, selection and source —
 Textures and Files, Items and Storm included — so visiting one kind
@@ -560,7 +573,8 @@ and work even when auto-load game data is off; each startup toggle has a
 **Reload** + **Unload** once it is (game data, mods, textures, materials,
 LUA, audio, files, adb). Unload frees the kind's data and returns its page
 to the not-loaded state; it refuses while that kind has unsaved/unexported
-work. Textures shares the Files index, so unloading either frees both.
+work. Files and Textures have independent indexes: loading or unloading
+one never affects the other.
 Opening a page or Browser kind never loads its data by itself:
 without a startup toggle it shows an empty state with a Load button until
 you click it, Load now here, or open a folder/file in the kind. Changing a

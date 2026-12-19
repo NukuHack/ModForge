@@ -526,6 +526,11 @@
 		<Cell>编辑物品</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_edit_mod</Cell>
+		<Cell/>
+		<Cell>编辑模组</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_edit_lang</Cell>
 		<Cell/>
 		<Cell>编辑语言</Cell>

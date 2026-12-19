@@ -526,6 +526,11 @@
 		<Cell>アイテムを編集</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_edit_mod</Cell>
+		<Cell/>
+		<Cell>編集</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_edit_lang</Cell>
 		<Cell/>
 		<Cell>言語を編集</Cell>

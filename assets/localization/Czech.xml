@@ -526,6 +526,11 @@
 		<Cell>Upravit položku</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_edit_mod</Cell>
+		<Cell/>
+		<Cell>Upravit mod</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_edit_lang</Cell>
 		<Cell/>
 		<Cell>Upravit jazyk</Cell>

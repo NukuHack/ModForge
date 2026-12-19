@@ -411,9 +411,11 @@ pub enum PendingDiscard {
     OpenSettings,
     NewMod,
     LoadMaterials(PathBuf, String),
-    LoadFiles(PathBuf, String),
+    /// (path, label, textures-state target)
+    LoadFiles(PathBuf, String, bool),
     LoadAdb(PathBuf, String),
-    OpenFile(usize),
+    /// (index, textures-state target)
+    OpenFile(usize, bool),
 }
 
 /// Window-close lifecycle: unsaved-changes guard, then confirmed close.
@@ -462,12 +464,23 @@ pub type LangCacheKey = (u64, Option<usize>, Language);
 
 /// One entry in the item navigation history: which mod (None = base
 /// game), which class, which id. Stored by mod id, not index, so it
-/// survives rescans and restarts.
+/// survives rescans (session-only, never persisted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemHistoryEntry {
     pub mod_id: Option<String>,
     pub class: String,
     pub id: String,
+}
+
+/// One unified navigation-history entry: page + Browser
+/// kind/view + selected item (when on Items/Storm). Covers
+/// every page, in-memory only, cleared on close.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavEntry {
+    pub page: Page,
+    pub kind: BrowserKind,
+    pub view: BrowserView,
+    pub item: Option<ItemHistoryEntry>,
 }
 
 /// Whether the KCD2-running warning still has to be asked about
@@ -540,13 +553,13 @@ pub struct App {
     // back); a pool index/handle would change what survives edits,
     // deletes and rescans.
     pub selected_item: Option<ModItem>,
-    pub item_history: Vec<ItemHistoryEntry>,
-    pub item_history_pos: Option<usize>,
-    /// Lines currently in the history file (entries + pos markers).
-    /// Clicks append instead of rewriting; when appended pos
-    /// markers bloat the file past ~2x the entries, the next save
-    /// compacts it with a full rewrite.
-    pub item_history_file_lines: usize,
+    /// Unified session-only navigation history (all pages):
+    /// cleared on app close, never persisted.
+    pub nav_history: Vec<NavEntry>,
+    pub nav_history_pos: Option<usize>,
+    /// Suppress recording while applying a history entry or
+    /// while navigate() composes a kind switch + page switch.
+    pub nav_suppress: bool,
     /// Icon textures by (source, icon id); `None` is a cached miss, so
     /// items without art do not rescan every icon on every frame.
     pub icon_cache: std::collections::HashMap<
@@ -600,6 +613,15 @@ pub struct App {
     pub audio: crate::pages::AudioState,
     pub materials: crate::pages::MaterialsState,
     pub files: crate::pages::FilesState,
+    /// Textures kind's own index/state, independent of Files:
+    /// loading/unloading one never affects the other. The
+    /// Files body renders it by swapping it into `files`
+    /// (see `with_textures_state`).
+    pub textures: crate::pages::FilesState,
+    /// True while the Textures state is swapped into `files`
+    /// (render/load/save), so jobs and discards land in the
+    /// right state.
+    pub files_target_textures: bool,
     pub adb: crate::pages::AdbState,
     pub skin: crate::pages::SkinState,
     pub merge: crate::pages::MergeState,
@@ -701,9 +723,9 @@ impl App {
             item_type_filter: None,
             item_search: String::new(),
             selected_item: None,
-            item_history: Vec::new(),
-            item_history_pos: None,
-            item_history_file_lines: 0,
+            nav_history: Vec::new(),
+            nav_history_pos: None,
+            nav_suppress: false,
             icon_cache: Default::default(),
             items_generation: 0,
             filter_cache: None,
@@ -729,6 +751,8 @@ impl App {
             audio: crate::pages::AudioState::default(),
             materials: crate::pages::MaterialsState::default(),
             files: crate::pages::FilesState::default(),
+            textures: crate::pages::FilesState::default(),
+            files_target_textures: false,
             adb: crate::pages::AdbState::default(),
             skin: crate::pages::SkinState::default(),
             merge: crate::pages::MergeState::default(),
@@ -993,14 +1017,22 @@ impl App {
             Page::Scripts => (Page::Browser, Some(BrowserKind::Scripts)),
             other => (other, None),
         };
+        let before = self.nav_snapshot();
         if let Some(kind) = kind {
+            let suppress = self.nav_suppress;
+            self.nav_suppress = true;
             self.set_browser(kind, BrowserView::Specific);
+            self.nav_suppress = suppress;
         }
         if page == self.page {
+            if self.nav_snapshot() != before {
+                self.record_nav();
+            }
             return;
         }
         self.source_page = self.page;
         self.page = page;
+        self.record_nav();
         let title = self.t(page.title_key());
         self.info_key("ui_navigate_page", &[&title]);
     }
@@ -1016,7 +1048,10 @@ impl App {
             // Specific/Generic toggle: only the right-side view
             // changes. List, search, type filter, selection and
             // source are exactly as they were.
-            self.browser.view = view;
+            if self.browser.view != view {
+                self.browser.view = view;
+                self.record_nav();
+            }
             return;
         }
         // Save the outgoing kind's shared-body state, restore
@@ -1024,13 +1059,17 @@ impl App {
         // Textures never rewrites the Files type filter,
         // Storm never rewrites the Items search.
         let old = self.browser.kind;
-        self.browser.file_states[old as usize] = KindFileState {
-            search: std::mem::take(&mut self.files.search),
-            type_filter: std::mem::take(&mut self.files.type_filter),
-            selected: self.files.selected,
-            source: self.files.source.clone(),
-            visited: true,
-        };
+        // Textures has its own FilesState (independent index);
+        // other kinds share the Files body state slots.
+        if old != BrowserKind::Textures {
+            self.browser.file_states[old as usize] = KindFileState {
+                search: std::mem::take(&mut self.files.search),
+                type_filter: std::mem::take(&mut self.files.type_filter),
+                selected: self.files.selected,
+                source: self.files.source.clone(),
+                visited: true,
+            };
+        }
         if let Some(slot) = old.item_slot() {
             self.browser.item_states[slot] = KindItemState {
                 search: std::mem::take(&mut self.item_search),
@@ -1042,17 +1081,28 @@ impl App {
         }
         self.browser.kind = kind;
         self.browser.view = view;
-        let saved = self.browser.file_states[kind as usize].clone();
-        self.files.search = saved.search;
-        self.files.type_filter = if saved.visited {
-            saved.type_filter
+        if kind == BrowserKind::Textures {
+            // First visit only: preset to DDS types. The rest
+            // of the state (index, selection, source) is the
+            // textures state's own and stays put.
+            if !self.browser.file_states[kind as usize].visited {
+                self.browser.file_states[kind as usize].visited = true;
+                kind.generic_type_filter()
+                    .clone_into(&mut self.textures.type_filter);
+            }
         } else {
-            // First visit only: preset to the kind's types.
-            kind.generic_type_filter().to_owned()
-        };
-        self.files.selected = saved.selected;
-        self.files.source = saved.source;
-        self.files.filter_cache = None;
+            let saved = self.browser.file_states[kind as usize].clone();
+            self.files.search = saved.search;
+            self.files.type_filter = if saved.visited {
+                saved.type_filter
+            } else {
+                // First visit only: preset to the kind's types.
+                kind.generic_type_filter().to_owned()
+            };
+            self.files.selected = saved.selected;
+            self.files.source = saved.source;
+            self.files.filter_cache = None;
+        }
         if let Some(slot) = kind.item_slot() {
             let saved = self.browser.item_states[slot].clone();
             self.item_search = saved.search;
@@ -1068,6 +1118,109 @@ impl App {
             self.filter_cache = None;
             self.detail_cache = None;
         }
+        self.record_nav();
+    }
+
+    fn nav_snapshot(&self) -> NavEntry {
+        NavEntry {
+            page: self.page,
+            kind: self.browser.kind,
+            view: self.browser.view,
+            item: self.selected_item.as_ref().map(|item| ItemHistoryEntry {
+                mod_id: self.item_source.and_then(|i| {
+                    self.forge
+                        .as_ref()
+                        .and_then(|f| f.mods.get(i))
+                        .map(|m| m.id.clone())
+                }),
+                class: item.entry.class.to_owned(),
+                id: item.id.clone(),
+            }),
+        }
+    }
+
+    /// Record the current location in the unified history
+    /// (truncating any forward entries, like a browser).
+    pub fn record_nav(&mut self) {
+        if self.nav_suppress {
+            return;
+        }
+        let entry = self.nav_snapshot();
+        if let Some(pos) = self.nav_history_pos {
+            if self.nav_history.get(pos) == Some(&entry) {
+                return;
+            }
+            self.nav_history.truncate(pos + 1);
+        }
+        if self.nav_history.last() != Some(&entry) {
+            self.nav_history.push(entry);
+            if self.nav_history.len() > 10_000 {
+                let excess = self.nav_history.len() - 10_000;
+                self.nav_history.drain(..excess);
+            }
+        }
+        self.nav_history_pos = Some(self.nav_history.len() - 1);
+    }
+
+    pub fn can_nav_back(&self) -> bool {
+        self.nav_history_pos.is_some_and(|p| p > 0)
+    }
+
+    pub fn can_nav_forward(&self) -> bool {
+        self.nav_history_pos
+            .is_some_and(|p| p + 1 < self.nav_history.len())
+    }
+
+    /// Walk the unified history by `delta` (-1 back, +1
+    /// forward) across all pages/kinds/items, dropping
+    /// entries whose item is gone.
+    pub fn navigate_history(&mut self, delta: isize) {
+        let Some(current) = self.nav_history_pos else {
+            return;
+        };
+        let mut pos = current as isize + delta;
+        while pos >= 0 && (pos as usize) < self.nav_history.len() {
+            let entry = self.nav_history[pos as usize].clone();
+            // Resolve the item first: gone = drop entry and
+            // keep walking; not loaded yet = stay put.
+            let resolved = match &entry.item {
+                None => Ok(None),
+                Some(item) => self.resolve_history_entry(item).map(Some),
+            };
+            match resolved {
+                Err(()) => return,
+                Ok(None) if entry.item.is_some() => {
+                    self.nav_history.remove(pos as usize);
+                    if delta < 0 {
+                        pos -= 1;
+                    }
+                }
+                Ok(item) => {
+                    self.nav_suppress = true;
+                    self.page = entry.page;
+                    self.set_browser(entry.kind, entry.view);
+                    if let Some(Some((source, item))) = item {
+                        self.item_source = source;
+                        self.selected_item = Some(item);
+                    }
+                    self.nav_suppress = false;
+                    self.nav_history_pos = Some(pos as usize);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Run `f` with the Textures state swapped into `files`
+    /// (the Files body and its load/save paths operate on
+    /// `files`); job/discard targets are tagged meanwhile.
+    pub fn with_textures_state<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        std::mem::swap(&mut self.files, &mut self.textures);
+        self.files_target_textures = true;
+        let result = f(self);
+        self.files_target_textures = false;
+        std::mem::swap(&mut self.files, &mut self.textures);
+        result
     }
 
     pub fn navigate_back(&mut self) {
@@ -1197,6 +1350,7 @@ impl App {
             || self.scripts.dirty
             || self.materials.dirty
             || self.files.dirty()
+            || self.textures.dirty()
             || self.adb.dirty
             || self.config_dirty
             || self.mod_form_dirty()
@@ -1211,6 +1365,8 @@ impl App {
         self.materials.pending_source = None;
         self.files.pending_source = None;
         self.files.pending_write = None;
+        self.textures.pending_source = None;
+        self.textures.pending_write = None;
         self.adb.pending_source = None;
         self.adb.pending_write = None;
         self.audio.pending_write = None;
@@ -1247,6 +1403,7 @@ impl App {
         self.edit_mod = remap(self.edit_mod);
         for clone_mod in [
             &mut self.files.clone_mod,
+            &mut self.textures.clone_mod,
             &mut self.adb.clone_mod,
             &mut self.audio.clone_mod,
         ] {
@@ -1254,6 +1411,7 @@ impl App {
         }
         for source in [
             &mut self.files.source,
+            &mut self.textures.source,
             &mut self.materials.source,
             &mut self.adb.source,
             &mut self.audio.source,
@@ -1273,10 +1431,12 @@ impl App {
         for loaded in [
             &mut self.materials.loaded_source,
             &mut self.files.loaded_source,
+            &mut self.textures.loaded_source,
             &mut self.adb.loaded_source,
             &mut self.audio.loaded_source,
             &mut self.materials.pending_source,
             &mut self.files.pending_source,
+            &mut self.textures.pending_source,
             &mut self.adb.pending_source,
             &mut self.audio.pending_source,
         ] {
@@ -1378,118 +1538,11 @@ impl App {
         })
     }
 
-    // ── Item navigation history ──────────────────────────────────────
-    // Append-only log of every item ever selected (list click or Related
-    // jump), persisted in the config dir. It is never cleared: entries
-    // are only dropped when their mod (or the item itself) no longer
-    // exists. Mouse side buttons / Alt+arrows walk the log.
-
-    fn item_history_path(&self) -> Option<PathBuf> {
-        self.forge
-            .as_ref()
-            .map(|f| f.config_dir.join("item-history.txt"))
-    }
-
-    pub fn load_item_history(&mut self) {
-        let Some(path) = self.item_history_path() else {
-            return;
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        // Format: entry lines `mod\tclass\tid`, with `pos\tN`
-        // markers wherever the position last changed (first line in
-        // files written by full rewrites, appended after entries by
-        // click saves). The last pos marker wins.
-        let mut pos = None;
-        let mut entries = Vec::new();
-        let mut lines = 0usize;
-        for line in text.lines() {
-            lines += 1;
-            if let Some(n) = line.strip_prefix("pos\t") {
-                if let Ok(n) = n.parse::<usize>() {
-                    pos = Some(n);
-                }
-                continue;
-            }
-            let mut parts = line.splitn(3, '\t');
-            let (Some(mod_id), Some(class), Some(id)) = (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            if class.is_empty() || id.is_empty() {
-                continue;
-            }
-            entries.push(ItemHistoryEntry {
-                mod_id: (!mod_id.is_empty()).then(|| mod_id.to_owned()),
-                class: class.to_owned(),
-                id: id.to_owned(),
-            });
-        }
-        self.item_history = entries;
-        self.item_history_pos = pos.filter(|&p| p < self.item_history.len());
-        self.item_history_file_lines = lines;
-    }
-
-    fn history_entry_line(entry: &ItemHistoryEntry) -> String {
-        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        format!(
-            "{}\t{}\t{}\n",
-            clean(entry.mod_id.as_deref().unwrap_or("")),
-            clean(&entry.class),
-            clean(&entry.id)
-        )
-    }
-
-    /// Full rewrite (atomic, fsynced): compaction when appended pos
-    /// markers bloat the file, and the only correct save when
-    /// entries were trimmed/dropped.
-    fn save_item_history(&mut self) {
-        let Some(path) = self.item_history_path() else {
-            return;
-        };
-        let mut out = format!("pos\t{}\n", self.item_history_pos.unwrap_or(0));
-        for e in &self.item_history {
-            out.push_str(&Self::history_entry_line(e));
-        }
-        if modforge_core::util::write_atomic(&path, out.as_bytes()).is_ok() {
-            self.item_history_file_lines = self.item_history.len() + 1;
-        }
-    }
-
-    /// Click save: append the new entry (if any) plus a pos marker.
-    /// Rewriting + fsyncing the whole file (up to 10k entries) on
-    /// every item click was a visible hitch; an append is one small
-    /// write. Falls back to a full rewrite when the file is missing
-    /// or pos markers have bloated it.
-    fn append_item_history(&mut self, entry: Option<&ItemHistoryEntry>) {
-        use std::io::Write as _;
-        let Some(path) = self.item_history_path() else {
-            return;
-        };
-        if self.item_history_file_lines == 0
-            || self.item_history_file_lines > self.item_history.len() * 2 + 1024
-            || !path.exists()
-        {
-            self.save_item_history();
-            return;
-        }
-        let mut out = String::new();
-        if let Some(entry) = entry {
-            out.push_str(&Self::history_entry_line(entry));
-        }
-        let _ = writeln!(out, "pos\t{}", self.item_history_pos.unwrap_or(0));
-        let appended = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .and_then(|mut f| f.write_all(out.as_bytes()));
-        match appended {
-            Ok(()) => {
-                self.item_history_file_lines += usize::from(entry.is_some()) + 1;
-            }
-            Err(_) => self.save_item_history(),
-        }
-    }
+    // ── Unified navigation history ──────────────────────────────────────
+    // Session-only log of every page/kind/item visited this
+    // run. Cleared on app close and never persisted; entries
+    // whose item is gone are dropped while walking. Sidebar
+    // arrows, mouse side buttons and Alt+arrows walk it.
 
     /// Select an item and record it in the history log (consecutive
     /// duplicates collapse). All user-driven selection goes through here.
@@ -1514,82 +1567,9 @@ impl App {
             class: item.entry.class.to_owned(),
             id: item.id.clone(),
         };
+        let _ = entry;
         self.selected_item = Some(item);
-        let mut appended = false;
-        let mut trimmed = false;
-        if self.item_history.last() != Some(&entry) {
-            self.item_history.push(entry);
-            appended = true;
-            // "never clear" — but bound the file at a generous 10k
-            // entries so it cannot grow without limit over years.
-            if self.item_history.len() > 10_000 {
-                let excess = self.item_history.len() - 10_000;
-                self.item_history.drain(..excess);
-                trimmed = true;
-            }
-        }
-        self.item_history_pos = Some(self.item_history.len() - 1);
-        if trimmed {
-            self.save_item_history();
-        } else {
-            // Clone the one entry: append needs &mut self.
-            let appended = appended
-                .then(|| self.item_history.last().cloned())
-                .flatten();
-            self.append_item_history(appended.as_ref());
-        }
-    }
-
-    /// Walk the history log by `delta` (-1 back, +1 forward), skipping
-    /// and dropping entries whose mod/item is gone.
-    pub fn navigate_item_history(&mut self, delta: isize) {
-        if self.item_history.is_empty() {
-            return;
-        }
-        let mut pos = match self.item_history_pos {
-            Some(p) => p as isize + delta,
-            None if delta < 0 => self.item_history.len() as isize - 1,
-            None => return,
-        };
-        let mut dropped = false;
-        while pos >= 0 && (pos as usize) < self.item_history.len() {
-            let entry = self.item_history[pos as usize].clone();
-            match self.resolve_history_entry(&entry) {
-                Ok(Some((source, item))) => {
-                    self.item_source = source;
-                    self.selected_item = Some(item);
-                    self.item_history_pos = Some(pos as usize);
-                    if dropped {
-                        self.save_item_history();
-                    } else {
-                        self.append_item_history(None);
-                    }
-                    return;
-                }
-                Err(()) => return, // data not loaded yet; keep everything
-                Ok(None) => {
-                    // mod deleted or item gone: the only way an entry
-                    // ever leaves the log
-                    self.item_history.remove(pos as usize);
-                    dropped = true;
-                    if delta > 0 {
-                        // next entry shifted into this slot
-                        continue;
-                    }
-                    pos -= 1;
-                }
-            }
-        }
-        self.item_history_pos = if self.item_history.is_empty() {
-            None
-        } else {
-            Some(pos.clamp(0, self.item_history.len() as isize - 1) as usize)
-        };
-        if dropped {
-            self.save_item_history();
-        } else {
-            self.append_item_history(None);
-        }
+        self.record_nav();
     }
 
     /// `Ok(Some)` = resolved, `Ok(None)` = mod/item gone (drop the
@@ -1628,8 +1608,13 @@ impl App {
         self.conflict_text = forge.text("ui_conflicts_hint", &[]);
         self.recent = modforge_core::mods::RecentMods::load(&dir.join("recent-mods.properties"));
         let state = dir.join("update-check.properties");
+        // History is session-only: start empty, and remove
+        // the legacy persisted file from older versions.
+        self.nav_history.clear();
+        self.nav_history_pos = None;
+        let _ = std::fs::remove_file(dir.join("item-history.txt"));
         self.forge = Some(forge);
-        self.load_item_history();
+        self.record_nav();
         if !self.startup_autoload_done {
             self.startup_autoload_done = true;
             self.autoload_startup_pages();
@@ -1893,13 +1878,19 @@ impl App {
                         self.audio.waveform = Some((location, peaks, duration));
                     }
                 }
-                JobMsg::FileDetailLoaded(location, detail) => {
-                    // detail_entry was set at spawn (Files
-                    // selection or a kind's Generic entry);
-                    // pending match means it is still wanted.
-                    if self.files.detail_pending.as_deref() == Some(location.as_str()) {
-                        self.files.detail_pending = None;
-                        self.files.detail = Some(*detail);
+                JobMsg::FileDetailLoaded(textures, location, detail) => {
+                    // detail_entry was set at spawn (Files/
+                    // Textures selection or a kind's Generic
+                    // entry); pending match in the target state
+                    // means it is still wanted.
+                    let state = if textures {
+                        &mut self.textures
+                    } else {
+                        &mut self.files
+                    };
+                    if state.detail_pending.as_deref() == Some(location.as_str()) {
+                        state.detail_pending = None;
+                        state.detail = Some(*detail);
                     }
                 }
                 JobMsg::TexturePreviewLoaded(location, result) => {
@@ -1956,10 +1947,17 @@ impl App {
                         self.materials.dirty = false;
                     }
                 }
-                JobMsg::FilesLoaded(source, label, entries, skipped) => {
-                    if self.files.dirty() {
+                JobMsg::FilesLoaded(textures, source, label, entries, skipped) => {
+                    // Files and Textures indexes are independent:
+                    // the landing touches only its target state.
+                    let dirty = if textures {
+                        self.textures.dirty()
+                    } else {
+                        self.files.dirty()
+                    };
+                    if dirty {
                         self.warn(
-                            "Files load finished, but unsaved edits made meanwhile were kept — load again to discard them"
+                            "Load finished, but unsaved edits made meanwhile were kept — load again to discard them"
                                 .to_owned(),
                         );
                     } else {
@@ -1968,15 +1966,24 @@ impl App {
                                 "{skipped} pak(s) unreadable and skipped in the file index."
                             ));
                         }
-                        self.files.entries = entries;
-                        self.files.selected = None;
-                        self.files.detail = None;
-                        self.files.detail_pending = None;
-                        self.files.detail_entry = None;
-                        self.files.type_cache = None;
-                        self.files.filter_cache = None;
-                        self.files.source_label = label;
-                        self.files.loaded_source = Some(source);
+                        let state = if textures {
+                            &mut self.textures
+                        } else {
+                            &mut self.files
+                        };
+                        state.entries = entries;
+                        state.selected = None;
+                        state.detail = None;
+                        state.detail_pending = None;
+                        state.detail_entry = None;
+                        state.type_cache = None;
+                        state.filter_cache = None;
+                        state.source_label = label;
+                        state.loaded_source = Some(source);
+                        if textures {
+                            self.browser.texture_preview = None;
+                            self.browser.texture_pending = None;
+                        }
                     }
                 }
                 JobMsg::AdbLoaded(source, label, entries, skipped) => {
@@ -2141,6 +2148,9 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Navigation history clears on close (session-only).
+        self.nav_history.clear();
+        self.nav_history_pos = None;
         if let Some(forge) = &self.forge {
             let _ = forge.save_user_config();
         }
@@ -2226,15 +2236,9 @@ impl App {
         } else if esc && self.page != Page::Home {
             self.navigate_back();
         }
-        // Item history: mouse side buttons (Extra1 = back, Extra2 =
-        // forward) and Alt+Left/Right, on the Browser Items/Storm
-        // specific views (the Items body).
-        if self.modal.is_none()
-            && (self.page == Page::Items
-                || (self.page == Page::Browser
-                    && self.browser.view == BrowserView::Specific
-                    && matches!(self.browser.kind, BrowserKind::Items | BrowserKind::Storm)))
-        {
+        // Unified history: mouse side buttons (Extra1 = back,
+        // Extra2 = forward) and Alt+Left/Right, on every page.
+        if self.modal.is_none() {
             let (back, forward) = ctx.input(|i| {
                 (
                     i.pointer.button_pressed(egui::PointerButton::Extra1)
@@ -2244,9 +2248,9 @@ impl App {
                 )
             });
             if back {
-                self.navigate_item_history(-1);
+                self.navigate_history(-1);
             } else if forward {
-                self.navigate_item_history(1);
+                self.navigate_history(1);
             }
         }
         if self.forge.is_none() {
@@ -2496,6 +2500,7 @@ mod smoke_tests {
         let ctx = egui::Context::default();
         app.tx
             .send(JobMsg::FilesLoaded(
+                false,
                 crate::pages::PageSource::BaseGame,
                 "x".to_owned(),
                 Vec::new(),
@@ -2507,6 +2512,10 @@ mod smoke_tests {
         assert_eq!(
             app.files.loaded_source,
             Some(crate::pages::PageSource::BaseGame)
+        );
+        assert!(
+            app.textures.loaded_source.is_none(),
+            "Files landing must not load Textures (independent indexes)"
         );
         app.tx.send(JobMsg::JobDone).expect("send done");
         app.poll_jobs(&ctx);
@@ -2757,20 +2766,21 @@ mod smoke_tests {
         app.files.search = "quest".to_owned();
         app.files.type_filter = "lua".to_owned();
         app.set_browser(BrowserKind::Textures, BrowserView::Specific);
-        assert_eq!(app.files.type_filter, "dds,dds.*");
-        assert_eq!(app.files.search, "");
-        app.files.search = "icon".to_owned();
+        // Textures has its own state/index, independent of Files.
+        assert_eq!(app.textures.type_filter, "dds,dds.*");
+        assert_eq!(app.textures.search, "");
+        app.textures.search = "icon".to_owned();
         // Toggle changes only the view, nothing else.
         app.set_browser(BrowserKind::Textures, BrowserView::Generic);
-        assert_eq!(app.files.type_filter, "dds,dds.*");
-        assert_eq!(app.files.search, "icon");
+        assert_eq!(app.textures.type_filter, "dds,dds.*");
+        assert_eq!(app.textures.search, "icon");
         app.set_browser(BrowserKind::Files, BrowserView::Specific);
         assert_eq!(app.files.type_filter, "");
         assert_eq!(app.files.search, "");
         // Back to Textures/Scripts: their own state returns,
         // Files state was never modified by visiting them.
         app.set_browser(BrowserKind::Textures, BrowserView::Specific);
-        assert_eq!(app.files.search, "icon");
+        assert_eq!(app.textures.search, "icon");
         app.set_browser(BrowserKind::Scripts, BrowserView::Specific);
         assert_eq!(app.files.search, "quest");
         assert_eq!(app.files.type_filter, "lua");
@@ -2794,6 +2804,32 @@ mod smoke_tests {
         app.set_browser(BrowserKind::Audio, BrowserView::Generic);
         app.set_browser(BrowserKind::Files, BrowserView::Specific);
         assert!(app.scripts.dirty && app.materials.dirty);
+    }
+
+    #[test]
+    fn nav_history_covers_all_pages_in_memory() {
+        let mut app = test_app();
+        app.record_nav(); // initial Home
+        app.navigate(Page::Mods);
+        app.navigate(Page::Browser);
+        app.set_browser(BrowserKind::Audio, BrowserView::Specific);
+        app.navigate(Page::Settings);
+        assert!(app.can_nav_back() && !app.can_nav_forward());
+        app.navigate_history(-1);
+        assert_eq!(
+            (app.page, app.browser.kind),
+            (Page::Browser, BrowserKind::Audio)
+        );
+        app.navigate_history(-1);
+        assert_eq!(app.page, Page::Browser);
+        app.navigate_history(-1);
+        assert_eq!(app.page, Page::Mods);
+        app.navigate_history(1);
+        assert_eq!(app.page, Page::Browser);
+        // New navigation truncates forward entries.
+        app.navigate(Page::Config);
+        assert!(!app.can_nav_forward());
+        assert_eq!(app.page, Page::Config);
     }
 
     #[test]

@@ -526,6 +526,11 @@
 		<Cell>Öğeyi Düzenle</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_edit_mod</Cell>
+		<Cell/>
+		<Cell>Düzenle</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_edit_lang</Cell>
 		<Cell/>
 		<Cell>Dili Düzenle</Cell>

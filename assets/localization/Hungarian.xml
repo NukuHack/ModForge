@@ -526,6 +526,11 @@
 		<Cell>Tárgy szerkesztése</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_edit_mod</Cell>
+		<Cell/>
+		<Cell>Szerkesztés</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_edit_lang</Cell>
 		<Cell/>
 		<Cell>Nyelv szerkesztése</Cell>

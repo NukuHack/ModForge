@@ -202,8 +202,10 @@ impl App {
             // kind's own save (Items/Storm/Localization/Audio
             // save through their editors/actions, not Ctrl+S).
             Page::Browser => match (self.browser.kind, self.browser.view) {
-                (_, BrowserView::Generic)
-                | (BrowserKind::Files | BrowserKind::Textures, BrowserView::Specific) => {
+                (BrowserKind::Textures, _) => {
+                    self.with_textures_state(Self::save_file_xml);
+                }
+                (_, BrowserView::Generic) | (BrowserKind::Files, BrowserView::Specific) => {
                     self.save_file_xml();
                 }
                 (BrowserKind::Scripts, BrowserView::Specific) => {

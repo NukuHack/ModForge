@@ -4,8 +4,9 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    attr_row, ensure_filtered, load_button, muted_label, muted_small, pick_file, pick_folder,
-    search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
+    attr_row, ensure_filtered, kind_controls, kind_status_line, load_prompt, muted_label,
+    muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min, App, JobMsg,
+    PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -46,7 +47,7 @@ impl App {
             &self.t("ui_materials"),
             "Browse and edit .mtl materials; pak entries save as a loose copy.",
         );
-        ui.horizontal(|ui| {
+        kind_controls(ui, |ui| {
             let mut source = self.materials.source.mod_index();
             let custom = self.materials.source.custom_label();
             let picked =
@@ -104,22 +105,19 @@ impl App {
                 self.success("Material XML copied.".to_owned());
             }
         });
-        if !self.materials.source_label.is_empty() {
-            muted_small(
-                ui,
-                format!(
-                    "{} — {} material file(s){}",
-                    self.materials.source_label,
-                    self.materials.entries.len(),
-                    if self.materials.dirty {
-                        " · unsaved changes"
-                    } else {
-                        ""
-                    }
-                ),
-            );
-        }
-        ui.add_space(8.0);
+        let status = (!self.materials.source_label.is_empty()).then(|| {
+            format!(
+                "{} — {} material file(s){}",
+                self.materials.source_label,
+                self.materials.entries.len(),
+                if self.materials.dirty {
+                    " · unsaved changes"
+                } else {
+                    ""
+                }
+            )
+        });
+        kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
 
         ensure_filtered(
             &mut self.materials.filter_cache,
@@ -149,13 +147,13 @@ impl App {
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
                 if self.materials.loaded_source.as_ref() != Some(&self.materials.source) {
-                    if load_button(ui, "Load materials") {
+                    if load_prompt(
+                        ui,
+                        "Load materials",
+                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
+                    ) {
                         load_clicked = true;
                     }
-                    muted_label(
-                        ui,
-                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
-                    );
                 } else if indices.is_empty() {
                     muted_label(ui, "No materials match.");
                 }
@@ -164,7 +162,7 @@ impl App {
                 } else {
                     0
                 };
-                vscroll_min("materials_list", 300.0, list_height).show_rows(
+                vscroll_min("materials_list", 320.0, list_height).show_rows(
                     ui,
                     24.0,
                     row_count,

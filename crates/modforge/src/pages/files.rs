@@ -7,9 +7,10 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_row, load_button, loading_placeholder, mod_folder, muted_label, muted_small, pick_file,
-    pick_folder, search_field, truncate_ellipsis, vscroll_min, App, ConfirmAction, FileDetail,
-    FilePreview, FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
+    attr_row, kind_controls, kind_status_line, load_prompt, loading_placeholder, mod_folder,
+    muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min,
+    App, ConfirmAction, FileDetail, FilePreview, FilesSource, JobMsg, PathBuf, PendingFileWrite,
+    ACCENT, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -103,7 +104,7 @@ impl App {
             title,
             "Browse every file in the paks; preview, edit XML, clone into a mod.",
         );
-        ui.horizontal(|ui| {
+        kind_controls(ui, |ui| {
             let mut source = self.files.source.mod_index();
             let custom = self.files.source.custom_label();
             let picked = self.mod_selector(ui, "files_mod", &mut source, true, custom.as_deref());
@@ -143,22 +144,19 @@ impl App {
                 None,
             );
         });
-        if !self.files.source_label.is_empty() {
-            muted_small(
-                ui,
-                format!(
-                    "{} — {} file(s){}",
-                    self.files.source_label,
-                    self.files.entries.len(),
-                    if self.files.dirty() {
-                        " · unsaved changes"
-                    } else {
-                        ""
-                    }
-                ),
-            );
-        }
-        ui.add_space(8.0);
+        let status = (!self.files.source_label.is_empty()).then(|| {
+            format!(
+                "{} — {} file(s){}",
+                self.files.source_label,
+                self.files.entries.len(),
+                if self.files.dirty() {
+                    " · unsaved changes"
+                } else {
+                    ""
+                }
+            )
+        });
+        kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
 
         // Filtered indices cached by (search, type filter).
         // The type subset is cached separately: with the
@@ -238,13 +236,13 @@ impl App {
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
                 if self.files.loaded_source.as_ref() != Some(&self.files.source) {
-                    if load_button(ui, "Load files") {
+                    if load_prompt(
+                        ui,
+                        if textures { "Load textures" } else { "Load files" },
+                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
+                    ) {
                         load_clicked = true;
                     }
-                    muted_label(
-                        ui,
-                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
-                    );
                 } else if indices.is_empty() {
                     muted_label(ui, "No files match.");
                 }
@@ -253,7 +251,7 @@ impl App {
                 } else {
                     0
                 };
-                vscroll_min("files_list", 300.0, list_height).show_rows(
+                vscroll_min("files_list", 320.0, list_height).show_rows(
                     ui,
                     24.0,
                     row_count,
@@ -372,11 +370,16 @@ impl App {
         let location = entry.location();
         self.files.detail_entry = Some(entry.clone());
         self.files.detail_pending = Some(location.clone());
+        let textures = self.files_target_textures;
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
             let detail = build_file_detail(&entry);
-            let _ = tx.send(JobMsg::FileDetailLoaded(location, Box::new(detail)));
+            let _ = tx.send(JobMsg::FileDetailLoaded(
+                textures,
+                location,
+                Box::new(detail),
+            ));
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }
@@ -723,16 +726,23 @@ impl App {
             }
         }
         if self.files.dirty() {
-            self.confirm_discard(crate::app::PendingDiscard::LoadFiles(path, label));
+            self.confirm_discard(crate::app::PendingDiscard::LoadFiles(
+                path,
+                label,
+                self.files_target_textures,
+            ));
             return;
         }
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
         let source = self.files.source.clone();
+        let textures = self.files_target_textures;
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = collect_file_index(&path);
-            let _ = tx.send(JobMsg::FilesLoaded(source, label, entries, skipped));
+            let _ = tx.send(JobMsg::FilesLoaded(
+                textures, source, label, entries, skipped,
+            ));
         });
     }
 
@@ -742,7 +752,10 @@ impl App {
     /// before being discarded.
     pub fn open_file(&mut self, index: usize) {
         if self.files.dirty() && self.files.selected != Some(index) {
-            self.confirm_discard(crate::app::PendingDiscard::OpenFile(index));
+            self.confirm_discard(crate::app::PendingDiscard::OpenFile(
+                index,
+                self.files_target_textures,
+            ));
             return;
         }
         let Some(entry) = self.files.entries.get(index).cloned() else {

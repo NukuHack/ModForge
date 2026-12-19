@@ -266,7 +266,7 @@ The egui frame callback must never block on IO or heavy compute.
   vectors merged after join — no shared mutex slots, no `Arc` payloads.
   The codebase has zero `Rc` and no `Arc` except egui's `Arc<FontData>`.
 - Small click-triggered writes stay synchronous on purpose (script
-  save, template/.ent writes, conflict report, item-history append):
+  save, template/.ent writes, conflict report):
   they are kilobytes, the return value drives dirty-flag/reload
   sequencing, and `spawn_job` is single-flight, so queueing them
   would drop or reorder saves. They are still atomic where a crash
@@ -276,7 +276,8 @@ The egui frame callback must never block on IO or heavy compute.
   Debug builds log frames over the 16ms budget to `modforge.log`
   (50ms in release), so new UI-thread blocking shows up in practice.
 - Writes that matter are atomic (temp file + rename): paks, manifests,
-  config, loadouts, history. Pak writes are additionally verified by
+  config, loadouts. Item navigation history is session-only
+  (cleared on close, never persisted). Pak writes are additionally verified by
   reading the temp file back (entry list, sizes, content hashes) before
   the rename, and export keeps rollback copies (newest 5 in `Backups/`).
 

@@ -91,7 +91,8 @@ pub enum JobMsg {
     /// Files detail preview parsed on a plain worker thread
     /// (location + detail; stale locations dropped). Not a
     /// busy job: clicking through files must not block loads.
-    FileDetailLoaded(String, Box<crate::pages::FileDetail>),
+    /// (textures-state target, location, detail)
+    FileDetailLoaded(bool, String, Box<crate::pages::FileDetail>),
     /// DDS preview decoded on a plain worker thread
     /// (location + image/note or failure note).
     TexturePreviewLoaded(
@@ -105,8 +106,10 @@ pub enum JobMsg {
         Vec<crate::pages::MaterialEntryState>,
         usize,
     ),
-    /// Files page: index of a source (names+sizes only).
+    /// Files/Textures index of a source (names+sizes only);
+    /// first field is the textures-state target.
     FilesLoaded(
+        bool,
         crate::pages::PageSource,
         String,
         Vec<modforge_core::files::IndexedFile>,

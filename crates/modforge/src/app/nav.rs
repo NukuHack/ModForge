@@ -55,6 +55,25 @@ impl App {
                 .strong()
                 .color(ACCENT),
         );
+        // Unified navigation history arrows, on every page
+        // (sidebar is always visible). Always allocated,
+        // disabled at the ends; no position counter.
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.can_nav_back(), egui::Button::new("◀"))
+                .on_hover_text("Back (mouse back button / Alt+Left)")
+                .clicked()
+            {
+                self.navigate_history(-1);
+            }
+            if ui
+                .add_enabled(self.can_nav_forward(), egui::Button::new("▶"))
+                .on_hover_text("Forward (mouse forward button / Alt+Right)")
+                .clicked()
+            {
+                self.navigate_history(1);
+            }
+        });
         ui.add_space(12.0);
         use Page::{
             Archive, Browser, Config, Conflicts, Home, KcdConverter, Loadouts, Merge, Mods,

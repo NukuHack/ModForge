@@ -1,6 +1,6 @@
 //! Shared page widgets and small helpers.
 
-use super::{cfg, Language, PathBuf, ACCENT, DANGER, MUTED, SURFACE, TEXT, TITLEBAR};
+use super::{cfg, Language, PathBuf, ACCENT, DANGER, MUTED, SURFACE, TEXT, TITLEBAR, WARNING};
 
 pub(in crate::pages) fn fnv_hash(parts: impl Iterator<Item = impl AsRef<[u8]>>) -> u64 {
     let mut hash = modforge_core::util::fnv1a(&[]);
@@ -140,6 +140,50 @@ pub fn page_header(ui: &mut egui::Ui, title: &str, note: &str) {
         .on_hover_text(note);
         ui.add_space(4.0);
     }
+}
+
+/// Browser kind scaffold, shared by every kind so they all
+/// look the same by default: one fixed-height controls row,
+/// then one always-allocated status line, then the
+/// list/detail columns. Kinds used to differ by a source
+/// label present only after loading, warning labels that
+/// wrapped, or an extra spacer — each pushed that kind's
+/// list a bit further down than its neighbours.
+pub fn kind_controls(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(30.0);
+        add_contents(ui);
+    });
+}
+
+/// The status line under the controls row: exactly one
+/// 12px line, allocated whether or not there is text, so
+/// the list top never moves between kinds or load states.
+/// Long text truncates; the full text is on hover.
+pub fn kind_status_line(ui: &mut egui::Ui, text: Option<(&str, egui::Color32)>) {
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 16.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(16.0);
+            if let Some((text, color)) = text {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(text).color(color).size(12.0))
+                        .wrap_mode(egui::TextWrapMode::Truncate),
+                )
+                .on_hover_text(text);
+            }
+        },
+    );
+    ui.add_space(8.0);
+}
+
+/// Warning variant of the status line (Scripts entry-point /
+/// missing-LoadScript warnings live here instead of wrapping
+/// labels above the list).
+pub fn kind_warning_line(ui: &mut egui::Ui, text: Option<&str>) {
+    kind_status_line(ui, text.map(|t| (t, WARNING)));
 }
 
 /// Detail-pane placeholder while a preview/detail computes on
@@ -785,6 +829,7 @@ pub fn loading_label(ui: &mut egui::Ui, text: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(24.0);
         ui.horizontal(|ui| {
+            ui.set_min_height(36.0);
             ui.spinner();
             ui.label(text);
         });
@@ -798,6 +843,23 @@ pub fn load_button(ui: &mut egui::Ui, text: &str) -> bool {
         clicked = primary_button_sized(ui, text, egui::vec2(280.0, 36.0)).clicked();
     });
     clicked
+}
+
+/// The one not-loaded prompt for every Browser kind and the
+/// Mods page: Load button, explanatory note UNDER it.
+/// (Items/Mods used to put the note over the button, file
+/// kinds under it, Localization had none.)
+pub fn load_prompt(ui: &mut egui::Ui, button: &str, note: &str) -> bool {
+    let clicked = load_button(ui, button);
+    muted_label(ui, note);
+    clicked
+}
+
+/// `load_prompt` while the load runs: spinner where the
+/// button was, same note under it.
+pub fn loading_prompt(ui: &mut egui::Ui, loading: &str, note: &str) {
+    loading_label(ui, loading);
+    muted_label(ui, note);
 }
 
 #[cfg(test)]

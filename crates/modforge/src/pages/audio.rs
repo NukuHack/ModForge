@@ -6,9 +6,9 @@
 //! are indexed by name+size only; bytes read on play/clone.
 
 use super::{
-    ensure_filtered, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
-    search_field, truncate_ellipsis, vscroll_min, App, AudioSource, JobMsg, PathBuf,
-    PendingFileWrite, ACCENT, MUTED,
+    ensure_filtered, kind_controls, kind_status_line, load_prompt, mod_folder, muted_label,
+    muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min, App,
+    AudioSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 
@@ -47,7 +47,7 @@ impl App {
             &self.t("ui_audio"),
             "Browse and play .ogg/.wav audio; waveform seek, Space pauses.",
         );
-        ui.horizontal(|ui| {
+        kind_controls(ui, |ui| {
             let mut source = self.audio.source.mod_index();
             let custom = self.audio.source.custom_label();
             let picked = self.mod_selector(ui, "audio_mod", &mut source, true, custom.as_deref());
@@ -89,17 +89,14 @@ impl App {
                 self.stop_audio();
             }
         });
-        if !self.audio.source_label.is_empty() {
-            muted_small(
-                ui,
-                format!(
-                    "{} — {} audio file(s)",
-                    self.audio.source_label,
-                    self.audio.entries.len()
-                ),
-            );
-        }
-        ui.add_space(8.0);
+        let status = (!self.audio.source_label.is_empty()).then(|| {
+            format!(
+                "{} — {} audio file(s)",
+                self.audio.source_label,
+                self.audio.entries.len()
+            )
+        });
+        kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
 
         ensure_filtered(
             &mut self.audio.filter_cache,
@@ -132,13 +129,13 @@ impl App {
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
                 if self.audio.loaded_source.as_ref() != Some(&self.audio.source) {
-                    if load_button(ui, "Load audio") {
+                    if load_prompt(
+                        ui,
+                        "Load audio",
+                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
+                    ) {
                         load_clicked = true;
                     }
-                    muted_label(
-                        ui,
-                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
-                    );
                 } else if indices.is_empty() {
                     muted_label(ui, "No audio files match.");
                 }
@@ -147,7 +144,7 @@ impl App {
                 } else {
                     0
                 };
-                vscroll_min("audio_list", 300.0, list_height).show_rows(
+                vscroll_min("audio_list", 320.0, list_height).show_rows(
                     ui,
                     24.0,
                     row_count,

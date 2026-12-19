@@ -392,11 +392,20 @@ impl App {
                         }
                         self.load_materials_from(path, label);
                     }
-                    Some(PendingDiscard::LoadFiles(path, label)) => {
-                        if let Some(detail) = &mut self.files.detail {
-                            detail.dirty = false;
+                    Some(PendingDiscard::LoadFiles(path, label, textures)) => {
+                        if textures {
+                            self.with_textures_state(|app| {
+                                if let Some(detail) = &mut app.files.detail {
+                                    detail.dirty = false;
+                                }
+                                app.load_files_from(path, label);
+                            });
+                        } else {
+                            if let Some(detail) = &mut self.files.detail {
+                                detail.dirty = false;
+                            }
+                            self.load_files_from(path, label);
                         }
-                        self.load_files_from(path, label);
                     }
                     Some(PendingDiscard::LoadAdb(path, label)) => {
                         self.adb.dirty = false;
@@ -405,18 +414,29 @@ impl App {
                         }
                         self.load_adb_from(path, label);
                     }
-                    Some(PendingDiscard::OpenFile(index)) => {
-                        if let Some(detail) = &mut self.files.detail {
-                            detail.dirty = false;
+                    Some(PendingDiscard::OpenFile(index, textures)) => {
+                        if textures {
+                            self.with_textures_state(|app| {
+                                if let Some(detail) = &mut app.files.detail {
+                                    detail.dirty = false;
+                                }
+                                app.open_file(index);
+                            });
+                        } else {
+                            if let Some(detail) = &mut self.files.detail {
+                                detail.dirty = false;
+                            }
+                            self.open_file(index);
                         }
-                        self.open_file(index);
                     }
                     None => {}
                 }
             }
             ConfirmAction::OverwriteFile => {
                 // Files, ADB and Audio pages park writes separately.
-                if self.files.pending_write.is_some() {
+                if self.textures.pending_write.is_some() {
+                    self.with_textures_state(Self::run_pending_file_write);
+                } else if self.files.pending_write.is_some() {
                     self.run_pending_file_write();
                 } else if self.adb.pending_write.is_some() {
                     self.run_pending_adb_write();

@@ -46,22 +46,22 @@ impl App {
             AttrLink::Texture(icon) => {
                 let source = origin;
                 self.set_browser(BrowserKind::Textures, BrowserView::Specific);
-                self.files.source = source.clone();
-                self.files.search = basename(icon);
-                "dds,dds.*".clone_into(&mut self.files.type_filter);
-                self.files.filter_cache = None;
-                if self.files.loaded_source.as_ref() == Some(&source) {
+                self.textures.source = source.clone();
+                self.textures.search = basename(icon);
+                "dds,dds.*".clone_into(&mut self.textures.type_filter);
+                self.textures.filter_cache = None;
+                if self.textures.loaded_source.as_ref() == Some(&source) {
                     let needle = basename(icon);
                     let stem = needle
                         .strip_suffix(".dds")
                         .or_else(|| needle.strip_suffix(".DDS"))
                         .unwrap_or(&needle);
                     let found =
-                        self.files.entries.iter().position(|e| {
+                        self.textures.entries.iter().position(|e| {
                             modforge_core::util::contains_ignore_case(&e.inner, stem)
                         });
                     if let Some(idx) = found {
-                        self.open_file(idx);
+                        self.with_textures_state(|app| app.open_file(idx));
                     }
                 }
             }
@@ -130,6 +130,7 @@ impl App {
             AttrLink::Unresolved => {}
         }
         self.page = crate::app::Page::Browser;
+        self.record_nav();
     }
 
     pub(super) fn browser_page(&mut self, ui: &mut egui::Ui) {
@@ -218,9 +219,11 @@ impl App {
                 let title = self.t("ui_files");
                 self.files_page(ui, &title, false);
             }
-            BrowserKind::Textures if !generic => {
+            BrowserKind::Textures => {
+                // Own index/state, independent of Files: swap
+                // it into the Files body for this render.
                 let title = self.t("ui_textures");
-                self.files_page(ui, &title, true);
+                self.with_textures_state(|app| app.files_page(ui, &title, !generic));
             }
             BrowserKind::Audio => self.audio_page(ui, generic),
             BrowserKind::Materials => self.materials_page(ui, generic),

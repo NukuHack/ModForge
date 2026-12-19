@@ -47,7 +47,7 @@ impl App {
             LoadNow::Audio => app.audio.loaded_source.is_some(),
             LoadNow::Files => app.files.loaded_source.is_some(),
             LoadNow::Adb => app.adb.loaded_source.is_some(),
-            LoadNow::Textures => app.files.loaded_source == Some(super::PageSource::BaseGame),
+            LoadNow::Textures => app.textures.loaded_source.is_some(),
         };
         let loaded_flags: Vec<(LoadNow, bool)> = [
             LoadNow::GameData,
@@ -174,7 +174,7 @@ impl App {
                         &textures_label,
                     )
                     .on_hover_text(
-                        "Index game Data textures when ModForge starts, so the Browser Textures kind is ready (shares the Files index). Works even when Load game data at startup is off.",
+                        "Index game Data textures when ModForge starts, so the Browser Textures kind is ready (its own index, independent of Files). Works even when Load game data at startup is off.",
                     );
                     load_buttons(ui, is_loaded(LoadNow::Textures), LoadNow::Textures, &mut load_action);
                     ui.end_row();
@@ -262,10 +262,11 @@ impl App {
                 self.load_audio_source(&source);
             }
             Some(LoadAction::Load(LoadNow::Textures)) => {
-                // Load the shared index only; the Textures
-                // kind's own type filter is its saved state,
+                // Textures' own index/state, independent of
+                // Files; its type filter is its saved state,
                 // not something Settings rewrites.
-                self.load_files_source(&super::PageSource::BaseGame);
+                let source = self.textures.source.clone();
+                self.with_textures_state(|app| app.load_files_source(&source));
             }
             Some(LoadAction::Unload(kind)) => self.unload_kind(match kind {
                 LoadNow::GameData => "game",
@@ -468,24 +469,30 @@ impl App {
                 self.audio.waveform = None;
             }
             "files" | "textures" => {
-                if self.files.dirty() {
+                // Independent indexes: unloading one kind
+                // leaves the other loaded.
+                let state = if kind == "textures" {
+                    &mut self.textures
+                } else {
+                    &mut self.files
+                };
+                if state.dirty() {
                     self.warn("Unload refused: unsaved file edits".to_owned());
                     return;
                 }
-                // Textures shares the Files index: unloading
-                // either frees the shared index (Files/Generic/
-                // Textures all return to not-loaded).
-                self.files.entries.clear();
-                self.files.selected = None;
-                self.files.detail = None;
-                self.files.detail_pending = None;
-                self.files.detail_entry = None;
-                self.files.loaded_source = None;
-                self.files.filter_cache = None;
-                self.files.type_cache = None;
-                self.files.source_label.clear();
-                self.browser.texture_preview = None;
-                self.browser.texture_pending = None;
+                state.entries.clear();
+                state.selected = None;
+                state.detail = None;
+                state.detail_pending = None;
+                state.detail_entry = None;
+                state.loaded_source = None;
+                state.filter_cache = None;
+                state.type_cache = None;
+                state.source_label.clear();
+                if kind == "textures" {
+                    self.browser.texture_preview = None;
+                    self.browser.texture_pending = None;
+                }
             }
             "lua" => {
                 if self.scripts.dirty {
@@ -583,12 +590,12 @@ impl App {
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
-        let (load_materials, load_audio, load_lua, load_files, load_adb) = (
+        let (load_materials, load_audio, load_lua, load_files, load_textures, load_adb) = (
             forge.user_config.load_materials && !self.materials.dirty,
             forge.user_config.load_audio,
             forge.user_config.load_lua,
-            (forge.user_config.load_files || forge.user_config.load_textures)
-                && !self.files.dirty(),
+            forge.user_config.load_files && !self.files.dirty(),
+            forge.user_config.load_textures && !self.textures.dirty(),
             forge.user_config.load_adb && !self.adb.dirty,
         );
         let game_dir = forge.user_config.game_dir.clone();
@@ -603,7 +610,8 @@ impl App {
             self.scripts.source = super::ScriptsSource::BaseGame;
             self.scripts.loading_source = Some(super::ScriptsSource::BaseGame);
         }
-        if !load_materials && !load_audio && !load_files && !load_adb && !load_lua {
+        if !load_materials && !load_audio && !load_files && !load_textures && !load_adb && !load_lua
+        {
             return;
         }
         let data = modforge_core::paths::data_dir(&game_dir);
@@ -622,14 +630,29 @@ impl App {
                     skipped,
                 ));
             }
-            if load_files {
+            // Files and Textures have independent indexes:
+            // each startup toggle loads only its own state
+            // (both on = collect once, clone for the second).
+            if load_files || load_textures {
                 let (entries, skipped) = modforge_core::files::collect_file_index(&data);
-                let _ = tx.send(JobMsg::FilesLoaded(
-                    super::PageSource::BaseGame,
-                    label.clone(),
-                    entries,
-                    skipped,
-                ));
+                if load_files {
+                    let _ = tx.send(JobMsg::FilesLoaded(
+                        false,
+                        super::PageSource::BaseGame,
+                        label.clone(),
+                        entries.clone(),
+                        skipped,
+                    ));
+                }
+                if load_textures {
+                    let _ = tx.send(JobMsg::FilesLoaded(
+                        true,
+                        super::PageSource::BaseGame,
+                        label.clone(),
+                        entries,
+                        skipped,
+                    ));
+                }
             }
             if load_adb {
                 let (entries, skipped) = modforge_core::adb::collect_adbs(&data);

@@ -2,7 +2,7 @@
 
 use super::{
     bump_version, card, cfg, check_mod_items, danger_button, dropped_files, export_mod,
-    filled_frame, form_row, generate_mod_id, is_user_mod, load_button, load_mod, loading_label,
+    filled_frame, form_row, generate_mod_id, is_user_mod, load_mod, load_prompt, loading_prompt,
     mod_folder, mod_id_valid, mods_dir, muted_label, muted_small, open_in_file_manager,
     page_header, pak_fingerprint, primary_button, search_field, section_label, trash_list,
     trash_move, trash_restore, write_manifest, App, ConfirmAction, GameRunningGate, JobMsg,
@@ -41,11 +41,12 @@ impl App {
         let hint = self.t("ui_search_all");
         search_field(ui, &mut self.mod_search, &hint, 280.0, Some("mod_search"));
         ui.add_space(8.0);
-        let (unknown, editable_label, external_label, copy_label) = (
+        let (unknown, editable_label, external_label, copy_label, edit_label) = (
             self.t("ui_unknown"),
             self.t("ui_editable"),
             self.t("ui_external"),
             self.t("ui_copy_id"),
+            self.t("ui_edit_mod"),
         );
         // Indices only: cloning five strings per mod (and lowercasing
         // the search per mod) every frame was pure waste.
@@ -72,6 +73,7 @@ impl App {
             })
             .collect();
         let mut open: Option<usize> = None;
+        let mut copied_id: Option<String> = None;
         let mut load_clicked = false;
         card(ui, "", |ui| {
             if mods.is_empty() {
@@ -81,10 +83,10 @@ impl App {
                     // Not scanned yet (load-mods off): say so, and
                     // offer the deliberate load here in the list
                     // area, like the other pages.
-                    muted_label(ui, self.t("ui_mods_not_loaded"));
+                    let note = self.t("ui_mods_not_loaded");
                     if self.busy.is_some() {
-                        loading_label(ui, &self.t("ui_loading"));
-                    } else if load_button(ui, &self.t("ui_load_mods")) {
+                        loading_prompt(ui, &self.t("ui_loading"), &note);
+                    } else if load_prompt(ui, &self.t("ui_load_mods"), &note) {
                         load_clicked = true;
                     }
                 }
@@ -101,39 +103,48 @@ impl App {
                 } else {
                     m.author.as_str()
                 };
-                let resp = filled_frame(TITLEBAR, 8.0, (14, 10))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
+                // No full-card click interact on top: it was
+                // added after the buttons and stole their
+                // clicks (Copy ID never fired). Double-click
+                // lives on the name block; Edit is explicit.
+                filled_frame(TITLEBAR, 8.0, (14, 10)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let name_resp = ui
+                            .vertical(|ui| {
                                 ui.label(egui::RichText::new(name.as_str()).strong().size(16.0));
                                 muted_small(ui, format!("v{version} • {author}"));
-                            });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let (text, color) = if editable {
-                                        (editable_label.as_str(), SUCCESS)
-                                    } else {
-                                        (external_label.as_str(), WARNING)
-                                    };
-                                    ui.colored_label(color, text);
-                                    if ui.small_button(copy_label.as_str()).clicked() {
-                                        ui.ctx().copy_text(id.clone());
-                                    }
-                                },
-                            );
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if name_resp.double_clicked() {
+                            open = Some(i);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (text, color) = if editable {
+                                (editable_label.as_str(), SUCCESS)
+                            } else {
+                                (external_label.as_str(), WARNING)
+                            };
+                            ui.colored_label(color, text);
+                            if ui.button(edit_label.as_str()).clicked() {
+                                open = Some(i);
+                            }
+                            if ui.button(copy_label.as_str()).clicked() {
+                                ui.ctx().copy_text(id.clone());
+                                copied_id = Some(id.clone());
+                            }
                         });
-                    })
-                    .response;
-                if resp.interact(egui::Sense::click()).double_clicked() {
-                    open = Some(i);
-                }
+                    });
+                });
                 ui.add_space(6.0);
             }
         });
         if load_clicked && self.game_dir_or_warn().is_some() {
             // Async scan; the count toast fires when it lands.
             self.rescan_mods_announcing(true);
+        }
+        if let Some(id) = copied_id {
+            self.success_key("ui_copied_id", &[&id]);
         }
         if let Some(i) = open {
             self.open_mod_edit(i);

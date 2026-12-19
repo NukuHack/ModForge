@@ -1,9 +1,9 @@
 //! lang page.
 
 use super::{
-    combo_value, language_selector, load_button, loading_label, muted_label, related_row,
-    related_section, search_field, truncate_ellipsis, vscroll_min, App, BrowserKind, BrowserView,
-    LangTypeFilter, ModItem, Page, LANG_ATTR_HINTS,
+    combo_value, kind_controls, kind_status_line, language_selector, load_prompt, loading_prompt,
+    muted_label, related_row, related_section, search_field, truncate_ellipsis, vscroll_min, App,
+    BrowserKind, BrowserView, LangTypeFilter, ModItem, Page, LANG_ATTR_HINTS, MUTED,
 };
 
 impl App {
@@ -15,7 +15,7 @@ impl App {
             &self.t("ui_local_loaded"),
             "Browse localization keys; related rows jump to their items.",
         );
-        ui.horizontal(|ui| {
+        kind_controls(ui, |ui| {
             let mut source = self.lang_source;
             self.mod_selector(ui, "lang_mod", &mut source, true, None);
             self.lang_source = source;
@@ -36,11 +36,13 @@ impl App {
             let hint = self.t("ui_search_keys_or_values");
             search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
         });
-        ui.add_space(8.0);
         let language_loaded = self
             .source_data(self.lang_source)
             .localizations
             .contains_key(&self.lang_choice);
+        let status =
+            language_loaded.then(|| format!("{} localization", self.lang_choice.display_name()));
+        kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
         if !language_loaded {
             // Same layout as Items: Load button in the fixed
             // left list column (42%), detail side empty.
@@ -50,11 +52,16 @@ impl App {
                     ui.set_width(list_width);
                     ui.set_max_width(list_width);
                     if self.lang_source.is_none() {
+                        let note = self.tf(
+                            "ui_no_localization_data",
+                            &[self.lang_choice.display_name()],
+                        );
                         if self.busy.is_some() {
-                            loading_label(ui, &self.t("ui_loading"));
-                        } else if load_button(
+                            loading_prompt(ui, &self.t("ui_loading"), &note);
+                        } else if load_prompt(
                             ui,
                             &format!("Load {}", self.lang_choice.display_name()),
+                            &note,
                         ) {
                             self.load_language_async();
                         }
@@ -105,7 +112,7 @@ impl App {
                 // frame made this page run at ~2fps. Only the visible
                 // rows exist as widgets now.
                 let mut clicked: Option<usize> = None;
-                vscroll_min("lang_list", 320.0, self.page_list_height(150.0)).show_rows(
+                vscroll_min("lang_list", 320.0, self.page_list_height(210.0)).show_rows(
                     ui,
                     22.0,
                     filtered.len(),

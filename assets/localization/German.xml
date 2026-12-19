@@ -526,6 +526,11 @@
 		<Cell>Gegenstand bearbeiten</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_edit_mod</Cell>
+		<Cell/>
+		<Cell>Bearbeiten</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_edit_lang</Cell>
 		<Cell/>
 		<Cell>Sprache bearbeiten</Cell>

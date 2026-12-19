@@ -1,11 +1,12 @@
 //! items page.
 
 use super::{
-    combo_value, danger_button, icon_rgba_by_id, load_button, loading_label, loading_placeholder,
-    mod_folder, muted_label, muted_small, related_row, related_section, search_field,
-    section_label, small_hover_button, starting_inventory_read, starting_inventory_write,
-    truncate_ellipsis, vscroll_min, App, AttrLink, BundleIds, BundleScope, ConfirmAction,
-    ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal, RelationCache, ACCENT, MUTED,
+    combo_value, danger_button, icon_rgba_by_id, kind_controls, kind_status_line, load_prompt,
+    loading_placeholder, loading_prompt, mod_folder, muted_label, muted_small, related_row,
+    related_section, search_field, section_label, small_hover_button, starting_inventory_read,
+    starting_inventory_write, truncate_ellipsis, vscroll_min, App, AttrLink, BundleIds,
+    BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal, RelationCache,
+    ACCENT, MUTED,
 };
 
 /// Classify an item attribute value as a clickable Browser
@@ -83,35 +84,7 @@ pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Opti
 impl App {
     pub(super) fn items_page(&mut self, ui: &mut egui::Ui) {
         self.kind_header(ui, &self.t("ui_items"), &self.t("ui_items_tbl_note"));
-        ui.horizontal(|ui| {
-            // item history (also mouse side buttons / Alt+arrows)
-            let pos = self.item_history_pos;
-            let can_back = pos.is_some_and(|p| p > 0);
-            let can_forward =
-                pos.is_some_and(|p| p + 1 < self.item_history.len());
-            if ui
-                .add_enabled(can_back, egui::Button::new("◀"))
-                .on_hover_text("Previous item (mouse back button / Alt+Left)")
-                .clicked()
-            {
-                self.navigate_item_history(-1);
-            }
-            if ui
-                .add_enabled(can_forward, egui::Button::new("▶"))
-                .on_hover_text("Next item (mouse forward button / Alt+Right)")
-                .clicked()
-            {
-                self.navigate_item_history(1);
-            }
-            if let Some(p) = pos {
-                ui.label(
-                    egui::RichText::new(format!("{}/{}", p + 1, self.item_history.len()))
-                        .color(MUTED)
-                        .size(11.0),
-                )
-                .on_hover_text("Item history — kept across restarts, entries only drop when their mod is deleted");
-            }
-            ui.separator();
+        kind_controls(ui, |ui| {
             let mut source = self.item_source;
             self.mod_selector(ui, "items_mod", &mut source, true, None);
             if source != self.item_source {
@@ -147,7 +120,6 @@ impl App {
             let hint = self.t("ui_search_all");
             search_field(ui, &mut self.item_search, &hint, 260.0, Some("item_search"));
         });
-        ui.add_space(8.0);
         // Arc-clone the cached indices for the frame: the list
         // and detail closures need &mut self, so a plain
         // &[usize] borrow of the cache cannot span them. (Was
@@ -167,6 +139,8 @@ impl App {
         // empty-state Load button below is the deliberate trigger,
         // same as Materials/Files.
         let source_loaded = self.item_source.is_some() || self.forge().game_data_loaded;
+        let status = source_loaded.then(|| format!("{} item(s)", items.len()));
+        kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.42).max(280.0);
@@ -175,10 +149,10 @@ impl App {
                 ui.set_max_width(list_width);
                 {
                     if !source_loaded {
-                        muted_label(ui, self.t("ui_items_not_loaded"));
+                        let note = self.t("ui_items_not_loaded");
                         if self.busy.is_some() {
-                            loading_label(ui, &self.t("ui_loading"));
-                        } else if load_button(ui, &self.t("ui_load_items")) {
+                            loading_prompt(ui, &self.t("ui_loading"), &note);
+                        } else if load_prompt(ui, &self.t("ui_load_items"), &note) {
                             load_clicked = true;
                         }
                     } else if items.is_empty() {
@@ -186,7 +160,7 @@ impl App {
                     }
                     let row_count = if source_loaded { items.len() } else { 0 };
                     let mut clicked: Option<usize> = None;
-                    vscroll_min("items_list", 320.0, self.page_list_height(150.0)).show_rows(
+                    vscroll_min("items_list", 320.0, self.page_list_height(210.0)).show_rows(
                         ui,
                         24.0,
                         row_count,

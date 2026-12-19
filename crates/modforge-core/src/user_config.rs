@@ -68,7 +68,7 @@ pub struct UserConfig {
     /// (ADB page), independent of `auto_load_game_data`.
     pub load_adb: bool,
     /// Index game-Data textures at startup (Browser Textures
-    /// kind; shares the Files index), independent of
+    /// kind; own index, independent of Files), independent of
     /// `auto_load_game_data`. Replaces the old load-icons
     /// settings row (icons themselves always load now).
     pub load_textures: bool,

@@ -1,10 +1,10 @@
 //! scripts page.
 
 use super::{
-    combo_value, ensure_filtered, entity_form, load_button, loading_label, mod_folder, muted_label,
-    muted_small, primary_button, search_field, truncate_ellipsis, vscroll_min, App, JobMsg,
-    PathBuf, ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED,
-    SUCCESS, TEXT, WARNING,
+    combo_value, ensure_filtered, entity_form, kind_controls, kind_status_line, kind_warning_line,
+    load_prompt, loading_prompt, mod_folder, muted_label, muted_small, primary_button,
+    search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ScriptsAfterLoad,
+    ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -48,7 +48,7 @@ impl App {
             self.scripts.source = ScriptsSource::from_mod_index(self.edit_mod);
         }
         let mut selector = self.scripts.source.mod_index();
-        ui.horizontal(|ui| {
+        kind_controls(ui, |ui| {
             self.mod_selector(ui, "scripts_mod", &mut selector, true, None);
             combo_value(
                 ui,
@@ -75,14 +75,19 @@ impl App {
                 260.0,
                 Some("scripts_search"),
             );
-            if self.scripts.tab == ScriptsTab::Scripts && selector.is_some() {
-                ui.separator();
-                if ui.button("New entry point").clicked() {
-                    self.scripts_new_entry();
-                }
+            ui.separator();
+            // Always allocated (disabled when not applicable)
+            // so the controls row never changes shape.
+            if ui
+                .add_enabled(
+                    self.scripts.tab == ScriptsTab::Scripts && selector.is_some(),
+                    egui::Button::new("New entry point"),
+                )
+                .clicked()
+            {
+                self.scripts_new_entry();
             }
         });
-        ui.add_space(8.0);
         if selector != self.scripts.source.mod_index() {
             // Selector only picks the source. Unsaved edits stay
             // put; loading the new source is the Load button
@@ -112,32 +117,41 @@ impl App {
         }
         let mod_id = std::mem::take(&mut self.scripts.mod_id);
         if self.scripts.tab == ScriptsTab::Entities {
+            let status = if generic {
+                "Generic .ent XML view lives in the Files kind for now; this tab keeps the entity form."
+            } else {
+                "Entity classes: Data/Entities/<Name>.ent points at a Lua class script. Names and script paths can be made up."
+            };
+            kind_status_line(ui, Some((status, MUTED)));
             self.entities_section(ui, &mod_id, generic);
             self.scripts.mod_id = mod_id;
             return;
         }
+        // Warnings share the one status line (truncated,
+        // full text on hover) instead of wrapping labels
+        // that pushed this kind's list down.
+        let mut warnings: Vec<String> = Vec::new();
         if self.scripts.loaded && !is_base && self.scripts.entry_index.is_none() {
-            ui.label(
-                egui::RichText::new(format!(
-                    "No entry point Scripts/Mods/{mod_id}.lua — Lua code will not run"
-                ))
-                .color(WARNING),
-            );
+            warnings.push(format!(
+                "No entry point Scripts/Mods/{mod_id}.lua — Lua code will not run"
+            ));
         }
         if !self.scripts.missing_refs.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!(
-                        "LoadScript targets not in this {}: {}",
-                        if is_base { "game data" } else { "mod" },
-                        self.scripts.missing_refs_joined
-                    ))
-                    .color(WARNING),
-                )
-                .wrap(),
-            );
+            warnings.push(format!(
+                "LoadScript targets not in this {}: {}",
+                if is_base { "game data" } else { "mod" },
+                self.scripts.missing_refs_joined
+            ));
         }
-        ui.add_space(6.0);
+        if warnings.is_empty() {
+            let status = self
+                .scripts
+                .loaded
+                .then(|| format!("{} script(s)", self.scripts.scripts.len()));
+            kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
+        } else {
+            kind_warning_line(ui, Some(&warnings.join(" · ")));
+        }
         // Virtualized list over cached filtered indices: base game
         // is 26k scripts, laying out every row per frame (the old
         // code) made this tab slower than Localization.
@@ -166,19 +180,17 @@ impl App {
                 // Materials/Files/ADB/Audio — not spanning
                 // both columns.
                 if !self.scripts.loaded {
+                    let note =
+                        "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.";
                     if self.scripts.loading_source.is_some() || self.busy.is_some() {
-                        loading_label(ui, &self.t("ui_loading"));
-                    } else if load_button(ui, "Load scripts") {
+                        loading_prompt(ui, &self.t("ui_loading"), note);
+                    } else if load_prompt(ui, "Load scripts", note) {
                         load_clicked = true;
                     }
-                    muted_label(
-                        ui,
-                        "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.",
-                    );
                 } else if self.scripts.scripts.is_empty() {
                     muted_label(ui, "No .lua scripts in this mod");
                 }
-                vscroll_min("scripts_list", 320.0, self.page_list_height(190.0)).show_rows(
+                vscroll_min("scripts_list", 320.0, self.page_list_height(210.0)).show_rows(
                     ui,
                     22.0,
                     filtered.len(),
@@ -599,15 +611,15 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);
+                let note = "Nothing loads by itself — Load entities when ready.";
                 if self.scripts.entities_loading
                     || self.scripts.loading_source.is_some()
                     || self.busy.is_some()
                 {
-                    loading_label(ui, &self.t("ui_loading"));
-                } else if load_button(ui, "Load entities") {
+                    loading_prompt(ui, &self.t("ui_loading"), note);
+                } else if load_prompt(ui, "Load entities", note) {
                     load_clicked = true;
                 }
-                muted_label(ui, "Nothing loads by itself — Load entities when ready.");
             });
             if load_clicked {
                 if self.scripts.loaded {
@@ -622,23 +634,14 @@ impl App {
             return;
         }
         let read_only = mod_id.is_empty();
-        if generic {
-            muted_label(
-                ui,
-                "Generic .ent XML view lives in the Files kind for now; this tab keeps the entity form.",
-            );
-        }
-        muted_label(
-            ui,
-            "Entity classes: Data/Entities/<Name>.ent points at a Lua class script. \
-                 Names and script paths can be made up — create the .ent first, the script after.",
-        );
-        ui.add_space(6.0);
+        // Generic/entity note is the status line in
+        // scripts_page (same position as every kind).
+        let _ = generic;
         // Take the list instead of cloning every entity per frame;
         // restored at the end. Known-script set is reload-cached and
         // borrowed plainly via disjoint field borrows below.
         let entities = std::mem::take(&mut self.scripts.entities);
-        let list_height = self.page_list_height(190.0);
+        let list_height = self.page_list_height(210.0);
         let ScriptsState {
             known_scripts: known,
             entity_selected,
