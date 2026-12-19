@@ -110,10 +110,14 @@ A mod whose load skipped unreadable pak entries (incomplete load) exports
 only after the preview's warning is confirmed — unconfirmed export refuses,
 so pruning cannot delete the previously-good pak holding the skipped
 entries; `--export-plan` prints the same warning.
-Before export, a `supports` wildcard that claims every future game
-version (`*`, `1.*`) warns — pin it to the version the mod was made
-for (e.g. `1.5.*`) unless it was tested on newer, since the game
-disables mods whose `supports` does not match.
+Supported versions accept the game's own forms: `1.*` means any
+version and `1.5*` means `1.5.*`; both save and export. A wildcard
+that claims every future game version (`*`, `1.*`) warns it might
+cause issues on untested versions — pin it to the version the mod
+was made for (e.g. `1.5.*`) unless it was tested on newer, since
+the game disables mods whose `supports` does not match. The
+warning never blocks saving or exporting (`--validate` reports it
+as a warning too, not an error).
 
 ### Loadouts
 
@@ -526,8 +530,18 @@ items/icons/text, everything else (scripts, materials, audio, …) is
 carried at its inner path through the same collision handling. Supported
 kinds are everything a mod can ship: items/config/text/icons merge
 semantically, and all other files — DDS textures, audio
-(.ogg/.wav/.bank), materials, .adb, entities, Lua, unknown binaries —
-merge as files, loose or pak entry alike. A split-DDS texture
+(.ogg/.wav/.bank), materials, entities, Lua, unknown binaries —
+merge as files, loose or pak entry alike. Animation databases
+(`.adb`) shipped by several mods merge smartly instead of as one
+whole-file pick: fragment groups by id, fragments by GUID, blends
+by (from, to) and variants by (from, to, fromFrag), SubADBs by
+file, attributes by name — identical entries dedupe, entries only
+one mod has union in, and differing entries with the same key are
+per-fragment conflicts (bulk "take everything from" works too).
+Unknown sections/children are kept, never dropped; an `.adb` that
+does not parse falls back to the whole-file conflict with a
+warning, and the whatever/keep-all/sum-by strategies or an
+explicit whole-file pick still override the smart merge. A split-DDS texture
 (`tex.dds` + `.1`/`.a`/`.1a` mip parts) is one merge unit: one
 conflict/strategy decision for the whole set, keep-all renames every
 part together, sum-by falls back to keep-all; a texture is never half

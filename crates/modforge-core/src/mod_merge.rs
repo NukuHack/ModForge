@@ -29,6 +29,9 @@ pub enum ConflictKey {
     DuplicateId(String),
     /// relative path (lowercased, `/` separators)
     File(String),
+    /// smart .adb merge: "dest|subkey" (fragment GUID, blend
+    /// key, attribute name, …)
+    Adb(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +43,7 @@ pub enum ConflictKind {
     ItemBody,
     DuplicateId,
     File,
+    Adb,
 }
 
 impl ConflictKind {
@@ -53,6 +57,7 @@ impl ConflictKind {
             ConflictKind::ItemBody => "Item",
             ConflictKind::DuplicateId => "Duplicate id",
             ConflictKind::File => "File",
+            ConflictKind::Adb => "Animation DB",
         }
     }
 }
@@ -1170,6 +1175,54 @@ fn run<S: std::hash::BuildHasher>(
                     format!("{bytes} bytes")
                 }
             };
+            // Smart .adb merge: same database from several
+            // mods merges keyed by group/fragment/blend
+            // instead of one whole-file pick (manual strategy
+            // only; whatever/keep-all/sum-by and an explicit
+            // whole-file pick above still win). Unparseable
+            // input falls back to the file conflict below.
+            if strategy == LooseStrategy::Manual
+                && crate::util::ends_with_ignore_case(&dest_s, ".adb")
+                && groups.iter().all(|g| g.1[0].1.len() == 1)
+            {
+                let parsed: Option<Vec<(usize, AnimDb)>> = groups
+                    .iter()
+                    .map(|g| {
+                        let (mi, parts) = g.1[0];
+                        AnimDb::parse(&parts[0].1.read()).map(|db| (*mi, db))
+                    })
+                    .collect();
+                match parsed {
+                    Some(dbs) => {
+                        let picked = choices
+                            .keys()
+                            .filter(|key| {
+                                matches!(key, ConflictKey::Adb(k) if k.starts_with(&format!("{unit_key}|")))
+                            })
+                            .count();
+                        let (merged, n_groups, n_fragments, n_blends) =
+                            merge_adb(unit_key, &dest_s, &dbs, choices, &mut r.conflicts);
+                        r.loose_notes.push(format!(
+                            "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {picked} picked conflict(s))",
+                            dbs.iter()
+                                .map(|(mi, _)| mods[*mi].id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        ));
+                        count_file(&mut r.stats, &base_dest);
+                        copies.push(LooseCopy::generated(
+                            base_dest.clone(),
+                            merged.serialize().into_bytes(),
+                        ));
+                        continue;
+                    }
+                    None => {
+                        r.warnings.push(format!(
+                            "{dest_s} could not be parsed as an animation database by every mod, so it merges as a whole file instead of fragment by fragment."
+                        ));
+                    }
+                }
+            }
             match strategy {
                 LooseStrategy::Manual => {
                     r.conflicts.push(Conflict {
@@ -1322,6 +1375,733 @@ fn run<S: std::hash::BuildHasher>(
         }
     }
     (r, copies)
+}
+
+// ── Smart .adb merge ─────────────────────────────────────────────────────
+//
+// Several mods shipping the same Mannequin database (the common
+// case: each tweaked a few fragments of the vanilla file) used
+// to be one whole-file conflict. Instead merge keyed: fragment
+// groups by id, fragments by GUID, blends by (from, to),
+// variants by (from, to, fromFrag), SubADBs by File, attributes
+// by name. Identical entries dedupe, entries only one mod has
+// union in, differing entries with the same key become
+// per-entry conflicts — never a silent drop. Unknown sections
+// and children union (identical deduped, differing kept both).
+// An unparseable .adb falls back to the whole-file conflict.
+
+use crate::adb::{
+    AnimDb, AnimDbSection, BlendVariant, Fragment, FragmentBlend, FragmentGroup,
+    FragmentGroupChild, Layer, SubAdb,
+};
+
+/// Attribute sets per source mod: (mod index, attrs).
+type AttrSets = Vec<(usize, Vec<(String, Option<String>)>)>;
+/// Entries of one kind per source mod: (mod index, entries).
+type PerMod<'a, T> = Vec<(usize, Vec<&'a T>)>;
+
+struct AdbMerge<'a, S: std::hash::BuildHasher> {
+    dest_key: &'a str,
+    dest_s: &'a str,
+    choices: &'a HashMap<ConflictKey, Choice, S>,
+    conflicts: Vec<Conflict>,
+}
+
+impl<S: std::hash::BuildHasher> AdbMerge<'_, S> {
+    /// Pick one of `vals` (mod, value, candidate summary):
+    /// identical values pass, a recorded choice wins, else a
+    /// conflict is recorded and the first value stands in
+    /// (build refuses while conflicts remain, like the rest).
+    fn pick<T: Clone + PartialEq>(
+        &mut self,
+        subkey: &str,
+        title: &str,
+        vals: &[(usize, T, String)],
+    ) -> T {
+        let first = vals[0].1.clone();
+        if vals.iter().all(|(_, v, _)| *v == first) {
+            return first;
+        }
+        let key = ConflictKey::Adb(format!("{}|{subkey}", self.dest_key));
+        if let Some(Choice::Mod(want)) = self.choices.get(&key)
+            && let Some((_, v, _)) = vals.iter().find(|(m, _, _)| m == want)
+        {
+            return v.clone();
+        }
+        self.conflicts.push(Conflict {
+            key,
+            kind: ConflictKind::Adb,
+            title: title.to_owned(),
+            context: format!("{} (smart .adb merge)", self.dest_s),
+            candidates: vals
+                .iter()
+                .map(|(m, _, summary)| Candidate {
+                    mod_index: *m,
+                    value: summary.clone(),
+                })
+                .collect(),
+            editable: false,
+        });
+        first
+    }
+
+    /// Merge attribute sets by name. An attribute only some
+    /// mods carry unions in; differing values for the same
+    /// name conflict. `known` names are emitted by the caller
+    /// from the returned map, the rest stay extra attrs.
+    fn attrs(
+        &mut self,
+        subkey: &str,
+        title: &str,
+        per_mod: &AttrSets,
+    ) -> Vec<(String, Option<String>)> {
+        let mut order: Vec<String> = Vec::new();
+        for (_, attrs) in per_mod {
+            for (name, _) in attrs {
+                if !order.contains(name) {
+                    order.push(name.clone());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for name in order {
+            let vals: Vec<(usize, Option<String>, String)> = per_mod
+                .iter()
+                .filter_map(|(mi, attrs)| {
+                    attrs
+                        .iter()
+                        .find(|(n, _)| *n == name)
+                        .map(|(_, v)| (*mi, v.clone(), v.clone().unwrap_or_default()))
+                })
+                .collect();
+            // Present in one mod only, or identical: union.
+            let value = if vals.len() == 1 {
+                vals[0].1.clone()
+            } else {
+                self.pick(
+                    &format!("{subkey}@{name}"),
+                    &format!("{title} @{name}"),
+                    &vals,
+                )
+            };
+            out.push((name, value));
+        }
+        out
+    }
+}
+
+fn attr_set(
+    known: &[(&str, &Option<String>)],
+    extra: &[(String, String)],
+) -> Vec<(String, Option<String>)> {
+    known
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .as_ref()
+                .map(|v| ((*name).to_owned(), Some(v.clone())))
+        })
+        .chain(extra.iter().map(|(n, v)| (n.clone(), Some(v.clone()))))
+        .collect()
+}
+
+/// Split a merged attribute set back into known slots + extras.
+fn split_attrs(
+    merged: Vec<(String, Option<String>)>,
+    known: &mut [(&str, &mut Option<String>)],
+    extra: &mut Vec<(String, String)>,
+) {
+    for (name, value) in merged {
+        match known.iter_mut().find(|(known_name, _)| *known_name == name) {
+            Some((_, slot)) => **slot = value,
+            None => {
+                if let Some(value) = value {
+                    extra.push((name, value));
+                }
+            }
+        }
+    }
+}
+
+fn fragment_key(fragment: &Fragment) -> String {
+    match &fragment.guid {
+        Some(guid) if !guid.trim().is_empty() => format!("guid:{}", guid.trim()),
+        _ => format!(
+            "noguid:{}|{}",
+            fragment.tags.as_deref().unwrap_or_default(),
+            fragment.frag_tags.as_deref().unwrap_or_default()
+        ),
+    }
+}
+
+fn fragment_summary(fragment: &Fragment) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(tags) = &fragment.tags {
+        parts.push(format!("Tags={tags}"));
+    }
+    if let Some(tags) = &fragment.frag_tags {
+        parts.push(format!("FragTags={tags}"));
+    }
+    for layer in &fragment.layers {
+        match layer {
+            Layer::Anim(layer) => {
+                for entry in &layer.entries {
+                    if let crate::adb::AnimEntry::Animation(animation) = entry {
+                        parts.push(animation.name.clone());
+                    }
+                }
+            }
+            Layer::Proc(layer) => {
+                for entry in &layer.entries {
+                    if let crate::adb::ProcEntry::Procedural(procedural) = entry
+                        && !procedural.kind.is_empty()
+                    {
+                        parts.push(format!("proc:{}", procedural.kind));
+                    }
+                }
+            }
+            Layer::Unknown(_) => {}
+        }
+    }
+    if parts.is_empty() {
+        "(empty fragment)".to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// Keyed fragment merge for one container (group or variant).
+/// Duplicate keys within one mod keep occurrence order
+/// (`key#1`, `key#2`, …) so nothing is dropped.
+fn merge_fragments<S: std::hash::BuildHasher>(
+    ctx: &mut AdbMerge<'_, S>,
+    subkey: &str,
+    title: &str,
+    per_mod: &PerMod<'_, Fragment>,
+) -> Vec<Fragment> {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_key: HashMap<String, Vec<(usize, Fragment, String)>> = HashMap::new();
+    for (mi, fragments) in per_mod {
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for fragment in fragments {
+            let base = fragment_key(fragment);
+            let occurrence = seen.entry(base.clone()).or_default();
+            let key = if *occurrence == 0 {
+                base
+            } else {
+                format!("{base}#{occurrence}")
+            };
+            *occurrence += 1;
+            if !by_key.contains_key(&key) {
+                order.push(key.clone());
+            }
+            by_key.entry(key).or_default().push((
+                *mi,
+                (*fragment).clone(),
+                fragment_summary(fragment),
+            ));
+        }
+    }
+    order
+        .into_iter()
+        .map(|key| {
+            let vals = by_key.remove(&key).expect("key from order");
+            ctx.pick(
+                &format!("{subkey}|{key}"),
+                &format!("{title} fragment {key}"),
+                &vals,
+            )
+        })
+        .collect()
+}
+
+fn union_unknown(
+    per_mod: impl Iterator<Item = Vec<crate::xml::XmlNode>>,
+) -> Vec<crate::xml::XmlNode> {
+    let mut out: Vec<crate::xml::XmlNode> = Vec::new();
+    for nodes in per_mod {
+        for node in nodes {
+            if !out.contains(&node) {
+                out.push(node);
+            }
+        }
+    }
+    out
+}
+
+fn merge_group<S: std::hash::BuildHasher>(
+    ctx: &mut AdbMerge<'_, S>,
+    id: &str,
+    per_mod: &PerMod<'_, FragmentGroup>,
+) -> FragmentGroup {
+    let attr_sets: AttrSets = per_mod
+        .iter()
+        .flat_map(|(mi, groups)| {
+            groups
+                .iter()
+                .map(move |g| (*mi, attr_set(&[], &g.extra_attrs)))
+        })
+        .collect();
+    let merged_attrs = ctx.attrs(&format!("group:{id}"), &format!("Group {id}"), &attr_sets);
+    let fragments: PerMod<'_, Fragment> = per_mod
+        .iter()
+        .map(|(mi, groups)| {
+            (
+                *mi,
+                groups
+                    .iter()
+                    .flat_map(|g| &g.children)
+                    .filter_map(|child| match child {
+                        FragmentGroupChild::Fragment(fragment) => Some(fragment),
+                        FragmentGroupChild::Unknown(_) => None,
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut children: Vec<FragmentGroupChild> = merge_fragments(
+        ctx,
+        &format!("group:{id}"),
+        &format!("Group {id}"),
+        &fragments,
+    )
+    .into_iter()
+    .map(FragmentGroupChild::Fragment)
+    .collect();
+    children.extend(
+        union_unknown(per_mod.iter().map(|(_, groups)| {
+            groups
+                .iter()
+                .flat_map(|g| &g.children)
+                .filter_map(|child| match child {
+                    FragmentGroupChild::Unknown(node) => Some(node.clone()),
+                    FragmentGroupChild::Fragment(_) => None,
+                })
+                .collect()
+        }))
+        .into_iter()
+        .map(FragmentGroupChild::Unknown),
+    );
+    let mut group = FragmentGroup {
+        id: id.to_owned(),
+        extra_attrs: Vec::new(),
+        children,
+    };
+    split_attrs(merged_attrs, &mut [], &mut group.extra_attrs);
+    group
+}
+
+fn merge_variant<S: std::hash::BuildHasher>(
+    ctx: &mut AdbMerge<'_, S>,
+    subkey: &str,
+    title: &str,
+    per_mod: &PerMod<'_, BlendVariant>,
+) -> BlendVariant {
+    let first = per_mod[0].1[0];
+    let attr_sets: AttrSets = per_mod
+        .iter()
+        .flat_map(|(mi, variants)| {
+            variants
+                .iter()
+                .map(move |v| (*mi, attr_set(&[], &v.extra_attrs)))
+        })
+        .collect();
+    let merged_attrs = ctx.attrs(subkey, title, &attr_sets);
+    let fragments: PerMod<'_, Fragment> = per_mod
+        .iter()
+        .map(|(mi, variants)| (*mi, variants.iter().flat_map(|v| &v.fragments).collect()))
+        .collect();
+    let mut variant = BlendVariant {
+        from: first.from.clone(),
+        to: first.to.clone(),
+        from_frag: first.from_frag.clone(),
+        extra_attrs: Vec::new(),
+        fragments: merge_fragments(ctx, subkey, title, &fragments),
+        extra_children: union_unknown(per_mod.iter().map(|(_, variants)| {
+            variants
+                .iter()
+                .flat_map(|v| &v.extra_children)
+                .cloned()
+                .collect()
+        })),
+    };
+    split_attrs(merged_attrs, &mut [], &mut variant.extra_attrs);
+    variant
+}
+
+fn merge_blend<S: std::hash::BuildHasher>(
+    ctx: &mut AdbMerge<'_, S>,
+    per_mod: &PerMod<'_, FragmentBlend>,
+) -> FragmentBlend {
+    let first = per_mod[0].1[0];
+    let subkey = format!("blend:{}>{}", first.from, first.to);
+    let title = format!("Blend {} → {}", first.from, first.to);
+    let attr_sets: AttrSets = per_mod
+        .iter()
+        .flat_map(|(mi, blends)| {
+            blends
+                .iter()
+                .map(move |b| (*mi, attr_set(&[], &b.extra_attrs)))
+        })
+        .collect();
+    let merged_attrs = ctx.attrs(&subkey, &title, &attr_sets);
+    // Variants keyed (from, to, fromFrag), occurrence-suffixed
+    // within one mod like fragments.
+    let mut order: Vec<String> = Vec::new();
+    let mut by_key: HashMap<String, PerMod<'_, BlendVariant>> = HashMap::new();
+    for (mi, blends) in per_mod {
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for variant in blends.iter().flat_map(|b| &b.variants) {
+            let base = format!(
+                "{}>{}>{}",
+                variant.from,
+                variant.to,
+                variant.from_frag.as_deref().unwrap_or_default()
+            );
+            let occurrence = seen.entry(base.clone()).or_default();
+            let key = if *occurrence == 0 {
+                base
+            } else {
+                format!("{base}#{occurrence}")
+            };
+            *occurrence += 1;
+            if !by_key.contains_key(&key) {
+                order.push(key.clone());
+            }
+            let entry = by_key.entry(key).or_default();
+            match entry.iter_mut().find(|(m, _)| m == mi) {
+                Some((_, variants)) => variants.push(variant),
+                None => entry.push((*mi, vec![variant])),
+            }
+        }
+    }
+    let variants = order
+        .into_iter()
+        .map(|key| {
+            let vals = by_key.remove(&key).expect("key from order");
+            merge_variant(
+                ctx,
+                &format!("{subkey}|variant:{key}"),
+                &format!("{title} variant {key}"),
+                &vals,
+            )
+        })
+        .collect();
+    let mut blend = FragmentBlend {
+        from: first.from.clone(),
+        to: first.to.clone(),
+        extra_attrs: Vec::new(),
+        variants,
+        extra_children: union_unknown(per_mod.iter().map(|(_, blends)| {
+            blends
+                .iter()
+                .flat_map(|b| &b.extra_children)
+                .cloned()
+                .collect()
+        })),
+    };
+    split_attrs(merged_attrs, &mut [], &mut blend.extra_attrs);
+    blend
+}
+
+fn merge_sub_adb<S: std::hash::BuildHasher>(
+    ctx: &mut AdbMerge<'_, S>,
+    per_mod: &PerMod<'_, SubAdb>,
+) -> SubAdb {
+    let first = per_mod[0].1[0];
+    let file = first.file.clone().unwrap_or_default();
+    let attr_sets: AttrSets = per_mod
+        .iter()
+        .flat_map(|(mi, subs)| {
+            subs.iter().map(move |sub| {
+                (
+                    *mi,
+                    attr_set(&[("Optional", &sub.optional)], &sub.extra_attrs),
+                )
+            })
+        })
+        .collect();
+    let merged_attrs = ctx.attrs(
+        &format!("subadb:{file}"),
+        &format!("SubADB {file}"),
+        &attr_sets,
+    );
+    let mut fragment_ids: Vec<String> = Vec::new();
+    for (_, subs) in per_mod {
+        for id in subs.iter().flat_map(|sub| &sub.fragment_ids) {
+            if !fragment_ids.contains(id) {
+                fragment_ids.push(id.clone());
+            }
+        }
+    }
+    let mut sub = SubAdb {
+        file: first.file.clone(),
+        optional: None,
+        extra_attrs: Vec::new(),
+        fragment_ids,
+        extra_children: union_unknown(per_mod.iter().map(|(_, subs)| {
+            subs.iter()
+                .flat_map(|sub| &sub.extra_children)
+                .cloned()
+                .collect()
+        })),
+    };
+    split_attrs(
+        merged_attrs,
+        &mut [("Optional", &mut sub.optional)],
+        &mut sub.extra_attrs,
+    );
+    sub
+}
+
+/// Merge parsed databases; returns the merged document plus
+/// (groups, fragments, blends) counts for the provenance note.
+fn merge_adb<S: std::hash::BuildHasher>(
+    dest_key: &str,
+    dest_s: &str,
+    dbs: &[(usize, AnimDb)],
+    choices: &HashMap<ConflictKey, Choice, S>,
+    conflicts: &mut Vec<Conflict>,
+) -> (AnimDb, usize, usize, usize) {
+    let mut ctx = AdbMerge {
+        dest_key,
+        dest_s,
+        choices,
+        conflicts: Vec::new(),
+    };
+    // Root attributes.
+    let root_sets: AttrSets = dbs
+        .iter()
+        .map(|(mi, db)| {
+            (
+                *mi,
+                attr_set(
+                    &[("FragDef", &db.frag_def), ("TagDef", &db.tag_def)],
+                    &db.extra_attrs,
+                ),
+            )
+        })
+        .collect();
+    let root_attrs = ctx.attrs("root", "AnimDB", &root_sets);
+    let mut out = AnimDb::default();
+    split_attrs(
+        root_attrs,
+        &mut [("FragDef", &mut out.frag_def), ("TagDef", &mut out.tag_def)],
+        &mut out.extra_attrs,
+    );
+
+    // Section slots in first-appearance order; unknown
+    // sections dedupe when identical, differing ones each
+    // keep their slot (never dropped).
+    #[derive(PartialEq)]
+    enum Slot {
+        Fragments,
+        Blends,
+        Subs,
+        Unknown(crate::xml::XmlNode),
+    }
+    let mut slots: Vec<Slot> = Vec::new();
+    for (_, db) in dbs {
+        for section in &db.sections {
+            let slot = match section {
+                AnimDbSection::FragmentList(_) => Slot::Fragments,
+                AnimDbSection::FragmentBlendList(_) => Slot::Blends,
+                AnimDbSection::SubAdbs(_) => Slot::Subs,
+                AnimDbSection::Unknown(node) => Slot::Unknown(node.clone()),
+            };
+            if !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
+    }
+
+    let (mut n_groups, mut n_fragments, mut n_blends) = (0usize, 0usize, 0usize);
+    for slot in slots {
+        match slot {
+            Slot::Unknown(node) => out.sections.push(AnimDbSection::Unknown(node)),
+            Slot::Fragments => {
+                let lists: Vec<(usize, Vec<&crate::adb::FragmentList>)> = dbs
+                    .iter()
+                    .map(|(mi, db)| {
+                        (
+                            *mi,
+                            db.sections
+                                .iter()
+                                .filter_map(|section| match section {
+                                    AnimDbSection::FragmentList(list) => Some(list),
+                                    _ => None,
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                let attr_sets: AttrSets = lists
+                    .iter()
+                    .flat_map(|(mi, lists)| {
+                        lists
+                            .iter()
+                            .map(move |list| (*mi, attr_set(&[], &list.extra_attrs)))
+                    })
+                    .collect();
+                let merged_attrs = ctx.attrs("fragmentlist", "FragmentList", &attr_sets);
+                let mut order: Vec<String> = Vec::new();
+                let mut by_id: HashMap<String, PerMod<'_, FragmentGroup>> = HashMap::new();
+                for (mi, lists) in &lists {
+                    for group in lists.iter().flat_map(|list| &list.groups) {
+                        if !by_id.contains_key(&group.id) {
+                            order.push(group.id.clone());
+                        }
+                        let entry = by_id.entry(group.id.clone()).or_default();
+                        match entry.iter_mut().find(|(m, _)| m == mi) {
+                            Some((_, groups)) => groups.push(group),
+                            None => entry.push((*mi, vec![group])),
+                        }
+                    }
+                }
+                let mut list = crate::adb::FragmentList::default();
+                split_attrs(merged_attrs, &mut [], &mut list.extra_attrs);
+                for id in order {
+                    let vals = by_id.remove(&id).expect("id from order");
+                    let group = merge_group(&mut ctx, &id, &vals);
+                    n_groups += 1;
+                    n_fragments += group
+                        .children
+                        .iter()
+                        .filter(|child| matches!(child, FragmentGroupChild::Fragment(_)))
+                        .count();
+                    list.groups.push(group);
+                }
+                out.sections.push(AnimDbSection::FragmentList(list));
+            }
+            Slot::Blends => {
+                let lists: Vec<(usize, Vec<&crate::adb::FragmentBlendList>)> = dbs
+                    .iter()
+                    .map(|(mi, db)| {
+                        (
+                            *mi,
+                            db.sections
+                                .iter()
+                                .filter_map(|section| match section {
+                                    AnimDbSection::FragmentBlendList(list) => Some(list),
+                                    _ => None,
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                let attr_sets: AttrSets = lists
+                    .iter()
+                    .flat_map(|(mi, lists)| {
+                        lists
+                            .iter()
+                            .map(move |list| (*mi, attr_set(&[], &list.extra_attrs)))
+                    })
+                    .collect();
+                let merged_attrs = ctx.attrs("fragmentblendlist", "FragmentBlendList", &attr_sets);
+                let mut order: Vec<String> = Vec::new();
+                let mut by_key: HashMap<String, PerMod<'_, FragmentBlend>> = HashMap::new();
+                for (mi, lists) in &lists {
+                    let mut seen: HashMap<String, usize> = HashMap::new();
+                    for blend in lists.iter().flat_map(|list| &list.blends) {
+                        let base = format!("{}>{}", blend.from, blend.to);
+                        let occurrence = seen.entry(base.clone()).or_default();
+                        let key = if *occurrence == 0 {
+                            base
+                        } else {
+                            format!("{base}#{occurrence}")
+                        };
+                        *occurrence += 1;
+                        if !by_key.contains_key(&key) {
+                            order.push(key.clone());
+                        }
+                        let entry = by_key.entry(key).or_default();
+                        match entry.iter_mut().find(|(m, _)| m == mi) {
+                            Some((_, blends)) => blends.push(blend),
+                            None => entry.push((*mi, vec![blend])),
+                        }
+                    }
+                }
+                let mut list = crate::adb::FragmentBlendList::default();
+                split_attrs(merged_attrs, &mut [], &mut list.extra_attrs);
+                for key in order {
+                    let vals = by_key.remove(&key).expect("key from order");
+                    let blend = merge_blend(&mut ctx, &vals);
+                    n_blends += 1;
+                    n_fragments += blend
+                        .variants
+                        .iter()
+                        .map(|variant| variant.fragments.len())
+                        .sum::<usize>();
+                    list.blends.push(blend);
+                }
+                list.extra_children = union_unknown(lists.iter().map(|(_, lists)| {
+                    lists
+                        .iter()
+                        .flat_map(|list| &list.extra_children)
+                        .cloned()
+                        .collect()
+                }));
+                out.sections.push(AnimDbSection::FragmentBlendList(list));
+            }
+            Slot::Subs => {
+                let lists: Vec<(usize, Vec<&crate::adb::SubAdbs>)> = dbs
+                    .iter()
+                    .map(|(mi, db)| {
+                        (
+                            *mi,
+                            db.sections
+                                .iter()
+                                .filter_map(|section| match section {
+                                    AnimDbSection::SubAdbs(list) => Some(list),
+                                    _ => None,
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                let attr_sets: AttrSets = lists
+                    .iter()
+                    .flat_map(|(mi, lists)| {
+                        lists
+                            .iter()
+                            .map(move |list| (*mi, attr_set(&[], &list.extra_attrs)))
+                    })
+                    .collect();
+                let merged_attrs = ctx.attrs("subadbs", "SubADBs", &attr_sets);
+                let mut order: Vec<String> = Vec::new();
+                let mut by_file: HashMap<String, PerMod<'_, SubAdb>> = HashMap::new();
+                for (mi, lists) in &lists {
+                    for sub in lists.iter().flat_map(|list| &list.sub_dbs) {
+                        let key = sub.file.clone().unwrap_or_default();
+                        if !by_file.contains_key(&key) {
+                            order.push(key.clone());
+                        }
+                        let entry = by_file.entry(key).or_default();
+                        match entry.iter_mut().find(|(m, _)| m == mi) {
+                            Some((_, subs)) => subs.push(sub),
+                            None => entry.push((*mi, vec![sub])),
+                        }
+                    }
+                }
+                let mut list = crate::adb::SubAdbs::default();
+                split_attrs(merged_attrs, &mut [], &mut list.extra_attrs);
+                for key in order {
+                    let vals = by_file.remove(&key).expect("key from order");
+                    list.sub_dbs.push(merge_sub_adb(&mut ctx, &vals));
+                }
+                list.extra_children = union_unknown(lists.iter().map(|(_, lists)| {
+                    lists
+                        .iter()
+                        .flat_map(|list| &list.extra_children)
+                        .cloned()
+                        .collect()
+                }));
+                out.sections.push(AnimDbSection::SubAdbs(list));
+            }
+        }
+    }
+    conflicts.append(&mut ctx.conflicts);
+    (out, n_groups, n_fragments, n_blends)
 }
 
 fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
@@ -2232,6 +3012,120 @@ mod tests {
         }
         assert_eq!(out.stats.audio, 3, "ogg + wav + bank");
         assert_eq!(out.stats.files, dests.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smart_adb_merge_keyed_union_and_conflicts() {
+        let dir = crate::util::temp_dir("merge-adb");
+        let game = dir.to_string_lossy().into_owned();
+        let adb_a = r#"<AnimDB FragDef="f.xml" TagDef="t.xml">
+<FragmentList>
+<Door><Fragment GUID="{1}" Tags="a"><AnimLayer><Animation name="door_a"/></AnimLayer></Fragment>
+<Fragment GUID="{2}"><AnimLayer><Animation name="shared"/></AnimLayer></Fragment></Door>
+<OnlyA><Fragment GUID="{3}"><AnimLayer><Animation name="only_a"/></AnimLayer></Fragment></OnlyA>
+</FragmentList>
+<FragmentBlendList><Blend from="Door" to="Idle"><Variant from="" to=""><Fragment GUID="{9}"><AnimLayer><Animation name="blend_a"/></AnimLayer></Fragment></Variant></Blend></FragmentBlendList>
+<SubADBs><SubADB File="sub.adb"><FragmentID Name="Door"/></SubADB></SubADBs>
+<FutureSection x="1"/>
+</AnimDB>"#;
+        let adb_b = r#"<AnimDB FragDef="f.xml" TagDef="t.xml">
+<FragmentList>
+<Door><Fragment GUID="{1}" Tags="b"><AnimLayer><Animation name="door_b"/></AnimLayer></Fragment>
+<Fragment GUID="{2}"><AnimLayer><Animation name="shared"/></AnimLayer></Fragment></Door>
+<OnlyB><Fragment GUID="{4}"><AnimLayer><Animation name="only_b"/></AnimLayer></Fragment></OnlyB>
+</FragmentList>
+<FragmentBlendList><Blend from="Door" to="Idle"><Variant from="" to=""><Fragment GUID="{9}"><AnimLayer><Animation name="blend_a"/></AnimLayer></Fragment><Fragment GUID="{10}"><AnimLayer><Animation name="blend_b"/></AnimLayer></Fragment></Variant></Blend>
+<Blend from="Idle" to="Door"><Variant from="" to=""/></Blend></FragmentBlendList>
+<SubADBs><SubADB File="sub.adb"><FragmentID Name="Idle"/></SubADB></SubADBs>
+</AnimDB>"#;
+        let (a, b, _) = loose_mods(
+            &dir,
+            &[
+                ("a", "Data/Animations/db.adb", adb_a.as_bytes()),
+                ("b", "Data/Animations/db.adb", adb_b.as_bytes()),
+            ],
+        );
+        let mods = [&a, &b];
+        let p = plan(&mods, &game);
+        assert_eq!(
+            p.conflicts.len(),
+            1,
+            "only GUID {{1}} differs: {:?}",
+            p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+        );
+        assert_eq!(p.conflicts[0].kind, ConflictKind::Adb);
+        assert!(
+            p.conflicts[0].candidates[0].value.contains("door_a")
+                && p.conflicts[0].candidates[1].value.contains("door_b"),
+            "{:?}",
+            p.conflicts[0].candidates
+        );
+        // Unresolved build refuses; picking b wins that fragment.
+        build(&mods, &game, &HashMap::new(), &meta()).unwrap_err();
+        let mut ch = HashMap::new();
+        ch.insert(p.conflicts[0].key.clone(), Choice::Mod(1));
+        let out = build(&mods, &game, &ch, &meta()).unwrap();
+        assert!(
+            out.provenance.contains("adb smart merge:"),
+            "{}",
+            out.provenance
+        );
+        let folder = dir.join("Mods/merged");
+        std::fs::create_dir_all(&folder).unwrap();
+        apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+        let merged_bytes = std::fs::read(folder.join("Data/Animations/db.adb")).unwrap();
+        let merged = AnimDb::parse(&merged_bytes).expect("merged adb parses");
+        // Reopenable round-trip identity.
+        assert_eq!(
+            AnimDb::parse(merged.serialize().as_bytes()),
+            Some(merged.clone())
+        );
+        assert_eq!(
+            merged.fragment_count(),
+            6,
+            "door x2 + only_a + only_b + blend variant x2"
+        );
+        let text = String::from_utf8(merged_bytes).unwrap();
+        for want in [
+            "door_b",
+            "shared",
+            "only_a",
+            "only_b",
+            "blend_b",
+            "FutureSection",
+        ] {
+            assert!(text.contains(want), "missing {want}: {text}");
+        }
+        assert!(!text.contains("door_a"), "picked b: {text}");
+        // SubADB fragment ids unioned.
+        assert!(
+            text.contains(r#"Name="Door""#) && text.contains(r#"Name="Idle""#),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smart_adb_unparseable_falls_back_to_file_conflict() {
+        let dir = crate::util::temp_dir("merge-adb-bad");
+        let game = dir.to_string_lossy().into_owned();
+        let (a, b, _) = loose_mods(
+            &dir,
+            &[
+                ("a", "Data/x.adb", b"<AnimDB/>"),
+                ("b", "Data/x.adb", b"not xml at all"),
+            ],
+        );
+        let mods = [&a, &b];
+        let p = plan(&mods, &game);
+        assert_eq!(p.conflicts.len(), 1);
+        assert_eq!(p.conflicts[0].kind, ConflictKind::File);
+        assert!(
+            p.warnings.iter().any(|w| w.contains("whole file")),
+            "{:?}",
+            p.warnings
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
