@@ -383,7 +383,6 @@ the current path hurts, then a before/after number.
 |---|---|---|
 | Reload/rescan discards unexported edits without guard (`settings.rs` reload_all, `app.rs` rescan_mods; also auto after Install/Restore jobs) | M | Confirm-discard gate or preserve dirty mods; reconcile `unexported` |
 | Index remap incomplete after trash/rescan: scripts/modal/pending/icon-cache indices stale, wrong-mod actions, possible panic | M | Route trash through remap with pre-delete ids; remap every index field; verify target before success toast |
-| Materials/Files/ADB load lifecycle: `loaded_source` set before spawn, job results carry no source/token, edits during load overwritten | M | Token in JobMsg, set loaded only on matching success, guard detail while loading (see twin-plumbing item) |
 | Discard-confirm clears all editors/forms regardless of pending action, flags cleared before action succeeds | M | Clear only what the specific PendingDiscard overwrites, after success; drop same-target exemptions |
 | Mod form applied before validation; export with duplicate id writes into other mod; export completion clears edits made during export | M | Validate incl. duplicate id first; dirty-generation snapshot at export start |
 | Folder name ≠ manifest `modid` split-brain: export/delete act on manifest-id folder | M | Decide canonical identity; warn/fix on scan |
@@ -395,7 +394,7 @@ the current path hurts, then a before/after number.
 | Bundle clone: id collisions across classes, rewrites unrelated text, 50-cap silent truncation | M | Remap per (class,id), reference attrs only, surface truncation |
 | cfg parser: `key = --flag` eaten (spacing-dependent), apostrophe swallows comment, case-variant merge, BOM/non-UTF8 | M | Position-based marker rule, paired-quote only, lossy decode |
 | Scan misreports: rootless command fragments = parse failed, lua/cfg unchecked, mid-pak error discards partials, nonexistent root = success | M | Fragment fallback, syntax check, keep partials, error on missing root |
-| Simplification, big: one `SourceGate` state+load flow for Materials/Files/ADB/Scripts; page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic; four XML renderers → one (below) | M–L | Measured 2026-12-17: PageSource unification −40 LOC, SettingsForm alias −91 LOC in pages/mod.rs; remaining twin plumbing ~85 lines + toolbar/detail patterns per page |
+| Simplification, big: one `SourceGate` state+load flow for Materials/Files/ADB/Scripts; page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic | M–L | Measured 2026-12-17: PageSource unification −40 LOC, SettingsForm alias −91 LOC in pages/mod.rs; remaining twin plumbing ~85 lines + toolbar/detail patterns per page |
 
 | Item | Effort | Notes |
 |---|---|---|
@@ -409,7 +408,7 @@ the current path hurts, then a before/after number.
 | Settings toggle boilerplate: one bool still touches config load/save/`--set`/settings row/autoload sites (`user_config.rs`, `pages/settings.rs`) | S–M | `SettingsForm` is now a `UserConfig` alias; remaining win is a field-table macro (precedent `image.rs:322-335`) + settings rows as table (precedent `pages/textures.rs:95-120`) |
 | Materials/Files/ADB twin plumbing: load-source, pending gate, save toasts, toolbars (`materials.rs`, `files.rs`, `adb.rs`) | M | Source enums unified into `PageSource` 2026-12-17; core collectors unified 2026-12-19 (`pak::collect_kind` behind audio/.adb/.mtl, one sort); GUI twin plumbing remains: resolve+toast mechanical first, pending gate last (selector semantics). Load lifecycle needs a source/generation token in job messages (stale results misattribute entries) |
 | Typed `serialize()` deep-clones tree before rendering; `Element`≡`XmlNode` clone conversions | M | Renderers unified 2026-12-19 (`xml::render_node_tab` + `escape_xml_into`, `clean_node`/`attr_in` one home); remaining: render typed structs directly or `Element = XmlNode` alias |
-| CLI dispatch testable: `ScanFilter` in binary crate, 0 tests, duplicated ext extraction (`main.rs:204-250,238-240,425-433`); `--settings`/`--export-plan` ignore extra args | S–M | Pure `parse_args -> Command` + integration tests like `tests/tex_cli.rs` |
+| CLI dispatch testable: `ScanFilter` in binary crate, 0 tests, duplicated ext extraction (`main.rs:204-250,238-240,425-433`) | S–M | Pure `parse_args -> Command` + integration tests like `tests/tex_cli.rs` |
 | Core `Forge` owns GUI strings: every headless `Forge::new` parses 17 locale files (~469 KB) + creates config dir (`services/forge.rs:16-40`, `localization.rs:130-195`) | S–M | Move `UiStrings` to GUI `App` or lazy-load; only real core→GUI leak |
 | Texture dispatch duplicated GUI/CLI (`pages/textures.rs:142-259` vs `tex_cli.rs:89-185`, two direction enums); audio scan filter ×2 | S–M | One core `tex::run(...)`; GUI/CLI become formatters |
 | Archive install atomicity: roots placed sequentially, partial failure unreported, same-modid roots overwrite, enable step GUI-side + swallowed (`archive.rs:298-380`, `pages/mods.rs:202-207`) | S–M | Validate all roots/dests before placing; enable in core outcome |
@@ -475,7 +474,6 @@ Per-format gaps to close:
 How: one ordered, trivia-preserving XML tree (children, text,
 comments, PIs as nodes; attribute order kept) under all XML
 formats instead of per-format `clean_node`/renderers (see
-| Typed `serialize()` deep-clones tree before rendering; `Element`≡`XmlNode` clone conversions | M | Renderers unified 2026-12-19 (`xml::render_node_tab` + `escape_xml_into`, `clean_node`/`attr_in` one home); remaining: render typed structs directly or `Element = XmlNode` alias |
 fixtures per format). Typed models project from that tree and
 write edits back into it rather than serializing from scratch.
 JSON/cfg get the same treatment at smaller scale (ordered keys,

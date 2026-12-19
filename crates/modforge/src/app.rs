@@ -584,7 +584,7 @@ pub struct App {
     /// Search/type-filtered indices into the base rows, keyed
     /// by (search text, type filter); cleared whenever base
     /// rows rebuild.
-    pub lang_filtered: Option<((String, LangTypeFilter), Vec<usize>)>,
+    pub lang_filtered: Option<((String, LangTypeFilter), crate::pages::IndexRows)>,
     // settings form
     pub settings: crate::pages::SettingsForm,
     /// Materials/Audio startup auto-load already triggered

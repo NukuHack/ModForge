@@ -80,11 +80,12 @@ impl App {
         let Some((lang_key, entries)) = self.lang_cache.take() else {
             return;
         };
-        let filtered = self
+        // Arc clone: copying tens of thousands of indices
+        // per frame was pure memcpy.
+        let filtered: super::IndexRows = self
             .lang_filtered
             .as_ref()
-            .map(|(_, indices)| indices.clone())
-            .unwrap_or_default();
+            .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
         ui.horizontal_top(|ui| {
             let list_width = (ui.available_width() * 0.42).max(280.0);
             ui.vertical(|ui| {
@@ -284,7 +285,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        self.lang_filtered = Some(((needle, type_filter), indices));
+        self.lang_filtered = Some(((needle, type_filter), indices.into()));
     }
 
     pub(super) fn build_lang_entries(&self) -> Vec<crate::app::LangRow> {
