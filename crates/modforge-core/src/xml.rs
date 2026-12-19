@@ -180,49 +180,7 @@ impl XmlNode {
     }
 
     fn render_into(&self, out: &mut String, depth: usize) {
-        for _ in 0..depth {
-            out.push_str("  ");
-        }
-        out.push('<');
-        out.push_str(&self.tag);
-        for (n, v) in &self.attrs {
-            if n.starts_with('_') {
-                continue;
-            }
-            out.push(' ');
-            out.push_str(n);
-            out.push_str("=\"");
-            escape_xml_into(out, v);
-            out.push('"');
-        }
-        let text = self.text.trim();
-        if self.children.is_empty() && text.is_empty() {
-            out.push_str(" />");
-            return;
-        }
-        out.push('>');
-        if self.children.is_empty() {
-            escape_xml_into(out, text);
-        } else {
-            out.push('\n');
-            if !text.is_empty() {
-                for _ in 0..=depth {
-                    out.push_str("  ");
-                }
-                escape_xml_into(out, text);
-                out.push('\n');
-            }
-            for c in &self.children {
-                c.render_into(out, depth + 1);
-                out.push('\n');
-            }
-            for _ in 0..depth {
-                out.push_str("  ");
-            }
-        }
-        out.push_str("</");
-        out.push_str(&self.tag);
-        out.push('>');
+        XmlWriter::space(out).node(self, depth);
     }
 }
 
@@ -396,46 +354,125 @@ fn node_from(e: &quick_xml::events::BytesStart) -> Option<XmlNode> {
 /// (`mixed_text` keeps text beside children; formats' historical
 /// renderer drops it, preserved here per caller).
 pub(crate) fn render_node_tab(node: &XmlNode, depth: usize, out: &mut String, mixed_text: bool) {
-    for _ in 0..depth {
-        out.push('\t');
-    }
-    out.push('<');
-    out.push_str(&node.tag);
-    for (name, value) in &node.attrs {
-        out.push(' ');
-        out.push_str(name);
-        out.push_str("=\"");
-        escape_xml_into(out, value);
-        out.push('"');
-    }
-    let text = node.text.trim();
-    if node.children.is_empty() && text.is_empty() {
-        out.push_str(" />");
-        return;
-    }
-    out.push('>');
-    if node.children.is_empty() {
-        escape_xml_into(out, text);
-    } else {
-        out.push('\n');
-        if mixed_text && !text.is_empty() {
-            for _ in 0..=depth {
-                out.push('\t');
-            }
-            escape_xml_into(out, text);
-            out.push('\n');
+    XmlWriter::tab(out, mixed_text).node(node, depth);
+}
+
+/// Streaming XML renderer shared by the tab (`.mtl`/`.adb`/
+/// formats) and 2-space (STORM/item) layouts, and by the
+/// typed serializers, which render their structs directly
+/// through [`Self::element`] instead of deep-cloning a whole
+/// `XmlNode` tree first (`to_xml_node` + render cloned every
+/// tag/attribute string: ~84% of `AnimDb::serialize` time on
+/// a synthetic 6.5k-fragment database).
+pub(crate) struct XmlWriter<'a> {
+    out: &'a mut String,
+    indent: &'static str,
+    mixed_text: bool,
+    skip_underscore_attrs: bool,
+}
+
+impl<'a> XmlWriter<'a> {
+    pub(crate) const fn tab(out: &'a mut String, mixed_text: bool) -> Self {
+        XmlWriter {
+            out,
+            indent: "\t",
+            mixed_text,
+            skip_underscore_attrs: false,
         }
-        for child in &node.children {
-            render_node_tab(child, depth + 1, out, mixed_text);
-            out.push('\n');
+    }
+
+    pub(crate) const fn space(out: &'a mut String) -> Self {
+        XmlWriter {
+            out,
+            indent: "  ",
+            // The 2-space renderer always kept text beside
+            // children and hid `_`-prefixed internal attrs.
+            mixed_text: true,
+            skip_underscore_attrs: true,
         }
+    }
+
+    pub(crate) fn newline(&mut self) {
+        self.out.push('\n');
+    }
+
+    pub(crate) fn node(&mut self, node: &XmlNode, depth: usize) {
+        self.element(
+            depth,
+            &node.tag,
+            node.attrs.iter().map(|(n, v)| (n.as_str(), v.as_str())),
+            &node.text,
+            !node.children.is_empty(),
+            |w| {
+                for child in &node.children {
+                    w.node(child, depth + 1);
+                    w.newline();
+                }
+            },
+        );
+    }
+
+    pub(crate) fn nodes(&mut self, nodes: &[XmlNode], depth: usize) {
+        for node in nodes {
+            self.node(node, depth);
+            self.newline();
+        }
+    }
+
+    /// One element: attributes borrowed, children rendered by
+    /// the closure at `depth + 1` (each followed by
+    /// [`Self::newline`], as [`Self::nodes`] does). Leaf
+    /// (`has_children == false`, blank text) self-closes.
+    pub(crate) fn element<'b>(
+        &mut self,
+        depth: usize,
+        tag: &str,
+        attrs: impl IntoIterator<Item = (&'b str, &'b str)>,
+        text: &str,
+        has_children: bool,
+        children: impl FnOnce(&mut Self),
+    ) {
         for _ in 0..depth {
-            out.push('\t');
+            self.out.push_str(self.indent);
         }
+        self.out.push('<');
+        self.out.push_str(tag);
+        for (name, value) in attrs {
+            if self.skip_underscore_attrs && name.starts_with('_') {
+                continue;
+            }
+            self.out.push(' ');
+            self.out.push_str(name);
+            self.out.push_str("=\"");
+            escape_xml_into(self.out, value);
+            self.out.push('"');
+        }
+        let text = text.trim();
+        if !has_children && text.is_empty() {
+            self.out.push_str(" />");
+            return;
+        }
+        self.out.push('>');
+        if has_children {
+            self.out.push('\n');
+            if self.mixed_text && !text.is_empty() {
+                for _ in 0..=depth {
+                    self.out.push_str(self.indent);
+                }
+                escape_xml_into(self.out, text);
+                self.out.push('\n');
+            }
+            children(self);
+            for _ in 0..depth {
+                self.out.push_str(self.indent);
+            }
+        } else {
+            escape_xml_into(self.out, text);
+        }
+        self.out.push_str("</");
+        self.out.push_str(tag);
+        self.out.push('>');
     }
-    out.push_str("</");
-    out.push_str(&node.tag);
-    out.push('>');
 }
 
 #[cfg(test)]

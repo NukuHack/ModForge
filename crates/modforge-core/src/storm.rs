@@ -245,8 +245,147 @@ impl Storm {
     /// Document body without XML header/DOCTYPE (export adds those).
     #[must_use]
     pub fn serialize(&self) -> String {
-        self.to_node().render(0)
+        // Render directly (no to_xml_node deep clone of every
+        // rule); mirrors to_xml_node's section order, empty
+        // section skipping and set_attr semantics exactly.
+        let mut out = String::new();
+        let mut root_attrs: Vec<(&str, &str)> = Vec::new();
+        if let Some(category) = &self.category {
+            root_attrs.push(("category", category.as_str()));
+        }
+        for (name, value) in &self.extra.attrs {
+            if name == "category" {
+                continue;
+            }
+            // set_attr: replace in place, keep position.
+            if let Some(slot) = root_attrs.iter_mut().find(|(n, _)| *n == name.as_str()) {
+                slot.1 = value.as_str();
+            } else {
+                root_attrs.push((name.as_str(), value.as_str()));
+            }
+        }
+        let sections = [
+            !self.common_sources.is_empty() || !self.extra.common.is_empty(),
+            !self.tasks.is_empty() || !self.extra.tasks.is_empty(),
+            !self.custom_selectors.is_empty(),
+            !self.custom_operations.is_empty(),
+            !self.rules.is_empty() || !self.extra.rules.is_empty(),
+            !self.extra.sections.is_empty(),
+        ];
+        crate::xml::XmlWriter::space(&mut out).element(
+            0,
+            "storm",
+            root_attrs,
+            "",
+            sections.iter().any(|present| *present),
+            |w| {
+                if sections[0] {
+                    w.element(1, "common", std::iter::empty(), "", true, |w| {
+                        for path in &self.common_sources {
+                            w.element(2, "source", [("path", path.as_str())], "", false, |_| {});
+                            w.newline();
+                        }
+                        w.nodes(&self.extra.common, 2);
+                    });
+                    w.newline();
+                }
+                if sections[1] {
+                    w.element(1, "tasks", std::iter::empty(), "", true, |w| {
+                        for task in &self.tasks {
+                            render_task(w, task, 2);
+                            w.newline();
+                        }
+                        w.nodes(&self.extra.tasks, 2);
+                    });
+                    w.newline();
+                }
+                if sections[2] {
+                    w.element(1, "customSelectors", std::iter::empty(), "", true, |w| {
+                        w.nodes(&self.custom_selectors, 2);
+                    });
+                    w.newline();
+                }
+                if sections[3] {
+                    w.element(1, "customOperations", std::iter::empty(), "", true, |w| {
+                        w.nodes(&self.custom_operations, 2);
+                    });
+                    w.newline();
+                }
+                if sections[4] {
+                    w.element(1, "rules", std::iter::empty(), "", true, |w| {
+                        for rule in &self.rules {
+                            w.element(
+                                2,
+                                "rule",
+                                rule.attrs.iter().map(|(n, v)| (n.as_str(), v.as_str())),
+                                "",
+                                true,
+                                |w| {
+                                    w.element(
+                                        3,
+                                        "selectors",
+                                        std::iter::empty(),
+                                        "",
+                                        !rule.selectors.is_empty(),
+                                        |w| w.nodes(&rule.selectors, 4),
+                                    );
+                                    w.newline();
+                                    w.element(
+                                        3,
+                                        "operations",
+                                        std::iter::empty(),
+                                        "",
+                                        !rule.operations.is_empty(),
+                                        |w| w.nodes(&rule.operations, 4),
+                                    );
+                                    w.newline();
+                                    w.nodes(&rule.extra, 3);
+                                },
+                            );
+                            w.newline();
+                        }
+                        w.nodes(&self.extra.rules, 2);
+                    });
+                    w.newline();
+                }
+                w.nodes(&self.extra.sections, 1);
+            },
+        );
+        out
     }
+}
+
+/// One task with its `sources` attribute expanded into
+/// `<source path>` children first (see `expand_task`).
+fn render_task(w: &mut crate::xml::XmlWriter<'_>, task: &XmlNode, depth: usize) {
+    let sources = task.attr("sources").map(str::to_owned);
+    let tag = if task.tag.is_empty() {
+        "task"
+    } else {
+        &task.tag
+    };
+    w.element(
+        depth,
+        tag,
+        task.attrs
+            .iter()
+            .filter(|(name, _)| name != "sources")
+            .map(|(n, v)| (n.as_str(), v.as_str())),
+        "",
+        sources
+            .as_deref()
+            .is_some_and(|s| s.split(',').any(|p| !p.trim().is_empty()))
+            || !task.children.is_empty(),
+        |w| {
+            if let Some(sources) = &sources {
+                for path in sources.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                    w.element(depth + 1, "source", [("path", path)], "", false, |_| {});
+                    w.newline();
+                }
+            }
+            w.nodes(&task.children, depth + 1);
+        },
+    );
 }
 
 fn expand_task(task: &XmlNode) -> XmlNode {

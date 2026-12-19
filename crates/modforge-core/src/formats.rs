@@ -7,48 +7,43 @@
 
 use crate::xml::{attr_in, clean_node, XmlNode};
 
-/// One element with verbatim attributes and preserved children.
-#[derive(Debug, Clone, Default, PartialEq)]
-#[allow(
-    clippy::derive_partial_eq_without_eq,
-    reason = "XmlNode is PartialEq-only by design"
-)]
-pub struct Element {
-    pub tag: String,
-    pub attrs: Vec<(String, String)>,
-    pub children: Vec<XmlNode>,
-    pub text: String,
-}
-
-impl Element {
-    fn from_node(node: &XmlNode) -> Self {
-        Element {
-            tag: node.tag.clone(),
-            attrs: node.attrs.clone(),
-            children: node.children.iter().map(clean_node).collect(),
-            text: node.text.trim().to_owned(),
-        }
-    }
-    fn to_node(&self) -> XmlNode {
-        XmlNode {
-            tag: self.tag.clone(),
-            attrs: self.attrs.clone(),
-            children: self.children.clone(),
-            text: self.text.clone(),
-        }
-    }
-    #[must_use]
-    pub fn attr(&self, name: &str) -> Option<&str> {
-        attr_in(&self.attrs, name)
-    }
-}
+/// One element with verbatim attributes and preserved
+/// children. Was a struct identical to [`XmlNode`] with
+/// clone conversions both ways; now an alias — sections are
+/// cleaned `XmlNode`s (whitespace-only text trimmed on parse).
+pub type Element = XmlNode;
 
 pub(crate) fn serialize_root(root: &XmlNode, declaration: bool) -> String {
+    serialize_parts(
+        &root.tag,
+        &root.attrs,
+        &root.text,
+        &root.children,
+        declaration,
+    )
+}
+
+/// Serialize a typed root directly from its parts — no
+/// `to_xml_node()` deep clone of every section first.
+pub(crate) fn serialize_parts(
+    tag: &str,
+    attrs: &[(String, String)],
+    text: &str,
+    children: &[XmlNode],
+    declaration: bool,
+) -> String {
     let mut out = String::new();
     if declaration {
         out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
     }
-    crate::xml::render_node_tab(root, 0, &mut out, false);
+    crate::xml::XmlWriter::tab(&mut out, false).element(
+        0,
+        tag,
+        attrs.iter().map(|(n, v)| (n.as_str(), v.as_str())),
+        text,
+        !children.is_empty(),
+        |w| w.nodes(children, 1),
+    );
     out.push('\n');
     out
 }
@@ -92,7 +87,7 @@ impl BlendSpace {
             has_declaration,
             combined,
             extra_attrs: root.attrs.clone(),
-            sections: root.children.iter().map(Element::from_node).collect(),
+            sections: root.children.iter().map(clean_node).collect(),
         })
     }
     /// Dimension params (the blend axes).
@@ -130,13 +125,23 @@ impl BlendSpace {
             }
             .to_owned(),
             attrs: self.extra_attrs.clone(),
-            children: self.sections.iter().map(Element::to_node).collect(),
+            children: self.sections.clone(),
             text: String::new(),
         }
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        serialize_root(&self.to_xml_node(), self.has_declaration)
+        serialize_parts(
+            if self.combined {
+                "CombinedBlendSpace"
+            } else {
+                "ParaGroup"
+            },
+            &self.extra_attrs,
+            "",
+            &self.sections,
+            self.has_declaration,
+        )
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
@@ -236,7 +241,7 @@ impl Prefab {
         Some(Prefab {
             has_declaration,
             attrs: root.attrs.clone(),
-            sections: root.children.iter().map(Element::from_node).collect(),
+            sections: root.children.iter().map(clean_node).collect(),
         })
     }
     #[must_use]
@@ -257,13 +262,19 @@ impl Prefab {
         XmlNode {
             tag: "Prefab".to_owned(),
             attrs: self.attrs.clone(),
-            children: self.sections.iter().map(Element::to_node).collect(),
+            children: self.sections.clone(),
             text: String::new(),
         }
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        serialize_root(&self.to_xml_node(), self.has_declaration)
+        serialize_parts(
+            "Prefab",
+            &self.attrs,
+            "",
+            &self.sections,
+            self.has_declaration,
+        )
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
@@ -384,7 +395,7 @@ impl CommandList {
             has_declaration,
             rootless: false,
             extra_attrs: root.attrs.clone(),
-            commands: root.children.iter().map(Element::from_node).collect(),
+            commands: root.children.iter().map(clean_node).collect(),
         })
     }
     #[must_use]
@@ -392,7 +403,7 @@ impl CommandList {
         XmlNode {
             tag: "Commands".to_owned(),
             attrs: self.extra_attrs.clone(),
-            children: self.commands.iter().map(Element::to_node).collect(),
+            children: self.commands.clone(),
             text: String::new(),
         }
     }
@@ -401,12 +412,18 @@ impl CommandList {
         if self.rootless {
             let mut out = String::new();
             for command in &self.commands {
-                crate::xml::render_node_tab(&command.to_node(), 0, &mut out, false);
+                crate::xml::render_node_tab(command, 0, &mut out, false);
                 out.push('\n');
             }
             return out;
         }
-        serialize_root(&self.to_xml_node(), self.has_declaration)
+        serialize_parts(
+            "Commands",
+            &self.extra_attrs,
+            "",
+            &self.commands,
+            self.has_declaration,
+        )
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
@@ -627,7 +644,7 @@ impl CharacterDefinition {
         Some(CharacterDefinition {
             has_declaration,
             extra_attrs: root.attrs.clone(),
-            sections: root.children.iter().map(Element::from_node).collect(),
+            sections: root.children.iter().map(clean_node).collect(),
         })
     }
     /// `<Attachment>` entries across `<AttachmentList>` sections.
@@ -644,13 +661,19 @@ impl CharacterDefinition {
         XmlNode {
             tag: "CharacterDefinition".to_owned(),
             attrs: self.extra_attrs.clone(),
-            children: self.sections.iter().map(Element::to_node).collect(),
+            children: self.sections.clone(),
             text: String::new(),
         }
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        serialize_root(&self.to_xml_node(), self.has_declaration)
+        serialize_parts(
+            "CharacterDefinition",
+            &self.extra_attrs,
+            "",
+            &self.sections,
+            self.has_declaration,
+        )
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
@@ -938,7 +961,7 @@ impl SkaldDatabase {
             has_declaration,
             attrs: root.attrs.clone(),
             skald_attrs: skald.attrs.clone(),
-            entries: skald.children.iter().map(Element::from_node).collect(),
+            entries: skald.children.iter().map(clean_node).collect(),
             extra_children,
         })
     }
@@ -951,7 +974,7 @@ impl SkaldDatabase {
         let mut children = vec![XmlNode {
             tag: "Skald".to_owned(),
             attrs: self.skald_attrs.clone(),
-            children: self.entries.iter().map(Element::to_node).collect(),
+            children: self.entries.clone(),
             text: String::new(),
         }];
         children.extend(self.extra_children.iter().cloned());
@@ -964,7 +987,33 @@ impl SkaldDatabase {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        serialize_root(&self.to_xml_node(), self.has_declaration)
+        let mut out = String::new();
+        if self.has_declaration {
+            out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
+        }
+        crate::xml::XmlWriter::tab(&mut out, false).element(
+            0,
+            "Database",
+            self.attrs.iter().map(|(n, v)| (n.as_str(), v.as_str())),
+            "",
+            true,
+            |w| {
+                w.element(
+                    1,
+                    "Skald",
+                    self.skald_attrs
+                        .iter()
+                        .map(|(n, v)| (n.as_str(), v.as_str())),
+                    "",
+                    !self.entries.is_empty(),
+                    |w| w.nodes(&self.entries, 2),
+                );
+                w.newline();
+                w.nodes(&self.extra_children, 1);
+            },
+        );
+        out.push('\n');
+        out
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {

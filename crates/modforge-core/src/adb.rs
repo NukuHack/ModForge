@@ -371,8 +371,12 @@ impl AnimDb {
     /// `AnimDb::parse_str(&db.serialize()) == Some(db)`.
     #[must_use]
     pub fn serialize(&self) -> String {
-        let mut out = String::from("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
-        crate::xml::render_node_tab(&self.to_xml_node(), 0, &mut out, true);
+        // Reserve from fragment count (real databases run
+        // ~500-800 bytes/fragment serialized) instead of
+        // regrowing a multi-MB string logarithmically.
+        let mut out = String::with_capacity(64 + self.fragment_count() * 512);
+        out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
+        render_db(&mut crate::xml::XmlWriter::tab(&mut out, true), self, 0);
         out.push('\n');
         out
     }
@@ -861,6 +865,328 @@ fn variant_to_node(variant: &BlendVariant) -> XmlNode {
         &variant.extra_attrs,
         children,
     )
+}
+
+/// Direct typed rendering for `serialize` (no `to_xml_node`
+/// deep clone — that was ~84% of serialize time at scale);
+/// mirrors the `*_to_node` builders exactly, including
+/// known-attrs-first and extra-children-after-typed order.
+fn known_attrs<'a>(
+    known: &'a [(&'a str, Option<&'a str>)],
+    extra: &'a [(String, String)],
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    known
+        .iter()
+        .filter_map(|(name, value)| value.map(|v| (*name, v)))
+        .chain(extra.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+}
+
+fn render_db(w: &mut crate::xml::XmlWriter<'_>, db: &AnimDb, depth: usize) {
+    w.element(
+        depth,
+        "AnimDB",
+        known_attrs(
+            &[
+                ("FragDef", db.frag_def.as_deref()),
+                ("TagDef", db.tag_def.as_deref()),
+            ],
+            &db.extra_attrs,
+        ),
+        "",
+        !db.sections.is_empty(),
+        |w| {
+            for section in &db.sections {
+                render_section(w, section, depth + 1);
+                w.newline();
+            }
+        },
+    );
+}
+
+fn render_section(w: &mut crate::xml::XmlWriter<'_>, section: &AnimDbSection, depth: usize) {
+    match section {
+        AnimDbSection::FragmentList(list) => w.element(
+            depth,
+            "FragmentList",
+            known_attrs(&[], &list.extra_attrs),
+            "",
+            !list.groups.is_empty(),
+            |w| {
+                for group in &list.groups {
+                    render_group(w, group, depth + 1);
+                    w.newline();
+                }
+            },
+        ),
+        AnimDbSection::FragmentBlendList(list) => w.element(
+            depth,
+            "FragmentBlendList",
+            known_attrs(&[], &list.extra_attrs),
+            "",
+            !list.blends.is_empty() || !list.extra_children.is_empty(),
+            |w| {
+                for blend in &list.blends {
+                    render_blend(w, blend, depth + 1);
+                    w.newline();
+                }
+                w.nodes(&list.extra_children, depth + 1);
+            },
+        ),
+        AnimDbSection::SubAdbs(list) => w.element(
+            depth,
+            "SubADBs",
+            known_attrs(&[], &list.extra_attrs),
+            "",
+            !list.sub_dbs.is_empty() || !list.extra_children.is_empty(),
+            |w| {
+                for sub in &list.sub_dbs {
+                    w.element(
+                        depth + 1,
+                        "SubADB",
+                        known_attrs(
+                            &[
+                                ("File", sub.file.as_deref()),
+                                ("Optional", sub.optional.as_deref()),
+                            ],
+                            &sub.extra_attrs,
+                        ),
+                        "",
+                        !sub.fragment_ids.is_empty() || !sub.extra_children.is_empty(),
+                        |w| {
+                            for name in &sub.fragment_ids {
+                                w.element(
+                                    depth + 2,
+                                    "FragmentID",
+                                    [("Name", name.as_str())],
+                                    "",
+                                    false,
+                                    |_| {},
+                                );
+                                w.newline();
+                            }
+                            w.nodes(&sub.extra_children, depth + 2);
+                        },
+                    );
+                    w.newline();
+                }
+                w.nodes(&list.extra_children, depth + 1);
+            },
+        ),
+        AnimDbSection::Unknown(node) => w.node(node, depth),
+    }
+}
+
+fn render_group(w: &mut crate::xml::XmlWriter<'_>, group: &FragmentGroup, depth: usize) {
+    w.element(
+        depth,
+        &group.id,
+        known_attrs(&[], &group.extra_attrs),
+        "",
+        !group.children.is_empty(),
+        |w| {
+            for child in &group.children {
+                match child {
+                    FragmentGroupChild::Fragment(fragment) => {
+                        render_fragment(w, fragment, depth + 1);
+                    }
+                    FragmentGroupChild::Unknown(node) => w.node(node, depth + 1),
+                }
+                w.newline();
+            }
+        },
+    );
+}
+
+fn render_fragment(w: &mut crate::xml::XmlWriter<'_>, fragment: &Fragment, depth: usize) {
+    w.element(
+        depth,
+        "Fragment",
+        known_attrs(
+            &[
+                ("BlendOutDuration", fragment.blend_out_duration.as_deref()),
+                ("GUID", fragment.guid.as_deref()),
+                ("Tags", fragment.tags.as_deref()),
+                ("FragTags", fragment.frag_tags.as_deref()),
+                ("selectTime", fragment.select_time.as_deref()),
+                ("startTime", fragment.start_time.as_deref()),
+                ("enterTime", fragment.enter_time.as_deref()),
+            ],
+            &fragment.extra_attrs,
+        ),
+        "",
+        !fragment.layers.is_empty(),
+        |w| {
+            for layer in &fragment.layers {
+                render_layer(w, layer, depth + 1);
+                w.newline();
+            }
+        },
+    );
+}
+
+fn render_layer(w: &mut crate::xml::XmlWriter<'_>, layer: &Layer, depth: usize) {
+    match layer {
+        Layer::Anim(layer) => w.element(
+            depth,
+            "AnimLayer",
+            known_attrs(&[], &layer.extra_attrs),
+            "",
+            !layer.entries.is_empty(),
+            |w| {
+                for entry in &layer.entries {
+                    match entry {
+                        AnimEntry::Blend(blend) => render_blend_timing(w, blend, depth + 1),
+                        AnimEntry::Animation(animation) => {
+                            render_animation(w, animation, depth + 1);
+                        }
+                        AnimEntry::Unknown(node) => w.node(node, depth + 1),
+                    }
+                    w.newline();
+                }
+            },
+        ),
+        Layer::Proc(layer) => w.element(
+            depth,
+            "ProcLayer",
+            known_attrs(&[], &layer.extra_attrs),
+            "",
+            !layer.entries.is_empty(),
+            |w| {
+                for entry in &layer.entries {
+                    match entry {
+                        ProcEntry::Blend(blend) => render_blend_timing(w, blend, depth + 1),
+                        ProcEntry::Procedural(procedural) => {
+                            render_procedural(w, procedural, depth + 1);
+                        }
+                        ProcEntry::Unknown(node) => w.node(node, depth + 1),
+                    }
+                    w.newline();
+                }
+            },
+        ),
+        Layer::Unknown(node) => w.node(node, depth),
+    }
+}
+
+fn render_blend_timing(w: &mut crate::xml::XmlWriter<'_>, blend: &BlendTiming, depth: usize) {
+    w.element(
+        depth,
+        "Blend",
+        known_attrs(
+            &[
+                ("ExitTime", blend.exit_time.as_deref()),
+                ("StartTime", blend.start_time.as_deref()),
+                ("Duration", blend.duration.as_deref()),
+                ("terminal", blend.terminal.as_deref()),
+            ],
+            &blend.extra_attrs,
+        ),
+        "",
+        !blend.children.is_empty(),
+        |w| w.nodes(&blend.children, depth + 1),
+    );
+}
+
+fn render_animation(w: &mut crate::xml::XmlWriter<'_>, animation: &Animation, depth: usize) {
+    w.element(
+        depth,
+        "Animation",
+        known_attrs(
+            &[
+                ("name", Some(animation.name.as_str())),
+                ("flags", animation.flags.as_deref()),
+            ],
+            &animation.extra_attrs,
+        ),
+        "",
+        !animation.children.is_empty(),
+        |w| w.nodes(&animation.children, depth + 1),
+    );
+}
+
+fn render_procedural(w: &mut crate::xml::XmlWriter<'_>, procedural: &Procedural, depth: usize) {
+    w.element(
+        depth,
+        "Procedural",
+        known_attrs(
+            &[("type", Some(procedural.kind.as_str()))],
+            &procedural.extra_attrs,
+        ),
+        "",
+        procedural.has_params || !procedural.extra_children.is_empty(),
+        |w| {
+            if procedural.has_params {
+                w.element(
+                    depth + 1,
+                    "ProceduralParams",
+                    std::iter::empty(),
+                    "",
+                    !procedural.params.is_empty(),
+                    |w| {
+                        for param in &procedural.params {
+                            w.element(
+                                depth + 2,
+                                &param.name,
+                                known_attrs(
+                                    &[("value", param.value.as_deref())],
+                                    &param.extra_attrs,
+                                ),
+                                "",
+                                !param.children.is_empty(),
+                                |w| w.nodes(&param.children, depth + 3),
+                            );
+                            w.newline();
+                        }
+                    },
+                );
+                w.newline();
+            }
+            w.nodes(&procedural.extra_children, depth + 1);
+        },
+    );
+}
+
+fn render_blend(w: &mut crate::xml::XmlWriter<'_>, blend: &FragmentBlend, depth: usize) {
+    w.element(
+        depth,
+        "Blend",
+        known_attrs(
+            &[
+                ("from", Some(blend.from.as_str())),
+                ("to", Some(blend.to.as_str())),
+            ],
+            &blend.extra_attrs,
+        ),
+        "",
+        !blend.variants.is_empty() || !blend.extra_children.is_empty(),
+        |w| {
+            for variant in &blend.variants {
+                w.element(
+                    depth + 1,
+                    "Variant",
+                    known_attrs(
+                        &[
+                            ("from", Some(variant.from.as_str())),
+                            ("to", Some(variant.to.as_str())),
+                            ("fromFrag", variant.from_frag.as_deref()),
+                        ],
+                        &variant.extra_attrs,
+                    ),
+                    "",
+                    !variant.fragments.is_empty() || !variant.extra_children.is_empty(),
+                    |w| {
+                        for fragment in &variant.fragments {
+                            render_fragment(w, fragment, depth + 2);
+                            w.newline();
+                        }
+                        w.nodes(&variant.extra_children, depth + 2);
+                    },
+                );
+                w.newline();
+            }
+            w.nodes(&blend.extra_children, depth + 1);
+        },
+    );
 }
 
 /// Procedural kinds and their exact param names, as seen in the

@@ -237,7 +237,11 @@ impl MaterialFile {
         if self.has_declaration {
             out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
         }
-        crate::xml::render_node_tab(&self.to_xml_node(), 0, &mut out, true);
+        render_material(
+            &mut crate::xml::XmlWriter::tab(&mut out, true),
+            &self.root,
+            0,
+        );
         out.push('\n');
         out
     }
@@ -460,6 +464,132 @@ fn texture_to_node(texture: &Texture) -> XmlNode {
     }
     children.extend(texture.extra_children.iter().cloned());
     node_with("Texture", &texture.attrs, children)
+}
+
+/// Direct typed rendering for `serialize` (no `to_xml_node`
+/// deep clone); mirrors `material_to_node`/`child_to_node`
+/// exactly, including extra-children-after-typed order.
+fn attrs_of(attrs: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
+    attrs.iter().map(|(n, v)| (n.as_str(), v.as_str()))
+}
+
+fn render_material(w: &mut crate::xml::XmlWriter<'_>, material: &Material, depth: usize) {
+    w.element(
+        depth,
+        "Material",
+        attrs_of(&material.attrs),
+        "",
+        !material.children.is_empty(),
+        |w| {
+            for child in &material.children {
+                render_child(w, child, depth + 1);
+                w.newline();
+            }
+        },
+    );
+}
+
+fn render_child(w: &mut crate::xml::XmlWriter<'_>, child: &MaterialChild, depth: usize) {
+    match child {
+        MaterialChild::Textures(textures) => w.element(
+            depth,
+            "Textures",
+            attrs_of(&textures.extra_attrs),
+            "",
+            !textures.textures.is_empty() || !textures.extra_children.is_empty(),
+            |w| {
+                for texture in &textures.textures {
+                    render_texture(w, texture, depth + 1);
+                    w.newline();
+                }
+                w.nodes(&textures.extra_children, depth + 1);
+            },
+        ),
+        MaterialChild::SubMaterials(sub) => w.element(
+            depth,
+            "SubMaterials",
+            attrs_of(&sub.extra_attrs),
+            "",
+            !sub.entries.is_empty(),
+            |w| {
+                for entry in &sub.entries {
+                    match entry {
+                        SubEntry::Material(material) => {
+                            render_material(w, material, depth + 1);
+                        }
+                        SubEntry::Ref(attrs) => {
+                            w.element(depth + 1, "MaterialRef", attrs_of(attrs), "", false, |_| {});
+                        }
+                        SubEntry::Unknown(node) => w.node(node, depth + 1),
+                    }
+                    w.newline();
+                }
+            },
+        ),
+        MaterialChild::FeatureSlots(attrs) => {
+            w.element(depth, "FeatureSlots", attrs_of(attrs), "", false, |_| {});
+        }
+        MaterialChild::MaterialPropagationFlags(attrs) => {
+            w.element(
+                depth,
+                "MaterialPropagationFlags",
+                attrs_of(attrs),
+                "",
+                false,
+                |_| {},
+            );
+        }
+        MaterialChild::Decals(decals) => w.element(
+            depth,
+            "Decals",
+            attrs_of(&decals.extra_attrs),
+            "",
+            !decals.decals.is_empty() || !decals.extra_children.is_empty(),
+            |w| {
+                for attrs in &decals.decals {
+                    w.element(depth + 1, "Decal", attrs_of(attrs), "", false, |_| {});
+                    w.newline();
+                }
+                w.nodes(&decals.extra_children, depth + 1);
+            },
+        ),
+        MaterialChild::PublicParams(attrs) => {
+            w.element(depth, "PublicParams", attrs_of(attrs), "", false, |_| {});
+        }
+        MaterialChild::VertexDeform { attrs, children } => w.element(
+            depth,
+            "VertexDeform",
+            attrs_of(attrs),
+            "",
+            !children.is_empty(),
+            |w| w.nodes(children, depth + 1),
+        ),
+        MaterialChild::Unknown(node) => w.node(node, depth),
+    }
+}
+
+fn render_texture(w: &mut crate::xml::XmlWriter<'_>, texture: &Texture, depth: usize) {
+    w.element(
+        depth,
+        "Texture",
+        attrs_of(&texture.attrs),
+        "",
+        texture.tex_mod.is_some() || !texture.extra_children.is_empty(),
+        |w| {
+            if let Some(tex_mod) = &texture.tex_mod {
+                w.element(
+                    depth + 1,
+                    "TexMod",
+                    attrs_of(&tex_mod.attrs),
+                    "",
+                    !tex_mod.children.is_empty(),
+                    |w| w.nodes(&tex_mod.children, depth + 2),
+                );
+                w.newline();
+            }
+            w.nodes(&texture.extra_children, depth + 1);
+        },
+    );
 }
 
 // ── Novel shapes vs the vanilla Materials/ examples ───────────────────────
