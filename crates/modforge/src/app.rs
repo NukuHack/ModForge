@@ -1313,9 +1313,9 @@ impl App {
         }
         if let Some(Modal::Confirm { action, .. }) = &mut self.modal {
             let index = match action {
-                ConfirmAction::DeleteMod(i) | ConfirmAction::DeleteItem { mod_index: i, .. } => {
-                    Some(i)
-                }
+                ConfirmAction::DeleteMod(i)
+                | ConfirmAction::ExportAnyway(i)
+                | ConfirmAction::DeleteItem { mod_index: i, .. } => Some(i),
                 _ => None,
             };
             if let Some(i) = index {
@@ -1324,6 +1324,16 @@ impl App {
                     None => self.modal = None,
                 }
             }
+        }
+        match &mut self.pending_discard {
+            Some(PendingDiscard::OpenModEdit(i)) => match remap(Some(*i)) {
+                Some(n) => *i = n,
+                None => self.pending_discard = None,
+            },
+            Some(PendingDiscard::OpenItemEditor(_, source)) => {
+                *source = remap(*source);
+            }
+            _ => {}
         }
         if self.item_source.is_none() {
             self.selected_item = None;
@@ -2096,6 +2106,10 @@ impl App {
             forge.apply_mods(mods);
         }
         self.items_generation = self.items_generation.wrapping_add(1);
+        // Icons are keyed by mod index and misses are cached:
+        // after a rescan the same index may be another mod
+        // (or same mod, changed art).
+        self.icon_cache.clear();
         self.remap_after_rescan(old);
     }
 }
@@ -2162,8 +2176,8 @@ impl App {
         }
         self.poll_jobs(&ctx);
         if self.close_state == CloseState::Open
-            && self.has_unsaved()
             && ctx.input(|i| i.viewport().close_requested())
+            && self.has_unsaved()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.modal.is_none() {

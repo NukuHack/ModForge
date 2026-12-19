@@ -990,8 +990,10 @@ impl App {
         } else {
             names.retain(|n| n != &name);
         }
-        let _ = starting_inventory_write(&folder, &names);
-        self.success(message);
+        match starting_inventory_write(&folder, &names) {
+            Ok(()) => self.success(message),
+            Err(e) => self.error(format!("Starting inventory not saved: {e}")),
+        }
     }
 }
 

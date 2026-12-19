@@ -78,6 +78,22 @@ impl ModForm {
             supported: m.supports_game_versions.clone(),
         }
     }
+    /// Fieldwise compare without rebuilding a form (the
+    /// close guard ran this every frame, cloning 6 strings).
+    #[allow(
+        clippy::suspicious_operation_groupings,
+        reason = "form fields are renamed vs ModData (version/mod_version)"
+    )]
+    pub(crate) fn matches(&self, m: &ModData) -> bool {
+        self.id == m.id
+            && self.name == m.name
+            && self.author == m.author
+            && self.version == m.mod_version
+            && self.created_on == m.created_on
+            && self.description == m.description
+            && self.modifies_level == m.modifies_level
+            && self.supported == m.supports_game_versions
+    }
     fn apply(&self, m: &mut ModData) {
         m.id.clone_from(&self.id);
         m.name.clone_from(&self.name);

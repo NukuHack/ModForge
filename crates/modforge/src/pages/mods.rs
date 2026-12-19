@@ -223,7 +223,9 @@ impl App {
                 match modforge_core::archive::install_archive_with(&file, &mods, &rar) {
                     Ok(names) => {
                         for name in &names {
-                            let _ = modforge_core::mods::enable_in_mod_order(&mods, name);
+                            if let Err(e) = modforge_core::mods::enable_in_mod_order(&mods, name) {
+                                errors.push(format!("{name} installed but not enabled: {e}"));
+                            }
                         }
                         placed.extend(names);
                     }
@@ -265,7 +267,7 @@ impl App {
     pub fn mod_form_dirty(&self) -> bool {
         self.edit_mod
             .and_then(|i| self.forge.as_ref()?.mods.get(i))
-            .is_some_and(|m| ModForm::from_mod(m) != self.mod_form)
+            .is_some_and(|m| !self.mod_form.matches(m))
     }
 
     /// Settings form differs from the saved config. (Before the
@@ -273,7 +275,7 @@ impl App {
     pub fn settings_dirty(&self) -> bool {
         self.forge
             .as_ref()
-            .is_some_and(|f| f.user_config.clone() != self.settings)
+            .is_some_and(|f| f.user_config != self.settings)
     }
 
     /// Open Settings, resetting the form from config — guarded
@@ -481,9 +483,10 @@ impl App {
             let Some(m) = forge.mods.get(index) else {
                 return false;
             };
-            let ok = write_manifest(&forge.user_config.game_dir, m).is_ok();
+            let manifest_ok = write_manifest(&forge.user_config.game_dir, m).is_ok();
             let folder = mod_folder(&forge.user_config.game_dir, &m.id);
-            let _ = cfg::save_mod_config(&folder, &m.id, &m.config);
+            let cfg_result = cfg::save_mod_config(&folder, &m.id, &m.config);
+            let ok = manifest_ok && cfg_result.is_ok();
             (ok, ok.then(|| self.tf("ui_manifest_saved", &[&m.name])))
         };
         if let Some(msg) = msg {
@@ -612,9 +615,17 @@ impl App {
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
-        // manifest first, like Java
-        let _ = write_manifest(&game_dir, &m);
-        let _ = cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config);
+        // Manifest first, like Java. A refusal here (e.g.
+        // unparseable existing manifest) aborts the export
+        // instead of shipping with stale metadata.
+        if let Err(e) = write_manifest(&game_dir, &m) {
+            self.error(format!("Export aborted, manifest not written: {e}"));
+            return;
+        }
+        if let Err(e) = cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config) {
+            self.error(format!("Export aborted, mod.cfg not written: {e}"));
+            return;
+        }
         // Merge-mods hands over loose files (Data/, voiceovers) to copy first.
         let prefiles = if self
             .merge
@@ -649,14 +660,22 @@ impl App {
             let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
             let exported = export_mod(&m, &game_dir, &config_dir);
             let after = pak_fingerprint(&folder);
+            let mut bump_warning = None;
             let bumped = (exported.is_ok() && had_paks && after != before).then(|| {
                 m.mod_version = bump_version(&m.mod_version);
-                let _ = write_manifest(&game_dir, &m);
-                std::mem::take(&mut m.mod_version)
+                match write_manifest(&game_dir, &m) {
+                    Ok(()) => Some(std::mem::take(&mut m.mod_version)),
+                    Err(e) => {
+                        bump_warning = Some(format!(
+                            "exported, but version bump not saved to manifest: {e}"
+                        ));
+                        None
+                    }
+                }
             });
             let outcome = exported.map(|done| crate::app::ExportDone {
-                bumped_version: bumped,
-                backup_warning: done.backup_warning,
+                bumped_version: bumped.flatten(),
+                backup_warning: bump_warning.or(done.backup_warning),
             });
             let _ = tx.send(JobMsg::Exported(m.id, outcome));
         });
