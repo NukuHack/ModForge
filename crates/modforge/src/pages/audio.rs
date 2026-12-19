@@ -6,9 +6,9 @@
 //! are indexed by name+size only; bytes read on play/clone.
 
 use super::{
-    load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder, search_field,
-    truncate_ellipsis, vscroll_min, App, AudioSource, JobMsg, PathBuf, PendingFileWrite, ACCENT,
-    MUTED,
+    ensure_filtered, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
+    search_field, truncate_ellipsis, vscroll_min, App, AudioSource, JobMsg, PathBuf,
+    PendingFileWrite, ACCENT, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 
@@ -96,24 +96,12 @@ impl App {
         }
         ui.add_space(8.0);
 
-        // Filtered indices cached by search text.
-        if self
-            .audio
-            .filter_cache
-            .as_ref()
-            .is_none_or(|(search, _)| *search != self.audio.search)
-        {
-            let needle = self.audio.search.clone();
-            let indices: Vec<usize> = self
-                .audio
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.matches_search(&needle))
-                .map(|(i, _)| i)
-                .collect();
-            self.audio.filter_cache = Some((needle, indices));
-        }
+        ensure_filtered(
+            &mut self.audio.filter_cache,
+            &self.audio.search,
+            &self.audio.entries,
+            CollectedAudio::matches_search,
+        );
 
         let list_height = self.page_list_height(210.0);
         let mut select: Option<usize> = None;

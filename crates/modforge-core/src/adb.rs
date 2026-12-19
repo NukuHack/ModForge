@@ -381,7 +381,7 @@ impl AnimDb {
     #[must_use]
     pub fn serialize(&self) -> String {
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
-        render_node(&self.to_xml_node(), 0, &mut out);
+        crate::xml::render_node_tab(&self.to_xml_node(), 0, &mut out, true);
         out.push('\n');
         out
     }
@@ -414,20 +414,7 @@ impl Fragment {
     }
 }
 
-impl BlendTiming {
-    #[must_use]
-    pub fn exit_time_secs(&self) -> Option<f64> {
-        parse_number(self.exit_time.as_deref())
-    }
-    #[must_use]
-    pub fn start_time_secs(&self) -> Option<f64> {
-        parse_number(self.start_time.as_deref())
-    }
-    #[must_use]
-    pub fn duration_secs(&self) -> Option<f64> {
-        parse_number(self.duration.as_deref())
-    }
-}
+impl BlendTiming {}
 
 impl Procedural {
     /// A param's `value` by name.
@@ -883,50 +870,6 @@ fn variant_to_node(variant: &BlendVariant) -> XmlNode {
         &variant.extra_attrs,
         children,
     )
-}
-
-/// Tab-indented rendering matching the vanilla files.
-fn render_node(node: &XmlNode, depth: usize, out: &mut String) {
-    for _ in 0..depth {
-        out.push('\t');
-    }
-    out.push('<');
-    out.push_str(&node.tag);
-    for (name, value) in &node.attrs {
-        out.push(' ');
-        out.push_str(name);
-        out.push_str("=\"");
-        out.push_str(&crate::util::escape_xml(value));
-        out.push('"');
-    }
-    let text = node.text.trim();
-    if node.children.is_empty() && text.is_empty() {
-        out.push_str(" />");
-        return;
-    }
-    out.push('>');
-    if node.children.is_empty() {
-        out.push_str(&crate::util::escape_xml(text));
-    } else {
-        out.push('\n');
-        if !text.is_empty() {
-            for _ in 0..=depth {
-                out.push('\t');
-            }
-            out.push_str(&crate::util::escape_xml(text));
-            out.push('\n');
-        }
-        for child in &node.children {
-            render_node(child, depth + 1, out);
-            out.push('\n');
-        }
-        for _ in 0..depth {
-            out.push('\t');
-        }
-    }
-    out.push_str("</");
-    out.push_str(&node.tag);
-    out.push('>');
 }
 
 /// Procedural kinds and their exact param names, as seen in the

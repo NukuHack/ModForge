@@ -54,6 +54,28 @@ pub fn search_field(
     edited || cleared
 }
 
+/// Filtered row indices cached by search text, shared by the
+/// Audio/Materials/ADB/Scripts lists (was four copies). Rebuilt
+/// only when the search text changed; callers clear the cache
+/// when the entry list is replaced.
+pub fn ensure_filtered<T>(
+    cache: &mut Option<(String, Vec<usize>)>,
+    search: &str,
+    entries: &[T],
+    matches: impl Fn(&T, &str) -> bool,
+) {
+    if cache.as_ref().is_some_and(|(text, _)| text == search) {
+        return;
+    }
+    let indices = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches(e, search))
+        .map(|(i, _)| i)
+        .collect();
+    *cache = Some((search.to_owned(), indices));
+}
+
 pub fn header(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).size(22.0).strong().color(TEXT));
     ui.add_space(8.0);

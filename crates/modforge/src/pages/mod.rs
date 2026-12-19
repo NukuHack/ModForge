@@ -40,10 +40,10 @@ mod textures;
 mod widgets;
 
 pub use widgets::{
-    attr_row, card, cfg_badge, combo_value, danger_button, entity_form, form_row, grid_row, header,
-    language_selector, load_button, loading_label, loading_placeholder, muted_label, muted_small,
-    page_header, path_edit_row, path_pick_button, pick_file, pick_folder, primary_button,
-    primary_button_sized, related_row, removable_list, search_field, section_label,
+    attr_row, card, cfg_badge, combo_value, danger_button, ensure_filtered, entity_form, form_row,
+    grid_row, header, language_selector, load_button, loading_label, loading_placeholder,
+    muted_label, muted_small, page_header, path_edit_row, path_pick_button, pick_file, pick_folder,
+    primary_button, primary_button_sized, related_row, removable_list, search_field, section_label,
     truncate_ellipsis, vscroll, vscroll_min, wide_text, PathPick, CFG_RED,
 };
 use widgets::{

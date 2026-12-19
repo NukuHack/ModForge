@@ -4,8 +4,9 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    attr_row, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
-    search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
+    attr_row, ensure_filtered, load_button, mod_folder, muted_label, muted_small, pick_file,
+    pick_folder, search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED,
+    WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -112,24 +113,12 @@ impl App {
         }
         ui.add_space(8.0);
 
-        // Filtered indices cached by search text.
-        if self
-            .materials
-            .filter_cache
-            .as_ref()
-            .is_none_or(|(search, _)| *search != self.materials.search)
-        {
-            let needle = self.materials.search.clone();
-            let indices: Vec<usize> = self
-                .materials
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.matches_search(&needle))
-                .map(|(i, _)| i)
-                .collect();
-            self.materials.filter_cache = Some((self.materials.search.clone(), indices));
-        }
+        ensure_filtered(
+            &mut self.materials.filter_cache,
+            &self.materials.search,
+            &self.materials.entries,
+            super::EntryState::matches_search,
+        );
 
         let list_height = self.page_list_height(210.0);
         let mut select: Option<usize> = None;

@@ -259,7 +259,7 @@ impl MaterialFile {
         if self.has_declaration {
             out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
         }
-        render_node(&self.to_xml_node(), 0, &mut out);
+        crate::xml::render_node_tab(&self.to_xml_node(), 0, &mut out, true);
         out.push('\n');
         out
     }
@@ -298,12 +298,6 @@ impl Material {
     pub fn public_params(&self) -> Option<&[(String, String)]> {
         self.children.iter().find_map(|child| match child {
             MaterialChild::PublicParams(attrs) => Some(attrs.as_slice()),
-            _ => None,
-        })
-    }
-    pub fn public_params_mut(&mut self) -> Option<&mut Vec<(String, String)>> {
-        self.children.iter_mut().find_map(|child| match child {
-            MaterialChild::PublicParams(attrs) => Some(attrs),
             _ => None,
         })
     }
@@ -488,50 +482,6 @@ fn texture_to_node(texture: &Texture) -> XmlNode {
     }
     children.extend(texture.extra_children.iter().cloned());
     node_with("Texture", &texture.attrs, children)
-}
-
-/// Tab-indented rendering matching the vanilla files.
-fn render_node(node: &XmlNode, depth: usize, out: &mut String) {
-    for _ in 0..depth {
-        out.push('\t');
-    }
-    out.push('<');
-    out.push_str(&node.tag);
-    for (name, value) in &node.attrs {
-        out.push(' ');
-        out.push_str(name);
-        out.push_str("=\"");
-        out.push_str(&crate::util::escape_xml(value));
-        out.push('"');
-    }
-    let text = node.text.trim();
-    if node.children.is_empty() && text.is_empty() {
-        out.push_str(" />");
-        return;
-    }
-    out.push('>');
-    if node.children.is_empty() {
-        out.push_str(&crate::util::escape_xml(text));
-    } else {
-        out.push('\n');
-        if !text.is_empty() {
-            for _ in 0..=depth {
-                out.push('\t');
-            }
-            out.push_str(&crate::util::escape_xml(text));
-            out.push('\n');
-        }
-        for child in &node.children {
-            render_node(child, depth + 1, out);
-            out.push('\n');
-        }
-        for _ in 0..depth {
-            out.push('\t');
-        }
-    }
-    out.push_str("</");
-    out.push_str(&node.tag);
-    out.push('>');
 }
 
 // ── Novel shapes vs the vanilla Materials/ examples ───────────────────────

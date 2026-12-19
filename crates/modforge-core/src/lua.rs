@@ -74,21 +74,63 @@ pub fn collect_scripts(mod_folder: &Path) -> Vec<LuaScript> {
 }
 
 /// `Script.LoadScript("...")` targets referenced by a script.
+/// Lexer pass: refs inside comments, strings and long strings
+/// are not refs, and the identifier must be whole
+/// (`xLoadScript` does not count).
 #[must_use]
 pub fn load_script_refs(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
     let mut refs = Vec::new();
-    for (i, _) in source.match_indices("LoadScript") {
-        let rest = &source[i + "LoadScript".len()..];
-        let rest = rest.trim_start();
-        let Some(rest) = rest.strip_prefix('(') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else {
-            continue;
-        };
-        if let Some(end) = rest[1..].find(quote) {
-            refs.push(rest[1..=end].replace('\\', "/"));
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                if bytes.get(i + 2) == Some(&b'[') && bytes.get(i + 3) == Some(&b'[') {
+                    i = source[i + 4..]
+                        .find("]]")
+                        .map_or(bytes.len(), |end| i + 4 + end + 2);
+                } else {
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                }
+            }
+            quote @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote && bytes[i] != b'\n' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'[' if bytes.get(i + 1) == Some(&b'[') => {
+                i = source[i + 2..]
+                    .find("]]")
+                    .map_or(bytes.len(), |end| i + 2 + end + 2);
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if &source[start..i] != "LoadScript" {
+                    continue;
+                }
+                let rest = source[i..].trim_start();
+                let Some(rest) = rest.strip_prefix('(') else {
+                    continue;
+                };
+                let rest = rest.trim_start();
+                let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+                    continue;
+                };
+                if let Some(end) = rest[1..].find(quote) {
+                    refs.push(rest[1..=end].replace('\\', "/"));
+                }
+            }
+            _ => i += 1,
         }
     }
     refs
@@ -747,17 +789,47 @@ pub fn apply_completion(
     after_name + if item.takes_args { 1 } else { 2 }
 }
 
-/// Starter entry-point script for a new mod.
+/// Starter entry-point script for a new mod. Name/id are
+/// sanitized for their context (comment, string, identifier)
+/// so a manifest value can never inject Lua.
 #[must_use]
 pub fn entry_point_template(mod_id: &str, mod_name: &str) -> String {
+    let comment_name: String = mod_name
+        .chars()
+        .filter(|c| *c != '\n' && *c != '\r')
+        .collect();
+    let string_name: String = mod_name
+        .chars()
+        .flat_map(|c| match c {
+            '\\' => vec!['\\', '\\'],
+            '"' => vec!['\\', '"'],
+            '\n' => vec!['\\', 'n'],
+            '\r' => vec!['\\', 'r'],
+            c if c.is_control() => vec![' '],
+            c => vec![c],
+        })
+        .collect();
+    let mut ident: String = mod_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if ident.is_empty() || ident.starts_with(|c: char| c.is_ascii_digit()) {
+        ident.insert(0, '_');
+    }
     format!(
-        "-- {mod_name} entry point. Runs once at startup, after Scripts/main.lua.\n\
+        "-- {comment_name} entry point. Runs once at startup, after Scripts/main.lua.\n\
          -- Load sibling modules with Script.LoadScript(\"Scripts/Mods/{mod_id}_example.lua\")\n\n\
-         {mod_id} = {{}}\n\n\
-         function {mod_id}.OnGameplayStarted()\n    \
-         System.LogAlways(\"$5[{mod_name}] gameplay started\")\nend\n\n\
+         {ident} = {{}}\n\n\
+         function {ident}.OnGameplayStarted()\n    \
+         System.LogAlways(\"$5[{string_name}] gameplay started\")\nend\n\n\
          UIAction.RegisterEventSystemListener(\n    \
-         {mod_id}, \"System\", \"OnGameplayStarted\", \"OnGameplayStarted\")\n"
+         {ident}, \"System\", \"OnGameplayStarted\", \"OnGameplayStarted\")\n"
     )
 }
 

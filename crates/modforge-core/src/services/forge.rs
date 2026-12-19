@@ -2,7 +2,7 @@ use super::items::{load_items_inner, sorted_dir_entries, GenericItems};
 use crate::cfg::load_game_config;
 use crate::error::Result;
 use crate::language::Language;
-use crate::localization::{load_localizations_for, load_one_language};
+use crate::localization::load_localizations_for;
 use crate::model::{Icon, ModData, ModItem};
 use crate::paths::{icons_pak, mods_dir};
 use crate::user_config::UserConfig;
@@ -124,17 +124,6 @@ impl Forge {
         self.game.items = data.items;
         self.game.icons = data.icons;
         self.game_data_loaded = true;
-    }
-
-    /// Load one game language on demand (Lang page).
-    pub fn ensure_game_language(&mut self, lang: Language) {
-        if self.game.localizations.contains_key(&lang) {
-            return;
-        }
-        let game_dir = self.user_config.game_dir.clone();
-        if let Some(map) = load_one_language(&game_dir, lang) {
-            self.game.localizations.insert(lang, map);
-        }
     }
 
     pub fn scan_mods(&mut self) {

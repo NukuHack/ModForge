@@ -1,9 +1,10 @@
 //! scripts page.
 
 use super::{
-    entity_form, load_button, loading_label, mod_folder, muted_label, muted_small, primary_button,
-    search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ScriptsAfterLoad,
-    ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
+    ensure_filtered, entity_form, load_button, loading_label, mod_folder, muted_label, muted_small,
+    primary_button, search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf,
+    ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS,
+    TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -1150,27 +1151,15 @@ impl App {
     /// (filtering 26k paths per frame was the other half of the
     /// list lag; the rows themselves are virtualized).
     pub(crate) fn ensure_scripts_filtered(&mut self) {
-        let fresh = self
-            .scripts
-            .filtered_cache
-            .as_ref()
-            .is_some_and(|(search, _)| search == &self.scripts.search);
-        if fresh {
-            return;
-        }
-        let needle = &self.scripts.search;
-        let indices: Vec<usize> = self
-            .scripts
-            .scripts
-            .iter()
-            .enumerate()
-            .filter(|(_, script)| {
+        ensure_filtered(
+            &mut self.scripts.filtered_cache,
+            &self.scripts.search,
+            &self.scripts.scripts,
+            |script, needle| {
                 needle.is_empty()
                     || modforge_core::util::contains_ignore_case(&script.inner, needle)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        self.scripts.filtered_cache = Some((self.scripts.search.clone(), indices));
+            },
+        );
     }
 
     /// Syntax problems for the editor text, cached by hash+len so

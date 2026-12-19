@@ -6,9 +6,9 @@
 //! source loads nothing, the Load button (or Settings) does.
 
 use super::{
-    attr_row, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
-    search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, PendingFileWrite, ACCENT,
-    MUTED, WARNING,
+    attr_row, ensure_filtered, load_button, mod_folder, muted_label, muted_small, pick_file,
+    pick_folder, search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf,
+    PendingFileWrite, ACCENT, MUTED, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
@@ -493,23 +493,12 @@ impl App {
         }
         ui.add_space(8.0);
 
-        if self
-            .adb
-            .filter_cache
-            .as_ref()
-            .is_none_or(|(search, _)| *search != self.adb.search)
-        {
-            let needle = self.adb.search.clone();
-            let indices: Vec<usize> = self
-                .adb
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.matches_search(&needle))
-                .map(|(i, _)| i)
-                .collect();
-            self.adb.filter_cache = Some((self.adb.search.clone(), indices));
-        }
+        ensure_filtered(
+            &mut self.adb.filter_cache,
+            &self.adb.search,
+            &self.adb.entries,
+            super::EntryState::matches_search,
+        );
 
         let list_height = self.page_list_height(210.0);
         let mut select: Option<usize> = None;

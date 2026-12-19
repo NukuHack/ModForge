@@ -86,14 +86,6 @@ pub fn os_string(s: Option<&std::ffi::OsStr>) -> String {
 }
 
 #[must_use]
-pub fn capital_start(s: &str) -> String {
-    let mut chars = s.chars();
-    chars.next().map_or_else(String::new, |c| {
-        c.to_uppercase().collect::<String>() + chars.as_str()
-    })
-}
-
-#[must_use]
 pub fn remove_blank_lines(inp: &str) -> String {
     let mut out = String::with_capacity(inp.len());
     let mut in_cdata = false;
@@ -119,6 +111,18 @@ pub fn remove_blank_lines(inp: &str) -> String {
 #[must_use]
 pub fn escape_xml(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    escape_xml_into(&mut out, s);
+    out
+}
+
+/// Append `s` XML-escaped to `out`; no allocation when nothing
+/// needs escaping (the common case in renderers, which call this
+/// per attribute/text node).
+pub fn escape_xml_into(out: &mut String, s: &str) {
+    if !s.contains(['&', '<', '>', '"', '\'', '\n', '\r', '\t']) {
+        out.push_str(s);
+        return;
+    }
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -134,7 +138,6 @@ pub fn escape_xml(s: &str) -> String {
             _ => out.push(c),
         }
     }
-    out
 }
 
 /// Single-pass reverse of the entities [`escape_xml`] emits (plus `&nbsp;`).

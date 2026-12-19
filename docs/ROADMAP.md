@@ -401,7 +401,6 @@ the current path hurts, then a before/after number.
 | Scan misreports: rootless command fragments = parse failed, lua/cfg unchecked, mid-pak error discards partials, nonexistent root = success | M | Fragment fallback, syntax check, keep partials, error on missing root |
 | CLI arg inconsistencies: extra args ignored (`--settings`/`--version`/`tex info`), audit filters ignored + exit 0, tex exit 2 vs 1 | S | Arg-matrix tests, unify exit codes (positional typo fixed 2026-12-17) |
 | Parallel/collect silent failures: panicking chunk rows vanish, nonexistent collect root = empty success | S | Propagate/count skipped |
-| Lua entry template injection (unescaped mod id/name), LoadScript refs match comments/strings | S | Escape/validate, scan outside strings/comments |
 | Simplification, big: one `SourceGate` state+load flow for Materials/Files/ADB/Scripts; page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic; four XML renderers → one (below) | M–L | Measured 2026-12-17: PageSource unification −40 LOC, SettingsForm alias −91 LOC in pages/mod.rs; remaining twin plumbing ~85 lines + toolbar/detail patterns per page |
 
 | Item | Effort | Notes |
@@ -423,7 +422,6 @@ the current path hurts, then a before/after number.
 | Fault-injection tests: export mid-sequence failure, install-over-existing swap, dirty-XML clone/extract, save/export error paths | M | Pin behavior before export/install refactors above |
 | GUI widget non-adopters: manual ComboBoxes `combo_value` covers (`pages/items.rs:50-78`, `lang.rs:21-38`, `scripts.rs:21-36`, `config.rs:1520-1540`, `app/modal.rs:51-69`); undo/redo toolbar ×3 (`config.rs:309-345`, `editors.rs:504-570,826-866`); filter-cache ×4; `attr_rows` remove-dance ×7 + dead allocating `id_prefix` (`materials.rs:18-37,298-436`); pre-cloned `labels[N]` arrays ×4 (`editors.rs:347-408` etc.) | S–M each | ~45+55+50+45+30 lines; precedents already in `pages/widgets.rs` |
 | CI YAML dedup: plain-vs-packaging condition ×9, apt deps ×4, cache ×4 (`.github/workflows/build.yml`, `coverage.yml`) | M | Composite setup action + `mode` job; own change with a Testing run, touches release gating |
-| Dead pub API sweep: `adb.rs:419-430`, `formats.rs:751,995-1019`, `material.rs:304` (definition-only, `publish=false` hides from dead_code) | S | Delete, or one test each if deliberate Tier-3 editor API |
 | Constants/helpers bundle: KCD2 app id ×3 (`conflicts.rs:11`, `steam.rs:7`, `pages/mod.rs:676`), KCD2 app id ×3 (see left) | S | FNV-1a unified in `util` and game `data_dir` call sites routed through `paths::data_dir` 2026-12-19; mod-folder `join("Data")` sites remain (different semantics) |
 | `Error::msg` prefix helpers (extends typed-errors item): repeated prefixes in archive/pak/mods, `Msg(Cow<'static,str>)` for literal sites, `tex/convert.rs:53-55` discards typed kinds via `to_string()` | S | No new kinds needed |
 | Coverage as trend: weekly job flags core-coverage drop beyond threshold | S | Reporting exists; alerting doesn't |

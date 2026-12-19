@@ -270,13 +270,6 @@ pub fn loc_import(game: &str, lang: Language) -> PathBuf {
         .join("Localization")
         .join(format!("{}_xml.pak", lang.pak_stem()))
 }
-/// `<game>/Mods/<id>/Localization/<Language>_xml/text__<id>.xml`
-#[must_use]
-pub fn loc_export(game: &str, lang: Language, mod_id: &str) -> PathBuf {
-    mod_local_dir(game, mod_id)
-        .join(format!("{}_xml", lang.pak_stem()))
-        .join(format!("text__{mod_id}.xml"))
-}
 
 #[cfg(test)]
 mod tests {

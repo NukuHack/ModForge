@@ -1,7 +1,7 @@
 //! Minimal ordered XML DOM: attribute order preserved, external entities
 //! never resolved, BOM sniffing like the Java loaders (UTF-8/16LE/16BE).
 
-use crate::util::escape_xml;
+use crate::util::escape_xml_into;
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -180,14 +180,9 @@ impl XmlNode {
     }
 
     fn render_into(&self, out: &mut String, depth: usize) {
-        fn escaped(out: &mut String, text: &str) {
-            if text.contains(['&', '<', '>', '"', '\'', '\n', '\r', '\t']) {
-                out.push_str(&escape_xml(text));
-            } else {
-                out.push_str(text);
-            }
+        for _ in 0..depth {
+            out.push_str("  ");
         }
-        out.push_str(&"  ".repeat(depth));
         out.push('<');
         out.push_str(&self.tag);
         for (n, v) in &self.attrs {
@@ -197,7 +192,7 @@ impl XmlNode {
             out.push(' ');
             out.push_str(n);
             out.push_str("=\"");
-            escaped(out, v);
+            escape_xml_into(out, v);
             out.push('"');
         }
         let text = self.text.trim();
@@ -207,19 +202,23 @@ impl XmlNode {
         }
         out.push('>');
         if self.children.is_empty() {
-            escaped(out, text);
+            escape_xml_into(out, text);
         } else {
             out.push('\n');
             if !text.is_empty() {
-                out.push_str(&"  ".repeat(depth + 1));
-                escaped(out, text);
+                for _ in 0..=depth {
+                    out.push_str("  ");
+                }
+                escape_xml_into(out, text);
                 out.push('\n');
             }
             for c in &self.children {
                 c.render_into(out, depth + 1);
                 out.push('\n');
             }
-            out.push_str(&"  ".repeat(depth));
+            for _ in 0..depth {
+                out.push_str("  ");
+            }
         }
         out.push_str("</");
         out.push_str(&self.tag);
@@ -372,6 +371,53 @@ fn node_from(e: &quick_xml::events::BytesStart) -> Option<XmlNode> {
         node.attrs.push((name, value));
     }
     Some(node)
+}
+
+/// Tab-indented rendering matching the vanilla files, shared by
+/// the `.mtl`/`.adb` typed serializers and the generic formats
+/// (`mixed_text` keeps text beside children; formats' historical
+/// renderer drops it, preserved here per caller).
+pub(crate) fn render_node_tab(node: &XmlNode, depth: usize, out: &mut String, mixed_text: bool) {
+    for _ in 0..depth {
+        out.push('\t');
+    }
+    out.push('<');
+    out.push_str(&node.tag);
+    for (name, value) in &node.attrs {
+        out.push(' ');
+        out.push_str(name);
+        out.push_str("=\"");
+        escape_xml_into(out, value);
+        out.push('"');
+    }
+    let text = node.text.trim();
+    if node.children.is_empty() && text.is_empty() {
+        out.push_str(" />");
+        return;
+    }
+    out.push('>');
+    if node.children.is_empty() {
+        escape_xml_into(out, text);
+    } else {
+        out.push('\n');
+        if mixed_text && !text.is_empty() {
+            for _ in 0..=depth {
+                out.push('\t');
+            }
+            escape_xml_into(out, text);
+            out.push('\n');
+        }
+        for child in &node.children {
+            render_node_tab(child, depth + 1, out, mixed_text);
+            out.push('\n');
+        }
+        for _ in 0..depth {
+            out.push('\t');
+        }
+    }
+    out.push_str("</");
+    out.push_str(&node.tag);
+    out.push('>');
 }
 
 #[cfg(test)]

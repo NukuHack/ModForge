@@ -59,48 +59,12 @@ impl Element {
     }
 }
 
-fn render(node: &XmlNode, depth: usize, out: &mut String) {
-    for _ in 0..depth {
-        out.push('\t');
-    }
-    out.push('<');
-    out.push_str(&node.tag);
-    for (name, value) in &node.attrs {
-        out.push(' ');
-        out.push_str(name);
-        out.push_str("=\"");
-        out.push_str(&crate::util::escape_xml(value));
-        out.push('"');
-    }
-    let text = node.text.trim();
-    if node.children.is_empty() && text.is_empty() {
-        out.push_str(" />");
-        return;
-    }
-    out.push('>');
-    if node.children.is_empty() {
-        out.push_str(&crate::util::escape_xml(text));
-    } else {
-        out.push('\n');
-        for child in &node.children {
-            render(child, depth + 1, out);
-            out.push('\n');
-        }
-        for _ in 0..depth {
-            out.push('\t');
-        }
-    }
-    out.push_str("</");
-    out.push_str(&node.tag);
-    out.push('>');
-}
-
 pub(crate) fn serialize_root(root: &XmlNode, declaration: bool) -> String {
     let mut out = String::new();
     if declaration {
         out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
     }
-    render(root, 0, &mut out);
+    crate::xml::render_node_tab(root, 0, &mut out, false);
     out.push('\n');
     out
 }
@@ -453,7 +417,7 @@ impl CommandList {
         if self.rootless {
             let mut out = String::new();
             for command in &self.commands {
-                render(&command.to_node(), 0, &mut out);
+                crate::xml::render_node_tab(&command.to_node(), 0, &mut out, false);
                 out.push('\n');
             }
             return out;
@@ -747,10 +711,6 @@ impl GameXml {
             root: clean_node(root),
         })
     }
-    #[must_use]
-    pub fn root_tag(&self) -> &str {
-        &self.root.tag
-    }
     /// Top-level sections.
     #[must_use]
     pub fn sections(&self) -> &[XmlNode] {
@@ -989,35 +949,6 @@ impl SkaldDatabase {
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         attr_in(&self.attrs, "Name")
-    }
-    /// (kind, name) per entry, e.g. ("Quest", "barbora_…").
-    #[must_use]
-    pub fn entry_kinds(&self) -> Vec<(&str, Option<&str>)> {
-        self.entries
-            .iter()
-            .map(|e| (e.tag.as_str(), e.attr("Name")))
-            .collect()
-    }
-    fn count_tag(&self, tag: &str) -> usize {
-        fn walk(node: &XmlNode, tag: &str) -> usize {
-            usize::from(node.tag == tag) + node.children.iter().map(|c| walk(c, tag)).sum::<usize>()
-        }
-        self.entries
-            .iter()
-            .map(|e| e.children.iter().map(|c| walk(c, tag)).sum::<usize>())
-            .sum()
-    }
-    #[must_use]
-    pub fn vertex_count(&self) -> usize {
-        self.count_tag("Vertex")
-    }
-    #[must_use]
-    pub fn edge_count(&self) -> usize {
-        self.count_tag("Edge")
-    }
-    #[must_use]
-    pub fn response_count(&self) -> usize {
-        self.count_tag("Response")
     }
     #[must_use]
     pub fn to_xml_node(&self) -> XmlNode {

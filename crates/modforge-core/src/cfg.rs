@@ -464,11 +464,6 @@ impl DuplicateState {
     pub const fn is_duplicate(self) -> bool {
         matches!(self, DuplicateState::Shadowed | DuplicateState::Effective)
     }
-    /// The assignment the game actually uses (unique or last).
-    #[must_use]
-    pub const fn is_effective(self) -> bool {
-        matches!(self, DuplicateState::Unique | DuplicateState::Effective)
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
