@@ -121,8 +121,8 @@ impl App {
                             if ui
                                 .selectable_label(
                                     selected,
-                                    egui::RichText::new(truncate_ellipsis(
-                                        key.clone(),
+                                    egui::RichText::new(&*truncate_ellipsis(
+                                        key.as_str().into(),
                                         label_chars,
                                         label_chars,
                                     ))

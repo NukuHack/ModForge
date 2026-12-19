@@ -545,13 +545,13 @@ impl App {
                         for &idx in &indices[range] {
                             let entry = &entries[idx];
                             ui.horizontal(|ui| {
-                                let full = entry.collected.inner.clone();
+                                let full = &entry.collected.inner;
                                 if ui
                                     .selectable_label(
                                         selected == Some(idx),
-                                        truncate_ellipsis(full.clone(), label_chars, label_chars),
+                                        &*truncate_ellipsis(full.into(), label_chars, label_chars),
                                     )
-                                    .on_hover_text(full)
+                                    .on_hover_text(full.as_str())
                                     .clicked()
                                 {
                                     select = Some(idx);

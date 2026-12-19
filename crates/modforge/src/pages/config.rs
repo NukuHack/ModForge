@@ -4,9 +4,10 @@ use super::{
     card, cfg, cfg_badge, cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge,
     cfg_format_number, cfg_line_has_issue, cfg_line_matches, cfg_numeric_step, cfg_text_field,
     combo_value, copy_button, filled_frame, fnv_hash, mod_folder, muted_label, muted_small,
-    page_header, pick_file, primary_button, radio_pair, search_field, small_hover_button, vscroll,
-    vscroll_min, App, ConfigCache, ConfigCatalogEntry, ConfigDuplicateDecision, ConfigPresence,
-    PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
+    page_header, pick_file, primary_button, radio_pair, search_field, small_hover_button,
+    undo_redo_buttons, vscroll, vscroll_min, App, ConfigCache, ConfigCatalogEntry,
+    ConfigDuplicateDecision, ConfigPresence, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT,
+    TITLEBAR, WARNING,
 };
 
 impl App {
@@ -317,25 +318,9 @@ impl App {
                     self.config_history.can_undo(),
                     self.config_history.can_redo(),
                 );
-                let mut do_undo = ui
-                    .add_enabled(can_undo, egui::Button::new(self.t("ui_undo")))
-                    .clicked();
-                let mut do_redo = ui
-                    .add_enabled(can_redo, egui::Button::new(self.t("ui_redo")))
-                    .clicked();
-                if ui.ctx().memory(|m| m.focused().is_none()) {
-                    let (u, r) = ui.input_mut(|i| {
-                        (
-                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
-                            i.consume_key(
-                                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                                egui::Key::Z,
-                            ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
-                        )
-                    });
-                    do_undo |= u && can_undo;
-                    do_redo |= r && can_redo;
-                }
+                let (undo_label, redo_label) = (self.tr("ui_undo"), self.tr("ui_redo"));
+                let (do_undo, do_redo) =
+                    undo_redo_buttons(ui, &undo_label, &redo_label, can_undo, can_redo, None);
                 if do_undo || do_redo {
                     let state = if do_undo {
                         self.config_history.undo()

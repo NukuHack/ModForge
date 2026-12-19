@@ -155,21 +155,24 @@ impl App {
                         for &idx in &indices[range] {
                             let entry = &entries[idx];
                             ui.horizontal(|ui| {
-                                let is_playing =
-                                    playing.as_deref() == Some(entry.location().as_str());
+                                // One location String per row, reused
+                                // for the playing check and the hover
+                                // (was formatted twice).
+                                let location = entry.location();
+                                let is_playing = playing.as_deref() == Some(location.as_str());
                                 if ui.button(if is_playing { "♪" } else { "▶" }).clicked() {
                                     play = Some(idx);
                                 }
                                 if ui
                                     .selectable_label(
                                         selected == Some(idx),
-                                        truncate_ellipsis(
-                                            entry.inner.clone(),
+                                        &*truncate_ellipsis(
+                                            entry.inner.as_str().into(),
                                             label_chars,
                                             label_chars,
                                         ),
                                     )
-                                    .on_hover_text(entry.location())
+                                    .on_hover_text(location)
                                     .clicked()
                                 {
                                     select = Some(idx);

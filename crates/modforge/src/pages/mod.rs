@@ -44,7 +44,7 @@ pub use widgets::{
     grid_row, header, language_selector, load_button, loading_label, loading_placeholder,
     muted_label, muted_small, page_header, path_edit_row, path_pick_button, pick_file, pick_folder,
     primary_button, primary_button_sized, related_row, removable_list, search_field, section_label,
-    truncate_ellipsis, vscroll, vscroll_min, wide_text, PathPick, CFG_RED,
+    truncate_ellipsis, undo_redo_buttons, vscroll, vscroll_min, wide_text, PathPick, CFG_RED,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -121,7 +121,7 @@ pub struct AudioState {
     pub entries: Vec<modforge_core::audio::CollectedAudio>,
     /// Filtered row indices, keyed by search text; cleared when
     /// the entry list is replaced.
-    pub filter_cache: Option<(String, Vec<usize>)>,
+    pub filter_cache: Option<(String, IndexRows)>,
     pub source_label: String,
     pub selected: Option<usize>,
     pub search: String,
@@ -342,7 +342,7 @@ pub struct MaterialsState {
     /// 0 = root material, 1.. = sub-materials.
     pub material_index: usize,
     pub search: String,
-    pub filter_cache: Option<(String, Vec<usize>)>,
+    pub filter_cache: Option<(String, IndexRows)>,
     pub source_label: String,
     pub new_attr_name: String,
     pub new_attr_value: String,
@@ -476,7 +476,7 @@ pub struct AdbState {
     pub entries: Vec<AdbEntryState>,
     pub selected: Option<usize>,
     pub search: String,
-    pub filter_cache: Option<(String, Vec<usize>)>,
+    pub filter_cache: Option<(String, IndexRows)>,
     pub source_label: String,
     pub new_attr_name: String,
     pub new_attr_value: String,
@@ -629,7 +629,7 @@ pub struct ScriptsState {
     pub entry_index: Option<usize>,
     /// Filtered script indices for the virtualized list, keyed by
     /// search text; cleared on reload.
-    pub filtered_cache: Option<(String, Vec<usize>)>,
+    pub filtered_cache: Option<(String, IndexRows)>,
     /// Syntax problems cached by (text hash, text len): the check
     /// ran over the whole editor buffer every frame.
     pub syntax_cache: Option<(u64, usize, Vec<String>)>,

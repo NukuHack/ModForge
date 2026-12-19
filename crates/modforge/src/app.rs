@@ -556,7 +556,7 @@ pub struct App {
     /// Bumped whenever item data may have changed; cache keys include it
     /// so stale filter/bundle results are unrepresentable.
     pub items_generation: u64,
-    pub filter_cache: Option<(FilterKey, Vec<usize>)>,
+    pub filter_cache: Option<(FilterKey, crate::pages::IndexRows)>,
     pub bundle_cache: Option<(BundleKey, Vec<usize>)>,
     pub direct_bundle_cache: Option<(BundleKey, Vec<usize>)>,
     /// Relation index over the current pool, built once per data
@@ -2522,7 +2522,7 @@ mod smoke_tests {
         let mut app = test_app();
         app.scripts.source = crate::pages::ScriptsSource::BaseGame;
         app.scripts.search = String::new();
-        app.scripts.filtered_cache = Some((String::new(), Vec::new()));
+        app.scripts.filtered_cache = Some((String::new(), Default::default()));
         let payload = ScriptsPayload {
             source: crate::pages::ScriptsSource::BaseGame,
             scripts: vec![modforge_core::lua::LuaScript {

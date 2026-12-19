@@ -13,25 +13,28 @@ fn material_mut(file: &mut MaterialFile, index: usize) -> Option<&mut Material> 
     file.material_mut(index)
 }
 
-/// Editable attribute rows; returns true when anything changed.
-/// `remove` collects the row index to delete after the grid.
-fn attr_rows(
-    ui: &mut egui::Ui,
-    _id_prefix: &str,
-    attrs: &mut [(String, String)],
-    remove: &mut Option<usize>,
-) -> bool {
+/// Editable attribute rows; returns true when anything changed,
+/// including a row removed via its ✕ (applied here, after the
+/// rows render — every caller used to repeat that remove dance,
+/// plus pass an unused id prefix two of them `format!`ed per
+/// texture per frame).
+fn attr_rows(ui: &mut egui::Ui, attrs: &mut Vec<(String, String)>) -> bool {
     // Manual rows, not a Grid: a Grid sizes columns to content,
     // so the value column collapsed to a few chars. Row width
     // captured once (see widgets::attr_row).
     let row_width = ui.available_width();
     let mut changed = false;
+    let mut remove = None;
     for (i, (name, value)) in attrs.iter_mut().enumerate() {
         let (row_changed, row_remove) = attr_row(ui, row_width, name, value);
         changed |= row_changed;
         if row_remove {
-            *remove = Some(i);
+            remove = Some(i);
         }
+    }
+    if let Some(i) = remove {
+        attrs.remove(i);
+        changed = true;
     }
     changed
 }
@@ -169,13 +172,13 @@ impl App {
                         for &idx in &indices[range] {
                             let entry = &entries[idx];
                             ui.horizontal(|ui| {
-                                let full = entry.collected.inner.clone();
+                                let full = &entry.collected.inner;
                                 if ui
                                     .selectable_label(
                                         selected == Some(idx),
-                                        truncate_ellipsis(full.clone(), label_chars, label_chars),
+                                        &*truncate_ellipsis(full.into(), label_chars, label_chars),
                                     )
-                                    .on_hover_text(full)
+                                    .on_hover_text(full.as_str())
                                     .clicked()
                                 {
                                     select = Some(idx);
@@ -310,12 +313,7 @@ impl App {
                     return;
                 };
                 ui.label(egui::RichText::new("Attributes").strong());
-                let mut remove = None;
-                changed |= attr_rows(ui, "material_attrs", &mut material.attrs, &mut remove);
-                if let Some(i) = remove {
-                    material.attrs.remove(i);
-                    changed = true;
-                }
+                changed |= attr_rows(ui, &mut material.attrs);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut new_attr_name)
@@ -342,7 +340,7 @@ impl App {
                         MaterialChild::Textures(textures) => {
                             ui.add_space(8.0);
                             ui.label(egui::RichText::new("Textures").strong());
-                            for (ti, texture) in textures.textures.iter_mut().enumerate() {
+                            for texture in &mut textures.textures {
                                 // Texture file is a clickable
                                 // relation to Browser Textures.
                                 let file = texture.file().unwrap_or("").to_owned();
@@ -363,42 +361,17 @@ impl App {
                                         open_texture = Some(file.clone());
                                     }
                                 });
-                                let mut remove = None;
-                                changed |= attr_rows(
-                                    ui,
-                                    &format!("texture_attrs_{ti}"),
-                                    &mut texture.attrs,
-                                    &mut remove,
-                                );
-                                if let Some(i) = remove {
-                                    texture.attrs.remove(i);
-                                    changed = true;
-                                }
+                                changed |= attr_rows(ui, &mut texture.attrs);
                                 if let Some(tex_mod) = &mut texture.tex_mod {
                                     muted_small(ui, "TexMod");
-                                    let mut remove = None;
-                                    changed |= attr_rows(
-                                        ui,
-                                        &format!("texmod_attrs_{ti}"),
-                                        &mut tex_mod.attrs,
-                                        &mut remove,
-                                    );
-                                    if let Some(i) = remove {
-                                        tex_mod.attrs.remove(i);
-                                        changed = true;
-                                    }
+                                    changed |= attr_rows(ui, &mut tex_mod.attrs);
                                 }
                             }
                         }
                         MaterialChild::PublicParams(attrs) => {
                             ui.add_space(8.0);
                             ui.label(egui::RichText::new("PublicParams").strong());
-                            let mut remove = None;
-                            changed |= attr_rows(ui, "public_params", attrs, &mut remove);
-                            if let Some(i) = remove {
-                                attrs.remove(i);
-                                changed = true;
-                            }
+                            changed |= attr_rows(ui, attrs);
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut new_param_name)
@@ -427,12 +400,7 @@ impl App {
                         MaterialChild::VertexDeform { attrs, children } => {
                             ui.add_space(8.0);
                             ui.label(egui::RichText::new("VertexDeform").strong());
-                            let mut remove = None;
-                            changed |= attr_rows(ui, "vertex_deform", attrs, &mut remove);
-                            if let Some(i) = remove {
-                                attrs.remove(i);
-                                changed = true;
-                            }
+                            changed |= attr_rows(ui, attrs);
                             for node in children.iter() {
                                 muted_small(ui, node.summary());
                             }
@@ -441,12 +409,7 @@ impl App {
                         MaterialChild::FeatureSlots(attrs)
                         | MaterialChild::MaterialPropagationFlags(attrs) => {
                             ui.add_space(8.0);
-                            let mut remove = None;
-                            changed |= attr_rows(ui, "feature_block", attrs, &mut remove);
-                            if let Some(i) = remove {
-                                attrs.remove(i);
-                                changed = true;
-                            }
+                            changed |= attr_rows(ui, attrs);
                         }
                         MaterialChild::Decals(decals) => {
                             ui.add_space(8.0);
@@ -455,12 +418,7 @@ impl App {
                                     .strong(),
                             );
                             for attrs in &mut decals.decals {
-                                let mut remove = None;
-                                changed |= attr_rows(ui, "decal", attrs, &mut remove);
-                                if let Some(i) = remove {
-                                    attrs.remove(i);
-                                    changed = true;
-                                }
+                                changed |= attr_rows(ui, attrs);
                             }
                         }
                         MaterialChild::Unknown(node) => {

@@ -57,9 +57,12 @@ pub fn search_field(
 /// Filtered row indices cached by search text, shared by the
 /// Audio/Materials/ADB/Scripts lists (was four copies). Rebuilt
 /// only when the search text changed; callers clear the cache
-/// when the entry list is replaced.
+/// when the entry list is replaced. Rows are `IndexRows` (Arc)
+/// like Files/Lang/Items, so a page whose closures need
+/// `&mut self` clones the Arc instead of taking the cache out
+/// and restoring it (the restore could resurrect stale rows).
 pub fn ensure_filtered<T>(
-    cache: &mut Option<(String, Vec<usize>)>,
+    cache: &mut Option<(String, super::IndexRows)>,
     search: &str,
     entries: &[T],
     matches: impl Fn(&T, &str) -> bool,
@@ -67,13 +70,55 @@ pub fn ensure_filtered<T>(
     if cache.as_ref().is_some_and(|(text, _)| text == search) {
         return;
     }
-    let indices = entries
+    let indices: Vec<usize> = entries
         .iter()
         .enumerate()
         .filter(|(_, e)| matches(e, search))
         .map(|(i, _)| i)
         .collect();
-    *cache = Some((search.to_owned(), indices));
+    *cache = Some((search.to_owned(), indices.into()));
+}
+
+/// Undo/Redo buttons + Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, shared
+/// by the item/lang editors, STORM and Config (was three
+/// copies). Buttons render inline in the caller's row; `hint`
+/// adds the muted shortcut note after them. Keys are consumed
+/// only when no text field has focus (focused fields keep
+/// egui's own undo), and consumed even when the matching
+/// direction is unavailable, as all three copies did.
+/// Returns `(do_undo, do_redo)`; both can be true (button +
+/// key in one frame) and callers let undo win, as before.
+pub fn undo_redo_buttons(
+    ui: &mut egui::Ui,
+    undo_label: &str,
+    redo_label: &str,
+    can_undo: bool,
+    can_redo: bool,
+    hint: Option<&str>,
+) -> (bool, bool) {
+    let mut do_undo = ui
+        .add_enabled(can_undo, egui::Button::new(undo_label))
+        .clicked();
+    let mut do_redo = ui
+        .add_enabled(can_redo, egui::Button::new(redo_label))
+        .clicked();
+    if let Some(hint) = hint {
+        ui.label(egui::RichText::new(hint).color(MUTED).size(11.0));
+    }
+    if ui.ctx().memory(|m| m.focused().is_none()) {
+        let (u, r) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Z,
+                ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
+            )
+        });
+        do_undo |= u && can_undo;
+        do_redo |= r && can_redo;
+    }
+    (do_undo, do_redo)
 }
 
 pub fn header(ui: &mut egui::Ui, text: &str) {
@@ -215,13 +260,40 @@ pub fn vscroll_min(id_salt: &'static str, min_height: f32, max_height: f32) -> e
     vscroll(id_salt, max_height).min_scrolled_height(min_height)
 }
 
-pub fn truncate_ellipsis(mut text: String, limit: usize, keep: usize) -> String {
-    if text.chars().count() > limit {
-        let end = text.char_indices().nth(keep).map_or(text.len(), |(i, _)| i);
-        text.truncate(end);
-        text.push('…');
+/// Truncate to `keep` chars + '…' when longer than `limit`
+/// chars. Takes/returns `Cow`: borrowed row labels that fit
+/// (the common case) allocate nothing — callers used to clone
+/// the full path per visible row per frame just to pass it in,
+/// plus a second clone for the hover text. Owned input that
+/// fits is returned as-is, so `format!` callers don't copy.
+pub fn truncate_ellipsis(
+    text: std::borrow::Cow<'_, str>,
+    limit: usize,
+    keep: usize,
+) -> std::borrow::Cow<'_, str> {
+    // One pass: byte offset where char `keep` starts, and
+    // whether a char past `limit` exists.
+    let mut keep_end = text.len();
+    let mut over = false;
+    for (n, (i, _)) in text.char_indices().enumerate() {
+        if n == keep {
+            keep_end = i;
+        }
+        // Char index `limit` existing means count > limit.
+        if n >= limit {
+            over = true;
+            if n >= keep {
+                break;
+            }
+        }
     }
-    text
+    if !over {
+        return text;
+    }
+    let mut text = text.into_owned();
+    text.truncate(keep_end);
+    text.push('…');
+    text.into()
 }
 
 /// One Related row: class, clickable label, muted detail.
@@ -730,7 +802,7 @@ pub fn load_button(ui: &mut egui::Ui, text: &str) -> bool {
 
 #[cfg(test)]
 mod pure_logic_tests {
-    use super::{cfg_format_number, cfg_line_matches, cfg_numeric_step};
+    use super::{cfg_format_number, cfg_line_matches, cfg_numeric_step, truncate_ellipsis};
     use modforge_core::cfg::{CfgLine, CfgLineAnalysis, DuplicateState};
 
     fn analysis() -> CfgLineAnalysis {
@@ -763,6 +835,24 @@ mod pure_logic_tests {
         let raw = CfgLine::Raw("; just a comment ő".into());
         assert!(cfg_line_matches(&raw, &analysis(), "comment"));
         assert!(!cfg_line_matches(&raw, &analysis(), "setting"));
+    }
+
+    #[test]
+    fn truncate_ellipsis_borrows_when_it_fits() {
+        use std::borrow::Cow;
+        // Exactly `limit` chars fits; one more truncates.
+        assert!(matches!(
+            truncate_ellipsis("őőő".into(), 3, 3),
+            Cow::Borrowed("őőő")
+        ));
+        assert_eq!(truncate_ellipsis("őőőő".into(), 3, 3), "őőő…");
+        assert_eq!(truncate_ellipsis("abcdef".into(), 5, 4), "abcd…");
+        assert_eq!(truncate_ellipsis("".into(), 5, 4), "");
+        // Owned input that fits comes back without a copy.
+        assert!(matches!(
+            truncate_ellipsis(Cow::Owned("abc".to_owned()), 5, 4),
+            Cow::Owned(_)
+        ));
     }
 
     #[test]

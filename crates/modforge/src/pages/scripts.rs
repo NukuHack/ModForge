@@ -142,12 +142,15 @@ impl App {
         // is 26k scripts, laying out every row per frame (the old
         // code) made this tab slower than Localization.
         self.ensure_scripts_filtered();
-        let filtered = self
+        // Arc clone, like Lang: taking the cache out for the
+        // frame and restoring it afterwards cloned the search
+        // text every frame and could resurrect pre-reload rows
+        // under the same key if a reload landed mid-frame.
+        let filtered: super::IndexRows = self
             .scripts
             .filtered_cache
-            .take()
-            .map(|(_, indices)| indices)
-            .unwrap_or_default();
+            .as_ref()
+            .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
         let mut open: Option<usize> = None;
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
@@ -193,9 +196,10 @@ impl App {
                             };
                             let selected = self.scripts.selected == Some(i);
                             let full = format!("{}{tag}", script.inner);
-                            let label = truncate_ellipsis(full.clone(), label_chars, label_chars);
+                            let label =
+                                truncate_ellipsis(full.as_str().into(), label_chars, label_chars);
                             if ui
-                                .selectable_label(selected, label)
+                                .selectable_label(selected, &*label)
                                 .on_hover_text(full)
                                 .clicked()
                             {
@@ -222,7 +226,11 @@ impl App {
                     );
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(truncate_ellipsis(full.clone(), 110, 109))
+                            egui::RichText::new(&*truncate_ellipsis(
+                                full.as_str().into(),
+                                110,
+                                109,
+                            ))
                                 .monospace()
                                 .color(MUTED),
                         )
@@ -344,16 +352,6 @@ impl App {
             } else {
                 self.scripts_reload();
             }
-        }
-        // Restore the filtered cache taken for this frame. The
-        // async collect lands in poll_jobs (filtered_cache =
-        // None there), so the next frame rebuilds it — the old
-        // synchronous reload cleared it mid-frame and this
-        // restore resurrected the pre-load empty indices under
-        // the same search key, leaving the list empty until
-        // the search text changed.
-        if self.scripts.filtered_cache.is_none() {
-            self.scripts.filtered_cache = Some((self.scripts.search.clone(), filtered));
         }
         self.scripts.mod_id = mod_id;
         if let Some(i) = open {
@@ -552,11 +550,14 @@ impl App {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(440.0);
                     for (i, item) in comp.items.iter().enumerate().skip(start).take(12) {
-                        let label =
-                            truncate_ellipsis(format!("{}  {}", item.insert, item.detail), 64, 63);
+                        let label = truncate_ellipsis(
+                            format!("{}  {}", item.insert, item.detail).into(),
+                            64,
+                            63,
+                        );
                         let resp = ui.selectable_label(
                             i == selected,
-                            egui::RichText::new(label).monospace().size(12.5),
+                            egui::RichText::new(&*label).monospace().size(12.5),
                         );
                         if resp.hovered() {
                             hovered = Some(i);
@@ -701,9 +702,10 @@ impl App {
                             };
                             let selected = *entity_selected == Some(i);
                             let full = format!("{}{tag}", ent.name);
-                            let label = truncate_ellipsis(full.clone(), label_chars, label_chars);
+                            let label =
+                                truncate_ellipsis(full.as_str().into(), label_chars, label_chars);
                             if ui
-                                .selectable_label(selected, label)
+                                .selectable_label(selected, &*label)
                                 .on_hover_text(format!("{}\n{}", ent.inner, full))
                                 .clicked()
                             {
@@ -719,9 +721,13 @@ impl App {
                 if let Some(ent) = entity_selected.and_then(|i| entities.get(i)) {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(truncate_ellipsis(ent.inner.clone(), 110, 109))
-                                .monospace()
-                                .color(MUTED),
+                            egui::RichText::new(&*truncate_ellipsis(
+                                ent.inner.as_str().into(),
+                                110,
+                                109,
+                            ))
+                            .monospace()
+                            .color(MUTED),
                         )
                         .truncate(),
                     )

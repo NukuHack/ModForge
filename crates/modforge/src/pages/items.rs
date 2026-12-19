@@ -148,12 +148,17 @@ impl App {
             search_field(ui, &mut self.item_search, &hint, 260.0, Some("item_search"));
         });
         ui.add_space(8.0);
-        // Take the cached indices out for the frame: the list and
-        // detail closures need &mut self, so a plain &[usize] borrow
-        // of the cache cannot span them. Restored below if the key
-        // still matches (detail actions may bump the generation).
+        // Arc-clone the cached indices for the frame: the list
+        // and detail closures need &mut self, so a plain
+        // &[usize] borrow of the cache cannot span them. (Was
+        // take + restore-if-key-still-matches; the Load-button
+        // early return below dropped the cache entirely.)
         self.ensure_filtered_item_indices();
-        let Some((filter_key, items)) = self.filter_cache.take() else {
+        let Some(items) = self
+            .filter_cache
+            .as_ref()
+            .map(|(_, indices)| indices.clone())
+        else {
             return;
         };
         // A mod's items arrive with the mod scan (a selectable mod
@@ -206,7 +211,7 @@ impl App {
                                         item.entry.class,
                                         item.display_label_ref()
                                     );
-                                    let label = truncate_ellipsis(text, 52, 52);
+                                    let label = truncate_ellipsis(text.into(), 52, 52).into_owned();
                                     (selected, label, item.icon_id_ref().map(str::to_owned))
                                 };
                                 ui.horizontal(|ui| {
@@ -238,10 +243,6 @@ impl App {
         });
         if load_clicked {
             self.load_base_items();
-            return;
-        }
-        if self.filter_cache.is_none() && self.filter_key_matches(&filter_key) {
-            self.filter_cache = Some((filter_key, items));
         }
     }
 
@@ -299,7 +300,7 @@ impl App {
             .map(|(idx, _)| idx)
             .collect();
         indices.sort_by(|&a, &b| source[a].id.cmp(&source[b].id));
-        self.filter_cache = Some((key, indices));
+        self.filter_cache = Some((key, indices.into()));
     }
 
     pub(super) fn relation_cache_fresh(&self) -> bool {
@@ -563,7 +564,7 @@ impl App {
                         .enumerate()
                         .map(|(index, attr)| {
                             let value = attr.display_value();
-                            let shown = truncate_ellipsis(value, 300, 300);
+                            let shown = truncate_ellipsis(value.into(), 300, 300).into_owned();
                             let copy_xml = matches!(
                                 &attr.value,
                                 modforge_core::model::AttrValue::XmlNode(node)

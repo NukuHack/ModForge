@@ -10,7 +10,7 @@ use crate::app::{
 };
 use crate::pages::{
     card, danger_button, header, language_selector, primary_button, removable_list, section_label,
-    vscroll_min,
+    undo_redo_buttons, vscroll_min,
 };
 use indexmap::IndexMap;
 use modforge_core::catalog::field_info;
@@ -537,41 +537,23 @@ impl App {
                 (e.history.can_undo(), e.history.can_redo())
             }),
         };
-        let no_focus = ui.ctx().memory(|m| m.focused().is_none());
-        let (undo_key, redo_key) = if no_focus {
-            ui.input_mut(|i| {
-                (
-                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
-                    i.consume_key(
-                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                        egui::Key::Z,
-                    ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
-                )
-            })
-        } else {
-            (false, false)
-        };
-        let mut do_undo = undo_key && can_undo;
-        let mut do_redo = redo_key && can_redo;
+        let (undo_label, redo_label, hint) = (
+            self.tr("ui_undo"),
+            self.tr("ui_redo"),
+            self.tr("ui_undo_hint"),
+        );
+        let mut action = (false, false);
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(can_undo, egui::Button::new(self.t("ui_undo")))
-                .clicked()
-            {
-                do_undo = true;
-            }
-            if ui
-                .add_enabled(can_redo, egui::Button::new(self.t("ui_redo")))
-                .clicked()
-            {
-                do_redo = true;
-            }
-            ui.label(
-                egui::RichText::new(self.t("ui_undo_hint"))
-                    .color(MUTED)
-                    .size(11.0),
+            action = undo_redo_buttons(
+                ui,
+                &undo_label,
+                &redo_label,
+                can_undo,
+                can_redo,
+                Some(&hint),
             );
         });
+        let (do_undo, do_redo) = action;
         if do_undo || do_redo {
             match kind {
                 EditorKind::Item => {
@@ -856,25 +838,9 @@ impl App {
             let (can_undo, can_redo) = self.storm_editor.as_ref().map_or((false, false), |e| {
                 (e.history.can_undo(), e.history.can_redo())
             });
-            let mut do_undo = ui
-                .add_enabled(can_undo, egui::Button::new(self.t("ui_undo")))
-                .clicked();
-            let mut do_redo = ui
-                .add_enabled(can_redo, egui::Button::new(self.t("ui_redo")))
-                .clicked();
-            if ui.ctx().memory(|m| m.focused().is_none()) {
-                let (u, r) = ui.input_mut(|i| {
-                    (
-                        i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
-                        i.consume_key(
-                            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                            egui::Key::Z,
-                        ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
-                    )
-                });
-                do_undo |= u && can_undo;
-                do_redo |= r && can_redo;
-            }
+            let (undo_label, redo_label) = (self.tr("ui_undo"), self.tr("ui_redo"));
+            let (do_undo, do_redo) =
+                undo_redo_buttons(ui, &undo_label, &redo_label, can_undo, can_redo, None);
             if (do_undo || do_redo)
                 && let Some(editor) = &mut self.storm_editor
             {

@@ -265,8 +265,8 @@ impl App {
                                 if ui
                                     .selectable_label(
                                         selected == Some(idx),
-                                        truncate_ellipsis(
-                                            entry.inner.clone(),
+                                        &*truncate_ellipsis(
+                                            entry.inner.as_str().into(),
                                             label_chars,
                                             label_chars,
                                         ),
