@@ -365,6 +365,11 @@ impl PendingFileWrite {
     }
 }
 
+/// Filtered index rows, shared by refcount: cloning the
+/// ~1M-row subset Vec per search keystroke was the slow
+/// Files/Textures search.
+pub type IndexRows = std::sync::Arc<[usize]>;
+
 #[derive(Default)]
 pub struct FilesState {
     pub source: FilesSource,
@@ -377,7 +382,7 @@ pub struct FilesState {
     pub search: String,
     /// Extension/kind filter text (`xml`, `dds`, `XML`, …).
     pub type_filter: String,
-    pub filter_cache: Option<((String, String), Vec<usize>)>,
+    pub filter_cache: Option<((String, String), IndexRows)>,
     pub source_label: String,
     pub detail: Option<FileDetail>,
     /// Entry `detail` belongs to: the Generic detail of a
@@ -393,7 +398,7 @@ pub struct FilesState {
     /// Type-filtered index subset, cached by type text so
     /// search keystrokes scan only that subset (Textures
     /// preset over the full ~1M index was the slow search).
-    pub type_cache: Option<(String, Vec<usize>)>,
+    pub type_cache: Option<(String, IndexRows)>,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
     pub pending_write: Option<PendingFileWrite>,

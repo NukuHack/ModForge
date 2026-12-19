@@ -55,12 +55,16 @@ fn hex_dump(bytes: &[u8]) -> String {
 /// index while path search was parallel over a subset,
 /// which is why typing in the type field felt slow.
 fn filter_indices(
-    base: Vec<usize>,
+    base: &[usize],
     entries: &[IndexedFile],
     pred: &(dyn Fn(&IndexedFile) -> bool + Sync),
 ) -> Vec<usize> {
     if base.len() <= 40_000 {
-        return base.into_iter().filter(|&i| pred(&entries[i])).collect();
+        return base
+            .iter()
+            .copied()
+            .filter(|&i| pred(&entries[i]))
+            .collect();
     }
     let workers = std::thread::available_parallelism()
         .map_or(4, std::num::NonZeroUsize::get)
@@ -165,27 +169,24 @@ impl App {
             .is_none_or(|(key, _)| *key != self.files.type_filter)
         {
             let filter = TypeFilter::parse(&self.files.type_filter);
-            let subset: Vec<usize> = if filter.is_empty() {
-                (0..self.files.entries.len()).collect()
+            let all: Vec<usize> = (0..self.files.entries.len()).collect();
+            let subset: std::sync::Arc<[usize]> = if filter.is_empty() {
+                all.into()
             } else {
-                filter_indices(
-                    (0..self.files.entries.len()).collect(),
-                    &self.files.entries,
-                    &|e| filter.matches(e),
-                )
+                filter_indices(&all, &self.files.entries, &|e| filter.matches(e)).into()
             };
             self.files.type_cache = Some((self.files.type_filter.clone(), subset));
             self.files.filter_cache = None;
         }
-        let filter_key = (self.files.search.clone(), self.files.type_filter.clone());
         if self
             .files
             .filter_cache
             .as_ref()
-            .is_none_or(|(key, _)| *key != filter_key)
+            .is_none_or(|(key, _)| key.0 != self.files.search || key.1 != self.files.type_filter)
         {
+            let filter_key = (self.files.search.clone(), self.files.type_filter.clone());
             let needle = self.files.search.trim().to_owned();
-            let reuse: Option<Vec<usize>> =
+            let reuse: Option<std::sync::Arc<[usize]>> =
                 self.files
                     .filter_cache
                     .as_ref()
@@ -193,20 +194,21 @@ impl App {
                         (old_type == &self.files.type_filter
                             && !old_search.is_empty()
                             && self.files.search.starts_with(old_search.as_str()))
-                        .then(|| indices.clone())
+                        .then(|| std::sync::Arc::clone(indices))
                     });
-            let base: Vec<usize> = match reuse {
+            // Arc clones: a keystroke over the ~1M index
+            // used to memcpy the whole subset Vec.
+            let base: std::sync::Arc<[usize]> = match reuse {
                 Some(previous) => previous,
-                None => self
-                    .files
-                    .type_cache
-                    .as_ref()
-                    .map_or_else(Vec::new, |(_, subset)| subset.clone()),
+                None => self.files.type_cache.as_ref().map_or_else(
+                    || std::sync::Arc::from([]),
+                    |(_, subset)| std::sync::Arc::clone(subset),
+                ),
             };
-            let indices: Vec<usize> = if needle.is_empty() {
+            let indices: std::sync::Arc<[usize]> = if needle.is_empty() {
                 base
             } else {
-                filter_indices(base, &self.files.entries, &|e| e.matches_path(&needle))
+                filter_indices(&base, &self.files.entries, &|e| e.matches_path(&needle)).into()
             };
             self.files.filter_cache = Some((filter_key, indices));
         }

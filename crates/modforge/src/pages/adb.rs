@@ -895,7 +895,7 @@ impl App {
                 self.adb.source = source;
             }
         }
-        if self.adb.dirty {
+        if self.adb.dirty || self.files.dirty() {
             self.confirm_discard(crate::app::PendingDiscard::LoadAdb(path, label));
             return;
         }

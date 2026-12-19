@@ -1273,8 +1273,29 @@ impl App {
             &mut self.files.loaded_source,
             &mut self.adb.loaded_source,
             &mut self.audio.loaded_source,
+            &mut self.materials.pending_source,
+            &mut self.files.pending_source,
+            &mut self.adb.pending_source,
         ] {
             *loaded = loaded.map(|s| s.remapped(remap));
+        }
+        // Saved per-kind Browser states carry their own
+        // source/selection: remap them too, or returning to
+        // a kind restores whichever mod now sits at the old
+        // index. A vanished mod clears its saved selection.
+        for state in &mut self.browser.file_states {
+            let before = state.source;
+            state.source = state.source.remapped(remap);
+            if state.source != before {
+                state.selected = None;
+            }
+        }
+        for state in &mut self.browser.item_states {
+            let before = state.source;
+            state.source = remap(state.source);
+            if state.source != before {
+                state.selected = None;
+            }
         }
         if let Some(e) = &mut self.item_editor {
             e.source = remap(e.source);
@@ -1899,47 +1920,70 @@ impl App {
                     }
                 }
                 JobMsg::MaterialsLoaded(source, label, entries, skipped) => {
-                    if skipped > 0 {
-                        self.warn(format!(
-                            "{skipped} material source(s) unreadable/unparseable and skipped."
-                        ));
+                    // Edits made while loading win over the
+                    // landing result (Specific or Generic).
+                    if self.materials.dirty || self.files.dirty() {
+                        self.warn(
+                            "Materials load finished, but unsaved edits made meanwhile were kept — load again to discard them"
+                                .to_owned(),
+                        );
+                    } else {
+                        if skipped > 0 {
+                            self.warn(format!(
+                                "{skipped} material source(s) unreadable/unparseable and skipped."
+                            ));
+                        }
+                        self.materials.entries = entries;
+                        self.materials.selected = (!self.materials.entries.is_empty()).then_some(0);
+                        self.materials.material_index = 0;
+                        self.materials.filter_cache = None;
+                        self.materials.source_label = label;
+                        self.materials.loaded_source = Some(source);
+                        self.materials.dirty = false;
                     }
-                    self.materials.entries = entries;
-                    self.materials.selected = (!self.materials.entries.is_empty()).then_some(0);
-                    self.materials.material_index = 0;
-                    self.materials.filter_cache = None;
-                    self.materials.source_label = label;
-                    self.materials.loaded_source = Some(source);
-                    self.materials.dirty = false;
                 }
                 JobMsg::FilesLoaded(source, label, entries, skipped) => {
-                    if skipped > 0 {
-                        self.warn(format!(
-                            "{skipped} pak(s) unreadable and skipped in the file index."
-                        ));
+                    if self.files.dirty() {
+                        self.warn(
+                            "Files load finished, but unsaved edits made meanwhile were kept — load again to discard them"
+                                .to_owned(),
+                        );
+                    } else {
+                        if skipped > 0 {
+                            self.warn(format!(
+                                "{skipped} pak(s) unreadable and skipped in the file index."
+                            ));
+                        }
+                        self.files.entries = entries;
+                        self.files.selected = None;
+                        self.files.detail = None;
+                        self.files.detail_pending = None;
+                        self.files.detail_entry = None;
+                        self.files.type_cache = None;
+                        self.files.filter_cache = None;
+                        self.files.source_label = label;
+                        self.files.loaded_source = Some(source);
                     }
-                    self.files.entries = entries;
-                    self.files.selected = None;
-                    self.files.detail = None;
-                    self.files.detail_pending = None;
-                    self.files.detail_entry = None;
-                    self.files.type_cache = None;
-                    self.files.filter_cache = None;
-                    self.files.source_label = label;
-                    self.files.loaded_source = Some(source);
                 }
                 JobMsg::AdbLoaded(source, label, entries, skipped) => {
-                    if skipped > 0 {
-                        self.warn(format!(
-                            "{skipped} .adb source(s) unreadable/unparseable and skipped."
-                        ));
+                    if self.adb.dirty || self.files.dirty() {
+                        self.warn(
+                            "ADB load finished, but unsaved edits made meanwhile were kept — load again to discard them"
+                                .to_owned(),
+                        );
+                    } else {
+                        if skipped > 0 {
+                            self.warn(format!(
+                                "{skipped} .adb source(s) unreadable/unparseable and skipped."
+                            ));
+                        }
+                        self.adb.entries = entries;
+                        self.adb.selected = (!self.adb.entries.is_empty()).then_some(0);
+                        self.adb.filter_cache = None;
+                        self.adb.source_label = label;
+                        self.adb.loaded_source = Some(source);
+                        self.adb.dirty = false;
                     }
-                    self.adb.entries = entries;
-                    self.adb.selected = (!self.adb.entries.is_empty()).then_some(0);
-                    self.adb.filter_cache = None;
-                    self.adb.source_label = label;
-                    self.adb.loaded_source = Some(source);
-                    self.adb.dirty = false;
                 }
                 JobMsg::SkinPatchDone(result) => match result {
                     Ok(msg) => self.success(msg),

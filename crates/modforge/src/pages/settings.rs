@@ -494,6 +494,9 @@ impl App {
                 }
                 self.scripts.scripts.clear();
                 self.scripts.entities.clear();
+                self.scripts.entities_loaded = false;
+                self.scripts.entity_selected = None;
+                self.scripts.filtered_cache = None;
                 self.scripts.selected = None;
                 self.scripts.text.clear();
                 self.scripts.loaded = false;

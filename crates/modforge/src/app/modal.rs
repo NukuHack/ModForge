@@ -328,44 +328,70 @@ impl App {
                 self.clear_config_subdir("Backups", "ui_backups_cleared");
             }
             ConfirmAction::DiscardPending => {
-                // Clear the dirty flags the pending action would
-                // overwrite, then run it through the normal entry
-                // points (their guards now see clean state).
-                if let Some(editor) = &mut self.item_editor {
-                    editor.dirty = false;
-                }
-                if let Some(editor) = &mut self.lang_editor {
-                    editor.dirty = false;
-                }
-                if let Some(editor) = &mut self.storm_editor {
-                    editor.dirty = false;
-                }
-                self.scripts.dirty = false;
-                // Reset forms to their saved state so the pending
-                // open's own dirty guard does not prompt again.
-                if let Some(m) = self.edit_mod.and_then(|i| self.forge.as_ref()?.mods.get(i)) {
-                    self.mod_form = crate::pages::ModForm::from_mod(m);
-                }
-                if let Some(forge) = &self.forge {
-                    self.settings = forge.user_config.clone();
-                }
+                // Clear only the dirty state this pending
+                // action overwrites: clearing every editor
+                // marked unrelated unsaved work clean, so it
+                // could later be discarded without prompting.
                 match self.pending_discard.take() {
                     Some(PendingDiscard::OpenItemEditor(item, source)) => {
+                        // Same-kind editor only (the other kind
+                        // is retained, not overwritten).
+                        if item.is_storm() {
+                            if let Some(editor) = &mut self.storm_editor {
+                                editor.dirty = false;
+                            }
+                        } else if let Some(editor) = &mut self.item_editor {
+                            editor.dirty = false;
+                        }
                         self.open_item_editor(item, source);
                     }
                     Some(PendingDiscard::OpenLangEditorItem(item)) => {
+                        if let Some(editor) = &mut self.lang_editor {
+                            editor.dirty = false;
+                        }
                         self.open_lang_editor_item(&item);
                     }
                     Some(PendingDiscard::OpenLangEditorStandalone(key, value)) => {
+                        if let Some(editor) = &mut self.lang_editor {
+                            editor.dirty = false;
+                        }
                         self.open_lang_editor_standalone(key, value);
                     }
-                    Some(PendingDiscard::OpenScript(index)) => self.scripts_open(index),
-                    Some(PendingDiscard::ReloadScripts) => self.scripts_reload(),
-                    Some(PendingDiscard::OpenModEdit(index)) => self.open_mod_edit(index),
-                    Some(PendingDiscard::OpenSettings) => self.open_settings(),
-                    Some(PendingDiscard::NewMod) => self.new_mod(),
+                    Some(PendingDiscard::OpenScript(index)) => {
+                        self.scripts.dirty = false;
+                        self.scripts_open(index);
+                    }
+                    Some(PendingDiscard::ReloadScripts) => {
+                        self.scripts.dirty = false;
+                        self.scripts_reload();
+                    }
+                    Some(PendingDiscard::OpenModEdit(index)) => {
+                        if let Some(m) =
+                            self.edit_mod.and_then(|i| self.forge.as_ref()?.mods.get(i))
+                        {
+                            self.mod_form = crate::pages::ModForm::from_mod(m);
+                        }
+                        self.open_mod_edit(index);
+                    }
+                    Some(PendingDiscard::OpenSettings) => {
+                        if let Some(forge) = &self.forge {
+                            self.settings = forge.user_config.clone();
+                        }
+                        self.open_settings();
+                    }
+                    Some(PendingDiscard::NewMod) => {
+                        if let Some(m) =
+                            self.edit_mod.and_then(|i| self.forge.as_ref()?.mods.get(i))
+                        {
+                            self.mod_form = crate::pages::ModForm::from_mod(m);
+                        }
+                        self.new_mod();
+                    }
                     Some(PendingDiscard::LoadMaterials(path, label)) => {
                         self.materials.dirty = false;
+                        if let Some(detail) = &mut self.files.detail {
+                            detail.dirty = false;
+                        }
                         self.load_materials_from(path, label);
                     }
                     Some(PendingDiscard::LoadFiles(path, label)) => {
@@ -376,6 +402,9 @@ impl App {
                     }
                     Some(PendingDiscard::LoadAdb(path, label)) => {
                         self.adb.dirty = false;
+                        if let Some(detail) = &mut self.files.detail {
+                            detail.dirty = false;
+                        }
                         self.load_adb_from(path, label);
                     }
                     Some(PendingDiscard::OpenFile(index)) => {

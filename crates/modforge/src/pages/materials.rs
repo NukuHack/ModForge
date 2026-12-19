@@ -521,7 +521,7 @@ impl App {
                 self.materials.source = source;
             }
         }
-        if self.materials.dirty {
+        if self.materials.dirty || self.files.dirty() {
             self.confirm_discard(crate::app::PendingDiscard::LoadMaterials(path, label));
             return;
         }

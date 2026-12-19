@@ -22,6 +22,11 @@ impl App {
     pub(super) fn open_relation(&mut self, link: &super::AttrLink) {
         use super::AttrLink;
         let basename = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_owned();
+        // Relations originate from the item's source: the
+        // target kind's selector moves there too, and rows
+        // auto-select only when that source is the loaded
+        // one (never a base-game namesake for a mod item).
+        let origin = super::PageSource::from_mod_index(self.item_source);
         match link {
             AttrLink::Item(id) => {
                 self.set_browser(BrowserKind::Items, BrowserView::Specific);
@@ -39,10 +44,7 @@ impl App {
                 self.set_browser(BrowserKind::Localization, BrowserView::Specific);
             }
             AttrLink::Texture(icon) => {
-                let source = match self.item_source {
-                    Some(i) => super::PageSource::Mod(i),
-                    None => super::PageSource::BaseGame,
-                };
+                let source = origin;
                 self.set_browser(BrowserKind::Textures, BrowserView::Specific);
                 self.files.source = source;
                 self.files.search = basename(icon);
@@ -65,10 +67,11 @@ impl App {
             }
             AttrLink::File(path) => {
                 self.set_browser(BrowserKind::Files, BrowserView::Generic);
+                self.files.source = origin;
                 self.files.search = basename(path);
                 self.files.type_filter.clear();
                 self.files.filter_cache = None;
-                if self.files.loaded_source.is_some() {
+                if self.files.loaded_source == Some(origin) {
                     let needle = path.replace('\\', "/");
                     let found = self.files.entries.iter().position(|e| {
                         modforge_core::util::ends_with_ignore_case(
@@ -85,7 +88,8 @@ impl App {
                 self.audio.search = basename(name);
                 self.audio.filter_cache = None;
                 self.set_browser(BrowserKind::Audio, BrowserView::Specific);
-                if self.audio.loaded_source.is_some() {
+                self.audio.source = origin;
+                if self.audio.loaded_source == Some(origin) {
                     let needle = basename(name);
                     self.audio.selected =
                         self.audio.entries.iter().position(|e| {
@@ -96,12 +100,15 @@ impl App {
             AttrLink::Script(name) => {
                 self.scripts.search = basename(name);
                 self.set_browser(BrowserKind::Scripts, BrowserView::Specific);
+                self.scripts.source = super::ScriptsSource::from_mod_index(self.item_source);
+                self.scripts.loaded = self.scripts.loaded_source == Some(self.scripts.source);
             }
             AttrLink::Material(path) => {
                 self.materials.search = basename(path);
                 self.materials.filter_cache = None;
                 self.set_browser(BrowserKind::Materials, BrowserView::Specific);
-                if self.materials.loaded_source.is_some() {
+                self.materials.source = origin;
+                if self.materials.loaded_source == Some(origin) {
                     let needle = basename(path);
                     self.materials.selected = self.materials.entries.iter().position(|e| {
                         modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)
@@ -112,7 +119,8 @@ impl App {
                 self.adb.search = basename(name);
                 self.adb.filter_cache = None;
                 self.set_browser(BrowserKind::Adb, BrowserView::Specific);
-                if self.adb.loaded_source.is_some() {
+                self.adb.source = origin;
+                if self.adb.loaded_source == Some(origin) {
                     let needle = basename(name);
                     self.adb.selected = self.adb.entries.iter().position(|e| {
                         modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)

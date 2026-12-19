@@ -183,7 +183,9 @@ impl App {
                     filtered.len(),
                     |ui, range| {
                         for &i in &filtered[range] {
-                            let script = &self.scripts.scripts[i];
+                            let Some(script) = self.scripts.scripts.get(i) else {
+                                continue;
+                            };
                             let tag = if self.scripts.entry_index == Some(i) {
                                 " ★"
                             } else if script.loose.is_none() {
@@ -585,7 +587,11 @@ impl App {
     /// made first and the Lua second, with made-up names throughout.
     pub(super) fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str, generic: bool) {
         use modforge_core::entities::{default_script_path, normalize_script_path};
-        if !self.scripts.entities_loaded {
+        // Entities belong to loaded_source: after a selector
+        // switch the previous mod's entities must not render
+        // (or save) under the new source.
+        if !self.scripts.entities_loaded || self.scripts.loaded_source != Some(self.scripts.source)
+        {
             // Tab switch does not load either: explicit click.
             // Load button in the left list area, like the
             // Scripts tab and Materials/Files/ADB/Audio.
@@ -861,6 +867,10 @@ impl App {
     }
 
     pub(super) fn entity_save(&mut self, mod_id: &str) {
+        if self.scripts.loaded_source != Some(self.scripts.source) {
+            self.warn("Load this source before saving".to_owned());
+            return;
+        }
         if self.scripts.dirty {
             self.warn(
                 "Unsaved script changes: save the script before entity changes reload it."
@@ -909,6 +919,10 @@ impl App {
     }
 
     pub(super) fn entity_create(&mut self, mod_id: &str) {
+        if self.scripts.loaded_source != Some(self.scripts.source) {
+            self.warn("Load this source before creating".to_owned());
+            return;
+        }
         if self.scripts.dirty {
             self.warn(
                 "Unsaved script changes: save the script before entity changes reload it."
@@ -967,6 +981,10 @@ impl App {
     /// Create the selected entity's Lua from the entity template and
     /// open it in the script editor immediately.
     pub(super) fn entity_create_script(&mut self, mod_id: &str) {
+        if self.scripts.loaded_source != Some(self.scripts.source) {
+            self.warn("Load this source before creating".to_owned());
+            return;
+        }
         if self.scripts.dirty {
             self.warn(
                 "Unsaved script changes: save the script before creating another.".to_owned(),
@@ -1151,6 +1169,12 @@ impl App {
     /// (filtering 26k paths per frame was the other half of the
     /// list lag; the rows themselves are virtualized).
     pub(crate) fn ensure_scripts_filtered(&mut self) {
+        if !self.scripts.loaded {
+            // Stale indices into a cleared/unloaded list
+            // panicked the row render; not-loaded = no rows.
+            self.scripts.filtered_cache = None;
+            return;
+        }
         ensure_filtered(
             &mut self.scripts.filtered_cache,
             &self.scripts.search,
