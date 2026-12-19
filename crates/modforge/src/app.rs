@@ -1244,28 +1244,20 @@ impl App {
             new_ids.iter().position(|n| n == id)
         };
         self.edit_mod = remap(self.edit_mod);
-        self.files.clone_mod = remap(self.files.clone_mod);
-        if let Some(index) = remap(self.files.source.mod_index()) {
-            self.files.source = crate::pages::FilesSource::Mod(index);
-        } else if self.files.source.mod_index().is_some() {
-            self.files.source = crate::pages::FilesSource::BaseGame;
+        for clone_mod in [
+            &mut self.files.clone_mod,
+            &mut self.adb.clone_mod,
+            &mut self.audio.clone_mod,
+        ] {
+            *clone_mod = remap(*clone_mod);
         }
-        if let Some(index) = remap(self.materials.source.mod_index()) {
-            self.materials.source = crate::pages::MaterialsSource::Mod(index);
-        } else if self.materials.source.mod_index().is_some() {
-            self.materials.source = crate::pages::MaterialsSource::BaseGame;
-        }
-        self.adb.clone_mod = remap(self.adb.clone_mod);
-        if let Some(index) = remap(self.adb.source.mod_index()) {
-            self.adb.source = crate::pages::AdbSource::Mod(index);
-        } else if self.adb.source.mod_index().is_some() {
-            self.adb.source = crate::pages::AdbSource::BaseGame;
-        }
-        self.audio.clone_mod = remap(self.audio.clone_mod);
-        if let Some(index) = remap(self.audio.source.mod_index()) {
-            self.audio.source = crate::pages::AudioSource::Mod(index);
-        } else if self.audio.source.mod_index().is_some() {
-            self.audio.source = crate::pages::AudioSource::BaseGame;
+        for source in [
+            &mut self.files.source,
+            &mut self.materials.source,
+            &mut self.adb.source,
+            &mut self.audio.source,
+        ] {
+            *source = source.remapped(remap);
         }
         self.item_source = remap(self.item_source);
         self.lang_source = remap(self.lang_source);
@@ -1276,11 +1268,14 @@ impl App {
         self.scripts.loaded_source = self.scripts.loaded_source.map(|s| s.remapped(remap));
         self.scripts.loading_source = self.scripts.loading_source.map(|s| s.remapped(remap));
         self.scripts.loaded = self.scripts.loaded_source == Some(self.scripts.source);
-        self.materials.loaded_source = self.materials.loaded_source.map(|s| s.remapped(remap));
-        self.files.loaded_source = self.files.loaded_source.map(|s| s.remapped(remap));
-        self.adb.loaded_source = self.adb.loaded_source.map(|s| s.remapped(remap));
-        self.audio.loaded_source = self.audio.loaded_source.map(|s| s.remapped(remap));
-        self.files.clone_mod = remap(self.files.clone_mod);
+        for loaded in [
+            &mut self.materials.loaded_source,
+            &mut self.files.loaded_source,
+            &mut self.adb.loaded_source,
+            &mut self.audio.loaded_source,
+        ] {
+            *loaded = loaded.map(|s| s.remapped(remap));
+        }
         if let Some(e) = &mut self.item_editor {
             e.source = remap(e.source);
             e.target_mod = remap(e.target_mod);

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-pub const KCD2_WORKSHOP_ID: &str = "1771300";
+pub use crate::steam::KCD2_APP_ID_STR as KCD2_WORKSHOP_ID;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {

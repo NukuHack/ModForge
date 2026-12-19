@@ -5,6 +5,8 @@
 use std::path::PathBuf;
 
 pub const KCD2_APP_ID: u32 = 1_771_300;
+/// Same id as text (workshop paths, steam:// URLs).
+pub const KCD2_APP_ID_STR: &str = "1771300";
 
 /// `"key"  "value"` on a trimmed line -> the value.
 fn quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {

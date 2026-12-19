@@ -23,7 +23,7 @@
 //! shapes seen in the vanilla `Materials/` examples this parser
 //! was built from, for the accepted-but-unused audit.
 
-use crate::xml::XmlNode;
+use crate::xml::{attr_in, clean_node, XmlNode};
 
 /// One parsed `.mtl` document.
 #[derive(Debug, Clone, PartialEq)]
@@ -139,28 +139,6 @@ impl SubMaterials {
     }
 }
 
-fn attr_in<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attrs
-        .iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, v)| v.as_str())
-}
-
-fn set_attr_in(attrs: &mut Vec<(String, String)>, name: &str, value: String) {
-    crate::xml::set_attr_in(attrs, name, value);
-}
-
-/// Unknown subtrees keep structure/attrs/text; whitespace-only
-/// text is indentation, dropping it makes round-trip an identity.
-fn clean_node(node: &XmlNode) -> XmlNode {
-    XmlNode {
-        tag: node.tag.clone(),
-        attrs: node.attrs.clone(),
-        children: node.children.iter().map(clean_node).collect(),
-        text: node.text.trim().to_owned(),
-    }
-}
-
 impl MaterialFile {
     /// Parse `.mtl` bytes. `None` when malformed or root is not
     /// `<Material>`.
@@ -271,7 +249,7 @@ impl Material {
         attr_in(&self.attrs, name)
     }
     pub fn set_attr(&mut self, name: &str, value: impl Into<String>) {
-        set_attr_in(&mut self.attrs, name, value.into());
+        crate::xml::set_attr_in(&mut self.attrs, name, value.into());
     }
     /// `Name` attribute (sub-materials; roots are named by file).
     #[must_use]
@@ -309,7 +287,7 @@ impl Texture {
         attr_in(&self.attrs, name)
     }
     pub fn set_attr(&mut self, name: &str, value: impl Into<String>) {
-        set_attr_in(&mut self.attrs, name, value.into());
+        crate::xml::set_attr_in(&mut self.attrs, name, value.into());
     }
     /// `Map` attribute (`Diffuse`, `Bumpmap`, …).
     #[must_use]

@@ -414,7 +414,7 @@ the current path hurts, then a before/after number.
 | Dirty-state single source: `has_unsaved` vs `recovery_dirty` disagree (materials/files excluded from recovery, `app.rs:825-935`), discard-clearing hand-rolled (`app/modal.rs:316-368`) | M | One `dirty_sources()` driving quit-guard/recovery/discard + test matrix; data-loss surface |
 | Settings toggle boilerplate: one bool still touches config load/save/`--set`/settings row/autoload sites (`user_config.rs`, `pages/settings.rs`) | S–M | `SettingsForm` is now a `UserConfig` alias; remaining win is a field-table macro (precedent `image.rs:322-335`) + settings rows as table (precedent `pages/textures.rs:95-120`) |
 | Materials/Files/ADB twin plumbing: load-source, pending gate, save toasts, toolbars (`materials.rs`, `files.rs`, `adb.rs`) | M | Source enums unified into `PageSource` 2026-12-17; remaining ~85 lines: resolve+toast mechanical first, pending gate last (selector semantics). Load lifecycle needs a source/generation token in job messages (stale results misattribute entries) |
-| Four XML renderers → one: `xml.rs:182`, `formats.rs:62`, byte-identical `material.rs:494`/`adb.rs:889`; `Element`≡`XmlNode` deep-clone conversions, `clean_node` ×3, typed `serialize()` clones tree before rendering | M | `render_into(indent, skip_underscore, mixed_text)` + `escape_xml_into`; byte-output fixtures per format first |
+| Typed `serialize()` deep-clones tree before rendering; `Element`≡`XmlNode` clone conversions | M | Renderers unified 2026-12-19 (`xml::render_node_tab` + `escape_xml_into`, `clean_node`/`attr_in` one home); remaining: render typed structs directly or `Element = XmlNode` alias |
 | CLI dispatch testable: `ScanFilter` in binary crate, 0 tests, duplicated ext extraction (`main.rs:204-250,238-240,425-433`); `--settings`/`--export-plan` ignore extra args | S–M | Pure `parse_args -> Command` + integration tests like `tests/tex_cli.rs` |
 | Core `Forge` owns GUI strings: every headless `Forge::new` parses 17 locale files (~469 KB) + creates config dir (`services/forge.rs:16-40`, `localization.rs:130-195`) | S–M | Move `UiStrings` to GUI `App` or lazy-load; only real core→GUI leak |
 | Texture dispatch duplicated GUI/CLI (`pages/textures.rs:142-259` vs `tex_cli.rs:89-185`, two direction enums); audio scan filter ×2 | S–M | One core `tex::run(...)`; GUI/CLI become formatters |
@@ -422,7 +422,6 @@ the current path hurts, then a before/after number.
 | Fault-injection tests: export mid-sequence failure, install-over-existing swap, dirty-XML clone/extract, save/export error paths | M | Pin behavior before export/install refactors above |
 | GUI widget non-adopters: manual ComboBoxes `combo_value` covers (`pages/items.rs:50-78`, `lang.rs:21-38`, `scripts.rs:21-36`, `config.rs:1520-1540`, `app/modal.rs:51-69`); undo/redo toolbar ×3 (`config.rs:309-345`, `editors.rs:504-570,826-866`); filter-cache ×4; `attr_rows` remove-dance ×7 + dead allocating `id_prefix` (`materials.rs:18-37,298-436`); pre-cloned `labels[N]` arrays ×4 (`editors.rs:347-408` etc.) | S–M each | ~45+55+50+45+30 lines; precedents already in `pages/widgets.rs` |
 | CI YAML dedup: plain-vs-packaging condition ×9, apt deps ×4, cache ×4 (`.github/workflows/build.yml`, `coverage.yml`) | M | Composite setup action + `mode` job; own change with a Testing run, touches release gating |
-| Constants/helpers bundle: KCD2 app id ×3 (`conflicts.rs:11`, `steam.rs:7`, `pages/mod.rs:676`), KCD2 app id ×3 (see left) | S | FNV-1a unified in `util` and game `data_dir` call sites routed through `paths::data_dir` 2026-12-19; mod-folder `join("Data")` sites remain (different semantics) |
 | `Error::msg` prefix helpers (extends typed-errors item): repeated prefixes in archive/pak/mods, `Msg(Cow<'static,str>)` for literal sites, `tex/convert.rs:53-55` discards typed kinds via `to_string()` | S | No new kinds needed |
 | Coverage as trend: weekly job flags core-coverage drop beyond threshold | S | Reporting exists; alerting doesn't |
 | Valid RAR seed fixture for cargo-fuzz archive corpus | S | Needs a real RAR sample |
@@ -483,7 +482,7 @@ Per-format gaps to close:
 How: one ordered, trivia-preserving XML tree (children, text,
 comments, PIs as nodes; attribute order kept) under all XML
 formats instead of per-format `clean_node`/renderers (see
-"Four XML renderers → one" above — do that first, byte-output
+| Typed `serialize()` deep-clones tree before rendering; `Element`≡`XmlNode` clone conversions | M | Renderers unified 2026-12-19 (`xml::render_node_tab` + `escape_xml_into`, `clean_node`/`attr_in` one home); remaining: render typed structs directly or `Element = XmlNode` alias |
 fixtures per format). Typed models project from that tree and
 write edits back into it rather than serializing from scratch.
 JSON/cfg get the same treatment at smaller scale (ordered keys,

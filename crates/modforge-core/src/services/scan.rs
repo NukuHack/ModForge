@@ -705,16 +705,16 @@ fn capped_shapes(shapes: &[String]) -> String {
 
 fn unknown_row_shapes(root: &crate::xml::XmlNode) -> Vec<String> {
     let mut shapes: Vec<String> = Vec::new();
+    let mut seen: crate::util::FastSet<(&str, &str)> = Default::default();
     if crate::model::ItemEntry::by_xml_obj_name(&root.tag).is_some() {
         return shapes; // whole-file item (storm, weapon class, …)
     }
     for table in &root.children {
         for element in &table.children {
-            if crate::model::ItemEntry::by_xml_obj_name(&element.tag).is_none() {
-                let shape = format!("{}/{}", table.tag, element.tag);
-                if !shapes.contains(&shape) {
-                    shapes.push(shape);
-                }
+            if crate::model::ItemEntry::by_xml_obj_name(&element.tag).is_none()
+                && seen.insert((table.tag.as_str(), element.tag.as_str()))
+            {
+                shapes.push(format!("{}/{}", table.tag, element.tag));
             }
         }
     }

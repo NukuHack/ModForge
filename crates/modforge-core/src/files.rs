@@ -420,14 +420,19 @@ pub fn read_indexed_prefix(file: &IndexedFile, limit: u64) -> Result<Vec<u8>> {
 /// (original casing kept). `None` for non-DDS files.
 #[must_use]
 pub fn split_dds_base(inner: &str) -> Option<String> {
-    let lower = inner.to_lowercase();
-    let pos = lower.rfind(".dds")?;
-    let suffix = &lower[pos + 4..];
+    // ASCII byte scan: lowercasing the whole path allocated per
+    // call (clone_set runs it over every same-source entry) and
+    // a length-changing lowercase could mis-slice the original.
+    let bytes = inner.as_bytes();
+    let pos = bytes
+        .windows(4)
+        .rposition(|w| w.eq_ignore_ascii_case(b".dds"))?;
+    let suffix = &inner[pos + 4..];
     if suffix.is_empty() {
         return Some(inner.to_owned());
     }
     let part = suffix.strip_prefix('.')?;
-    let digits = part.trim_end_matches('a');
+    let digits = part.trim_end_matches(['a', 'A']);
     let alpha = part.len() - digits.len();
     let is_part = alpha <= 1
         && ((digits.is_empty() && alpha == 1)
@@ -445,7 +450,7 @@ pub fn clone_set(entries: &[IndexedFile], selected: &IndexedFile) -> Vec<Indexed
         return vec![selected.clone()];
     };
     let same_source = |e: &IndexedFile| match (&e.pak, &selected.pak) {
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
         (None, None) => {
             e.loose.as_ref().and_then(|p| p.parent())
                 == selected.loose.as_ref().and_then(|p| p.parent())
@@ -517,7 +522,7 @@ impl GenericXml {
                 .trim_start_matches('\u{feff}')
                 .trim_start()
                 .starts_with("<?xml"),
-            root: crate::formats::clean_node(&root),
+            root: crate::xml::clean_node(&root),
         })
     }
 
@@ -784,6 +789,8 @@ mod tests {
         assert_eq!(split_dds_base("x.dds.12a").as_deref(), Some("x.dds"));
         assert_eq!(split_dds_base("x.dds.bak"), None);
         assert_eq!(split_dds_base("x.png"), None);
+        // length-changing lowercase (İ) before .dds must not mis-slice
+        assert_eq!(split_dds_base("İx.DDS.1A").as_deref(), Some("İx.DDS"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

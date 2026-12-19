@@ -39,7 +39,7 @@
 //! skeleton — a missing attribute is `None`, never a rejection — so a
 //! hand-edited or future-version file still loads.
 
-use crate::xml::XmlNode;
+use crate::xml::{clean_node, XmlNode};
 
 /// One parsed `.adb` document.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -242,15 +242,6 @@ pub struct BlendVariant {
 /// Unknown subtrees keep their structure/attrs/text, but
 /// whitespace-only text is indentation, not content — dropping it
 /// makes parse→serialize→parse an identity.
-fn clean_node(node: &XmlNode) -> XmlNode {
-    XmlNode {
-        tag: node.tag.clone(),
-        attrs: node.attrs.clone(),
-        children: node.children.iter().map(clean_node).collect(),
-        text: node.text.trim().to_owned(),
-    }
-}
-
 fn take_attr(attrs: &mut Vec<(String, String)>, name: &str) -> Option<String> {
     let pos = attrs.iter().position(|(n, _)| n == name)?;
     Some(attrs.remove(pos).1)

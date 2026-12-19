@@ -340,6 +340,24 @@ pub fn parse_str(text: &str) -> Option<XmlNode> {
     stack.is_empty().then_some(root).flatten()
 }
 
+/// Unknown subtrees keep structure/attrs/text; whitespace-only
+/// text is indentation, dropping it makes round-trip an identity.
+pub(crate) fn clean_node(node: &XmlNode) -> XmlNode {
+    XmlNode {
+        tag: node.tag.clone(),
+        attrs: node.attrs.clone(),
+        children: node.children.iter().map(clean_node).collect(),
+        text: node.text.trim().to_owned(),
+    }
+}
+
+pub(crate) fn attr_in<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
 pub(crate) fn set_attr_in(attrs: &mut Vec<(String, String)>, name: &str, value: String) {
     match attrs.iter_mut().find(|(n, _)| n == name) {
         Some(slot) => slot.1 = value,

@@ -859,7 +859,10 @@ impl App {
             }
             ui.add_space(12.0);
             if sized_button(ui, btn, "▶ Launch game (Steam)") {
-                crate::app::open_in_browser("steam://rungameid/1771300");
+                crate::app::open_in_browser(&format!(
+                    "steam://rungameid/{}",
+                    modforge_core::steam::KCD2_APP_ID
+                ));
             }
             if sized_button(ui, btn, self.t("ui_open_game_dir")) {
                 if self.forge().user_config.game_dir.trim().is_empty() {

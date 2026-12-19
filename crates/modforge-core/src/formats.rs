@@ -5,23 +5,7 @@
 //! round-trip, unknown shapes preserved and reported by
 //! `novel_shapes()` instead of failing the parse.
 
-use crate::xml::XmlNode;
-
-pub(crate) fn clean_node(node: &XmlNode) -> XmlNode {
-    XmlNode {
-        tag: node.tag.clone(),
-        attrs: node.attrs.clone(),
-        children: node.children.iter().map(clean_node).collect(),
-        text: node.text.trim().to_owned(),
-    }
-}
-
-fn attr_in<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attrs
-        .iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, v)| v.as_str())
-}
+use crate::xml::{attr_in, clean_node, XmlNode};
 
 /// One element with verbatim attributes and preserved children.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -736,6 +720,14 @@ impl GameXml {
         let Some(shape) = known_game_xml(&self.root.tag) else {
             return vec![format!("unknown root <{}>", self.root.tag)];
         };
+        // Split registry rows once; per-row check is a hash
+        // lookup on borrowed pairs, no format! allocation for
+        // the (overwhelmingly common) known rows.
+        let known_rows: crate::util::FastSet<(&str, &str)> = shape
+            .rows
+            .iter()
+            .filter_map(|row| row.split_once('/'))
+            .collect();
         let mut out = std::collections::BTreeSet::new();
         for child in &self.root.children {
             if !shape.children_open && !shape.children.contains(&child.tag.as_str()) {
@@ -745,9 +737,13 @@ impl GameXml {
                 ));
             }
             for grandchild in &child.children {
-                let row = format!("{}/{}", child.tag, grandchild.tag);
-                if !shape.rows_open && !shape.rows.contains(&row.as_str()) {
-                    out.insert(format!("unknown row {row} in {}", self.root.tag));
+                if !shape.rows_open
+                    && !known_rows.contains(&(child.tag.as_str(), grandchild.tag.as_str()))
+                {
+                    out.insert(format!(
+                        "unknown row {}/{} in {}",
+                        child.tag, grandchild.tag, self.root.tag
+                    ));
                 }
             }
         }
