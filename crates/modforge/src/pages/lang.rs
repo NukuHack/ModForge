@@ -177,15 +177,14 @@ impl App {
                         related_section(ui, related.len(), ("lang_related", key.as_str()), |ui| {
                             for (attr, class, label, id) in related {
                                 if related_row(ui, class, label, &format!("{attr} · {id}"))
-                                    && let Some(item) = self.find_item(class, id)
+                                    && let Some((source, item)) = self.find_item(class, id)
                                 {
-                                    self.item_source = self.lang_source;
                                     // Jump within Browser to the
                                     // Items kind (no navigate
                                     // toast / source change).
                                     self.page = Page::Browser;
                                     self.set_browser(BrowserKind::Items, BrowserView::Specific);
-                                    self.select_item(item);
+                                    self.select_item_from(source, item);
                                 }
                             }
                         });
@@ -225,20 +224,24 @@ impl App {
         });
     }
 
-    pub(super) fn find_item(&self, class: &str, id: &str) -> Option<ModItem> {
+    /// Referencing item with its source: the lang mod first,
+    /// then base game — the jump must land on the source the
+    /// row was actually found in, not assume the lang source.
+    pub(super) fn find_item(&self, class: &str, id: &str) -> Option<(Option<usize>, ModItem)> {
         let forge = self.forge.as_ref()?;
-        let sources: Vec<&Vec<ModItem>> = match self.lang_source {
+        let sources: Vec<(Option<usize>, &Vec<ModItem>)> = match self.lang_source {
             Some(i) => vec![
-                &forge.mods.get(i).unwrap_or(&forge.game).items,
-                &forge.game.items,
+                (Some(i), &forge.mods.get(i).unwrap_or(&forge.game).items),
+                (None, &forge.game.items),
             ],
-            None => vec![&forge.game.items],
+            None => vec![(None, &forge.game.items)],
         };
-        sources
-            .into_iter()
-            .flatten()
-            .find(|item| item.entry.class == class && item.id == id)
-            .cloned()
+        sources.into_iter().find_map(|(source, items)| {
+            items
+                .iter()
+                .find(|item| item.entry.class == class && item.id == id)
+                .map(|item| (source, item.clone()))
+        })
     }
 
     pub(super) fn ensure_lang_entries(&mut self) {

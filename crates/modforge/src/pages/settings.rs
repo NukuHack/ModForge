@@ -479,7 +479,7 @@ impl App {
                 self.files.selected = None;
                 self.files.detail = None;
                 self.files.detail_pending = None;
-                self.files.detail_location = None;
+                self.files.detail_entry = None;
                 self.files.loaded_source = None;
                 self.files.filter_cache = None;
                 self.files.type_cache = None;

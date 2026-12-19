@@ -310,7 +310,11 @@ impl App {
         let Some(entry) = self.files.entries.get(selected).cloned() else {
             return;
         };
-        if self.files.detail_location.as_deref() != Some(entry.location().as_str())
+        if !self
+            .files
+            .detail_entry
+            .as_ref()
+            .is_some_and(|d| d.same_location(&entry))
             && self.files.detail_pending.as_deref() != Some(entry.location().as_str())
         {
             // Detail slot holds another kind's Generic file;
@@ -332,9 +336,12 @@ impl App {
         height: f32,
         entry: &IndexedFile,
     ) {
-        let location = entry.location();
-        if self.files.detail_location.as_deref() != Some(location.as_str())
-            && self.files.detail_pending.as_deref() != Some(location.as_str())
+        if !self
+            .files
+            .detail_entry
+            .as_ref()
+            .is_some_and(|d| d.same_location(entry))
+            && self.files.detail_pending.as_deref() != Some(entry.location().as_str())
         {
             if self.files.dirty() {
                 muted_label(
@@ -343,7 +350,7 @@ impl App {
                 );
                 if ui.button("Discard Generic edits").clicked() {
                     self.files.detail = None;
-                    self.files.detail_location = None;
+                    self.files.detail_entry = None;
                 }
                 return;
             }
@@ -356,7 +363,7 @@ impl App {
         self.files.drafts.clear();
         self.files.detail = None;
         let location = entry.location();
-        self.files.detail_location = Some(location.clone());
+        self.files.detail_entry = Some(entry.clone());
         self.files.detail_pending = Some(location.clone());
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
@@ -775,17 +782,27 @@ impl App {
 
     /// Ctrl+S / Save: write edited XML back to its loose file.
     pub fn save_file_xml(&mut self) {
-        let Some(entry) = self
-            .files
-            .selected
-            .and_then(|i| self.files.entries.get(i).cloned())
-        else {
+        // The detail's own entry, not the Files selection:
+        // in a kind's Generic view the detail is that kind's
+        // file while `selected` still points at the Files
+        // list — saving through it overwrote a different file.
+        let Some(entry) = self.files.detail_entry.clone() else {
             return;
         };
         self.save_file_xml_entry(&entry);
     }
 
     fn save_file_xml_entry(&mut self, entry: &IndexedFile) {
+        // Never write the detail text into a different file
+        // than the one it was loaded from.
+        if !self
+            .files
+            .detail_entry
+            .as_ref()
+            .is_some_and(|d| d.same_location(entry))
+        {
+            return;
+        }
         let entry = entry.clone();
         let Some(path) = entry.loose else {
             self.warn("This file is inside a pak — use Save as… or Clone into mod.".to_owned());

@@ -380,10 +380,12 @@ pub struct FilesState {
     pub filter_cache: Option<((String, String), Vec<usize>)>,
     pub source_label: String,
     pub detail: Option<FileDetail>,
-    /// Location `detail` belongs to: the Generic detail of a
+    /// Entry `detail` belongs to: the Generic detail of a
     /// kind (Materials/ADB/Audio/Scripts) shares this slot, so
-    /// the Files detail must not render another kind's file.
-    pub detail_location: Option<String>,
+    /// the Files detail must not render another kind's file —
+    /// and Ctrl+S must write to this entry, never to whatever
+    /// the Files list happens to have selected.
+    pub detail_entry: Option<modforge_core::files::IndexedFile>,
     /// Location a preview/detail parse is running for on a
     /// worker; detail pane shows the loading placeholder and
     /// stale results are dropped.

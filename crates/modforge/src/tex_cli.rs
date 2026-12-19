@@ -52,6 +52,19 @@ pub fn main_entry(args: &[String]) -> ExitCode {
 }
 
 fn run(args: &[String]) -> Result<ExitCode, Error> {
+    // Argument-less commands and `info` reject trailing junk
+    // instead of silently ignoring it.
+    let max_args = match args.first().map(String::as_str) {
+        Some("info") => 2,
+        Some("-h" | "--help" | "help" | "-V" | "--version") => 1,
+        _ => usize::MAX,
+    };
+    if args.len() > max_args {
+        return Err(Error::msg(format!(
+            "unexpected extra argument '{}' (try --help)",
+            args[max_args]
+        )));
+    }
     match args.first().map(String::as_str) {
         None | Some("-h" | "--help" | "help") => {
             print!("{HELP}");

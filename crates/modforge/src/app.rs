@@ -1458,6 +1458,15 @@ impl App {
 
     /// Select an item and record it in the history log (consecutive
     /// duplicates collapse). All user-driven selection goes through here.
+    /// Select an item that came from `source` (None = base
+    /// game): the source moves with the selection, so Edit /
+    /// Delete / history act on where the row actually lives,
+    /// not on whatever source was browsed before the jump.
+    pub fn select_item_from(&mut self, source: Option<usize>, item: ModItem) {
+        self.item_source = source;
+        self.select_item(item);
+    }
+
     pub fn select_item(&mut self, item: ModItem) {
         let mod_id = self.item_source.and_then(|i| {
             self.forge
@@ -1850,7 +1859,7 @@ impl App {
                     }
                 }
                 JobMsg::FileDetailLoaded(location, detail) => {
-                    // detail_location was set at spawn (Files
+                    // detail_entry was set at spawn (Files
                     // selection or a kind's Generic entry);
                     // pending match means it is still wanted.
                     if self.files.detail_pending.as_deref() == Some(location.as_str()) {
@@ -1913,7 +1922,7 @@ impl App {
                     self.files.selected = None;
                     self.files.detail = None;
                     self.files.detail_pending = None;
-                    self.files.detail_location = None;
+                    self.files.detail_entry = None;
                     self.files.type_cache = None;
                     self.files.filter_cache = None;
                     self.files.source_label = label;

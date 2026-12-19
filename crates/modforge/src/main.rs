@@ -97,6 +97,10 @@ fn main() -> std::process::ExitCode {
         // Child-process RAR extraction (see archive::RarExtractor).
         // Paths come from args_os so non-UTF8 names survive.
         let os_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        if os_args.len() > 4 {
+            eprintln!("usage: ModForge --extract-rar <archive> <staging-dir>");
+            return std::process::ExitCode::from(2);
+        }
         let (Some(archive), Some(staging)) = (os_args.get(2), os_args.get(3)) else {
             eprintln!("usage: ModForge --extract-rar <archive> <staging-dir>");
             return std::process::ExitCode::FAILURE;
@@ -111,6 +115,17 @@ fn main() -> std::process::ExitCode {
                 std::process::ExitCode::FAILURE
             }
         };
+    }
+    // Argument-less commands reject trailing junk instead of
+    // silently ignoring it (a typo'd flag must not look like
+    // success in scripts/CI).
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("--version" | "-V" | "--help" | "-h" | "--settings")
+    ) && args.len() > 2
+    {
+        eprintln!("unexpected extra argument '{}' (try --help)", args[2]);
+        return std::process::ExitCode::from(2);
     }
     match args.get(1).map(String::as_str) {
         Some("--version" | "-V") => {
@@ -383,6 +398,21 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
     if audit_unused && (snapshot_arg.is_some() || diff_arg.is_some()) {
         return usage_error("--audit-unused cannot combine with --snapshot/--diff");
     }
+    if audit_unused
+        && (filter.summary
+            || filter.by_ext
+            || filter.failed_only
+            || filter.hide_skipped
+            || filter.grep.is_some()
+            || !filter.exts.is_empty()
+            || !filter.skip_exts.is_empty())
+    {
+        // Display filters were parsed then silently dropped
+        // in audit mode; only --limit/--json apply there.
+        return usage_error(
+            "--audit-unused takes only --limit/--json; display filters do not apply",
+        );
+    }
     if let (Some(snapshot), Some(diff)) = (&snapshot_arg, &diff_arg)
         && snapshot == diff
     {
@@ -528,9 +558,9 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
 /// Uses the configured game dir and scans mods only (no game
 /// data load), so it stays fast enough for scripts/CI.
 fn export_plan_cli(args: &[String]) -> std::process::ExitCode {
-    let Some(mod_id) = args.first() else {
+    let [mod_id] = args else {
         eprintln!("usage: ModForge --export-plan <mod-id>");
-        return std::process::ExitCode::FAILURE;
+        return std::process::ExitCode::from(2);
     };
     let config_dir = modforge_core::paths::config_dir();
     let mut forge = modforge_core::services::Forge::new(config_dir.clone());

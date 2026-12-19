@@ -27,8 +27,8 @@ impl App {
                 self.set_browser(BrowserKind::Items, BrowserView::Specific);
                 id.clone_into(&mut self.item_search);
                 self.filter_cache = None;
-                if let Some(item) = self.item_by_id(id) {
-                    self.select_item(item);
+                if let Some((source, item)) = self.item_by_id(id) {
+                    self.select_item_from(source, item);
                 }
             }
             AttrLink::Localization(key) => {

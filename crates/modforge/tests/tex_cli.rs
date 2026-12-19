@@ -69,4 +69,15 @@ fn cli_converts_reports_and_sets_exit_codes() {
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&ver.stdout).starts_with("ModForge "));
+    for args in [
+        vec!["tex", "--version", "junk"],
+        vec!["tex", "--help", "junk"],
+        vec!["tex", "info", "a.dds", "junk"],
+    ] {
+        let out = std::process::Command::new(exe)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
 }

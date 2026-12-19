@@ -86,4 +86,19 @@ fn list_mods_and_conflicts_cli() {
 
     let bad = run(&["--conflicts", "--bogus"]);
     assert_eq!(bad.status.code(), Some(2));
+
+    // Extra args are usage errors, never silently ignored:
+    // a typo'd flag in CI must not look like success.
+    for args in [
+        vec!["--version", "junk"],
+        vec!["--help", "junk"],
+        vec!["--settings", "junk"],
+        vec!["--export-plan", "mod_a", "junk"],
+        vec!["--export-plan"],
+        vec!["--scan-paks", "--audit-unused", "--grep", "x"],
+        vec!["--scan-paks", "--audit-unused", "--summary"],
+    ] {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
 }

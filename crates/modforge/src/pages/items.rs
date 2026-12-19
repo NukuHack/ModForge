@@ -393,6 +393,13 @@ impl App {
         self.pool_item_ref(pos).cloned()
     }
 
+    /// Pool row with its source, for jumps: selection must
+    /// carry the source or Edit/Delete target the wrong mod.
+    pub(super) fn pool_item_with_source(&self, pos: usize) -> Option<(Option<usize>, ModItem)> {
+        let source = self.relation_cache.as_ref()?.pool.get(pos)?.0;
+        Some((source, self.pool_item(pos)?))
+    }
+
     pub(super) fn pool_item_ref(&self, pos: usize) -> Option<&ModItem> {
         let cache = self.relation_cache.as_ref()?;
         let (source, idx) = cache.pool.get(pos)?;
@@ -420,7 +427,7 @@ impl App {
     }
 
     /// Item whose id is exactly `id`, for clickable attribute values.
-    pub(super) fn item_by_id(&mut self, id: &str) -> Option<ModItem> {
+    pub(super) fn item_by_id(&mut self, id: &str) -> Option<(Option<usize>, ModItem)> {
         self.ensure_relation_cache();
         let pos = *self
             .relation_cache
@@ -428,7 +435,7 @@ impl App {
             .index
             .positions_with_id(id)
             .first()?;
-        self.pool_item(pos)
+        self.pool_item_with_source(pos)
     }
 
     /// Take the (direct or whole) bundle's pool positions out of
@@ -589,7 +596,7 @@ impl App {
             return;
         };
         let related = &detail.related;
-        let mut jump: Option<ModItem> = None;
+        let mut jump: Option<(Option<usize>, ModItem)> = None;
         let mut jump_pos: Option<usize> = None;
         let mut jump_link: Option<AttrLink> = None;
         // One scroll area for actions + related + attributes, with its
@@ -826,7 +833,7 @@ impl App {
                 other => self.open_relation(&other),
             }
         } else if let Some(pos) = jump_pos {
-            jump = self.pool_item(pos);
+            jump = self.pool_item_with_source(pos);
         }
         self.detail_cache = Some(detail);
         if let Some((scope, selected)) = pending_bundle_modal {
@@ -857,8 +864,8 @@ impl App {
         if self.direct_bundle_cache.is_none() {
             self.direct_bundle_cache = Some((direct_key, direct_bundle));
         }
-        if let Some(target) = jump {
-            self.select_item(target);
+        if let Some((source, target)) = jump {
+            self.select_item_from(source, target);
         } else if self.selected_item.is_none() {
             self.selected_item = Some(item);
         }
