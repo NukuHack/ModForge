@@ -648,6 +648,11 @@ fn list_mods_cli(args: &[String]) -> std::process::ExitCode {
         .iter()
         .filter_map(|d| modforge_core::services::load_mod_manifest(d))
         .collect();
+    // Corrupt-manifest warnings go to stderr so --json
+    // stdout stays machine-readable.
+    for warning in mods.iter().flat_map(|m| &m.load_warnings) {
+        eprintln!("warning: {warning}");
+    }
     if json {
         let rows: Vec<serde_json::Value> = mods
             .iter()

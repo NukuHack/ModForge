@@ -161,10 +161,22 @@ impl Forge {
             .collect();
         let mut mods: Vec<ModData> = Vec::new();
         for dir in dirs {
-            if let Some(mod_data) =
-                load_mod_with_icon_loading(&dir, IconLoading::from_bool(user_config.load_all_icons))
-                && !mods.iter().any(|m| m.id == mod_data.id)
-            {
+            let Some(mod_data) = load_mod_with_icon_loading(
+                &dir,
+                IconLoading::from_bool(user_config.load_all_icons),
+            ) else {
+                continue;
+            };
+            // Duplicate modid: the first folder wins (export
+            // would write both into one folder), but never
+            // silently — the skipped folder is named.
+            if let Some(kept) = mods.iter_mut().find(|m| m.id == mod_data.id) {
+                kept.load_warnings.push(format!(
+                    "mod folder {} declares the same modid {:?} as an earlier folder and was skipped — rename one modid",
+                    dir.display(),
+                    mod_data.id
+                ));
+            } else {
                 mods.push(mod_data);
             }
         }
@@ -215,6 +227,34 @@ mod tests {
         assert!(forge.game_data_loaded);
         assert!(forge.mods_loaded);
         assert!(forge.mods.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_duplicate_modid_warns_instead_of_silent_skip() {
+        let dir = std::env::temp_dir().join(format!("modforge-forge-dup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["aaa", "bbb"] {
+            let mod_dir = dir.join("Mods").join(folder);
+            std::fs::create_dir_all(&mod_dir).expect("mod dir");
+            std::fs::write(
+                mod_dir.join("mod.manifest"),
+                "<kcd_mod><info><name>Same</name><modid>same_mod</modid></info></kcd_mod>",
+            )
+            .expect("manifest");
+        }
+        let mut forge = Forge::new(dir.clone());
+        forge.user_config.game_dir = dir.to_string_lossy().into_owned();
+        forge.scan_mods();
+        assert_eq!(forge.mods.len(), 1);
+        assert!(
+            forge.mods[0]
+                .load_warnings
+                .iter()
+                .any(|w| w.contains("same modid") && w.contains("bbb")),
+            "{:?}",
+            forge.mods[0].load_warnings
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

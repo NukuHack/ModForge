@@ -324,6 +324,53 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_manifest_load_warns_instead_of_silent_defaults() {
+        let (dir, game) = game_fixture("manifest-corrupt");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        // Missing manifest: plain folder mod, no warning.
+        let m = load_mod_manifest(&mod_dir).unwrap();
+        assert_eq!(m.id, "my_mod");
+        assert!(m.load_warnings.is_empty(), "{:?}", m.load_warnings);
+        // Unparseable: folder-name defaults, but surfaced.
+        std::fs::write(mod_dir.join("mod.manifest"), "not xml at all").unwrap();
+        let m = load_mod_manifest(&mod_dir).unwrap();
+        assert_eq!(m.id, "my_mod");
+        assert_eq!(m.load_warnings.len(), 1, "{:?}", m.load_warnings);
+        assert!(
+            m.load_warnings[0].contains("does not parse")
+                && m.load_warnings[0].contains("mod.manifest"),
+            "{}",
+            m.load_warnings[0]
+        );
+        // Empty: same, named as empty.
+        std::fs::write(mod_dir.join("mod.manifest"), "  \n").unwrap();
+        let m = load_mod_manifest(&mod_dir).unwrap();
+        assert!(
+            m.load_warnings[0].contains("is empty"),
+            "{:?}",
+            m.load_warnings
+        );
+        // Blank/invalid modid: parsed fields survive, only the
+        // id falls back to the folder name, with a warning.
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>Kept Name</name><modid>../evil</modid><version>2.0</version></info></kcd_mod>",
+        )
+        .unwrap();
+        let m = load_mod_manifest(&mod_dir).unwrap();
+        assert_eq!(m.id, "my_mod");
+        assert_eq!(m.name, "Kept Name");
+        assert_eq!(m.mod_version, "2.0");
+        assert!(
+            m.load_warnings[0].contains("invalid modid"),
+            "{:?}",
+            m.load_warnings
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn output_paths() {
         let p = output_file(
             "/game",

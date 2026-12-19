@@ -181,6 +181,9 @@ impl App {
             return;
         };
         if let Some(m) = load_mod(&folder) {
+            for warning in &m.load_warnings {
+                self.warn(warning.clone());
+            }
             if self.forge().mods.iter().any(|x| x.id == m.id) {
                 self.warn_key("ui_mod_already_exists", &[&m.id]);
             } else {

@@ -241,22 +241,63 @@ fn create_from_path(mod_path: &Path) -> ModData {
     ModData::new(&id, &name, "", "", "", "")
 }
 
-/// None when a manifest exists but its modid is blank.
+/// Load a mod's manifest fields. A missing manifest is a
+/// plain folder mod (folder-name identity, no warning). A
+/// manifest that exists but cannot be used — unreadable,
+/// unparseable, or a blank/invalid modid — keeps the mod
+/// visible under its folder name but records a
+/// `load_warnings` entry naming the file and the failure:
+/// silently resetting to defaults hid the corruption until
+/// save/export refused to overwrite the file. Parsed fields
+/// survive an invalid modid (only the id falls back, so
+/// save/export/delete stay inside Mods/).
 #[must_use]
 pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
     let manifest = existing_child_ci(mod_path, "mod.manifest");
     if !manifest.exists() {
         return Some(create_from_path(mod_path));
     }
-    // invalid/hostile id (e.g. ../): fall back to folder name
-    // so save/export/delete stay inside Mods/
-    Some(
-        std::fs::read(&manifest)
-            .ok()
-            .and_then(|b| parse_manifest(&b))
-            .filter(|m| crate::mods::mod_id_valid(&m.id))
-            .unwrap_or_else(|| create_from_path(mod_path)),
-    )
+    let fallback = |warning: String| {
+        let mut mod_data = create_from_path(mod_path);
+        mod_data.load_warnings.push(warning);
+        mod_data
+    };
+    let bytes = match std::fs::read(&manifest) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return Some(fallback(format!(
+                "could not read manifest {}: {e} — showing folder-name defaults; fix the file before saving/exporting",
+                manifest.display()
+            )));
+        }
+    };
+    let Some(mut mod_data) = parse_manifest(&bytes) else {
+        let empty = bytes.iter().all(u8::is_ascii_whitespace);
+        return Some(fallback(if empty {
+            format!(
+                "manifest {} is empty — showing folder-name defaults",
+                manifest.display()
+            )
+        } else {
+            format!(
+                "manifest {} does not parse as XML — showing folder-name defaults; fix the file, save/export refuse to overwrite it",
+                manifest.display()
+            )
+        }));
+    };
+    if !crate::mods::mod_id_valid(&mod_data.id) {
+        let folder_id = create_from_path(mod_path).id;
+        mod_data.load_warnings.push(format!(
+            "manifest {} has a blank/invalid modid {:?} — using folder name {folder_id:?} as the mod id; fix the manifest before saving/exporting",
+            manifest.display(),
+            mod_data.id
+        ));
+        mod_data.id = folder_id;
+        if mod_data.name.is_empty() {
+            mod_data.name.clone_from(&mod_data.id);
+        }
+    }
+    Some(mod_data)
 }
 
 #[must_use]

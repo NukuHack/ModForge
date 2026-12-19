@@ -44,6 +44,13 @@ wrong folder name, stale files from a previous version.
 swaps the folder in under the manifest's `modid` — so the folder name always
 matches what the game expects, and a failed install never half-overwrites a working
 mod. Archives are size/entry capped and cannot write outside the target folder.
+A `mod.manifest` that is unreadable, unparseable, empty, or carries a
+blank/invalid `modid` no longer silently resets the mod to folder-name
+defaults: the mod stays listed under its folder name (parsed fields kept
+when only the id is bad) and a warning toast names the file and the failure
+on scan/import (`--list-mods` prints it to stderr); save/export still refuse
+to overwrite an unparseable manifest. Two folders declaring the same
+`modid` keep the first and warn, naming the skipped folder.
 Delete moves the folder to `Trash/` in the config dir; export first copies the
 previous `.pak` files to `Backups/` (newest 5 kept) so a bad export is undoable.
 
