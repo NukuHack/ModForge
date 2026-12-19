@@ -72,6 +72,12 @@ pub struct UserConfig {
     /// `auto_load_game_data`. Replaces the old load-icons
     /// settings row (icons themselves always load now).
     pub load_textures: bool,
+    /// Format version read from disk (never downgraded on save:
+    /// a newer ModForge's file stays stamped as its own).
+    pub version: u64,
+    /// Unknown keys preserved verbatim (key, raw JSON value) so a
+    /// save never destroys a newer version's or hand-added keys.
+    pub extra: Vec<(String, String)>,
 }
 
 impl Default for UserConfig {
@@ -90,6 +96,8 @@ impl Default for UserConfig {
             load_files: false,
             load_adb: false,
             load_textures: false,
+            version: 1,
+            extra: Vec::new(),
         }
     }
 }
@@ -179,6 +187,22 @@ impl UserConfig {
                 *field = b;
             }
         }
+        cfg.version = obj
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1)
+            .max(1);
+        let known: Vec<&str> = cfg.bool_fields().iter().map(|(k, _)| *k).collect();
+        cfg.extra = obj
+            .iter()
+            .filter(|(k, _)| {
+                !matches!(
+                    k.as_str(),
+                    "version" | "gameDir" | "userName" | "nexusModsDir" | "language"
+                ) && !known.contains(&k.as_str())
+            })
+            .map(|(k, v)| (k.clone(), v.to_string()))
+            .collect();
         cfg
     }
 
@@ -186,13 +210,18 @@ impl UserConfig {
     pub fn to_json(&self) -> String {
         // Insertion-ordered keys, compact, like the Java JsonIO writer.
         let mut obj = serde_json::Map::new();
-        obj.insert("version".into(), 1.into());
+        obj.insert("version".into(), self.version.max(1).into());
         obj.insert("gameDir".into(), self.game_dir.clone().into());
         obj.insert("userName".into(), self.user_name.clone().into());
         obj.insert("nexusModsDir".into(), self.nexus_mods_dir.clone().into());
         obj.insert("language".into(), self.language.iso_code().into());
         for (key, value) in self.bool_fields() {
             obj.insert(key.into(), value.into());
+        }
+        for (key, raw) in &self.extra {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+                obj.insert(key.clone(), v);
+            }
         }
         serde_json::Value::Object(obj).to_string()
     }
@@ -365,6 +394,31 @@ mod tests {
         assert!(cfg.auto_load_game_data);
         assert!(cfg.load_all_icons);
         assert!(cfg.load_mods, "load mods defaults on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_keys_and_version_survive_save() {
+        let dir = std::env::temp_dir().join(format!("modforge-uc-extra-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("userconfig.json");
+        std::fs::write(
+            &path,
+            r#"{"version":2,"future":{"x":1},"gameDir":"/g","loadFiles":true}"#,
+        )
+        .unwrap();
+        let mut cfg = UserConfig::load(&path);
+        assert_eq!(cfg.version, 2);
+        cfg.load_audio = true;
+        cfg.save(&path).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["version"], 2);
+        assert_eq!(v["future"]["x"], 1);
+        assert_eq!(v["gameDir"], "/g");
+        assert_eq!(v["loadAudio"], true);
+        assert_eq!(UserConfig::load(&path), cfg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

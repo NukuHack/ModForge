@@ -179,9 +179,12 @@ impl BuffParam {
             }
         }
     }
-    /// Parse a comma-separated `buff_params` value. Junk around a match is
-    /// tolerated (Java used regex `find()`); bare flags and unparseable
-    /// segments are preserved verbatim instead of dropped.
+    /// Parse a comma-separated `buff_params` value. A segment is
+    /// typed only when the whole segment is `key<op>number` and the
+    /// number survives f64 exactly enough (finite, no underflow to
+    /// zero); anything else (junk around a match, `5e999`,
+    /// `1e-400`) is preserved verbatim as a flag instead of being
+    /// silently rewritten on re-save.
     #[must_use]
     pub fn parse_list(value: &str) -> Vec<BuffParam> {
         value
@@ -193,8 +196,8 @@ impl BuffParam {
     }
     fn parse_one(part: &str) -> Option<BuffParam> {
         let chars: Vec<char> = part.chars().collect();
-        // find (\w+)([+\-=*%<>!])([-+]?\d+(?:\.\d+)?)
-        for start in 0..chars.len() {
+        // whole segment: (\w+)([+\-=*%<>!])([-+]?\d+(?:\.\d+)?)
+        for start in 0..1 {
             if !(chars[start].is_alphanumeric() || chars[start] == '_') {
                 continue;
             }
@@ -248,9 +251,15 @@ impl BuffParam {
                     j = k;
                 }
             }
+            if chars[j..].iter().any(|c| *c != ' ') {
+                continue;
+            }
             let key: String = chars[start..i].iter().collect();
             let num: String = chars[num_start..j].iter().collect();
-            if let Ok(value) = num.parse::<f64>() {
+            if let Ok(value) = num.parse::<f64>()
+                && value.is_finite()
+                && (value != 0.0 || num.chars().all(|c| !c.is_ascii_digit() || c == '0'))
+            {
                 return Some(BuffParam::Op {
                     key,
                     op: BuffOp::from_char(op)?,
@@ -1111,6 +1120,12 @@ mod tests {
         }
         assert_eq!(Attribute::create("x", "0").serialize(), "0");
         assert_eq!(Attribute::create("x", "1.5").serialize(), "1.5");
+        // buff_params segments that would lose information stay verbatim
+        let attr = Attribute::create("buff_params", "a+5e999,b+1e-400,c+5junk,!!d+5,e+5,f+0");
+        assert_eq!(
+            attr.serialize(),
+            "a+5e999,b+1e-400,c+5junk,!!d+5,e+5.0,f+0.0"
+        );
     }
 
     use super::*;

@@ -395,6 +395,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn localization_export_keeps_user_loose_files() {
+        let (dir, game) = game_fixture("export-loc-notes");
+        let config = dir.join("config");
+        let loc_dir = game.join("Mods/my_mod/Localization/English_xml");
+        std::fs::create_dir_all(&loc_dir).unwrap();
+        std::fs::write(loc_dir.join("notes.txt"), "mine").unwrap();
+        let mut m = my_mod();
+        let mut lang = IndexMap::new();
+        lang.insert("xx_a".to_owned(), "A".to_owned());
+        m.localizations.insert(Language::ENGLISH, lang);
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(loc_dir.join("notes.txt")).unwrap(),
+            "mine",
+            "user loose file must survive localization export"
+        );
+        assert!(!loc_dir.join("text__my_mod.xml").exists());
+        assert!(game
+            .join("Mods/my_mod/Localization/English_xml.pak")
+            .exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Load -> export must not lose anything the model does
     /// not represent: split DDS, audio, .mtl/.adb/.ent/.lua,
     /// unknown entries in a staged pak, other localization

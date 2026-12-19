@@ -302,10 +302,10 @@ pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Resu
     }
     let folder = mod_folder(game_dir, &mod_data.id);
     // fresh staging: leftovers from a crashed/older export must not be
-    // re-packed (deleted items would resurrect)
-    // Staging cleanup is best-effort: leftovers are re-staged over
-    // below and the stage dir is deleted again after packing.
-    let _ = delete_recursively(&mod_staging(game_dir, &mod_data.id));
+    // re-packed (deleted items would resurrect). A cleanup failure
+    // aborts: exporting over a wedged stage dir would silently
+    // re-pack deleted rows/tables.
+    delete_recursively(&mod_staging(game_dir, &mod_data.id))?;
     // A failed rollback backup must not block the export itself,
     // but it must not be silent either.
     let backup_warning = export_backup(&folder, &config_dir.join("Backups"), &mod_data.id, 5)
@@ -325,10 +325,18 @@ pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Resu
     write_mod_localization(mod_data, game_dir, &preserved_loc)?;
     let mut exported = create_mod_paks(mod_data, game_dir)?;
     exported.extend(preserved_loc.iter().map(|(_, pak)| pak.clone()));
-    exported.extend(pack_localization(mod_data, game_dir, &preserved_loc)?);
-    exported.extend(pack_voiceovers(mod_data, game_dir)?);
-    exported.extend(pack_loose_data(mod_data, game_dir)?);
-    prune_stale_exported_paks(mod_data, game_dir, config_dir, &exported)?;
+    // A mid-sequence failure must still record the paks already
+    // written, or they are never pruned later and keep loading.
+    let finish = |exported: &mut Vec<PathBuf>| -> Result<()> {
+        exported.extend(pack_localization(mod_data, game_dir, &preserved_loc)?);
+        exported.extend(pack_voiceovers(mod_data, game_dir)?);
+        exported.extend(pack_loose_data(mod_data, game_dir)?);
+        prune_stale_exported_paks(mod_data, game_dir, config_dir, exported)
+    };
+    if let Err(e) = finish(&mut exported) {
+        let _ = record_exported_paks(mod_data, game_dir, config_dir, &exported);
+        return Err(e);
+    }
     Ok(ExportOutcome { backup_warning })
 }
 
@@ -388,6 +396,33 @@ pub(super) fn prune_stale_exported_paks(
     }
     // Atomic + surfaced: a silently lost record means stale paks
     // are never pruned again, so the user must hear about it.
+    crate::util::write_atomic(&record, current.join("\n").as_bytes())
+}
+
+/// Union `exported` into the exported-paks record without pruning
+/// (failed-export path: record what was written so a later export
+/// can prune it; never delete previous good paks on failure).
+fn record_exported_paks(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    exported: &[PathBuf],
+) -> Result<()> {
+    let record = config_dir
+        .join("exported-paks")
+        .join(format!("{}.txt", mod_data.id));
+    let folder = mod_folder(game_dir, &mod_data.id);
+    let mut current: Vec<String> = std::fs::read_to_string(&record)
+        .map(|t| t.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    for p in exported {
+        if let Ok(rel) = p.strip_prefix(&folder) {
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            if !current.contains(&rel) {
+                current.push(rel);
+            }
+        }
+    }
     crate::util::write_atomic(&record, current.join("\n").as_bytes())
 }
 
@@ -585,12 +620,22 @@ fn pack_localization(
                 generated_loc_name(mod_data, name)
             })?;
             exported.push(dest);
-            // Best-effort: the loose source folder is re-staged on
-            // the next export either way. A symlinked folder (a
-            // deliberate dev setup) is packed but never deleted —
-            // deleting would unlink the user's link.
+            // Remove only the generated tables; user files in the
+            // folder (notes, extra XML) keep their loose copy.
+            // A symlinked folder (deliberate dev setup) is packed
+            // but never touched.
             if is_plain_dir(&folder) {
-                let _ = delete_recursively(&folder);
+                for name in [
+                    format!("text__{}.xml", mod_data.id),
+                    format!(
+                        "{}_xml__{}.xml",
+                        lang.pak_stem().to_lowercase(),
+                        mod_data.id
+                    ),
+                ] {
+                    let _ = std::fs::remove_file(folder.join(name));
+                }
+                let _ = std::fs::remove_dir(&folder);
             }
         }
     }
