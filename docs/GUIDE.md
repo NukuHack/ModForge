@@ -25,10 +25,12 @@ Every page goes through it, so install/export/loadouts/conflicts all agree.
 ## The pages, in sidebar order
 
 ### Home
-Shortcuts to Mods/Items/Settings, recently opened mods, launch the game via Steam,
+
+Shortcuts to Mods, Browser (Items kind) and Settings, recently opened mods, launch the game via Steam,
 open the game folder. Nothing else — it is a landing pad, not a dashboard.
 
 ### Mods
+
 The list of everything in the mods folder: search, create, import, install from
 archive (button or drag & drop `.zip/.7z/.rar/.tar/.tar.gz`), delete, restore from
 Trash, export. This is where a mod's life starts and ends.
@@ -45,6 +47,7 @@ Delete moves the folder to `Trash/` in the config dir; export first copies the
 previous `.pak` files to `Backups/` (newest 5 kept) so a bad export is undoable.
 
 ### Mod edit (opened from Mods)
+
 One mod's metadata (name, id, author, version, supported game versions — with an
 *Auto* button that slugifies the name into a valid id), its items and localisation
 counts, export button, and **Import table diff…**.
@@ -76,6 +79,7 @@ vanilla casing (`Tables.pak`, `Libs/Tables`, `Libs/UI/Textures/Icons`,
 case-insensitive and existing on-disk folder/file casing is kept.
 
 ### Loadouts
+
 A mod list per save file (5 slots): enable/order mods, apply, see the summed buff
 parameters of the active set, get warned about mod ids the game would ignore and
 about conflicts inside the loadout.
@@ -88,6 +92,7 @@ entries it doesn't manage, with a backup; an empty list means alphabetical (the
 game default).
 
 ### Conflicts
+
 Scans the Mods folder **and** Steam Workshop for files shipped by more than one
 mod, groups them, and lets you whitelist known-harmless overlaps. Exportable text
 report; can be limited to the active loadout.
@@ -100,7 +105,52 @@ cause. The game silently uses one of them; this page shows you which.
 recognized as non-conflicting by design. Workshop titles are looked up once and
 cached (can be turned off).
 
-### Items
+### Browser
+One sidebar entry for everything you browse and edit in place. The kind
+row at the top picks what you are looking at — **Files, Items, Storm,
+Localization, Textures, Audio, Materials, ADB, Scripts** — and the big
+**Specific / Generic** toggle picks how:
+
+- **Specific** is the kind's own editor (the subsections below): the
+  items table with bundles and related rows, the audio player, the
+  typed `.mtl`/`.adb` editors, the Lua editor with autocomplete, the
+  DDS preview. Storm lists storm items through the Items body with the
+  type filter preset to Storm; opening one reaches the STORM editor.
+  Textures is the Files body preset to `dds,dds.*` plus a decoded
+  preview (below).
+- **Generic** is the Files body preset to the kind's file types, for
+  every kind: structured XML tree editor, text preview, hex dump with
+  **Load next** paging, clone into mod, extract, save / save-as, copy
+  path. The preset is shown above the list and lives in the type field,
+  where you can edit or clear it (comma-separated alternatives match
+  any: `lua,ent`).
+
+| Kind | Specific | Generic type preset |
+|---|---|---|
+| Files | every file in the paks | *(none — everything)* |
+| Items | table rows, bundles, related | `xml` |
+| Storm | storm rows (Items body, Storm filter) | `xml` |
+| Localization | localisation keys per language | `xml` |
+| Textures | DDS list + decoded preview + Save as PNG | `dds,dds.*` |
+| Audio | `.ogg`/`.wav` player + waveform | `audio` (incl. `.bank`/`.fsb`) |
+| Materials | typed `.mtl` editor | `mtl` |
+| ADB | typed `.adb` editor | `adb` |
+| Scripts | Lua + Entities (.ent) editor | `lua,ent` |
+
+Switching kind or view only moves filter presets: each kind's loaded
+data and unsaved edits stay put, and dirty-discard confirms on reload
+still guard them. Nothing loads by itself — opening Browser, picking a
+kind or a source loads nothing; each kind's **Load** button where its
+list would be (or Settings **Load now** / a startup toggle) is the
+deliberate trigger, and loads run in the background with only the
+sidebar spinner showing. Ctrl+F focuses the active kind/view search;
+Ctrl+S saves the active kind/view (Scripts, Materials, ADB, and
+Files/Textures/Generic XML). The KCD Texture Exporter/Importer page
+stays separate — it converts files in and out; Browser Textures
+browses what is in the paks.
+
+#### Items (Browser kind)
+
 The heart of the app. Pick a source (base game or a mod), filter by type, search by
 id or human name, inspect a row, then: edit it, add it to a mod, copy it **with its
 related rows**, toggle it in Henry's starting inventory, replace its icon, edit its
@@ -130,7 +180,7 @@ touches) or the **whole bundle** (transitive).
 parsed in parallel across cores and paks, filtered to XML that can hold
 registered table rows; the relation index is built once per data load, not
 per selection. Startup loads only the configured localisation language plus
-English; other languages load when opened in Lang. Rows hold a
+English; other languages load when opened in the Localization kind. Rows hold a
 pointer into a static registry of the 185 known table types instead of cloned
 metadata, attribute names and paths are interned, and the filter/bundle results
 are cached per frame (egui redraws constantly; rescanning tens of thousands of
@@ -150,8 +200,9 @@ instead of inlining the whole tree; **Copy XML** copies the full tree, and the
 item editor shows nested nodes as collapsible sections with large trees closed
 by default.
 
-### Item editor / STORM editor / Localisation editor
-Opened from Items/Lang. Typed attribute editing: enums become dropdowns with their
+#### Item editor / STORM editor / Localisation editor
+
+Opened from the Browser Items/Storm/Localization kinds. Typed attribute editing: enums become dropdowns with their
 declared game values, buff parameters become key/operator/value rows, fields get
 friendly labels, groups and help. STORM gets a rule/task/selector/operation editor.
 
@@ -161,7 +212,8 @@ including quirks like buff operators where `*` means "add relative to base" and
 `%` means "multiply current". A storm item and a table row are different variants
 of one enum, so invalid combinations don't exist in memory.
 
-### Lang (Localisation)
+#### Localization (Browser kind)
+
 Browse/search every localisation key per language and source, jump to
 editing. The detail pane has a collapsed **Related** section listing every
 row referencing the key (including `StringName` child elements in menu and
@@ -172,34 +224,28 @@ on demand.
 own; export writes both the legacy `text__<modid>.xml` and the ≥1.3
 `<language>_xml__<modid>.xml` names so old and new game versions both find them.
 
-### Archive (Pack / Unpack)
-Pack a folder into a `.pak`/`.zip`, unpack one back. The escape hatch for when you
-want to look inside a pak yourself.
+#### Textures (Browser kind)
+The Files body preset to `dds,dds.*` — main `.dds` files and their
+split parts (`.1…N` larger mips, `.a` alpha companion, `.1a…`). Select
+any part and the detail pane shows the decoded image: the split set is
+assembled from the indexed parts (pak or loose) exactly as the
+Exporter does, dimensions and part count are noted, and an alpha
+companion is reported (the colour main is previewed; an alpha-only set
+previews the alpha). **Save as PNG…** converts the assembled texture.
+Clone into mod / Extract carry the whole split set as one unit, and
+the hex preview below still shows the raw selected part. For
+TIFF/PNG ⇄ split-DDS conversion with format profiles, gloss
+split/merge and batch mode, use the KCD Texture Exporter/Importer
+page; replacing a texture in place is not here yet (ROADMAP).
 
-*Technical:* paks are ZIP; writing is deflate level 9, sorted entries, timestamps
-clamped to the ZIP epoch — deterministic output, same input → same bytes.
+*Technical:* assembly reuses the core split-DDS loader in memory
+(`tex::kcd::assemble_parts`), decode via `rusty_dds` (BC4 presented as
+grey, SNORM remapped); the preview texture is cached by file location,
+failures included, so a broken texture is not re-decoded per frame.
+Sets over 512 MiB are not previewed (clone/extract still work).
 
-### KCD Texture Exporter / Importer
-One page, two directions. **Exporter:** the game's split textures
-(`x.dds` + `x.dds.1…N` mip levels + `x.dds.a` alpha) assembled into TIFF — or
-PNG with the format toggle — or one complete DDS, normal-map Z reconstruction,
-gloss merge/separate. **Importer:** the reverse, TIFF/PNG back into a split
-DDS set, format profile picked from the file-name suffix (`_dif` BC7 sRGB,
-`_ddna` BC5, `_id` bit-exact), packed normal maps unpacked, alpha/gloss split
-back out to the `.a` companion, or one combined DDS instead of split parts.
-Batch recursive with per-file error reporting, remembered settings. Same
-engine as the `ModForge tex convert` / `ModForge tex import` CLI.
+#### Audio (Browser kind)
 
-*Why:* CryEngine splits textures across files; normal image tools can't open them,
-and the alpha channel lives in a separate file that has to be merged back for
-editing and split out again for the game.
-
-*Technical:* BC1/BC3/BC5/BC7/RGBA8 via `rusty_dds`; ID maps stay bit-exact;
-diffuse/emissive imports are tagged sRGB by format profile. Open question only
-real game files can settle: whether BC5 `_ddna` normals are UNORM or SNORM —
-`ModForge tex info` on a real file answers it.
-
-### Audio
 The **Mod:** selector picks the source — base game (every `.ogg`/`.wav` in
 the game paks, indexed by name+size from central directories, collected in
 parallel across paks) or one mod's folder (loose files and its paks) — list +
@@ -217,18 +263,19 @@ loose files stream from disk. It also copies the
 inner path, and **Clone into mod** / **Extract to…** copy the file
 preserving its inner path, confirming before overwrite. **Load audio at
 startup** in Settings does the game-Data collect automatically; opening the
-page loads nothing. For checking voiceover and sound files before packing
+kind loads nothing. For checking voiceover and sound files before packing
 them (export packs `Localization/Dialog/**.ogg` into the right language pak
 automatically). Only `.ogg`/`.wav` are listed — what the player can decode;
-`.bank`/`.fsb` stay on the Files page.
+`.bank`/`.fsb` show in the Audio Generic view (and the Files kind), where they clone/extract but do not play.
 
-### Materials
+#### Materials (Browser kind)
+
 The **Mod:** selector picks the source — base game (every `.mtl` in the game
 paks, collected in parallel across paks) or one mod's folder (loose files and
 its paks) — list + detail pane like Items; or open a folder /
 single pak / file. Picking a source does not load it: click **Load
-materials** where the list would be (same on Files, Scripts and
-Localization). Search matches path, shader, surface type, sub-material
+materials** where the list would be (same on the Files, Scripts and
+Localization kinds). Search matches path, shader, surface type, sub-material
 names and texture files. The detail pane edits material attributes, texture
 `Map`/`File` and `TexMod` rows, and `PublicParams` — including sub-materials
 of multi-materials. Pak entries are read-only in place: **Save as…** writes a
@@ -241,11 +288,13 @@ outside the known vanilla set are flagged on the selected material.
 in file order, unknown elements preserved; semantic round-trip); `--scan-paks` counts materials
 including sub-materials, and `--audit-unused` reports novel `.mtl` shapes.
 
-### Files
+#### Files (Browser kind, and every Generic view)
+
 Browse **every** file in the paks: the **Mod:** selector picks base game
 Data or one mod's folder, or open a folder / single pak. The index is pak
 entry names + sizes only (nothing decompressed) plus loose files; search
-filters by path, the type field by extension or kind (`xml`, `dds`, `Lua`).
+filters by path, the type field by extension or kind (`xml`, `dds`, `Lua`;
+comma-separated alternatives like `lua,ent` match any).
 Selecting a file reads it (8 MiB text/XML preview cap; bigger files still
 clone/extract) and shows metadata plus a preview: text for XML/JSON/Lua/text,
 a hex dump for binary — **Load next [N] KB** pages more binary bytes into
@@ -260,12 +309,13 @@ the edited text; patch-table XML then gets its 0-byte `.tbl` shadow on
 export, vanilla-named table XML packs XML-only).
 **Extract to…** writes any file to a folder preserving its inner path.
 Both confirm before overwriting. **Load files at startup** in Settings
-builds the game-Data index ahead of time; opening the page loads nothing.
+builds the game-Data index ahead of time; opening the kind loads nothing.
 
 *Technical:* core `files` module (parallel pak index, path-safe preserving
 writes, `GenericXml` over the game-XML registry).
 
-### ADB
+#### ADB (Browser kind)
+
 Browse and edit `.adb` Mannequin animation databases: the **Mod:**
 selector picks base game Data (every `.adb` in the game paks, collected
 in parallel across paks) or one mod's folder, or open a folder / single
@@ -285,7 +335,79 @@ collect automatically.
 preserved, numeric values verbatim; semantic round-trip);
 `--scan-paks` counts fragments, `--audit-unused` reports novel shapes.
 
+#### Scripts (Lua/.ent, Browser kind)
+
+Browse and edit a mod's Lua, or switch the selector to **Base game** and
+click **Load scripts** to read the vanilla scripts in `Data/Scripts.pak`
+(read-only; copy one into a mod to change it). The Entities tab likewise
+loads only on its **Load entities** button. For a mod: loose files under `Data/` and scripts inside
+`Data/*.pak` (loose wins), entry point marked, syntax highlighting, live sanity
+checks, missing-entry-point and missing-`Script.LoadScript`-target warnings, and a
+*New entry point* button that creates `Data/Scripts/Mods/<modid>.lua` from a
+template. Saving a pak script creates a loose override that export packs. The
+editor autocompletes as you type: API tables and their functions (`System.` lists
+them with signatures), method names after `entity:`, Lua keywords and standard
+library, and identifiers defined in the current file. Arrow keys select,
+Tab/Enter accepts (functions get `()` with the cursor inside), Esc dismisses.
+No completion inside strings or comments. Long scripts scroll inside the
+editor, not the page.
+
+The *Entities (.ent)* tab lists entity class definitions
+(`Data/Entities/<Name>.ent`, loose or in a pak) and edits their `Name`,
+`Script` path and `Invisible` flag, preserving any other attributes. Names
+and script paths can be made up: create the `.ent` first and the Lua second,
+or connect an existing script with the optional file picker. A missing script
+is a warning with a *Create script* button (entity-class template, opened in
+the editor immediately), never a rejection; when the script exists, *Open
+script* jumps straight to editing it. No script at all is valid too, like
+vanilla's area/volume classes. Loose `.ent` files pack into `data.pak` on
+export like other loose Data files.
+
+*Why:* complex mods (e.g. mercenaries-style, 100+ Lua modules) are mostly code;
+the entry-point convention and load order are invisible until something breaks.
+
+*Technical:* deliberately no Lua interpreter — a cheap checker (unterminated
+strings/comments, block balance) plus reference checks. It will not catch logic
+errors, and a loop missing its `do` goes unflagged. The API table behind
+autocomplete is generated from call sites in the retail game's own Lua
+(`scripts/extract-lua-api.py` over `Data/Scripts.pak`, then
+`scripts/gen-lua-api.py`), plus a few manually added functions vanilla never
+calls. That covers what vanilla uses, not the full documented API — Warhorse's
+official ScriptBind docs ship only with the Modding Tools, and a TSV derived
+from them can merge through the same generator. Parameter names are inferred
+hints, not documentation.
+
+### Archive (Pack / Unpack)
+
+Pack a folder into a `.pak`/`.zip`, unpack one back. The escape hatch for when you
+want to look inside a pak yourself.
+
+*Technical:* paks are ZIP; writing is deflate level 9, sorted entries, timestamps
+clamped to the ZIP epoch — deterministic output, same input → same bytes.
+
+### KCD Texture Exporter / Importer
+
+One page, two directions. **Exporter:** the game's split textures
+(`x.dds` + `x.dds.1…N` mip levels + `x.dds.a` alpha) assembled into TIFF — or
+PNG with the format toggle — or one complete DDS, normal-map Z reconstruction,
+gloss merge/separate. **Importer:** the reverse, TIFF/PNG back into a split
+DDS set, format profile picked from the file-name suffix (`_dif` BC7 sRGB,
+`_ddna` BC5, `_id` bit-exact), packed normal maps unpacked, alpha/gloss split
+back out to the `.a` companion, or one combined DDS instead of split parts.
+Batch recursive with per-file error reporting, remembered settings. Same
+engine as the `ModForge tex convert` / `ModForge tex import` CLI.
+
+*Why:* CryEngine splits textures across files; normal image tools can't open them,
+and the alpha channel lives in a separate file that has to be merged back for
+editing and split out again for the game.
+
+*Technical:* BC1/BC3/BC5/BC7/RGBA8 via `rusty_dds`; ID maps stay bit-exact;
+diffuse/emissive imports are tagged sRGB by format profile. Open question only
+real game files can settle: whether BC5 `_ddna` normals are UNORM or SNORM —
+`ModForge tex info` on a real file answers it.
+
 ### Skin / Hiding Groups
+
 Pick a `.skin` file (or folder), tick which of the 8 body hiding groups clothing
 should hide, write the patched file(s). Shows the file's current setting on load.
 
@@ -300,6 +422,7 @@ offsets fixed up — same as the original tool. Parsing is bounds-checked; the
 original trusted the file.
 
 ### Merge mods
+
 Combine loaded mods into one new mod, git-style: unique or identical content
 (items, config, text, icons, loose files under `Data/`/`Localization/` and
 mod-root extras) merges on its own; disagreements are conflicts you resolve
@@ -341,6 +464,7 @@ dropped. Original mods stay untouched; a failed file copy aborts the export
 and rolls back instead of shipping a half-merged mod.
 
 ### Merge Paks
+
 Merge many paks into one, git-style: entries that are unique or identical merge
 automatically; entries with the same path but different content are *conflicts*
 you resolve by picking the winning source. Merging is blocked until every
@@ -350,48 +474,8 @@ single Workshop-style `<modid>.pak`.
 *Technical:* entries keyed by lowercased inner path, candidates compared by
 size + FNV-1a hash; output sorted, first source's casing kept.
 
-### Scripts (Lua)
-Browse and edit a mod's Lua, or switch the selector to **Base game** and
-click **Load scripts** to read the vanilla scripts in `Data/Scripts.pak`
-(read-only; copy one into a mod to change it). The Entities tab likewise
-loads only on its **Load entities** button. For a mod: loose files under `Data/` and scripts inside
-`Data/*.pak` (loose wins), entry point marked, syntax highlighting, live sanity
-checks, missing-entry-point and missing-`Script.LoadScript`-target warnings, and a
-*New entry point* button that creates `Data/Scripts/Mods/<modid>.lua` from a
-template. Saving a pak script creates a loose override that export packs. The
-editor autocompletes as you type: API tables and their functions (`System.` lists
-them with signatures), method names after `entity:`, Lua keywords and standard
-library, and identifiers defined in the current file. Arrow keys select,
-Tab/Enter accepts (functions get `()` with the cursor inside), Esc dismisses.
-No completion inside strings or comments. Long scripts scroll inside the
-editor, not the page.
-
-The *Entities (.ent)* tab lists entity class definitions
-(`Data/Entities/<Name>.ent`, loose or in a pak) and edits their `Name`,
-`Script` path and `Invisible` flag, preserving any other attributes. Names
-and script paths can be made up: create the `.ent` first and the Lua second,
-or connect an existing script with the optional file picker. A missing script
-is a warning with a *Create script* button (entity-class template, opened in
-the editor immediately), never a rejection; when the script exists, *Open
-script* jumps straight to editing it. No script at all is valid too, like
-vanilla's area/volume classes. Loose `.ent` files pack into `data.pak` on
-export like other loose Data files.
-
-*Why:* complex mods (e.g. mercenaries-style, 100+ Lua modules) are mostly code;
-the entry-point convention and load order are invisible until something breaks.
-
-*Technical:* deliberately no Lua interpreter — a cheap checker (unterminated
-strings/comments, block balance) plus reference checks. It will not catch logic
-errors, and a loop missing its `do` goes unflagged. The API table behind
-autocomplete is generated from call sites in the retail game's own Lua
-(`scripts/extract-lua-api.py` over `Data/Scripts.pak`, then
-`scripts/gen-lua-api.py`), plus a few manually added functions vanilla never
-calls. That covers what vanilla uses, not the full documented API — Warhorse's
-official ScriptBind docs ship only with the Modding Tools, and a TSV derived
-from them can merge through the same generator. Parameter names are inferred
-hints, not documentation.
-
 ### Config (.cfg)
+
 Edit the game's `user.cfg`/`autoexec.cfg`, any `.cfg`, or the current mod's
 `mod.cfg`, with comments, blank lines, binds and order preserved. The page
 searches/filters the file, virtualizes long configs, and shows English details
@@ -440,18 +524,19 @@ English catalog is `assets/cfg/kcd2-cvars.en.tsv`; semantics follow CryEngine's
 console/config documentation, with per-row cleanup.cfg/community-guide sources.
 
 ### Settings
+
 Game directory (or mods-only folder, see above), author name, UI language,
 auto-load game data on startup, Nexus mods folder, refresh. **Load
-materials/audio/LUA/files/adb at startup** pre-load those pages from the game Data folder
+materials/audio/LUA/files/adb at startup** (grouped as Browser kinds) pre-load those kinds from the game Data folder
 and work even when auto-load game data is off; each startup toggle has a
 **Load now** button beside it (game data, mods, materials, LUA, audio, files).
-Opening a page never loads its data by itself:
+Opening a page or Browser kind never loads its data by itself:
 without a startup toggle it shows an empty state with a Load button until
-you click it, Load now here, or open a folder/file on the page. Changing a
+you click it, Load now here, or open a folder/file in the kind. Changing a
 source/language selector never loads anything by itself. **Load mods at startup**
 (on by default) scans the Mods folder; off, the Mods page says "no mods
 loaded" (not "no mods found") with a **Load mods** button in the list area.
-Likewise the Items page shows **Load items** in its list area while base-game
+Likewise the Browser Items kind shows **Load items** in its list area while base-game
 data is not loaded; a selected mod's items arrive with the mod scan. Every
 Load button and Load now (game data, mods, localization, scripts, entities,
 materials, files, adb, audio) runs in the background: the window stays usable
@@ -470,12 +555,13 @@ Settings also has the **Check for updates on startup** toggle (inert while
 
 ## Things that are true everywhere
 
-- **Pages use the window.** Main lists (Items, Localisation, Config, Scripts,
-  Audio, Loadouts, STORM rules) size from the current viewport instead of
+- **Pages use the window.** Main lists (Browser kinds, Config, Loadouts,
+  STORM rules) size from the current viewport instead of
   fixed pixel caps, and Config rows/cards span the available width, so
   resizing the window actually gives the content room. Search/filter fields
-  (Mods, Items, Localisation, Config, catalog, Scripts, Audio) have an ✕
-  clear button when they contain text; Ctrl+F focuses the page search.
+  (Mods, Browser kinds, Config, catalog) have an ✕
+  clear button when they contain text; Ctrl+F focuses the page search
+  (in Browser, the active kind/view search).
 
 - **Nothing is written until export/apply.** Editing happens in memory; closing
   with unexported changes asks first. Export keeps rollback copies.
@@ -499,6 +585,7 @@ Settings also has the **Check for updates on startup** toggle (inert while
 tried by hand; the logic underneath is tested.
 
 ### Mods
+
 | Feature | Status |
 |---|---|
 | Create / edit / import / delete mods, `mod.manifest`, export `.pak` | Tested (services), Manual (pages) |
@@ -513,6 +600,7 @@ tried by hand; the logic underneath is tested.
 | Unsaved/unexported changes guard on close; rescan remaps state by mod id | Manual |
 
 ### Data editing
+
 | Feature | Status |
 |---|---|
 | Items, perks, buffs, buff parameters, localisation (16 languages), STORM rules/tasks | Tested (services), Manual (pages) |
@@ -528,6 +616,7 @@ tried by hand; the logic underneath is tested.
 | Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions, Skald quest/dialog Database parser, generic game XML registry (115 roots: BehaviorTrees, level Objects, unregistered database tables, Head, chrparams, Mannequin companions, config/library tail); `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed | Tested |
 
 ### Load order and conflicts
+
 | Feature | Status |
 |---|---|
 | Loadouts for 5 save files, `mod_order.txt` (atomic write) | Tested (logic), Manual (page) |
@@ -539,6 +628,7 @@ tried by hand; the logic underneath is tested.
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |
 
 ### Textures
+
 | Feature | Status |
 |---|---|
 | Split DDS assembly (`.1…N`), alpha companion (`.a`), BC1/BC3/BC5/BC7/RGBA8 | Tested |
@@ -552,6 +642,7 @@ tried by hand; the logic underneath is tested.
 | Drag & drop, remembered paths, taskbar flash | Manual |
 
 ### Settings, safety, updates
+
 | Feature | Status |
 |---|---|
 | Game-folder validation, author-name rules, downloads folder | Tested (logic), Manual (page) |
@@ -560,8 +651,10 @@ tried by hand; the logic underneath is tested.
 | Update notification once per version, opt-out (Settings toggle, env, properties; `--no-default-features` removes it) | Tested |
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
+| Browser | Unified kinds (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts) with Specific/Generic views, filter presets, legacy-page redirects; kind/view switches keep loaded data and dirty edits | Tested (render/redirect/preset smoke), Manual (page) |
 | Audio | Browse/play .ogg/.wav from game Data paks, mod folders, folders or single paks: search path/source, clone into mod / extract preserving inner path with overwrite confirm | Tested (collect), Manual (page) |
 | Files | Browse/search all pak files (names+sizes index), preview text/XML/JSON/Lua or hex, structured XML tree edit, clone into mod / extract preserving inner path with overwrite confirm | Tested (core), Manual (page) |
+| Textures (Browser kind) | DDS list preset, split-set assembly from pak/loose parts, decoded preview with dimensions, Save as PNG, whole-set clone/extract | Tested (assembly), Manual (page) |
 | ADB | Browse/edit `.adb` animation databases from game Data paks, folders or single paks: search path/group/animation, edit root/group/fragment/layer/blend attributes, clone into mod; loose files save in place, pak entries Save as… a loose copy | Tested (parser/collect), Manual (page) |
 | Materials | Browse/edit `.mtl` from game Data paks, folders or single paks: search path/shader/surface/textures, edit attributes, textures/TexMod, PublicParams and sub-materials; loose files save in place, pak entries Save as… a loose copy | Tested (parser), Manual (page) |
 | Config (.cfg) | Comment/bind-preserving editor; English details for 487 bundled cvars, DumpCommandsVars import for the full game list, red duplicate/already-present highlighting, clear-duplicates, documented-vs-suggested value guidance |

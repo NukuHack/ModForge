@@ -82,7 +82,7 @@ editors must beat that to justify themselves.
 |---|---|---|
 | Lua autocomplete from official `script_bind` docs (muyuanjin/kcd2-mod-docs mirror + `lua_dump_state`) through the existing generator, instead of vanilla call sites only | M | Generator input swap; coverage count vs current |
 | Blacksmith recipe-builder wizard: guided form generating Document sketch + `BlacksmithRecipes` + perk + perk_script + `ui_nm/ui_in_recipe_*` rows, ingredient picker, vanilla templates, build-all validation (gap vs KCD2 Recipe Builder 0.2 by jigsawpizzle; derive catalogue from vanilla data, not its unlicensed bundled JSON) | L | 🎮 Generated bundle applies in game; tables already editable individually, this is guided UX |
-| DDS browser/editor page + DDS handling hardening (detail below): browse/preview/clone/convert/replace textures in place, instead of file-at-a-time Exporter/Importer | M–L | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
+| DDS handling hardening + texture replace/compare/cross-links (detail below): browse/preview/clone/convert-to-PNG landed as the Browser Textures kind; replace in place, compare, bulk and cross-links remain | M | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
 | Prefab editor; `.cdf` editor | M each | 🖥️ GUI eyeball |
 | BehaviorTree / level-Objects / database-table / Mannequin-companion editors on the generic registry | M each | Only where generic editor is demonstrably painful |
 | Skald quest/dialog graph editor | L | Graph UX is its own project; Files-page viewer covers inspection meanwhile |
@@ -96,39 +96,36 @@ editors must beat that to justify themselves.
 
 ### DDS page and DDS handling
 
-Current state (GUIDE, not duplicated here): the KCD Texture
-Exporter/Importer page + `tex convert`/`tex import`/`tex info` CLI
-already assemble split DDS (`x.dds` + `.1…N` mips + `.a` alpha) to
-TIFF/PNG/complete DDS and back, BC1/BC3/BC5/BC7/RGBA8 via
-`rusty_dds`, format profile by suffix (`_dif` BC7 sRGB, `_ddna` BC5,
-`_id` bit-exact), normal Z reconstruction, gloss split/merge, batch
-recursive. Merge treats a split set as one unit. What's missing is
-*browsing and in-place work*: today you must already know the file
-and convert it out and back by hand.
+Done-partial: the unified Browser's **Textures kind** covers
+browse/preview/clone/extract/convert-out — Files body preset to
+`dds,dds.*`, decoded preview with the split set assembled in memory
+from pak or loose parts (colour main previewed, alpha companion
+reported, alpha-only sets preview the alpha), dimensions/part count,
+Save as PNG, whole-set clone/extract with overwrite confirm, hex
+preview of the raw part. The KCD Texture Exporter/Importer page +
+`tex convert`/`tex import`/`tex info` CLI still own TIFF/PNG ⇄
+split-DDS conversion with format profiles, gloss split/merge and
+batch mode (GUIDE, not duplicated here). GUI eyeball on real Data
+still owed.
 
-**Page** (Files/Materials pattern, no autoload): source selector
-(base game Data / mod), Load button in the list area, search by
-path, fixed-width virtualized list, detail pane. A split-DDS set is
-one row/unit everywhere (`.dds` + `.1`/`.a`/`.1a` parts never
-listed, cloned, renamed or converted separately).
+Still missing from the original page sketch:
 
-- Detail preview: decoded image (checkerboard alpha, zoom/pan,
-  channel view R/G/B/A, mip-level selector), dimensions, format/BC
-  type, mip count, alpha presence, file/part sizes, source pak +
-  inner path, novel/odd header notes.
-- Actions: clone into mod at `Data/<inner>` (whole set, overwrite
-  confirm), extract set preserving paths, convert/export
-  PNG/TGA/TIFF (existing engine), import/replace texture from
-  PNG/TGA/TIFF/JPEG — encode BC1/3/4/5/7 as supported by the
-  engine/profile, mip generation, split output (`.1…N`/`.a`) or
-  combined, profile by suffix with manual override.
+- Preview depth: checkerboard alpha, zoom/pan, channel view
+  R/G/B/A, mip-level selector, format/BC type, mip count,
+  file/part sizes, novel/odd header notes. One row per split set
+  in the list (parts are listed individually today; selecting any
+  part previews/clones the whole set).
+- Import/replace texture in place from PNG/TGA/TIFF/JPEG — encode
+  BC1/3/4/5/7 as supported by the engine/profile, mip generation,
+  split output (`.1…N`/`.a`) or combined, profile by suffix with
+  manual override. Convert/export beyond PNG (TGA/TIFF) in place.
 - Compare vanilla vs mod version side by side (dimensions/format/
   size diff, blink/slider), bulk convert a selection/folder with
   per-file error report.
 - Cross-links: icon textures reachable from the item/perk/buff that
   references them (and back: which items use this icon);
-  `.mtl` texture refs (Diffuse/Bumpmap/…) jump to the DDS page
-  entry and back to Materials.
+  `.mtl` texture refs (Diffuse/Bumpmap/…) jump to the Textures
+  kind entry and back to Materials.
 
 **Handling hardening** (core, page-independent; S–M each, do the
 first two before the page so preview/validation share them):
@@ -156,10 +153,10 @@ first two before the page so preview/validation share them):
   vs `rc.exe` output is 🎮 in-game comparison before claiming
   parity for replaced textures.
 
-Order: header/format/assembly core → read-only page (browse,
-preview, clone, extract, convert out) → replace/import + compare
-+ bulk → cross-links. Each stage useful alone; replace is the
-🎮-gated one.
+Order: header/format/assembly core → replace/import + compare
++ bulk → cross-links (read-only browse/preview/clone/extract/
+convert-out landed with the Browser Textures kind). Each stage
+useful alone; replace is the 🎮-gated one.
 
 ### Model / Blender pipeline
 

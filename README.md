@@ -25,10 +25,11 @@ On first start open **Settings** and select your Kingdom Come: Deliverance II fo
 
 Mods (create/import/export `.pak`, install archives, Trash, rollback copies),
 item/perk/buff/localisation/STORM/Lua editors with validation and undo,
-loadouts, conflict checker + Merge Paks, texture export/import, Materials
-(`.mtl`) and ADB (`.adb` animation database) editors, Files browser
-(search/preview/edit/clone any pak file),
-audio player, and a comment-preserving config editor.
+loadouts, conflict checker + Merge Paks, texture export/import, a unified
+Browser (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts
+kinds, each with its own editor or a generic file view — search/preview/
+edit/clone any pak file, DDS preview, audio player), and a
+comment-preserving config editor.
 
 Page-by-page guide and verification status: [docs/GUIDE.md](docs/GUIDE.md).
 Ideas not yet implemented: [docs/ROADMAP.md](docs/ROADMAP.md).

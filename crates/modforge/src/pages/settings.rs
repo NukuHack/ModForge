@@ -123,13 +123,13 @@ impl App {
                     );
                     ui.label("");
                     ui.end_row();
-                    ui.label("");
+                    ui.label("Browser kinds:");
                     ui.checkbox(
                         &mut self.settings.load_materials,
                         "Load materials at startup",
                     )
                     .on_hover_text(
-                        "Collect .mtl materials from the game Data folder when                          ModForge starts, so the Materials page is ready. Works                          even when Load game data at startup is off.",
+                        "Collect .mtl materials from the game Data folder when                          ModForge starts, so the Browser Materials kind is ready. Works                          even when Load game data at startup is off.",
                     );
                     if ui.button("Load now").clicked() {
                         load_now = Some(LoadNow::Materials);
@@ -138,7 +138,7 @@ impl App {
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_files, "Load files at startup")
                         .on_hover_text(
-                            "Index every file in the game Data paks when ModForge                              starts, so the Files page is ready. Works even when                              Load game data at startup is off.",
+                            "Index every file in the game Data paks when ModForge                              starts, so the Browser Files kind (and every Generic view) is ready. Works even when                              Load game data at startup is off.",
                         );
                     if ui.button("Load now").clicked() {
                         load_now = Some(LoadNow::Files);
@@ -147,7 +147,7 @@ impl App {
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_adb, "Load adb at startup")
                         .on_hover_text(
-                            "Collect .adb animation databases from the game Data                              folder when ModForge starts, so the ADB page is ready.                              Works even when Load game data at startup is off.",
+                            "Collect .adb animation databases from the game Data                              folder when ModForge starts, so the Browser ADB kind is ready.                              Works even when Load game data at startup is off.",
                         );
                     if ui.button("Load now").clicked() {
                         load_now = Some(LoadNow::Adb);
@@ -156,7 +156,7 @@ impl App {
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_lua, "Load LUA at startup")
                         .on_hover_text(
-                            "Collect base-game Lua scripts when ModForge starts,                              so the Scripts page is ready. Works even when Load                              game data at startup is off.",
+                            "Collect base-game Lua scripts when ModForge starts,                              so the Browser Scripts kind is ready. Works even when Load                              game data at startup is off.",
                         );
                     if ui.button("Load now").clicked() {
                         load_now = Some(LoadNow::Lua);
@@ -165,7 +165,7 @@ impl App {
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_audio, "Load audio at startup")
                         .on_hover_text(
-                            "Scan the game Data folder for .ogg/.wav audio when                              ModForge starts, so the Audio page is ready. Works                              even when Load game data at startup is off.",
+                            "Scan the game Data folder for .ogg/.wav audio when                              ModForge starts, so the Browser Audio kind is ready. Works                              even when Load game data at startup is off.",
                         );
                     if ui.button("Load now").clicked() {
                         load_now = Some(LoadNow::Audio);
