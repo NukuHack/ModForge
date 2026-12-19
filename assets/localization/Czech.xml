@@ -1320,4 +1320,24 @@
 		<Cell/>
 		<Cell>Ctrl+Z / Ctrl+Shift+Z, když není zaměřeno žádné textové pole</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_browser</Cell>
+		<Cell/>
+		<Cell>Prohlížeč</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_textures</Cell>
+		<Cell/>
+		<Cell>Textury</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_specific</Cell>
+		<Cell/>
+		<Cell>Specifické</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_generic</Cell>
+		<Cell/>
+		<Cell>Obecné</Cell>
+	</Row>
 </Table>

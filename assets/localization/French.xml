@@ -1320,4 +1320,24 @@
 		<Cell/>
 		<Cell>Ctrl+Z / Ctrl+Maj+Z quand aucun champ de texte n'est sélectionné</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_browser</Cell>
+		<Cell/>
+		<Cell>Navigateur</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_textures</Cell>
+		<Cell/>
+		<Cell>Textures</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_specific</Cell>
+		<Cell/>
+		<Cell>Spécifique</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_generic</Cell>
+		<Cell/>
+		<Cell>Générique</Cell>
+	</Row>
 </Table>

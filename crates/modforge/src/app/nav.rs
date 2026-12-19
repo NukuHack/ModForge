@@ -45,8 +45,8 @@ impl App {
         );
         ui.add_space(12.0);
         use Page::{
-            Adb, Archive, Audio, Config, Conflicts, Files, Home, Items, KcdConverter, Lang,
-            Loadouts, Materials, Merge, Mods, Scripts, Settings, Skin,
+            Archive, Browser, Config, Conflicts, Home, KcdConverter, Loadouts, Merge, Mods,
+            Settings, Skin,
         };
         // Page list scrolls on short windows; header (above) and
         // Settings/version footer (below) stay fixed. Reserve the
@@ -60,22 +60,18 @@ impl App {
             .max_height(list_height)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
+                // Items/Lang/Audio/Materials/Files/Adb/Scripts
+                // live inside Browser as kinds now.
                 for page in [
                     Home,
                     Mods,
                     Loadouts,
                     Conflicts,
-                    Items,
-                    Lang,
+                    Browser,
                     Archive,
                     KcdConverter,
-                    Audio,
-                    Materials,
-                    Files,
-                    Adb,
                     Skin,
                     Merge,
-                    Scripts,
                     Config,
                 ] {
                     if self.nav_button(ui, page) {

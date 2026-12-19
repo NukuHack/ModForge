@@ -1320,4 +1320,24 @@
 		<Cell/>
 		<Cell>Ctrl+Z / Ctrl+Shift+Z, gdy żadne pole tekstowe nie jest aktywne</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_browser</Cell>
+		<Cell/>
+		<Cell>Przeglądarka</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_textures</Cell>
+		<Cell/>
+		<Cell>Tekstury</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_specific</Cell>
+		<Cell/>
+		<Cell>Specyficzny</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_generic</Cell>
+		<Cell/>
+		<Cell>Ogólny</Cell>
+	</Row>
 </Table>

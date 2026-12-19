@@ -1320,4 +1320,24 @@
 		<Cell/>
 		<Cell>Ctrl+Z / Ctrl+Shift+Z, когда ни одно текстовое поле не в фокусе</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_browser</Cell>
+		<Cell/>
+		<Cell>Браузер</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_textures</Cell>
+		<Cell/>
+		<Cell>Текстуры</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_specific</Cell>
+		<Cell/>
+		<Cell>Специальный</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_generic</Cell>
+		<Cell/>
+		<Cell>Общий</Cell>
+	</Row>
 </Table>

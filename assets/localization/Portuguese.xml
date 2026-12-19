@@ -1320,4 +1320,24 @@
 		<Cell/>
 		<Cell>Ctrl+Z / Ctrl+Shift+Z quando nenhum campo de texto está focado</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_browser</Cell>
+		<Cell/>
+		<Cell>Navegador</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_textures</Cell>
+		<Cell/>
+		<Cell>Texturas</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_specific</Cell>
+		<Cell/>
+		<Cell>Específico</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_generic</Cell>
+		<Cell/>
+		<Cell>Genérico</Cell>
+	</Row>
 </Table>

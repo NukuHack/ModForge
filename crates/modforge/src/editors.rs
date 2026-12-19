@@ -5,7 +5,9 @@
 //! toasting success, STORM "Save to Mod" actually saves, language switching
 //! does not silently discard edits.
 
-use crate::app::{App, ConfirmAction, Page, ACCENT, MUTED, SUCCESS, WARNING};
+use crate::app::{
+    App, BrowserKind, BrowserView, ConfirmAction, Page, ACCENT, MUTED, SUCCESS, WARNING,
+};
 use crate::pages::{
     card, danger_button, header, language_selector, primary_button, removable_list, section_label,
     vscroll_min,
@@ -195,6 +197,25 @@ impl App {
             Page::Materials => self.save_material(),
             Page::Files => self.save_file_xml(),
             Page::Adb => self.save_adb(),
+            // Browser: save by active kind/view. Generic is
+            // always the Files body; Specific delegates to the
+            // kind's own save (Items/Storm/Localization/Audio
+            // save through their editors/actions, not Ctrl+S).
+            Page::Browser => match (self.browser.kind, self.browser.view) {
+                (_, BrowserView::Generic)
+                | (BrowserKind::Files | BrowserKind::Textures, BrowserView::Specific) => {
+                    self.save_file_xml();
+                }
+                (BrowserKind::Scripts, BrowserView::Specific) => {
+                    let mod_id = self.scripts.mod_id.clone();
+                    if !mod_id.is_empty() {
+                        self.scripts_save(&mod_id);
+                    }
+                }
+                (BrowserKind::Materials, BrowserView::Specific) => self.save_material(),
+                (BrowserKind::Adb, BrowserView::Specific) => self.save_adb(),
+                _ => {}
+            },
             _ => {}
         }
     }

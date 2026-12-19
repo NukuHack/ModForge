@@ -47,8 +47,12 @@ fn hex_dump(bytes: &[u8]) -> String {
 }
 
 impl App {
-    pub(super) fn files_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_files"));
+    /// `title` is the Browser kind/view heading (Files,
+    /// Textures, or a Generic kind); `_textures` marks the
+    /// Browser Textures specific view (DDS preview in the
+    /// detail pane).
+    pub(super) fn files_page(&mut self, ui: &mut egui::Ui, title: &str, _textures: bool) {
+        header(ui, title);
         muted_label(
             ui,
             "Browse every file in the paks. Select to preview; XML edits structurally (semantic round-trip: comments/mixed text may move). Clone copies into a mod at the same inner path.",

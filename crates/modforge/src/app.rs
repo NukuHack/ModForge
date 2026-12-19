@@ -36,6 +36,10 @@ pub const SUCCESS: egui::Color32 = egui::Color32::from_rgb(0xa6, 0xe3, 0xa1);
 pub const WARNING: egui::Color32 = egui::Color32::from_rgb(0xf9, 0xe2, 0xaf);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "legacy per-kind variants are navigate() redirect targets; the sidebar lists Browser only"
+)]
 pub enum Page {
     Home,
     Mods,
@@ -58,12 +62,19 @@ pub enum Page {
     Materials,
     Files,
     Adb,
+    /// Unified browser over the item/storm/localization/texture/
+    /// audio/material/file/adb/script kinds (see `BrowserKind`).
+    /// The old per-kind variants above stay as redirect targets:
+    /// `navigate` maps them onto Browser with the matching kind,
+    /// so internal links keep working; the sidebar lists only
+    /// Browser.
+    Browser,
 }
 
 impl Page {
     /// Every page, in declaration order (smoke tests render each).
     #[cfg(test)]
-    pub const ALL: [Page; 21] = [
+    pub const ALL: [Page; 22] = [
         Page::Home,
         Page::Mods,
         Page::ModEdit,
@@ -85,6 +96,7 @@ impl Page {
         Page::Materials,
         Page::Files,
         Page::Adb,
+        Page::Browser,
     ];
 
     pub const fn title_key(self) -> &'static str {
@@ -111,8 +123,101 @@ impl Page {
             "ui_materials",
             "ui_files",
             "ui_adb",
+            "ui_browser",
         ][self as usize]
     }
+}
+
+/// What the unified Browser page is browsing. Each kind reuses
+/// its old page body as the Specific view; the Generic view is
+/// the Files page with a type-filter preset (see
+/// `App::set_browser`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrowserKind {
+    #[default]
+    Files,
+    Items,
+    Storm,
+    Localization,
+    Textures,
+    Audio,
+    Materials,
+    Adb,
+    Scripts,
+}
+
+impl BrowserKind {
+    pub const ALL: [BrowserKind; 9] = [
+        BrowserKind::Files,
+        BrowserKind::Items,
+        BrowserKind::Storm,
+        BrowserKind::Localization,
+        BrowserKind::Textures,
+        BrowserKind::Audio,
+        BrowserKind::Materials,
+        BrowserKind::Adb,
+        BrowserKind::Scripts,
+    ];
+
+    pub const fn title_key(self) -> &'static str {
+        match self {
+            BrowserKind::Files => "ui_files",
+            BrowserKind::Items => "ui_items",
+            BrowserKind::Storm => "ui_storm",
+            BrowserKind::Localization => "ui_localization",
+            BrowserKind::Textures => "ui_textures",
+            BrowserKind::Audio => "ui_audio",
+            BrowserKind::Materials => "ui_materials",
+            BrowserKind::Adb => "ui_adb",
+            BrowserKind::Scripts => "ui_scripts",
+        }
+    }
+
+    /// Files-page type filter for the Generic view. `xml` matches
+    /// the whole XML kind (mtl/adb/ent included), so Materials
+    /// and Adb narrow to their own extension; `audio` is the
+    /// kind name (ogg/wav/bank/fsb/mp3).
+    pub const fn generic_type_filter(self) -> &'static str {
+        match self {
+            BrowserKind::Files => "",
+            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => "xml",
+            BrowserKind::Textures => "dds,dds.*",
+            BrowserKind::Audio => "audio",
+            BrowserKind::Materials => "mtl",
+            BrowserKind::Adb => "adb",
+            BrowserKind::Scripts => "lua,ent",
+        }
+    }
+
+    /// Ctrl+F target: the search field of the active view.
+    pub const fn search_id(self, view: BrowserView) -> &'static str {
+        match (self, view) {
+            (_, BrowserView::Generic)
+            | (BrowserKind::Files | BrowserKind::Textures, BrowserView::Specific) => "files_search",
+            (BrowserKind::Items | BrowserKind::Storm, BrowserView::Specific) => "item_search",
+            (BrowserKind::Localization, BrowserView::Specific) => "lang_search",
+            (BrowserKind::Audio, BrowserView::Specific) => "audio_search",
+            (BrowserKind::Materials, BrowserView::Specific) => "materials_search",
+            (BrowserKind::Adb, BrowserView::Specific) => "adb_search",
+            (BrowserKind::Scripts, BrowserView::Specific) => "scripts_search",
+        }
+    }
+}
+
+/// Specific = the kind's own editor page body; Generic = the
+/// Files page (XML tree editor / text / hex / clone / extract)
+/// preset to the kind's file types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrowserView {
+    #[default]
+    Specific,
+    Generic,
+}
+
+#[derive(Default)]
+pub struct BrowserState {
+    pub kind: BrowserKind,
+    pub view: BrowserView,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,6 +438,7 @@ pub struct App {
     pub recovery_registered: bool,
     pub page: Page,
     pub source_page: Page,
+    pub browser: BrowserState,
     pub toasts: Vec<Toast>,
     pub modal: Option<Modal>,
     pub pending_discard: Option<PendingDiscard>,
@@ -511,6 +617,7 @@ impl App {
             recovery_registered: false,
             page: Page::Home,
             source_page: Page::Home,
+            browser: BrowserState::default(),
             toasts: Vec::new(),
             modal: None,
             pending_discard: None,
@@ -810,6 +917,23 @@ impl App {
     }
 
     pub fn navigate(&mut self, page: Page) {
+        // Legacy per-kind pages redirect onto the unified
+        // Browser (matching kind, Specific view), so home
+        // buttons and internal links keep working. The kind
+        // switch applies even when already on Browser.
+        let (page, kind) = match page {
+            Page::Items => (Page::Browser, Some(BrowserKind::Items)),
+            Page::Lang => (Page::Browser, Some(BrowserKind::Localization)),
+            Page::Audio => (Page::Browser, Some(BrowserKind::Audio)),
+            Page::Materials => (Page::Browser, Some(BrowserKind::Materials)),
+            Page::Files => (Page::Browser, Some(BrowserKind::Files)),
+            Page::Adb => (Page::Browser, Some(BrowserKind::Adb)),
+            Page::Scripts => (Page::Browser, Some(BrowserKind::Scripts)),
+            other => (other, None),
+        };
+        if let Some(kind) = kind {
+            self.set_browser(kind, BrowserView::Specific);
+        }
         if page == self.page {
             return;
         }
@@ -817,6 +941,50 @@ impl App {
         self.page = page;
         let title = self.t(page.title_key());
         self.info_key("ui_navigate_page", &[&title]);
+    }
+
+    /// Switch Browser kind/view, applying the view's filter
+    /// preset. Only filters move: every kind's loaded data and
+    /// dirty edits live in their own state and persist across
+    /// switches (dirty confirms on load still guard reloads).
+    /// Nothing loads here — presets filter what is already
+    /// loaded, the Load buttons stay the deliberate trigger.
+    pub fn set_browser(&mut self, kind: BrowserKind, view: BrowserView) {
+        if self.browser.kind == kind && self.browser.view == view {
+            return;
+        }
+        self.browser.kind = kind;
+        self.browser.view = view;
+        match view {
+            BrowserView::Generic => {
+                kind.generic_type_filter()
+                    .clone_into(&mut self.files.type_filter);
+            }
+            BrowserView::Specific => match kind {
+                // Storm items list through the Items body with
+                // the type filter preset; opening one reaches
+                // the STORM editor exactly as before.
+                BrowserKind::Storm => {
+                    self.item_type_filter = modforge_core::model::ItemEntry::by_class("Storm");
+                }
+                BrowserKind::Items => {
+                    // Undo the Storm preset, keep a manual filter.
+                    if self
+                        .item_type_filter
+                        .is_some_and(modforge_core::model::ItemEntry::is_storm)
+                    {
+                        self.item_type_filter = None;
+                    }
+                }
+                BrowserKind::Textures => {
+                    "dds,dds.*".clone_into(&mut self.files.type_filter);
+                }
+                BrowserKind::Files => {
+                    self.files.type_filter.clear();
+                }
+                _ => {}
+            },
+        }
     }
 
     pub fn navigate_back(&mut self) {
@@ -1814,6 +1982,7 @@ impl App {
         if find {
             let id = match self.page {
                 Page::Mods => "mod_search",
+                Page::Browser => self.browser.kind.search_id(self.browser.view),
                 Page::Items => "item_search",
                 Page::Lang => "lang_search",
                 Page::Config => "config_search",
@@ -1840,8 +2009,14 @@ impl App {
             self.navigate_back();
         }
         // Item history: mouse side buttons (Extra1 = back, Extra2 =
-        // forward) and Alt+Left/Right, on the Items page.
-        if self.page == Page::Items && self.modal.is_none() {
+        // forward) and Alt+Left/Right, on the Browser Items/Storm
+        // specific views (the Items body).
+        if self.modal.is_none()
+            && (self.page == Page::Items
+                || (self.page == Page::Browser
+                    && self.browser.view == BrowserView::Specific
+                    && matches!(self.browser.kind, BrowserKind::Items | BrowserKind::Storm)))
+        {
             let (back, forward) = ctx.input(|i| {
                 (
                     i.pointer.button_pressed(egui::PointerButton::Extra1)
@@ -2293,6 +2468,64 @@ mod smoke_tests {
         app.audio.loaded_source = Some(crate::pages::AudioSource::BaseGame);
         app.audio.source_label = "smoke".to_owned();
         app
+    }
+
+    #[test]
+    fn browser_kinds_render_populated_and_empty() {
+        // Every kind in both views: populated fixture (items/
+        // audio/adb rows) and empty app (Load-button states).
+        for kind in BrowserKind::ALL {
+            for view in [BrowserView::Specific, BrowserView::Generic] {
+                let mut app = populated_app();
+                app.page = Page::Browser;
+                app.set_browser(kind, view);
+                render(app);
+                let mut app = test_app();
+                app.page = Page::Browser;
+                app.set_browser(kind, view);
+                render(app);
+            }
+        }
+    }
+
+    #[test]
+    fn navigate_redirects_legacy_pages_to_browser_kinds() {
+        let mut app = test_app();
+        for (page, kind) in [
+            (Page::Items, BrowserKind::Items),
+            (Page::Lang, BrowserKind::Localization),
+            (Page::Audio, BrowserKind::Audio),
+            (Page::Materials, BrowserKind::Materials),
+            (Page::Files, BrowserKind::Files),
+            (Page::Adb, BrowserKind::Adb),
+            (Page::Scripts, BrowserKind::Scripts),
+        ] {
+            app.navigate(page);
+            assert_eq!(app.page, Page::Browser, "{page:?} redirects");
+            assert_eq!(app.browser.kind, kind);
+            assert_eq!(app.browser.view, BrowserView::Specific);
+        }
+        // Generic presets land in the Files type filter.
+        app.set_browser(BrowserKind::Scripts, BrowserView::Generic);
+        assert_eq!(app.files.type_filter, "lua,ent");
+        app.set_browser(BrowserKind::Textures, BrowserView::Generic);
+        assert_eq!(app.files.type_filter, "dds,dds.*");
+        app.set_browser(BrowserKind::Files, BrowserView::Specific);
+        assert_eq!(app.files.type_filter, "");
+        // Storm preset sets the item type filter; Items clears
+        // exactly that preset, a manual filter survives.
+        app.set_browser(BrowserKind::Storm, BrowserView::Specific);
+        assert!(app
+            .item_type_filter
+            .is_some_and(modforge_core::model::ItemEntry::is_storm));
+        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        assert!(app.item_type_filter.is_none());
+        // Dirty state survives kind/view switches untouched.
+        app.scripts.dirty = true;
+        app.materials.dirty = true;
+        app.set_browser(BrowserKind::Audio, BrowserView::Generic);
+        app.set_browser(BrowserKind::Files, BrowserView::Specific);
+        assert!(app.scripts.dirty && app.materials.dirty);
     }
 
     #[test]

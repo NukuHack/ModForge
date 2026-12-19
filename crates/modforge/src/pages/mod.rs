@@ -2,8 +2,9 @@
 //! Image Convert, KCD Converter, Loadouts, Conflicts, Settings.
 
 use crate::app::{
-    open_in_file_manager, App, BundleIds, ConfirmAction, GameRunningGate, JobMsg, LangTypeFilter,
-    Modal, Page, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
+    open_in_file_manager, App, BrowserKind, BrowserView, BundleIds, ConfirmAction, GameRunningGate,
+    JobMsg, LangTypeFilter, Modal, Page, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR,
+    WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;
@@ -22,6 +23,7 @@ use std::path::PathBuf;
 mod adb;
 mod archive;
 mod audio;
+mod browser;
 mod config;
 mod conflicts;
 mod files;
@@ -734,28 +736,49 @@ impl App {
     }
 
     pub fn page_ui(&mut self, ui: &mut egui::Ui) {
+        // Legacy per-kind pages are Browser kinds now;
+        // navigate() redirects them, this covers direct
+        // assignment (tests) by converting once.
+        let legacy_kind = match self.page {
+            Page::Items => Some(BrowserKind::Items),
+            Page::Lang => Some(BrowserKind::Localization),
+            Page::Audio => Some(BrowserKind::Audio),
+            Page::Materials => Some(BrowserKind::Materials),
+            Page::Files => Some(BrowserKind::Files),
+            Page::Adb => Some(BrowserKind::Adb),
+            Page::Scripts => Some(BrowserKind::Scripts),
+            _ => None,
+        };
+        if let Some(kind) = legacy_kind {
+            self.page = Page::Browser;
+            self.set_browser(kind, BrowserView::Specific);
+        }
         match self.page {
             Page::Home => self.home_page(ui),
             Page::Mods => self.mods_page(ui),
             Page::ModEdit => self.mod_edit_page(ui),
-            Page::Items => self.items_page(ui),
             Page::ItemEdit => self.item_edit_page(ui),
             Page::Storm => self.storm_page(ui),
-            Page::Lang => self.lang_page(ui),
             Page::LangEdit => self.lang_edit_page(ui),
             Page::Archive => self.archive_page(ui),
             Page::KcdConverter => self.kcd_page(ui),
             Page::Loadouts => self.loadouts_page(ui),
             Page::Conflicts => self.conflicts_page(ui),
-            Page::Audio => self.audio_page(ui),
-            Page::Materials => self.materials_page(ui),
-            Page::Files => self.files_page(ui),
-            Page::Adb => self.adb_page(ui),
             Page::Skin => self.skin_page(ui),
             Page::Merge => self.merge_page(ui),
-            Page::Scripts => self.scripts_page(ui),
             Page::Config => self.config_page(ui),
             Page::Settings => self.settings_page(ui),
+            // Legacy variants were converted to Browser
+            // above; listed so the match stays exhaustive
+            // without a wildcard hiding new pages.
+            Page::Browser
+            | Page::Items
+            | Page::Lang
+            | Page::Audio
+            | Page::Materials
+            | Page::Files
+            | Page::Adb
+            | Page::Scripts => self.browser_page(ui),
         }
     }
 

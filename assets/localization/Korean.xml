@@ -1320,4 +1320,24 @@
 		<Cell/>
 		<Cell>텍스트 필드에 포커스가 없을 때 Ctrl+Z / Ctrl+Shift+Z</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_browser</Cell>
+		<Cell/>
+		<Cell>브라우저</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_textures</Cell>
+		<Cell/>
+		<Cell>텍스처</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_specific</Cell>
+		<Cell/>
+		<Cell>전용</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_browser_generic</Cell>
+		<Cell/>
+		<Cell>일반</Cell>
+	</Row>
 </Table>

@@ -2,8 +2,8 @@
 
 use super::{
     header, language_selector, load_button, loading_label, muted_label, related_row,
-    related_section, search_field, truncate_ellipsis, vscroll_min, App, LangTypeFilter, ModItem,
-    Page, LANG_ATTR_HINTS,
+    related_section, search_field, truncate_ellipsis, vscroll_min, App, BrowserKind, BrowserView,
+    LangTypeFilter, ModItem, Page, LANG_ATTR_HINTS,
 };
 
 impl App {
@@ -160,7 +160,11 @@ impl App {
                                     && let Some(item) = self.find_item(class, id)
                                 {
                                     self.item_source = self.lang_source;
-                                    self.page = Page::Items;
+                                    // Jump within Browser to the
+                                    // Items kind (no navigate
+                                    // toast / source change).
+                                    self.page = Page::Browser;
+                                    self.set_browser(BrowserKind::Items, BrowserView::Specific);
                                     self.select_item(item);
                                 }
                             }
