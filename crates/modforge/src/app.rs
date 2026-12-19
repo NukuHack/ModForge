@@ -2178,13 +2178,49 @@ impl App {
         self.lang_filtered = None;
     }
 
-    fn apply_mods_loaded(&mut self, mods: Vec<ModData>, old: &[String]) {
+    /// Swap a rescanned mod list in. Mods with unexported
+    /// edits (or a dirty mod form) are preserved in memory
+    /// instead of being overwritten by the scan — rescan,
+    /// Refresh all, and the automatic rescan after
+    /// Install/Restore must never silently discard work.
+    /// A preserved mod missing from the scan (created or
+    /// merged in memory, or deleted on disk) is kept too.
+    /// Clean mods take the scanned version, so installs and
+    /// external edits still appear.
+    fn apply_mods_loaded(&mut self, mut mods: Vec<ModData>, old: &[String]) {
         for warning in mods.iter().flat_map(|m| &m.load_warnings) {
             self.warn(warning.clone());
         }
+        let form_dirty_mod = if self.mod_form_dirty() {
+            self.edit_mod
+        } else {
+            None
+        };
+        let mut preserved: Vec<String> = Vec::new();
         if let Some(forge) = &mut self.forge {
+            let old_mods = std::mem::take(&mut forge.mods);
+            for (index, old_mod) in old_mods.into_iter().enumerate() {
+                if self.unexported.contains_key(&old_mod.id) || form_dirty_mod == Some(index) {
+                    preserved.push(old_mod.id.clone());
+                    if let Some(slot) = mods.iter_mut().find(|m| m.id == old_mod.id) {
+                        *slot = old_mod;
+                    } else {
+                        mods.push(old_mod);
+                    }
+                }
+            }
             forge.apply_mods(mods);
         }
+        if !preserved.is_empty() {
+            self.warn(format!(
+                "Kept unexported edits for {} instead of rescanning over them — export to write them to disk",
+                preserved.join(", ")
+            ));
+        }
+        // Reconcile: flags for mods no longer loaded (trashed,
+        // vanished clean) must not strand the quit guard.
+        let loaded = self.mod_ids();
+        self.unexported.retain(|id, _| loaded.contains(id));
         self.items_generation = self.items_generation.wrapping_add(1);
         // Icons are keyed by mod index and misses are cached:
         // after a rescan the same index may be another mod
@@ -2688,6 +2724,55 @@ mod smoke_tests {
             .expect("send exported");
         app.poll_jobs(&ctx);
         assert!(!app.unexported.contains_key("my_mod"));
+    }
+
+    #[test]
+    fn rescan_preserves_unexported_mods_and_reconciles_flags() {
+        let mut app = test_app();
+        let forge = app.forge.as_mut().expect("forge");
+        forge.mods = vec![
+            ModData::new("dirty_mod", "Edited", "", "", "1.0", ""),
+            ModData::new("clean_mod", "Old", "", "", "1.0", ""),
+            ModData::new("new_mod", "Created in memory", "", "", "1.0", ""),
+        ];
+        forge.mods_loaded = true;
+        app.mark_unexported(0);
+        app.mark_unexported(2);
+        app.unexported.insert("stranded".to_owned(), 999);
+        let old = app.mod_ids();
+        // Scan sees on-disk versions plus a just-installed mod;
+        // the in-memory-only mod is absent.
+        app.apply_mods_loaded(
+            vec![
+                ModData::new("dirty_mod", "On disk", "", "", "1.0", ""),
+                ModData::new("clean_mod", "Fresh", "", "", "1.0", ""),
+                ModData::new("installed_mod", "Installed", "", "", "1.0", ""),
+            ],
+            &old,
+        );
+        let mods = &app.forge.as_ref().expect("forge").mods;
+        let name_of = |id: &str| {
+            mods.iter()
+                .find(|m| m.id == id)
+                .map(|m| m.name.as_str())
+                .unwrap_or("<missing>")
+        };
+        assert_eq!(name_of("dirty_mod"), "Edited", "unexported edits preserved");
+        assert_eq!(name_of("clean_mod"), "Fresh", "clean mod rescanned");
+        assert_eq!(name_of("new_mod"), "Created in memory", "kept despite scan");
+        assert_eq!(name_of("installed_mod"), "Installed");
+        assert!(app.unexported.contains_key("dirty_mod"));
+        assert!(app.unexported.contains_key("new_mod"));
+        assert!(
+            !app.unexported.contains_key("stranded"),
+            "flag for a vanished mod reconciled away"
+        );
+        assert!(
+            app.toasts
+                .iter()
+                .any(|t| t.text.contains("Kept unexported edits")),
+            "preservation is surfaced, not silent"
+        );
     }
 
     #[test]

@@ -382,7 +382,6 @@ the current path hurts, then a before/after number.
 
 | Item | Effort | Notes |
 |---|---|---|
-| Reload/rescan discards unexported edits without guard (`settings.rs` reload_all, `app.rs` rescan_mods; also auto after Install/Restore jobs) | M | Confirm-discard gate or preserve dirty mods; reconcile `unexported` |
 | Index remap after trash/rescan: scripts/modal/pending/icon-cache/saved-Browser-kind indices now remap by mod id (2026-12-19); remaining risk is any index field added without a remap entry, and actions verifying their target mod before the success toast | S–M | Audit index fields against `remap_after_rescan`; verify target before success toast |
 | Discard-confirm scope fixed 2026-12-19 (clears only what the pending action overwrites); flags still clear before the action succeeds, same-target exemptions remain | S–M | Clear after success; drop same-target exemptions |
 | Folder name ≠ manifest `modid` split-brain: export/delete act on manifest-id folder | M | Decide canonical identity; warn/fix on scan |

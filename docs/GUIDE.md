@@ -608,7 +608,11 @@ and work even when auto-load game data is off; each startup toggle has a
 **Reload** + **Unload** once it is (game data, mods, textures, materials,
 LUA, audio, files, adb). Unload frees the kind's data and returns its page
 to the not-loaded state; it refuses while that kind has unsaved/unexported
-work. Files and Textures have independent indexes: loading or unloading
+work. Reloading/rescanning mods (Load mods, Refresh all, and the automatic
+rescan after Install/Restore) preserves mods with unexported edits in
+memory — including mods created/merged in memory that are not on disk yet —
+and warns which ones it kept; clean mods take the scanned version, so
+installs and external edits still appear. Files and Textures have independent indexes: loading or unloading
 one never affects the other.
 Opening a page or Browser kind never loads its data by itself:
 without a startup toggle it shows an empty state with a Load button until
@@ -714,7 +718,7 @@ tried by hand; the logic underneath is tested.
 | Mod-id rule (lowercase letters + `_`), generated ids are valid | Tested |
 | Install folder always equals manifest `modid` (stage + swap, no stale merge) | Tested |
 | Recently opened mods, mod search, copy-id, Ctrl+F / Esc | Manual |
-| Unsaved/unexported changes guard on close; rescan remaps state by mod id | Manual |
+| Unsaved/unexported changes guard on close; rescan remaps state by mod id and preserves unexported mods | Manual |
 
 ### Data editing
 
