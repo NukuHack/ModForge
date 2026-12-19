@@ -73,13 +73,14 @@ pub fn mods_dir(game: &str) -> PathBuf {
 pub fn mod_folder(game: &str, mod_id: &str) -> PathBuf {
     let root = mods_dir(game);
     let exact = root.join(mod_id);
-    if exact.is_dir() {
-        return exact;
-    }
-    // Folder name need not equal modid (Bacchus/ vs bacchus,
-    // kosovo/ vs veteran_od_kosova_pole): resolve by manifest
-    // modid, then case-insensitive folder name, so merge/export
-    // find the real folder on case-sensitive filesystems.
+    // Canonical identity is the manifest `modid` (folder name
+    // when the manifest is missing/unusable), resolved in
+    // sorted folder order — exactly the mod scan keeps when
+    // two folders declare the same id. An exact-name folder
+    // declaring a *different* id must not shadow the real
+    // folder: export/delete acting on it would hit the wrong
+    // mod. Folder name need not equal modid (Bacchus/ vs
+    // bacchus, kosovo/ vs veteran_od_kosova_pole).
     let mut case_match = None;
     if let Ok(rd) = std::fs::read_dir(&root) {
         let mut dirs: Vec<PathBuf> = rd
@@ -88,9 +89,7 @@ pub fn mod_folder(game: &str, mod_id: &str) -> PathBuf {
             .collect();
         dirs.sort();
         for dir in dirs {
-            if std::fs::read_to_string(existing_child_ci(&dir, "mod.manifest"))
-                .is_ok_and(|t| manifest_modid(&t).is_some_and(|id| id == mod_id))
-            {
+            if declared_mod_id(&dir) == mod_id {
                 return dir;
             }
             if case_match.is_none()
@@ -105,8 +104,23 @@ pub fn mod_folder(game: &str, mod_id: &str) -> PathBuf {
     case_match.unwrap_or(exact)
 }
 
+/// The id scan assigns a mod folder: a valid manifest
+/// `modid`, else the folder name (missing/unparseable
+/// manifest or blank/invalid modid — see `load_mod_manifest`).
+fn declared_mod_id(dir: &std::path::Path) -> String {
+    let folder_name = dir
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    std::fs::read_to_string(existing_child_ci(dir, "mod.manifest"))
+        .ok()
+        .and_then(|text| manifest_modid(&text))
+        .filter(|id| crate::mods::mod_id_valid(id))
+        .unwrap_or(folder_name)
+}
+
 fn manifest_modid(text: &str) -> Option<String> {
-    let start = text.find("<modid>")? + "<modid>".len();
+    let tag = text.find("<modid")? + "<modid".len();
+    let start = text[tag..].find('>')? + tag + 1;
     let end = text[start..].find("</modid>")? + start;
     Some(text[start..end].trim().to_owned())
 }
@@ -325,6 +339,56 @@ mod tests {
             dir.join("Mods/kosovo")
         );
         assert_eq!(mod_folder(&game, "new_mod"), dir.join("Mods/new_mod"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mod_folder_exact_name_folder_does_not_shadow_manifest_owner() {
+        let dir = crate::util::temp_dir("folder-shadow");
+        // Mods/bacchus declares a different id; the real
+        // bacchus lives in Bacchus_real/. Export/delete for
+        // bacchus must resolve to the manifest owner.
+        for (folder, id) in [("bacchus", "other_mod"), ("Bacchus_real", "bacchus")] {
+            std::fs::create_dir_all(dir.join("Mods").join(folder)).unwrap();
+            std::fs::write(
+                dir.join("Mods").join(folder).join("mod.manifest"),
+                format!("<kcd_mod><info><modid>{id}</modid></info></kcd_mod>"),
+            )
+            .unwrap();
+        }
+        let game = dir.to_string_lossy().into_owned();
+        assert_eq!(mod_folder(&game, "bacchus"), dir.join("Mods/Bacchus_real"));
+        assert_eq!(mod_folder(&game, "other_mod"), dir.join("Mods/bacchus"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mod_folder_duplicate_modid_resolves_to_scan_kept_folder() {
+        let dir = crate::util::temp_dir("folder-duplicate");
+        // Two folders declare same_mod; scan keeps the first
+        // in sorted order (aaa), so resolution must too —
+        // not the exact-name folder.
+        for folder in ["aaa", "same_mod"] {
+            std::fs::create_dir_all(dir.join("Mods").join(folder)).unwrap();
+            std::fs::write(
+                dir.join("Mods").join(folder).join("mod.manifest"),
+                "<kcd_mod><info><modid>same_mod</modid></info></kcd_mod>",
+            )
+            .unwrap();
+        }
+        // A plain folder (no manifest) earlier in sorted
+        // order likewise wins over a later manifest owner,
+        // matching scan's folder-name identity for it.
+        std::fs::create_dir_all(dir.join("Mods/plain_mod")).unwrap();
+        std::fs::create_dir_all(dir.join("Mods/zzz")).unwrap();
+        std::fs::write(
+            dir.join("Mods/zzz/mod.manifest"),
+            "<kcd_mod><info><modid>plain_mod</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        let game = dir.to_string_lossy().into_owned();
+        assert_eq!(mod_folder(&game, "same_mod"), dir.join("Mods/aaa"));
+        assert_eq!(mod_folder(&game, "plain_mod"), dir.join("Mods/plain_mod"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

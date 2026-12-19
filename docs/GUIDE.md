@@ -55,7 +55,11 @@ defaults: the mod stays listed under its folder name (parsed fields kept
 when only the id is bad) and a warning toast names the file and the failure
 on scan/import (`--list-mods` prints it to stderr); save/export still refuse
 to overwrite an unparseable manifest. Two folders declaring the same
-`modid` keep the first and warn, naming the skipped folder.
+`modid` keep the first and warn, naming the skipped folder. Folder name
+need not equal `modid`: identity is the manifest id, resolved in sorted
+folder order (the same folder scan keeps), so export/delete/open-folder
+act on the manifest owner's folder even when another folder is named
+exactly that id — that ambiguous setup warns on scan.
 Delete moves the folder to `Trash/` in the config dir; export first copies the
 previous `.pak` files to `Backups/` (newest 5 kept) so a bad export is undoable.
 

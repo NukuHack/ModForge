@@ -285,6 +285,26 @@ pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
             )
         }));
     };
+    // Folder name != modid is common and resolved by manifest
+    // everywhere; warn only when a sibling folder named
+    // exactly the modid also exists, which is the ambiguous
+    // setup that used to make export/delete hit that folder.
+    if crate::mods::mod_id_valid(&mod_data.id)
+        && mod_path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() != mod_data.id)
+        && mod_path
+            .parent()
+            .is_some_and(|parent| parent.join(&mod_data.id).is_dir())
+    {
+        mod_data.load_warnings.push(format!(
+            "mod folder {} declares modid {:?} but a folder named {:?} also exists — ModForge resolves by manifest to {}; rename one folder to remove the ambiguity",
+            mod_path.display(),
+            mod_data.id,
+            mod_data.id,
+            mod_path.display()
+        ));
+    }
     if !crate::mods::mod_id_valid(&mod_data.id) {
         let folder_id = create_from_path(mod_path).id;
         mod_data.load_warnings.push(format!(
