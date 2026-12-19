@@ -394,7 +394,10 @@ pub enum ConfirmAction {
     DiscardPending,
     QuitAnyway,
     /// Export/install confirmed despite KCD2 running (file locks).
-    ExportAnyway(usize),
+    ExportAnyway {
+        index: usize,
+        incomplete: IncompleteLoadGate,
+    },
     InstallAnyway(Vec<PathBuf>),
     EmptyTrash,
     ClearBackups,
@@ -498,6 +501,15 @@ pub enum GameRunningGate {
     Ask,
     /// The user just confirmed in the modal; proceed.
     Confirmed,
+}
+
+/// Whether an incomplete mod load (skipped unreadable pak
+/// entries) was confirmed in the export preview, which is
+/// the only path allowed to export such a mod.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncompleteLoadGate {
+    Refuse,
+    ConfirmedInPreview,
 }
 
 pub struct App {
@@ -1011,7 +1023,7 @@ impl App {
         }
         let title = self.t("ui_game_running_title");
         let body = self.t(match action {
-            ConfirmAction::ExportAnyway(_) => "ui_game_running_export_confirm",
+            ConfirmAction::ExportAnyway { .. } => "ui_game_running_export_confirm",
             _ => "ui_game_running_install_confirm",
         });
         self.confirm(title, body, action);
@@ -1539,7 +1551,7 @@ impl App {
         if let Some(Modal::Confirm { action, .. }) = &mut self.modal {
             let index = match action {
                 ConfirmAction::DeleteMod(i)
-                | ConfirmAction::ExportAnyway(i)
+                | ConfirmAction::ExportAnyway { index: i, .. }
                 | ConfirmAction::DeleteItem { mod_index: i, .. } => Some(i),
                 _ => None,
             };

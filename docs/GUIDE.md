@@ -97,6 +97,10 @@ Save writes manifest/`mod.cfg` from a candidate and only then updates the
 stored mod, and Export refuses a duplicate/invalid id instead of writing
 into another mod's folder. Edits made while an export runs stay marked
 unexported when it completes (dirty-generation snapshot), with a warning.
+A mod whose load skipped unreadable pak entries (incomplete load) exports
+only after the preview's warning is confirmed — unconfirmed export refuses,
+so pruning cannot delete the previously-good pak holding the skipped
+entries; `--export-plan` prints the same warning.
 Before export, a `supports` wildcard that claims every future game
 version (`*`, `1.*`) warns — pin it to the version the mod was made
 for (e.g. `1.5.*`) unless it was tested on newer, since the game

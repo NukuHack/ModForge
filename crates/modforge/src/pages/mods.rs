@@ -1,12 +1,13 @@
 //! mods page.
 
 use super::{
-    bump_version, card, cfg, check_mod_items, danger_button, dropped_files, export_mod,
-    filled_frame, form_row, generate_mod_id, is_user_mod, load_mod, load_prompt, loading_prompt,
-    mod_folder, mod_id_valid, mods_dir, muted_label, muted_small, open_in_file_manager,
-    page_header, pak_fingerprint, primary_button, search_field, section_label, trash_list,
-    trash_move, trash_restore, write_manifest, App, ConfirmAction, GameRunningGate, JobMsg,
-    ModData, ModForm, ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
+    bump_version, card, cfg, check_mod_items, danger_button, dropped_files,
+    export_mod_with_options, filled_frame, form_row, generate_mod_id, is_user_mod, load_mod,
+    load_prompt, loading_prompt, mod_folder, mod_id_valid, mods_dir, muted_label, muted_small,
+    open_in_file_manager, page_header, pak_fingerprint, primary_button, search_field,
+    section_label, trash_list, trash_move, trash_restore, write_manifest, App, ConfirmAction,
+    ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal,
+    Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -563,6 +564,14 @@ impl App {
         let plan =
             modforge_core::services::export_plan(m, &forge.user_config.game_dir, &forge.config_dir);
         let mut body = String::new();
+        if m.skipped_pak_entries > 0 {
+            let _ = writeln!(
+                body,
+                "⚠ Incomplete load: {} pak entr{} could not be read and were skipped. Exporting may prune the previously-good pak holding them. Confirm only if that loss is acceptable.",
+                m.skipped_pak_entries,
+                if m.skipped_pak_entries == 1 { "y" } else { "ies" }
+            );
+        }
         if plan.writes.is_empty() {
             let _ = writeln!(body, "{}", self.t("ui_export_preview_none"));
         }
@@ -653,11 +662,16 @@ impl App {
         }
     }
 
-    pub fn start_export(&mut self, index: usize, gate: GameRunningGate) {
+    pub fn start_export(
+        &mut self,
+        index: usize,
+        gate: GameRunningGate,
+        incomplete: IncompleteLoadGate,
+    ) {
         if self.busy.is_some() {
             return;
         }
-        if !self.game_running_gate(ConfirmAction::ExportAnyway(index), gate) {
+        if !self.game_running_gate(ConfirmAction::ExportAnyway { index, incomplete }, gate) {
             return;
         }
         let forge = self.forge();
@@ -732,7 +746,14 @@ impl App {
             }
             let before = pak_fingerprint(&folder);
             let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
-            let exported = export_mod(&m, &game_dir, &config_dir);
+            let exported = export_mod_with_options(
+                &m,
+                &game_dir,
+                &config_dir,
+                ExportOptions {
+                    allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
+                },
+            );
             let after = pak_fingerprint(&folder);
             let mut bump_warning = None;
             let bumped = (exported.is_ok() && had_paks && after != before).then(|| {

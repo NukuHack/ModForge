@@ -312,6 +312,7 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Opti
     mod_data.localizations = load_game_localizations(&mod_path.to_string_lossy());
     let (items, skipped) = load_items_counted(&mod_path.join("Data"));
     mod_data.items = items;
+    mod_data.skipped_pak_entries = skipped;
     if skipped > 0 {
         mod_data.load_warnings.push(format!(
             "{skipped} pak entr{} in mod {} could not be read and were skipped — the load is incomplete",

@@ -133,7 +133,7 @@ impl App {
                 self.merge_mods_reset_plan();
                 self.merge.mod_sel.clear();
                 self.merge.mod_id.clear();
-                self.start_export(idx, GameRunningGate::Ask);
+                self.start_export(idx, GameRunningGate::Ask, super::IncompleteLoadGate::Refuse);
             }
             Err(body) => {
                 // Stale plan (a mod changed since Analyze) → refresh it.

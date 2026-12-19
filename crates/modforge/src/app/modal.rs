@@ -251,7 +251,13 @@ impl App {
             }
             Modal::UpdateAvailable(release) => open_in_browser(&release.url),
             Modal::ExportCheck { mod_index, .. } | Modal::ExportPreview { mod_index, .. } => {
-                self.start_export(mod_index, GameRunningGate::Ask);
+                // The preview body carries the incomplete-load
+                // warning; confirming it is the confirmation.
+                self.start_export(
+                    mod_index,
+                    GameRunningGate::Ask,
+                    crate::app::IncompleteLoadGate::ConfirmedInPreview,
+                );
             }
             Modal::Message { .. } => {}
         }
@@ -399,8 +405,8 @@ impl App {
                     self.run_pending_audio_write();
                 }
             }
-            ConfirmAction::ExportAnyway(index) => {
-                self.start_export(index, GameRunningGate::Confirmed);
+            ConfirmAction::ExportAnyway { index, incomplete } => {
+                self.start_export(index, GameRunningGate::Confirmed, incomplete);
             }
             ConfirmAction::InstallAnyway(files) => {
                 self.install_archives(files, GameRunningGate::Confirmed);

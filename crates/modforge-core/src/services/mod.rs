@@ -15,7 +15,9 @@ mod scan;
 pub use scan::parse_json_lenient;
 
 pub use checks::{check_mod_items, diff_table_rows, load_modified_tables, Finding};
-pub use export::{export_mod, export_plan, ExportOutcome, ExportPlan};
+pub use export::{
+    export_mod, export_mod_with_options, export_plan, ExportOptions, ExportOutcome, ExportPlan,
+};
 pub use forge::{Forge, GameData};
 pub use icons::{
     icon_rgba_by_id, index_icons_from_pak, index_icons_from_pak_mode, load_mod_icons_mode,
@@ -541,6 +543,35 @@ mod tests {
             std::fs::read(mod_dir.join("Localization/English.pak")).unwrap(),
             before
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_refuses_incomplete_load_unless_confirmed() {
+        let (dir, game) = game_fixture("export-incomplete");
+        let config = dir.join("config");
+        std::fs::create_dir_all(game.join("Mods/my_mod")).unwrap();
+        let mut m = my_mod();
+        m.items.push(perk_item("p1", "Tables.pak"));
+        m.skipped_pak_entries = 2;
+        let err = export_mod(&m, game.to_str().unwrap(), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("incomplete load"), "{err}");
+        assert!(
+            !game.join("Mods/my_mod/Data/Tables.pak").exists(),
+            "refused export writes nothing"
+        );
+        export_mod_with_options(
+            &m,
+            game.to_str().unwrap(),
+            &config,
+            ExportOptions {
+                allow_incomplete_load: true,
+            },
+        )
+        .unwrap();
+        assert!(game.join("Mods/my_mod/Data/Tables.pak").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

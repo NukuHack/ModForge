@@ -3,8 +3,8 @@
 
 use crate::app::{
     open_in_file_manager, App, BrowserKind, BrowserView, BundleIds, ConfirmAction, GameRunningGate,
-    JobMsg, LangTypeFilter, Modal, Page, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR,
-    WARNING,
+    IncompleteLoadGate, JobMsg, LangTypeFilter, Modal, Page, ACCENT, DANGER, MUTED, SUCCESS,
+    SURFACE, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;
@@ -16,7 +16,8 @@ use modforge_core::mods::{
 };
 use modforge_core::paths::{mod_folder, mods_dir};
 use modforge_core::services::{
-    check_mod_items, export_mod, icon_rgba_by_id, load_mod, write_manifest,
+    check_mod_items, export_mod_with_options, icon_rgba_by_id, load_mod, write_manifest,
+    ExportOptions,
 };
 use std::path::PathBuf;
 

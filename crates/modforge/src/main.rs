@@ -593,6 +593,13 @@ fn export_plan_cli(args: &[String]) -> std::process::ExitCode {
     };
     let plan = modforge_core::services::export_plan(m, &forge.user_config.game_dir, &config_dir);
     println!("Export plan for {} (dry-run, nothing written):", m.id);
+    if m.skipped_pak_entries > 0 {
+        println!(
+            "  warning: incomplete load, {} pak entr{} skipped — export refuses without explicit confirmation",
+            m.skipped_pak_entries,
+            if m.skipped_pak_entries == 1 { "y" } else { "ies" }
+        );
+    }
     if plan.writes.is_empty() {
         println!("  write: (no pak files)");
     }

@@ -999,6 +999,11 @@ pub struct ModData {
     /// entries): an incomplete load must not look clean,
     /// especially before export prunes stale paks.
     pub load_warnings: Vec<String>,
+    /// Pak entries that could not be read at load and were
+    /// skipped: the model is incomplete, so export refuses
+    /// unless the user explicitly confirms (pruning could
+    /// delete the previously-good pak holding them).
+    pub skipped_pak_entries: usize,
 }
 
 impl ModData {

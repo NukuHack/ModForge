@@ -562,7 +562,34 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
     }
 }
 
+/// Export switches that must be opted into explicitly.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExportOptions {
+    /// Export even though the mod load skipped unreadable pak
+    /// entries. The GUI sets this only after the export
+    /// preview showed the incomplete-load warning and the
+    /// user confirmed; every other caller gets the refusal.
+    pub allow_incomplete_load: bool,
+}
+
 pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Result<ExportOutcome> {
+    export_mod_with_options(mod_data, game_dir, config_dir, ExportOptions::default())
+}
+
+pub fn export_mod_with_options(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    options: ExportOptions,
+) -> Result<ExportOutcome> {
+    if mod_data.skipped_pak_entries > 0 && !options.allow_incomplete_load {
+        return Err(Error::msg(format!(
+            "refusing to export {}: its load skipped {} unreadable pak entr{} (incomplete load) — exporting could prune the previously-good pak; fix the pak or confirm the export in the preview",
+            mod_data.id,
+            mod_data.skipped_pak_entries,
+            if mod_data.skipped_pak_entries == 1 { "y" } else { "ies" }
+        )));
+    }
     if !crate::mods::mod_id_valid(&mod_data.id) {
         return Err(Error::msg(format!("invalid mod id: {}", mod_data.id)));
     }
