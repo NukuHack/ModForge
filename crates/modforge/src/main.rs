@@ -396,9 +396,6 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         }
         std::path::Path::new(&config.game_dir).join("Data")
     };
-    if !root.is_dir() && !root.is_file() {
-        return runtime_error(&format!("not a directory or pak file: {}", root.display()));
-    }
     if audit_json && !audit_unused {
         return usage_error("--json only applies with --audit-unused");
     }
@@ -424,6 +421,11 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         && snapshot == diff
     {
         return usage_error("--snapshot and --diff must be different files");
+    }
+    // Usage validation above runs first: a bad flag combo is
+    // exit 2 even when the root also does not exist.
+    if !root.is_dir() && !root.is_file() {
+        return runtime_error(&format!("not a directory or pak file: {}", root.display()));
     }
     if audit_unused {
         if !audit_json {
