@@ -3,8 +3,8 @@
 
 use crate::app::{
     open_in_file_manager, App, BrowserKind, BrowserView, BundleIds, ConfirmAction, GameRunningGate,
-    JobMsg, LangTypeFilter, Modal, Page, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR,
-    WARNING,
+    JobMsg, LangTypeFilter, Modal, Page, TexturePreview, ACCENT, DANGER, MUTED, SUCCESS, SURFACE,
+    TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;

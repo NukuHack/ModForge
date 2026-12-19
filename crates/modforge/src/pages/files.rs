@@ -1,6 +1,7 @@
-//! Files page: browse/search every file in the game Data paks
-//! (or a mod folder), preview it, edit XML structurally, and
-//! clone/extract it preserving its inner path. Indexing reads
+//! Files body (Browser Files/Textures kinds and every kind's
+//! Generic view): browse/search every file in the game Data
+//! paks (or a mod folder), preview it, edit XML structurally,
+//! and clone/extract it preserving its inner path. Indexing reads
 //! pak central directories only; a file's bytes are read on
 //! selection. Nothing loads on page open or selector change —
 //! the Load button, Settings Load now, or the startup toggle.
@@ -8,7 +9,7 @@
 use super::{
     attr_row, header, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
     search_field, truncate_ellipsis, vscroll_min, App, ConfirmAction, FileDetail, FilePreview,
-    FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
+    FilesSource, JobMsg, PathBuf, PendingFileWrite, TexturePreview, ACCENT, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml,
@@ -48,10 +49,10 @@ fn hex_dump(bytes: &[u8]) -> String {
 
 impl App {
     /// `title` is the Browser kind/view heading (Files,
-    /// Textures, or a Generic kind); `_textures` marks the
+    /// Textures, or a Generic kind); `textures` marks the
     /// Browser Textures specific view (DDS preview in the
     /// detail pane).
-    pub(super) fn files_page(&mut self, ui: &mut egui::Ui, title: &str, _textures: bool) {
+    pub(super) fn files_page(&mut self, ui: &mut egui::Ui, title: &str, textures: bool) {
         header(ui, title);
         muted_label(
             ui,
@@ -225,7 +226,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if self.files.loaded_source == Some(self.files.source) {
-                    self.file_detail(ui, list_height);
+                    self.file_detail(ui, list_height, textures);
                 } else {
                     muted_label(ui, "Select a file to preview it.");
                 }
@@ -240,7 +241,7 @@ impl App {
         }
     }
 
-    fn file_detail(&mut self, ui: &mut egui::Ui, height: f32) {
+    fn file_detail(&mut self, ui: &mut egui::Ui, height: f32, textures: bool) {
         let Some(selected) = self.files.selected else {
             muted_label(ui, "Select a file to preview it.");
             return;
@@ -271,6 +272,13 @@ impl App {
                     .color(WARNING)
                     .size(12.0),
             );
+        }
+
+        // Browser Textures kind: decoded DDS preview (split
+        // set assembled) above the generic actions, so clone/
+        // extract/hex below still work on the raw parts.
+        if textures && modforge_core::files::split_dds_base(&entry.inner).is_some() {
+            self.texture_preview_ui(ui, &entry);
         }
 
         // Actions row: save/copy for XML, clone/extract for all.
@@ -431,6 +439,208 @@ impl App {
         }
         if load_more {
             self.load_more_hex();
+        }
+    }
+
+    /// DDS preview block for the Browser Textures kind:
+    /// decoded image (split set assembled), dimensions, and
+    /// convert-to-PNG. Decode happens once per selected
+    /// location and is cached (failures included); selecting
+    /// is the deliberate trigger, like the hex/text preview.
+    fn texture_preview_ui(&mut self, ui: &mut egui::Ui, entry: &modforge_core::files::IndexedFile) {
+        self.ensure_texture_preview(ui.ctx(), entry);
+        let mut save_png = false;
+        if let Some(preview) = &self.browser.texture_preview {
+            if let Some(handle) = &preview.handle {
+                let scale = (ui.available_width() / preview.width.max(1) as f32)
+                    .min(420.0 / preview.height.max(1) as f32)
+                    .min(4.0);
+                ui.image((
+                    handle.id(),
+                    egui::vec2(preview.width as f32 * scale, preview.height as f32 * scale),
+                ));
+            }
+            muted_small(ui, preview.note.clone());
+            if preview.handle.is_some() && ui.button("Save as PNG…").clicked() {
+                save_png = true;
+            }
+        }
+        if save_png {
+            self.save_texture_png(entry);
+        }
+    }
+
+    fn ensure_texture_preview(
+        &mut self,
+        ctx: &egui::Context,
+        entry: &modforge_core::files::IndexedFile,
+    ) {
+        let location = entry.location();
+        if self
+            .browser
+            .texture_preview
+            .as_ref()
+            .is_some_and(|p| p.location == location)
+        {
+            return;
+        }
+        let preview = match self.decode_texture_set(entry) {
+            Ok((rgba, note)) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [rgba.width as usize, rgba.height as usize],
+                    &rgba.pixels,
+                );
+                TexturePreview {
+                    handle: Some(ctx.load_texture(
+                        format!("browser-tex-{location}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    )),
+                    width: rgba.width,
+                    height: rgba.height,
+                    location,
+                    note,
+                }
+            }
+            Err(note) => TexturePreview {
+                location,
+                handle: None,
+                width: 0,
+                height: 0,
+                note,
+            },
+        };
+        self.browser.texture_preview = Some(preview);
+    }
+
+    /// Decode the selected texture, assembling its split-DDS
+    /// set from the indexed parts (pak or loose). The colour
+    /// main wins; an alpha-only set previews the alpha
+    /// companion. Returns the image plus a dimensions/parts
+    /// note, or the reason no preview is possible.
+    fn decode_texture_set(
+        &self,
+        entry: &modforge_core::files::IndexedFile,
+    ) -> Result<(modforge_core::tex::codec::Rgba, String), String> {
+        // Classify the set: mains plus numbered mip chunks
+        // per colour/alpha side.
+        let set = clone_set(&self.files.entries, entry);
+        let mut color_main = None;
+        let mut alpha_main = None;
+        let mut color_chunks: Vec<(u32, modforge_core::files::IndexedFile)> = Vec::new();
+        let mut alpha_chunks: Vec<(u32, modforge_core::files::IndexedFile)> = Vec::new();
+        for member in set {
+            let lower = member.inner.to_lowercase();
+            let Some(pos) = lower.rfind(".dds") else {
+                continue;
+            };
+            match &lower[pos + 4..] {
+                "" => color_main = Some(member),
+                ".a" => alpha_main = Some(member),
+                suffix => {
+                    let Some(part) = suffix.strip_prefix('.') else {
+                        continue;
+                    };
+                    if let Some(digits) = part.strip_suffix('a') {
+                        if let Ok(n) = digits.parse() {
+                            alpha_chunks.push((n, member));
+                        }
+                    } else if let Ok(n) = part.parse() {
+                        color_chunks.push((n, member));
+                    }
+                }
+            }
+        }
+        let alpha_present = alpha_main.is_some() || !alpha_chunks.is_empty();
+        let (main, mut chunks, trimmed_magic, alpha_only) = match color_main {
+            Some(main) => (main, color_chunks, false, false),
+            None => match alpha_main {
+                Some(main) => (main, alpha_chunks, true, true),
+                None => {
+                    return Err(
+                        "Preview unavailable: no main .dds (or .dds.a) in this split set."
+                            .to_owned(),
+                    );
+                }
+            },
+        };
+        // Largest mip first (.N .. .1), as assembly expects.
+        chunks.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        let total: u64 = main.size + chunks.iter().map(|(_, c)| c.size).sum::<u64>();
+        if total > 512 * 1024 * 1024 {
+            return Err(format!(
+                "Preview unavailable: texture set is {} (clone/extract still work).",
+                modforge_core::util::human_bytes(total)
+            ));
+        }
+        let part_count = 1 + chunks.len();
+        let main_bytes = read_indexed(&main).map_err(|e| format!("Preview unavailable: {e}"))?;
+        let mut chunk_bytes = Vec::with_capacity(chunks.len());
+        for (_, chunk) in &chunks {
+            chunk_bytes.push(read_indexed(chunk).map_err(|e| format!("Preview unavailable: {e}"))?);
+        }
+        let dds = modforge_core::tex::kcd::assemble_parts(main_bytes, trimmed_magic, &chunk_bytes)
+            .map_err(|e| format!("Preview unavailable: {e}"))?;
+        let rgba = modforge_core::tex::codec::decode_dds_obj(&dds)
+            .map_err(|e| format!("Preview unavailable: {e}"))?;
+        let mut note = format!(
+            "{}×{} · {}",
+            rgba.width,
+            rgba.height,
+            if part_count > 1 {
+                format!("split set assembled from {part_count} part(s)")
+            } else {
+                "single DDS".to_owned()
+            }
+        );
+        if alpha_only {
+            note.push_str(" · alpha companion (no colour main in set)");
+        } else if alpha_present {
+            note.push_str(
+                " · alpha companion present (not shown; clone/extract carry the whole set)",
+            );
+        }
+        Ok((rgba, note))
+    }
+
+    /// Convert the selected texture to a PNG file (decoded
+    /// fresh; the preview cache keeps only the GPU texture).
+    fn save_texture_png(&mut self, entry: &modforge_core::files::IndexedFile) {
+        use image::ImageEncoder as _;
+        let rgba = match self.decode_texture_set(entry) {
+            Ok((rgba, _)) => rgba,
+            Err(e) => {
+                self.error(e);
+                return;
+            }
+        };
+        let stem = entry
+            .inner
+            .rsplit('/')
+            .next()
+            .unwrap_or("texture")
+            .split(".dds")
+            .next()
+            .unwrap_or("texture");
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(format!("{stem}.png"))
+            .add_filter("PNG", &["png"])
+            .save_file()
+        else {
+            return;
+        };
+        let mut buf = Vec::new();
+        let encoded = image::codecs::png::PngEncoder::new(&mut buf).write_image(
+            &rgba.pixels,
+            rgba.width,
+            rgba.height,
+            image::ExtendedColorType::Rgba8,
+        );
+        match encoded {
+            Ok(()) => {
+                self.write_file_toast(&path, buf, format!("Saved {}", path.display()));
+            }
+            Err(e) => self.error(format!("Cannot encode PNG: {e}")),
         }
     }
 

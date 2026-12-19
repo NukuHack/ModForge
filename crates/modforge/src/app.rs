@@ -218,6 +218,20 @@ pub enum BrowserView {
 pub struct BrowserState {
     pub kind: BrowserKind,
     pub view: BrowserView,
+    /// Decoded DDS preview for the Textures kind, cached by
+    /// file location (failures cached too, so a broken texture
+    /// is not re-decoded every frame).
+    pub texture_preview: Option<TexturePreview>,
+}
+
+/// One decoded texture preview: `handle` is `None` when the
+/// decode failed, with the reason in `note`.
+pub struct TexturePreview {
+    pub location: String,
+    pub handle: Option<egui::TextureHandle>,
+    pub width: u32,
+    pub height: u32,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2467,6 +2481,32 @@ mod smoke_tests {
         app.audio.selected = Some(0);
         app.audio.loaded_source = Some(crate::pages::AudioSource::BaseGame);
         app.audio.source_label = "smoke".to_owned();
+        // Populated Files/Textures kinds: a loose folder with
+        // a real (complete) DDS selected, so the Textures
+        // preview decode + texture upload render too. Unique
+        // dir per call: tests run in parallel.
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("modforge-smoke-files-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Objects")).expect("smoke files dir");
+        let pixels: Vec<u8> = (0..16 * 16).flat_map(|_| [200, 100, 50, 255]).collect();
+        let dds = modforge_core::tex::codec::encode_dds(
+            &pixels,
+            16,
+            16,
+            modforge_core::tex::codec::Target::Bc3,
+            true,
+        )
+        .expect("smoke dds encodes");
+        std::fs::write(dir.join("Objects/smoke_dif.dds"), dds).expect("smoke dds");
+        std::fs::write(dir.join("Objects/smoke.xml"), b"<database/>").expect("smoke xml");
+        let (entries, skipped) = modforge_core::files::collect_file_index(&dir);
+        assert_eq!(skipped, 0);
+        app.files.selected = entries.iter().position(|e| e.extension() == "dds");
+        app.files.entries = entries;
+        app.files.loaded_source = Some(crate::pages::FilesSource::BaseGame);
+        app.files.source_label = "smoke".to_owned();
         app
     }
 
