@@ -1327,6 +1327,8 @@ impl App {
             Ok(()) => {
                 self.scripts.saved_text.clone_from(&self.scripts.text);
                 self.scripts.dirty = false;
+                let dest = dest.to_path_buf();
+                self.invalidate_previews();
                 self.success(format!("Saved {}", dest.display()));
                 if was_pak {
                     self.scripts_reload();

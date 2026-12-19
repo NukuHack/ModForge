@@ -266,6 +266,10 @@ pub struct BrowserState {
     /// Location a DDS decode is running for (worker thread);
     /// stale results for a deselected texture are dropped.
     pub texture_pending: Option<String>,
+    /// Files→Specific jump waiting for its kind to load:
+    /// (kind, inner path). Applied by the Browser page as
+    /// soon as the target kind's data lands, then cleared.
+    pub pending_jump: Option<(BrowserKind, String)>,
 }
 
 /// One decoded texture preview: `handle` is `None` when the
@@ -1373,8 +1377,37 @@ impl App {
         self.audio.pending_source = None;
     }
 
-    pub fn mark_unexported(&mut self, mod_index: usize) {
+    /// Drop every cached preview/detail derived from data
+    /// that may have just been edited or overwritten, so no
+    /// pane keeps showing the pre-edit version: item detail
+    /// plus relations, lang rows and icons (generation-keyed),
+    /// DDS preview and audio waveform/probe. Call after any
+    /// save/overwrite; cheap (caches rebuild lazily).
+    pub fn invalidate_previews(&mut self) {
         self.items_generation = self.items_generation.wrapping_add(1);
+        self.detail_cache = None;
+        self.relation_cache = None;
+        self.lang_cache = None;
+        self.lang_filtered = None;
+        self.icon_cache.clear();
+        self.browser.texture_preview = None;
+        self.browser.texture_pending = None;
+        self.audio.waveform = None;
+        self.audio.probe = None;
+        // Generic detail of a file edited in its Specific
+        // editor (or overwritten) must re-read, not show the
+        // pre-edit XML. Dirty Generic edits are the user's
+        // current version — never drop those.
+        if !self.files.dirty() {
+            self.files.detail = None;
+        }
+        if !self.textures.dirty() {
+            self.textures.detail = None;
+        }
+    }
+
+    pub fn mark_unexported(&mut self, mod_index: usize) {
+        self.invalidate_previews();
         if let Some(id) = self
             .forge
             .as_ref()

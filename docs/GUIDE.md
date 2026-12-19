@@ -154,6 +154,21 @@ fixed list/detail columns at the same position. A not-loaded kind (and
 the Mods page) shows the same prompt everywhere: **Load …** button with
 its explanatory note under it.
 
+**Load all kinds** (under the kind row) loads every kind for the
+current source in one background job: all selectors move to that
+mod/base game and searches, type filters and selections clear, so
+every editor is ready at once. In the Files kind (and any Generic
+view), a parseable file's detail has **Open in … editor**: DDS →
+Textures, Lua/.ent → Scripts, `.mtl` → Materials, `.adb` → ADB,
+audio → Audio, table XML → Items, storm XML → Storm, localisation
+XML → Localization, same source, with the file selected (that kind
+loads first if needed — the click is the deliberate trigger).
+Editing anything refreshes its previews immediately: the item
+editor's live preview recomputes from the edited item every frame,
+and saves/overwrites invalidate the item detail, relations,
+localisation rows, icons, DDS preview, waveform and generic file
+detail, so no pane keeps showing the pre-edit version.
+
 Navigation history is unified across every page and kind: the
 **◀ ▶** arrows at the top of the sidebar (mouse side buttons and
 Alt+Left/Right too) walk back/forward through pages, kinds and
@@ -609,12 +624,27 @@ warnings a non-empty `.tbl` (export does not pack loose binary
 tables), a vanilla-named table XML that overrides the whole vanilla
 table instead of patching it (`__<mod>` suffix), dummy rows with an
 empty `id`, and a manifest modid outside the id rule (kept verbatim).
-The harmless 0-byte `__<mod>` patch-table `.tbl` shadow export
-generates is listed as info. Nothing is rewritten.
+Localisation keys are checked too: keys referenced from table XML
+(`UIName`/`UIDesc`/`UIInfo` and similar, plus `StringName`) that the
+mod's own localisation does not define are a warning per referencing
+file (count + sampled key names) — never an error, since the base
+game or another mod may provide them and only then does the raw key
+show in game. Keys the mod defines but no table XML references are
+info per localisation source: they may deliberately override
+base-game text or be used from Lua/dialog, which the scan does not
+read, so they are not called dead outright. The harmless 0-byte
+`__<mod>` patch-table `.tbl` shadow export generates is also info.
+Nothing is rewritten.
 
 *Technical:* loose `Data/` files plus `Data/*.pak` entries are
 classified from name + size alone (central directory); only table XML
-is decompressed, for the well-formedness and dummy-row checks.
+is decompressed, for the well-formedness, dummy-row and
+referenced-key checks. Defined keys come from
+`Localization/<Language>_xml.pak` entries and loose
+`Localization/<Language>_xml/*.xml`, unioned over every language
+shipped (voice `<Language>.pak` and `Dialog/` audio are not text
+localisation); the report header and `--json`
+(`langKeysReferenced`/`langKeysDefined`) carry the distinct counts.
 Staging (`_stage/`) is skipped. Exit codes match the other headless
 commands: 0 clean or warnings/info only, 1 on any error finding (or
 an unscannable folder), 2 on usage errors. `--json` prints the same
@@ -691,7 +721,7 @@ tried by hand; the logic underneath is tested.
 | Summed buff parameters of a loadout | Tested (logic) |
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
 | Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |
-| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id rows, table XML well-formedness, unreadable pak — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors | Tested (fixture folders/paks per class) |
+| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id rows, table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors | Tested (fixture folders/paks per class) |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
 | `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |

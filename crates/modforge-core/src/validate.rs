@@ -18,8 +18,22 @@
 //! - dummy rows with an empty `id` (the anyperk shape) are
 //!   flagged; whether they alone break loading is untested.
 //!
-//! Plus the manifest parse check. Nothing is rewritten: the
-//! checker only reports (an in-place fix offer is roadmap).
+//! Plus the manifest parse check and localisation-key checks:
+//! keys referenced from table XML (`UIName`/`UIDesc`/`UIInfo`
+//! and the other [`crate::model::LANG_ATTR_HINTS`], plus
+//! `StringName`) that the mod's own localisation
+//! (`Localization/<Language>_xml.pak` entries and loose
+//! `Localization/<Language>_xml/*.xml`) does not define are a
+//! warning, never an error — the base game or another mod may
+//! provide them, and only then does the raw key show in game.
+//! Defined keys no table XML references are info: they may
+//! deliberately override base-game text or be used from Lua /
+//! dialog, which this scan does not read. Both are aggregated
+//! per file (count + sampled key names) so a vanilla-override
+//! mod does not flood the report key by key.
+//!
+//! Nothing is rewritten: the checker only reports (an
+//! in-place fix offer is roadmap).
 //! The table classification itself ([`classify_table_entry`],
 //! [`is_patch_table_name`]) is shared with export, mod merge
 //! and the conflict checker so the three cannot drift apart.
@@ -28,7 +42,7 @@ use crate::error::{Error, Result};
 use crate::paths::existing_child_ci;
 use crate::util::ends_with_ignore_case;
 use crate::xml::XmlNode;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// PTF patch-table file name: `<table>__<mod>.xml` (or `.tbl`).
@@ -119,6 +133,14 @@ pub enum FindingKind {
     InvalidModId,
     /// A `Data/*.pak` whose central directory cannot be read.
     UnreadablePak,
+    /// Localisation key(s) referenced by this table XML but
+    /// defined in none of the mod's localisation. Warning, not
+    /// error: the base game or another mod may provide them.
+    MissingLangKey,
+    /// Localisation key(s) defined here but referenced by no
+    /// table XML in the mod. Info: overriding base-game text
+    /// and Lua/dialog use look exactly like dead strings here.
+    UnusedLangKey,
 }
 
 impl FindingKind {
@@ -133,8 +155,9 @@ impl FindingKind {
             Self::BinaryTbl
             | Self::VanillaTableOverride
             | Self::DummyEmptyIdRow
-            | Self::InvalidModId => Severity::Warning,
-            Self::EmptyPatchTbl => Severity::Info,
+            | Self::InvalidModId
+            | Self::MissingLangKey => Severity::Warning,
+            Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
     }
 
@@ -152,6 +175,8 @@ impl FindingKind {
             Self::MalformedManifest => "malformed-manifest",
             Self::InvalidModId => "invalid-mod-id",
             Self::UnreadablePak => "unreadable-pak",
+            Self::MissingLangKey => "missing-lang-key",
+            Self::UnusedLangKey => "unused-lang-key",
         }
     }
 
@@ -177,6 +202,14 @@ impl FindingKind {
                 "manifest modid is outside the lowercase-letters-and-underscore rule (kept verbatim)"
             }
             Self::UnreadablePak => "pak cannot be read; its entries were not checked",
+            Self::MissingLangKey => {
+                "localisation key(s) referenced here are not defined in the mod's localisation \
+                 (the base game or another mod may provide them; otherwise the raw key shows in game)"
+            }
+            Self::UnusedLangKey => {
+                "localisation key(s) defined here are not referenced by the mod's table XML \
+                 (may override base-game text or be used from Lua/dialog; otherwise dead strings)"
+            }
         }
     }
 }
@@ -245,6 +278,11 @@ pub struct ValidationReport {
     pub paks: usize,
     pub pak_entries: usize,
     pub table_xml_checked: usize,
+    /// Distinct localisation keys referenced by table XML.
+    pub lang_keys_referenced: usize,
+    /// Distinct localisation keys defined by the mod (union
+    /// over every language/source it ships).
+    pub lang_keys_defined: usize,
     /// Sorted by severity, then location; duplicates removed.
     pub findings: Vec<Finding>,
 }
@@ -266,13 +304,15 @@ impl ValidationReport {
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut out = format!(
-            "Validate {} (modid: {})\nScanned {} loose file(s), {} pak(s) ({} entries), {} table XML file(s).\n",
+            "Validate {} (modid: {})\nScanned {} loose file(s), {} pak(s) ({} entries), {} table XML file(s); {} localisation key(s) referenced, {} defined.\n",
             self.mod_dir.display(),
             self.mod_id.as_deref().unwrap_or("unknown"),
             self.loose_files,
             self.paks,
             self.pak_entries,
             self.table_xml_checked,
+            self.lang_keys_referenced,
+            self.lang_keys_defined,
         );
         use std::fmt::Write as _;
         for f in &self.findings {
@@ -320,6 +360,8 @@ impl ValidationReport {
             "paks": self.paks,
             "pakEntries": self.pak_entries,
             "tableXmlChecked": self.table_xml_checked,
+            "langKeysReferenced": self.lang_keys_referenced,
+            "langKeysDefined": self.lang_keys_defined,
             "errors": self.count(Severity::Error),
             "warnings": self.count(Severity::Warning),
             "infos": self.count(Severity::Info),
@@ -372,6 +414,123 @@ impl Collector {
     }
 }
 
+/// Localisation keys by location: referenced (per table XML)
+/// and defined (per localisation source). Keyed by
+/// lowercased origin + path so a pak carrying the same entry
+/// twice (or in two casings) merges into one location, like
+/// finding dedupe; the first-seen casing is reported.
+#[derive(Default)]
+struct LangKeys {
+    referenced: BTreeMap<(String, String), (String, Origin, BTreeSet<String>)>,
+    defined: BTreeMap<(String, String), (String, Origin, BTreeSet<String>)>,
+}
+
+impl LangKeys {
+    fn add(
+        map: &mut BTreeMap<(String, String), (String, Origin, BTreeSet<String>)>,
+        path: &str,
+        origin: &Origin,
+        keys: impl IntoIterator<Item = String>,
+    ) {
+        let entry = map
+            .entry((
+                origin.as_str().to_ascii_lowercase(),
+                path.to_ascii_lowercase(),
+            ))
+            .or_insert_with(|| (path.to_owned(), origin.clone(), BTreeSet::new()));
+        entry.2.extend(keys);
+    }
+
+    /// Emit the aggregated missing/unused findings and fill
+    /// the report's distinct-key counts. Missing is judged
+    /// against the union of every language the mod ships (a
+    /// key defined only in English still resolves, via the
+    /// game's fallback, for other languages); unused is
+    /// reported per source so the dead strings can be found.
+    fn finish(self, collector: &mut Collector, report: &mut ValidationReport) {
+        let defined_union: BTreeSet<&str> = self
+            .defined
+            .values()
+            .flat_map(|(_, _, keys)| keys.iter().map(String::as_str))
+            .collect();
+        let referenced_union: BTreeSet<&str> = self
+            .referenced
+            .values()
+            .flat_map(|(_, _, keys)| keys.iter().map(String::as_str))
+            .collect();
+        report.lang_keys_defined = defined_union.len();
+        report.lang_keys_referenced = referenced_union.len();
+        for (path, origin, keys) in self.referenced.values() {
+            let missing: Vec<&str> = keys
+                .iter()
+                .map(String::as_str)
+                .filter(|k| !defined_union.contains(k))
+                .collect();
+            if !missing.is_empty() {
+                collector.push(
+                    FindingKind::MissingLangKey,
+                    path.clone(),
+                    origin.clone(),
+                    summarise_keys(&missing),
+                );
+            }
+        }
+        for (path, origin, keys) in self.defined.values() {
+            let unused: Vec<&str> = keys
+                .iter()
+                .map(String::as_str)
+                .filter(|k| !referenced_union.contains(k))
+                .collect();
+            if !unused.is_empty() {
+                collector.push(
+                    FindingKind::UnusedLangKey,
+                    path.clone(),
+                    origin.clone(),
+                    summarise_keys(&unused),
+                );
+            }
+        }
+    }
+}
+
+/// `3 key(s): in_a, nm_b, ui_c (+2 more)` — enough to act on
+/// without a finding per key. Input is sorted (sets above).
+fn summarise_keys(keys: &[&str]) -> String {
+    const SAMPLE: usize = 8;
+    let sample = keys[..keys.len().min(SAMPLE)].join(", ");
+    if keys.len() > SAMPLE {
+        format!(
+            "{} key(s): {sample} (+{} more)",
+            keys.len(),
+            keys.len() - SAMPLE
+        )
+    } else {
+        format!("{} key(s): {sample}", keys.len())
+    }
+}
+
+/// Localisation keys one parsed table XML references:
+/// `LANG_ATTR_HINTS` attributes (`UIName`, `perk_ui_name`, …)
+/// plus `StringName` (menu/tutorial tables), matched
+/// case-insensitively like the rest of validation. Values
+/// containing whitespace are literal text, not keys, and are
+/// skipped rather than warned about.
+fn collect_lang_refs(node: &XmlNode, out: &mut BTreeSet<String>) {
+    for (name, value) in &node.attrs {
+        let is_lang_attr = name.eq_ignore_ascii_case("StringName")
+            || crate::model::LANG_ATTR_HINTS
+                .iter()
+                .any(|hint| name.eq_ignore_ascii_case(hint));
+        let key = value.trim();
+        if is_lang_attr && !key.is_empty() && !key.contains(char::is_whitespace) {
+            out.insert(key.to_owned());
+        }
+    }
+    for child in &node.children {
+        collect_lang_refs(child, out);
+    }
+}
+
 /// Rows below the root carrying an empty `id` attribute (the
 /// anyperk dummy-row shape). Cheap tree walk over an already
 /// parsed document.
@@ -390,6 +549,7 @@ fn dummy_empty_id_rows(root: &XmlNode) -> usize {
 fn check_table_xml(
     collector: &mut Collector,
     report: &mut ValidationReport,
+    lang: &mut LangKeys,
     path: String,
     origin: Origin,
     bytes: &[u8],
@@ -402,11 +562,76 @@ fn check_table_xml(
             if dummies > 0 {
                 collector.push(
                     FindingKind::DummyEmptyIdRow,
-                    path,
-                    origin,
+                    path.clone(),
+                    origin.clone(),
                     format!("{dummies} row(s)"),
                 );
             }
+            let mut refs = BTreeSet::new();
+            collect_lang_refs(&root, &mut refs);
+            if !refs.is_empty() {
+                LangKeys::add(&mut lang.referenced, &path, &origin, refs);
+            }
+        }
+    }
+}
+
+/// One file outside `Data/`: collect defined localisation
+/// keys from the sources the game (or export) actually uses —
+/// `Localization/<Language>_xml.pak` entries and loose
+/// `Localization/<Language>_xml/*.xml` (plus a loose XML
+/// directly under `Localization/`). Voice paks
+/// (`<Language>.pak`), dialog audio and everything else is
+/// not text localisation and is ignored. An unreadable text
+/// pak is the same error class as an unreadable data pak:
+/// its keys cannot be checked, so referenced keys would
+/// otherwise warn as missing against a pak nobody read.
+fn check_localization_file(collector: &mut Collector, lang: &mut LangKeys, file: &Path, rel: &str) {
+    let mut parts = rel.split('/');
+    let (Some(top), Some(second)) = (parts.next(), parts.next()) else {
+        return;
+    };
+    if !top.eq_ignore_ascii_case("localization") {
+        return;
+    }
+    let rest: Vec<&str> = parts.collect();
+    if rest.is_empty() && ends_with_ignore_case(second, "_xml.pak") {
+        match crate::pak::read_entries_filtered(file, |name| ends_with_ignore_case(name, ".xml")) {
+            Ok(entries) => {
+                for entry in entries {
+                    let keys: Vec<String> = crate::localization::parse_table(&entry.data)
+                        .into_keys()
+                        .collect();
+                    if !keys.is_empty() {
+                        LangKeys::add(
+                            &mut lang.defined,
+                            &entry.name,
+                            &Origin::Pak(rel.to_owned()),
+                            keys,
+                        );
+                    }
+                }
+            }
+            Err(e) => collector.push(
+                FindingKind::UnreadablePak,
+                rel.to_owned(),
+                Origin::Loose,
+                e.to_string(),
+            ),
+        }
+        return;
+    }
+    // Loose table: directly under Localization/, or anywhere
+    // under a `<Language>_xml/` source folder. (Dialog/ voice
+    // folders and `<Language>/` trees are not text tables.)
+    let loose_table = ends_with_ignore_case(rel, ".xml")
+        && (rest.is_empty() || ends_with_ignore_case(second, "_xml"));
+    if loose_table && let Ok(bytes) = std::fs::read(file) {
+        let keys: Vec<String> = crate::localization::parse_table(&bytes)
+            .into_keys()
+            .collect();
+        if !keys.is_empty() {
+            LangKeys::add(&mut lang.defined, rel, &Origin::Loose, keys);
         }
     }
 }
@@ -464,8 +689,10 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         );
     }
 
-    // Loose files + Data/*.pak. Staging (`_stage/`) is export
+    // Loose files + Data/*.pak, plus localisation sources
+    // under Localization/. Staging (`_stage/`) is export
     // scratch, never shipped, so it is not checked.
+    let mut lang = LangKeys::default();
     let mut files = Vec::new();
     crate::pak::collect_files(mod_dir, &mut files);
     files.sort();
@@ -478,7 +705,9 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             continue;
         }
         let Some(inner) = strip_data_prefix(&rel) else {
-            continue; // root/Localization files: not table data
+            // Not table data; may still define localisation keys.
+            check_localization_file(&mut collector, &mut lang, file, &rel);
+            continue;
         };
         if ends_with_ignore_case(&rel, ".pak") {
             // Only Data/*.pak mounts; a nested pak is inert.
@@ -486,7 +715,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 continue;
             }
             report.paks += 1;
-            check_pak(&mut collector, &mut report, file, &rel);
+            check_pak(&mut collector, &mut report, &mut lang, file, &rel);
             continue;
         }
         report.loose_files += 1;
@@ -499,6 +728,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 Ok(bytes) => check_table_xml(
                     &mut collector,
                     &mut report,
+                    &mut lang,
                     rel.clone(),
                     Origin::Loose,
                     &bytes,
@@ -513,6 +743,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }
     }
 
+    lang.finish(&mut collector, &mut report);
     report.findings = collector.findings;
     report.findings.sort_by(|a, b| {
         a.severity()
@@ -537,6 +768,7 @@ fn strip_data_prefix(rel: &str) -> Option<&str> {
 fn check_pak(
     collector: &mut Collector,
     report: &mut ValidationReport,
+    lang: &mut LangKeys,
     pak_path: &Path,
     pak_rel: &str,
 ) {
@@ -571,6 +803,7 @@ fn check_pak(
                 check_table_xml(
                     collector,
                     report,
+                    lang,
                     entry.name,
                     Origin::Pak(pak_rel.to_owned()),
                     &entry.data,
@@ -779,6 +1012,170 @@ mod tests {
             1,
             "case-variant duplicate entries dedupe to one finding"
         );
+    }
+
+    fn lang_table(keys: &[&str]) -> Vec<u8> {
+        let rows: String = keys
+            .iter()
+            .map(|k| format!("<Row><Cell>{k}</Cell><Cell>{k}</Cell><Cell>text</Cell></Row>"))
+            .collect();
+        format!("<Table>{rows}</Table>").into_bytes()
+    }
+
+    #[test]
+    fn validate_lang_keys_missing_and_unused() {
+        let dir = temp("validate-lang").join("langmod");
+        manifest(&dir, "langmod");
+        write(
+            &dir.join("Data/Libs/Tables/item__langmod.xml"),
+            b"<items>\
+              <item id=\"a\" UIName=\"nm_present\" UIDesc=\"in_missing\" UIInfo=\"info_missing\">\
+                <Text StringName=\"menu_missing\"/></item>\
+              <item id=\"b\" uiname=\"nm_present\" Desc=\"literal text here\" UIDesc=\"\"/>\
+              </items>",
+        );
+        write_pak(
+            &dir.join("Data/langmod.pak"),
+            &[(
+                "Libs/Tables/perk__langmod.xml".to_owned(),
+                b"<perks><perk perk_id=\"p\" perk_ui_name=\"nm_packed_missing\" \
+                  perk_ui_desc=\"nm_present\"/></perks>"
+                    .to_vec(),
+            )],
+        )
+        .unwrap();
+        // Defined: English text pak + loose German source folder.
+        write_pak(
+            &dir.join("Localization/English_xml.pak"),
+            &[
+                (
+                    "english_xml__langmod.xml".to_owned(),
+                    lang_table(&["nm_present", "xx_unused_en", "nm_vanilla_override"]),
+                ),
+                ("notes.txt".to_owned(), b"not a table".to_vec()),
+            ],
+        )
+        .unwrap();
+        write(
+            &dir.join("Localization/German_xml/text__langmod.xml"),
+            &lang_table(&["nm_present", "xx_unused_de"]),
+        );
+        // Not text localisation: the voice pak and Dialog/ XML
+        // must not satisfy references.
+        write_pak(
+            &dir.join("Localization/English.pak"),
+            &[("text.xml".to_owned(), lang_table(&["in_missing"]))],
+        )
+        .unwrap();
+        write(
+            &dir.join("Localization/Dialog/loose.xml"),
+            &lang_table(&["info_missing"]),
+        );
+
+        let report = validate_mod_folder(&dir).unwrap();
+        assert!(!report.has_errors(), "{:?}", report.findings);
+        assert_eq!(report.lang_keys_referenced, 5);
+        assert_eq!(report.lang_keys_defined, 4);
+
+        let missing: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::MissingLangKey)
+            .collect();
+        assert_eq!(missing.len(), 2, "{:?}", report.findings);
+        assert!(missing.iter().all(|f| f.severity() == Severity::Warning));
+        let loose = missing
+            .iter()
+            .find(|f| f.location() == "Data/Libs/Tables/item__langmod.xml")
+            .unwrap();
+        assert_eq!(
+            loose.detail,
+            "3 key(s): in_missing, menu_missing, info_missing"
+        );
+        let packed = missing
+            .iter()
+            .find(|f| f.location() == "Data/langmod.pak:Libs/Tables/perk__langmod.xml")
+            .unwrap();
+        assert_eq!(packed.detail, "1 key(s): nm_packed_missing");
+
+        let unused: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::UnusedLangKey)
+            .collect();
+        assert_eq!(unused.len(), 2, "{:?}", report.findings);
+        assert!(unused.iter().all(|f| f.severity() == Severity::Info));
+        let en = unused
+            .iter()
+            .find(|f| f.location() == "Localization/English_xml.pak:english_xml__langmod.xml")
+            .unwrap();
+        assert_eq!(en.detail, "2 key(s): nm_vanilla_override, xx_unused_en");
+        let de = unused
+            .iter()
+            .find(|f| f.location() == "Localization/German_xml/text__langmod.xml")
+            .unwrap();
+        assert_eq!(de.detail, "1 key(s): xx_unused_de");
+
+        let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(json["langKeysReferenced"], 5);
+        assert_eq!(json["langKeysDefined"], 4);
+        assert!(report
+            .to_text()
+            .contains("5 localisation key(s) referenced, 4 defined"));
+    }
+
+    #[test]
+    fn validate_lang_keys_no_localisation_unreadable_and_clean() {
+        // References but no localisation at all: warning only
+        // (base game may provide the keys), never an error,
+        // and the sampled detail caps long key lists.
+        let dir = temp("validate-lang-none").join("bare_lang");
+        manifest(&dir, "bare_lang");
+        let items: String = (0..10)
+            .map(|i| format!("<item id=\"i{i}\" UIName=\"nm_missing_{i}\"/>"))
+            .collect();
+        write(
+            &dir.join("Data/Libs/Tables/item__bare_lang.xml"),
+            format!("<items>{items}</items>").as_bytes(),
+        );
+        let report = validate_mod_folder(&dir).unwrap();
+        assert_eq!(kinds(&report), [FindingKind::MissingLangKey]);
+        assert!(!report.has_errors());
+        assert_eq!(report.lang_keys_defined, 0);
+        assert!(report.findings[0]
+            .detail
+            .starts_with("10 key(s): nm_missing_0"));
+        assert!(report.findings[0].detail.ends_with("(+2 more)"));
+
+        // Unreadable text pak: error class, and its keys do
+        // not silently satisfy the reference.
+        let dir = temp("validate-lang-badpak").join("badpak");
+        manifest(&dir, "badpak");
+        write(
+            &dir.join("Data/Libs/Tables/item__badpak.xml"),
+            b"<items><item id=\"a\" UIName=\"nm_x\"/></items>",
+        );
+        write(&dir.join("Localization/English_xml.pak"), b"not a zip");
+        let report = validate_mod_folder(&dir).unwrap();
+        assert!(kinds(&report).contains(&FindingKind::UnreadablePak));
+        assert!(kinds(&report).contains(&FindingKind::MissingLangKey));
+        assert!(report.has_errors());
+
+        // Defined (loose source) + referenced: fully clean.
+        let dir = temp("validate-lang-clean").join("clean_lang");
+        manifest(&dir, "clean_lang");
+        write(
+            &dir.join("Data/Libs/Tables/item__clean_lang.xml"),
+            b"<items><item id=\"a\" UIName=\"nm_ok\" UIDesc=\"in_ok\"/></items>",
+        );
+        write(
+            &dir.join("Localization/English_xml/text__clean_lang.xml"),
+            &lang_table(&["nm_ok", "in_ok"]),
+        );
+        let report = validate_mod_folder(&dir).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert_eq!(report.lang_keys_referenced, 2);
+        assert_eq!(report.lang_keys_defined, 2);
     }
 
     #[test]

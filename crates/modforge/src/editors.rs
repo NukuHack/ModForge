@@ -391,7 +391,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(&labels[0]);
                 let resp = ui.text_edit_singleline(&mut editor.prefix_draft);
-                if resp.lost_focus() {
+                // Apply live (not only on focus loss) so the
+                // preview below always shows the edited item.
+                if resp.changed() || resp.lost_focus() {
                     let trimmed_len = editor.prefix_draft.trim().len();
                     if editor.prefix_draft.trim() != editor.item.path_prefix().unwrap_or_default() {
                         if trimmed_len == 0 {
@@ -402,7 +404,7 @@ impl App {
                         }
                         changed = true;
                     }
-                    if trimmed_len != editor.prefix_draft.len() {
+                    if resp.lost_focus() && trimmed_len != editor.prefix_draft.len() {
                         let start =
                             editor.prefix_draft.len() - editor.prefix_draft.trim_start().len();
                         editor.prefix_draft.drain(..start);
@@ -499,9 +501,10 @@ impl App {
                 .history
                 .checkpoint(&snapshot, false, ModItem::same_content);
         }
-        if editor.preview.is_none() {
-            editor.preview = Some(editor.item.details());
-        }
+        // Live preview: recomputed every frame from the
+        // edited item (details() is a handful of lines), so
+        // no edit path can leave a stale preview behind.
+        editor.preview = Some(editor.item.details());
 
         // live preview
         card(ui, &labels[8], |ui| {

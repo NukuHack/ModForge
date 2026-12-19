@@ -921,6 +921,7 @@ impl App {
                 entry.saved_text = Some(text);
                 entry.cached_dirty = false;
                 self.adb.refresh_dirty();
+                self.invalidate_previews();
                 self.success(format!("Saved {}", path.display()));
             }
             Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
@@ -972,6 +973,7 @@ impl App {
                 entry.saved_text = Some(text);
                 entry.cached_dirty = false;
                 self.adb.refresh_dirty();
+                self.invalidate_previews();
                 self.success(format!("Saved {}", path.display()));
             }
             Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),

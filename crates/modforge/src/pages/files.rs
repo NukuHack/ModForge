@@ -327,6 +327,13 @@ impl App {
             muted_label(ui, "Select a file to preview it.");
             return;
         }
+        if self.files.detail.is_none()
+            && self.files.detail_pending.as_deref() != Some(entry.location().as_str())
+        {
+            // Detail was invalidated by an edit/save elsewhere:
+            // re-read so the preview shows the edited version.
+            self.spawn_file_detail(entry.clone());
+        }
         self.file_detail_entry(ui, height, textures, &entry);
     }
 
@@ -452,6 +459,15 @@ impl App {
             {
                 action = Some(FileAction::CopyXml);
             }
+            if let Some(kind) = super::browser::specific_kind_for(&entry.inner)
+                && (self.browser.kind == crate::app::BrowserKind::Files
+                    || self.browser.view == crate::app::BrowserView::Generic)
+                && ui
+                    .button(format!("Open in {} editor", self.t(kind.title_key())))
+                    .clicked()
+            {
+                action = Some(FileAction::OpenSpecific);
+            }
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(entry.inner.clone());
                 self.success("Inner path copied.".to_owned());
@@ -485,6 +501,7 @@ impl App {
         // dump is Generic-view only.
         if textures && modforge_core::files::split_dds_base(&entry.inner).is_some() {
             match action {
+                Some(FileAction::OpenSpecific) => self.open_specific(&entry),
                 Some(FileAction::Clone) => self.clone_file_entry(&entry),
                 Some(FileAction::Extract) => self.extract_file_entry(&entry),
                 _ => {}
@@ -501,6 +518,7 @@ impl App {
             });
 
         match action {
+            Some(FileAction::OpenSpecific) => self.open_specific(&entry),
             Some(FileAction::Save) => self.save_file_xml_entry(&entry),
             Some(FileAction::SaveAs) => self.save_file_xml_as_entry(&entry),
             Some(FileAction::CopyXml) => {
@@ -1155,6 +1173,7 @@ fn decode_texture_set(
 }
 
 enum FileAction {
+    OpenSpecific,
     Save,
     SaveAs,
     CopyXml,
