@@ -6,7 +6,7 @@ use super::{
     related_section, search_field, section_label, small_hover_button, starting_inventory_read,
     starting_inventory_write, truncate_ellipsis, vscroll_min, App, AttrLink, BundleIds,
     BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal, RelationCache,
-    ACCENT, MUTED,
+    ACCENT, MUTED, WARNING,
 };
 
 /// Classify an item attribute value as a clickable Browser
@@ -419,7 +419,10 @@ impl App {
         &mut self,
         item: &ModItem,
         scope: BundleScope,
-    ) -> (crate::app::BundleKey, Vec<usize>) {
+    ) -> (
+        crate::app::BundleKey,
+        modforge_core::relations::BundlePositions,
+    ) {
         let cache_slot = if scope == BundleScope::Direct {
             &mut self.direct_bundle_cache
         } else {
@@ -441,13 +444,13 @@ impl App {
             id: item.id.clone(),
         };
         self.ensure_relation_cache();
-        let positions: Vec<usize> = match self.relation_cache.as_ref() {
+        let positions = match self.relation_cache.as_ref() {
             Some(cache) => match cache.index.position_of(item.entry.class, &item.id) {
                 Some(start) if scope == BundleScope::Direct => cache.index.direct_positions(start),
                 Some(start) => cache.index.bundle_positions(start),
-                None => Vec::new(),
+                None => modforge_core::relations::BundlePositions::default(),
             },
-            None => Vec::new(),
+            None => modforge_core::relations::BundlePositions::default(),
         };
         (key, positions)
     }
@@ -485,8 +488,9 @@ impl App {
         // Empty positions = item not in pool = bundle of just itself.
         let (bundle_key, bundle) = self.take_related_bundle(&item, BundleScope::Whole);
         let (direct_key, direct_bundle) = self.take_related_bundle(&item, BundleScope::Direct);
-        let bundle_len = bundle.len().max(1);
-        let direct_len = direct_bundle.len().max(1);
+        let bundle_len = bundle.positions.len().max(1);
+        let direct_len = direct_bundle.positions.len().max(1);
+        let bundle_truncated = bundle.truncated;
         // (scope, copy-to-mod target) or (scope, duplicate-here mod)
         let mut pending_bundle_modal: Option<(BundleScope, usize)> = None;
         let mut pending_duplicate: Option<(BundleScope, usize)> = None;
@@ -508,6 +512,7 @@ impl App {
             self.detail_cache = Some(ItemDetailCache {
                 key: detail_key,
                 related: bundle
+                    .positions
                     .iter()
                     .filter_map(|&pos| self.pool_item_ref(pos).map(|rel| (pos, rel)))
                     .filter(|(_, rel)| !(rel.entry.class == item.entry.class && rel.id == item.id))
@@ -653,6 +658,16 @@ impl App {
                     related.len(),
                     ("related", item.entry.class, &item.id),
                     |ui| {
+                        if bundle_truncated {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "⚠ Bundle capped at {} rows: more connected rows exist and are not copied with the whole bundle.",
+                                    modforge_core::relations::BUNDLE_CAP
+                                ))
+                                .color(WARNING)
+                                .size(12.0),
+                            );
+                        }
                         for (pos, class, label, id) in related {
                             if related_row(ui, class, label, id) {
                                 jump_pos = Some(*pos);
@@ -810,9 +825,9 @@ impl App {
         self.detail_cache = Some(detail);
         if let Some((scope, selected)) = pending_bundle_modal {
             let positions = if scope == BundleScope::Direct {
-                &direct_bundle
+                &direct_bundle.positions
             } else {
-                &bundle
+                &bundle.positions
             };
             let items = self.materialize_bundle(positions, &item);
             self.modal = Some(Modal::AddBundleToMod {
@@ -823,9 +838,9 @@ impl App {
         }
         if let Some((scope, mod_index)) = pending_duplicate {
             let positions = if scope == BundleScope::Direct {
-                &direct_bundle
+                &direct_bundle.positions
             } else {
-                &bundle
+                &bundle.positions
             };
             let items = self.materialize_bundle(positions, &item);
             self.add_bundle_to_mod(&items, mod_index, BundleIds::AssignNew);

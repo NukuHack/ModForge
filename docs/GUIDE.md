@@ -256,7 +256,10 @@ modding footgun. The detail pane shows the connected set; copying brings the who
 bundle, optionally with fresh ids and every internal reference rewritten.
 **Related** is collapsed by default (relations run both ways, so it can be
 dozens of rows); referenced ids in the attribute list are clickable links
-instead. Copying offers **direct** (one layer: the row plus what it directly
+instead. Fresh-id cloning remaps per (class, id) — the same id in two
+classes is two rows — and rewrites reference attributes only, never
+unrelated text mentioning an id; a bundle hitting the 50-row cap says so
+in the Related section instead of silently copying a partial set. Copying offers **direct** (one layer: the row plus what it directly
 touches) or the **whole bundle** (transitive).
 
 *Technical:* base-game paks (Scripts.pak included) are decompressed and

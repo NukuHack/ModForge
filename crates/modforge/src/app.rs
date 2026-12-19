@@ -596,8 +596,8 @@ pub struct App {
     /// so stale filter/bundle results are unrepresentable.
     pub items_generation: u64,
     pub filter_cache: Option<(FilterKey, crate::pages::IndexRows)>,
-    pub bundle_cache: Option<(BundleKey, Vec<usize>)>,
-    pub direct_bundle_cache: Option<(BundleKey, Vec<usize>)>,
+    pub bundle_cache: Option<(BundleKey, modforge_core::relations::BundlePositions)>,
+    pub direct_bundle_cache: Option<(BundleKey, modforge_core::relations::BundlePositions)>,
     /// Relation index over the current pool, built once per data
     /// generation (rebuilding per selection was the item-open hitch).
     pub relation_cache: Option<crate::pages::RelationCache>,
@@ -2453,14 +2453,14 @@ impl App {
         let target_name = target.name.clone();
         let cloned;
         let to_add: &[ModItem] = if ids == BundleIds::AssignNew {
-            let mut taken: std::collections::HashSet<&str> = forge
+            let mut taken: std::collections::HashSet<(&str, &str)> = forge
                 .game
                 .items
                 .iter()
                 .chain(forge.mods.iter().flat_map(|m| m.items.iter()))
-                .map(|i| i.id.as_str())
+                .map(|i| (i.entry.class, i.id.as_str()))
                 .collect();
-            taken.extend(items.iter().map(|i| i.id.as_str()));
+            taken.extend(items.iter().map(|i| (i.entry.class, i.id.as_str())));
             cloned = modforge_core::relations::clone_bundle(items, &taken);
             &cloned
         } else {

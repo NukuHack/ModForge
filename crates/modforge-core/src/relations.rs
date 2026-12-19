@@ -79,9 +79,85 @@ fn collect_node_refs<'a>(node: &'a crate::xml::XmlNode, out: &mut Vec<&'a str>) 
     }
 }
 
-fn rewrite_node_refs(node: &mut crate::xml::XmlNode, remap: &IndexMap<String, String>) {
-    for (_, value) in &mut node.attrs {
-        if let Some(new) = remap.get(value.trim()) {
+/// Which class a reference attribute points at, when known.
+/// `AnyClass` references resolve only when exactly one bundle
+/// row carries the id — with the same id in two classes an
+/// untyped reference cannot be told apart and is left alone
+/// rather than rewritten to the wrong row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefTarget {
+    Class(&'static str),
+    AnyClass,
+}
+
+/// Reference attributes clone rewrites. Everything else —
+/// descriptions, notes, UI text mentioning an id — is
+/// unrelated text and stays byte-identical. Localisation
+/// keys (`UIName`/`UIDesc`) and icon ids are not row
+/// references: clones keep sharing them deliberately.
+fn reference_target(attr: &str) -> Option<RefTarget> {
+    match attr {
+        "perk_id" | "first_perk_id" | "second_perk_id" => Some(RefTarget::Class("Perk")),
+        "buff_id" => Some(RefTarget::Class("Buff")),
+        "BlacksmithRecipeId" => Some(RefTarget::Class("BlacksmithRecipe")),
+        "IconId" | "icon_id" | "Icon" | "icon" | "UIName" | "UIDesc" | "UIInfo" => None,
+        "item_id" | "parent_id" | "owner_id" => Some(RefTarget::AnyClass),
+        _ if crate::util::contains_ignore_case(attr, "preset")
+            || attr.ends_with("_id")
+            || attr.ends_with("Id") =>
+        {
+            Some(RefTarget::AnyClass)
+        }
+        _ => None,
+    }
+}
+
+/// Fresh-id lookup keyed by (class, id): the same id in two
+/// classes is two different rows and gets two different
+/// fresh ids.
+type IdRemap = IndexMap<(&'static str, String), String>;
+
+fn resolve_ref<'a>(remap: &'a IdRemap, target: RefTarget, token: &str) -> Option<&'a String> {
+    match target {
+        RefTarget::Class(class) => remap.get(&(class, token.to_owned())),
+        RefTarget::AnyClass => {
+            let mut found: Option<&String> = None;
+            for ((_, id), new) in remap {
+                if id == token {
+                    match found {
+                        None => found = Some(new),
+                        Some(prev) if prev != new => return None,
+                        Some(_) => {}
+                    }
+                }
+            }
+            found
+        }
+    }
+}
+
+fn rewrite_node_refs(node: &mut crate::xml::XmlNode, remap: &IdRemap) {
+    // `InventoryPresetRef` -> `InventoryPreset` rows;
+    // `PresetItem` and friends point at item-ish rows of no
+    // single class.
+    let target = match node.tag.strip_suffix("Ref") {
+        Some(class) if remap.keys().any(|(c, _)| *c == class) => {
+            // Leak-free class lookup: reuse the remap key's
+            // &'static str for the matched class.
+            let class = remap
+                .keys()
+                .map(|(c, _)| *c)
+                .find(|c| *c == class)
+                .expect("checked any");
+            RefTarget::Class(class)
+        }
+        _ => RefTarget::AnyClass,
+    };
+    for (name, value) in &mut node.attrs {
+        let is_ref = matches!(name.as_str(), "Name" | "Id" | "id" | "StringName")
+            || name.ends_with("Id")
+            || name.ends_with("_id");
+        if is_ref && let Some(new) = resolve_ref(remap, target, value.trim()) {
             *value = new.clone();
         }
     }
@@ -95,6 +171,19 @@ fn tokens(value: &str) -> impl Iterator<Item = &str> {
         .split([',', ';', ' '])
         .map(str::trim)
         .filter(|t| !t.is_empty())
+}
+
+/// Whole-bundle BFS cap: beyond this many connected rows the
+/// bundle is truncated and says so instead of silently
+/// copying a partial set.
+pub const BUNDLE_CAP: usize = 50;
+
+/// Bundle/direct positions plus whether the cap cut the
+/// connected set short.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BundlePositions {
+    pub positions: Vec<usize>,
+    pub truncated: bool,
 }
 
 /// Prebuilt relation index over a pool of items (positions into the
@@ -298,32 +387,45 @@ impl RelationIndex {
     /// One layer around `start`: itself plus rows it directly
     /// references and rows directly referencing it.
     #[must_use]
-    pub fn direct_positions(&self, start: usize) -> Vec<usize> {
+    pub fn direct_positions(&self, start: usize) -> BundlePositions {
         let mut seen = IndexSet::from([start]);
         seen.extend(self.neighbours(start));
-        seen.into_iter().collect()
+        BundlePositions {
+            positions: seen.into_iter().collect(),
+            truncated: false,
+        }
     }
 
-    /// Whole connected bundle around `start` (BFS both directions,
-    /// capped to avoid pathological graphs).
+    /// Whole connected bundle around `start` (BFS both
+    /// directions, capped at [`BUNDLE_CAP`] to avoid
+    /// pathological graphs; `truncated` reports the cap).
     #[must_use]
-    pub fn bundle_positions(&self, start: usize) -> Vec<usize> {
+    pub fn bundle_positions(&self, start: usize) -> BundlePositions {
         let mut seen = IndexSet::from([start]);
         let mut frontier = vec![start];
         while let Some(pos) = frontier.pop() {
-            if seen.len() >= 50 {
+            if seen.len() >= BUNDLE_CAP {
                 break;
             }
             for cand in self.neighbours(pos) {
                 if seen.insert(cand) {
                     frontier.push(cand);
-                    if seen.len() >= 50 {
+                    if seen.len() >= BUNDLE_CAP {
                         break;
                     }
                 }
             }
         }
-        seen.into_iter().collect()
+        // Truncated only when a connected row was actually
+        // left out: exactly BUNDLE_CAP rows total is complete.
+        let truncated = seen.len() >= BUNDLE_CAP
+            && seen
+                .iter()
+                .any(|&pos| self.neighbours(pos).any(|cand| !seen.contains(&cand)));
+        BundlePositions {
+            positions: seen.into_iter().collect(),
+            truncated,
+        }
     }
 }
 
@@ -337,56 +439,67 @@ pub fn bundle_refs<'a>(start: &'a ModItem, pool: &[&'a ModItem]) -> Vec<&'a ModI
     };
     index
         .bundle_positions(start_pos)
+        .positions
         .into_iter()
         .map(|pos| pool[pos])
         .collect()
 }
 
-/// Clone a bundle with fresh ids that collide with nothing in `taken`:
-/// UUID ids get new UUIDs, other ids get a `_copy` suffix. Every
-/// attribute value referencing an old id is rewritten, as are
-/// `perk_name`/`buff_name`-style name attributes (suffixed `_copy`).
+/// Clone a bundle with fresh ids that collide with nothing
+/// in `taken` ((class, id) pairs — the same id in another
+/// class is a different row): UUID ids get new UUIDs, other
+/// ids get a `_copy` suffix. Reference attributes pointing
+/// at bundle rows are rewritten (typed references resolve
+/// per class; untyped ones only when unambiguous), as are
+/// `perk_name`/`buff_name`-style name attributes (suffixed
+/// `_copy`). Unrelated text mentioning an id is untouched.
 #[must_use]
 pub fn clone_bundle<S: std::hash::BuildHasher>(
     items: &[ModItem],
-    taken: &HashSet<&str, S>,
+    taken: &HashSet<(&str, &str), S>,
 ) -> Vec<ModItem> {
     // Borrowed taken ids (73k at base-game scale — cloning them into
     // an owned set per bundle copy was pure waste); only the fresh
     // ids generated here are owned.
-    let mut used: IndexSet<String> = IndexSet::new();
-    let mut remap: IndexMap<String, String> = IndexMap::new();
+    let mut used: IndexSet<(&'static str, String)> = IndexSet::new();
+    let mut remap: IdRemap = IndexMap::new();
     for item in items {
         // Composite-key join rows have no id of their own: their
         // identity is the referenced ids, rewritten below.
-        if remap.contains_key(&item.id) || item.entry.id_key.contains('+') {
+        let key = (item.entry.class, item.id.clone());
+        if remap.contains_key(&key) || item.entry.id_key.contains('+') {
             continue;
         }
+        let class = item.entry.class;
+        let is_taken = |candidate: &str| {
+            taken.contains(&(class, candidate)) || used.contains(&(class, candidate.to_owned()))
+        };
         let new_id = if is_uuid(&item.id) {
             loop {
                 let candidate = uuid::Uuid::new_v4().to_string();
-                if !taken.contains(candidate.as_str()) && !used.contains(&candidate) {
+                if !is_taken(&candidate) {
                     break candidate;
                 }
             }
         } else {
             let mut candidate = format!("{}_copy", item.id);
             let mut n = 2;
-            while taken.contains(candidate.as_str()) || used.contains(&candidate) {
+            while is_taken(&candidate) {
                 candidate = format!("{}_copy{n}", item.id);
                 n += 1;
             }
             candidate
         };
-        used.insert(new_id.clone());
-        remap.insert(item.id.clone(), new_id);
+        used.insert((class, new_id.clone()));
+        remap.insert(key, new_id);
     }
 
     items
         .iter()
         .map(|item| {
             let mut copy = item.clone();
-            if let Some(new_id) = remap.get(&item.id) {
+            let own_new = remap.get(&(item.entry.class, item.id.clone())).cloned();
+            if let Some(new_id) = &own_new {
                 copy.id.clone_from(new_id);
             }
             for attr in copy.attributes_mut().into_iter().flatten() {
@@ -395,30 +508,41 @@ pub fn clone_bundle<S: std::hash::BuildHasher>(
                     continue;
                 }
                 let value = attr.serialize();
-                // rewrite id references (exact token match)
-                let mut changed = false;
-                let rewritten: Vec<String> = tokens(&value)
-                    .map(|t| {
-                        remap.get(t).map_or_else(
-                            || t.to_owned(),
-                            |new| {
-                                changed = true;
-                                new.clone()
-                            },
-                        )
-                    })
-                    .collect();
-                if changed {
-                    let sep = if value.contains(',') {
-                        ListSeparator::Comma
-                    } else {
-                        ListSeparator::Space
-                    };
-                    attr.value = AttrValue::Str(rewritten.join(&sep.as_char().to_string()));
+                // The row's own id attribute takes its fresh id.
+                if !item.entry.id_key.contains('+') && item.entry.id_keys().any(|k| k == attr.name)
+                {
+                    if let Some(new_id) = &own_new {
+                        attr.value = AttrValue::Str(new_id.clone());
+                    }
                     continue;
                 }
-                // human name attributes get a _copy suffix so the clone
-                // is distinguishable (and name-keyed lookups stay unique)
+                // Reference attributes: rewrite exact tokens
+                // that resolve to a bundle row.
+                if let Some(target) = reference_target(attr.name) {
+                    let mut changed = false;
+                    let rewritten: Vec<String> = tokens(&value)
+                        .map(|token| {
+                            resolve_ref(&remap, target, token).map_or_else(
+                                || token.to_owned(),
+                                |new| {
+                                    changed = true;
+                                    new.clone()
+                                },
+                            )
+                        })
+                        .collect();
+                    if changed {
+                        let sep = if value.contains(',') {
+                            ListSeparator::Comma
+                        } else {
+                            ListSeparator::Space
+                        };
+                        attr.value = AttrValue::Str(rewritten.join(&sep.as_char().to_string()));
+                    }
+                    continue;
+                }
+                // Human name attributes get a _copy suffix so the clone
+                // is distinguishable (and name-keyed lookups stay unique).
                 if matches!(attr.name, "perk_name" | "buff_name" | "Name" | "name")
                     && !value.is_empty()
                     && !value.ends_with("_copy")
@@ -541,7 +665,10 @@ mod tests {
     #[test]
     fn clone_rewrites_ids_and_refs() {
         let pool = pool();
-        let taken: HashSet<&str> = pool.iter().map(|i| i.id.as_str()).collect();
+        let taken: HashSet<(&str, &str)> = pool
+            .iter()
+            .map(|i| (i.entry.class, i.id.as_str()))
+            .collect();
         let cloned = clone_bundle(&bundle(&pool[2], &pool), &taken);
         assert_eq!(cloned.len(), 3);
         let perk = cloned.iter().find(|i| i.entry.class == "Perk").unwrap();
@@ -603,7 +730,10 @@ mod tests {
         let keys: Vec<&str> = lang.iter().map(|(_, k)| k.as_str()).collect();
         assert!(keys.contains(&"nm_recipe_sword") && keys.contains(&"in_recipe_sword"));
         // Clone rewrites the sketch's recipe reference.
-        let taken: HashSet<&str> = pool.iter().map(|i| i.id.as_str()).collect();
+        let taken: HashSet<(&str, &str)> = pool
+            .iter()
+            .map(|i| (i.entry.class, i.id.as_str()))
+            .collect();
         let cloned = clone_bundle(&b, &taken);
         let sketch = cloned.iter().find(|i| i.id == "doc_sketch_copy").unwrap();
         assert_eq!(
@@ -676,7 +806,10 @@ mod tests {
         ];
         let b = bundle(&pool[0], &pool);
         assert_eq!(b.len(), 3, "preset + referenced preset + preset item");
-        let taken: HashSet<&str> = pool.iter().map(|i| i.id.as_str()).collect();
+        let taken: HashSet<(&str, &str)> = pool
+            .iter()
+            .map(|i| (i.entry.class, i.id.as_str()))
+            .collect();
         let cloned = clone_bundle(&b, &taken);
         let copy = cloned
             .iter()
@@ -690,5 +823,76 @@ mod tests {
             copy.attributes()[3].display_value(),
             "longswordTraining_copy (Amount=1)"
         );
+    }
+    #[test]
+    fn clone_same_id_in_two_classes_remaps_per_class() {
+        // Perk "shared" and Buff "shared" are different rows:
+        // each gets its own fresh id, typed references resolve
+        // to their own class, unrelated text stays untouched.
+        let pool = vec![
+            item(
+                "Perk",
+                "shared",
+                &[
+                    ("perk_id", "shared"),
+                    ("perk_name", "Shared"),
+                    ("description", "mentions shared here"),
+                ],
+            ),
+            item(
+                "Buff",
+                "shared",
+                &[("buff_id", "shared"), ("buff_name", "shared")],
+            ),
+            item(
+                "PerkBuff",
+                "shared+shared",
+                &[("perk_id", "shared"), ("buff_id", "shared")],
+            ),
+        ];
+        let taken: HashSet<(&str, &str)> = pool
+            .iter()
+            .map(|i| (i.entry.class, i.id.as_str()))
+            .collect();
+        let cloned = clone_bundle(&pool, &taken);
+        let perk = cloned.iter().find(|i| i.entry.class == "Perk").unwrap();
+        let buff = cloned.iter().find(|i| i.entry.class == "Buff").unwrap();
+        let link = cloned.iter().find(|i| i.entry.class == "PerkBuff").unwrap();
+        assert_eq!(perk.id, "shared_copy");
+        assert_eq!(buff.id, "shared_copy", "per-class: no cross-class bump");
+        assert_eq!(link.attr_string("perk_id").as_deref(), Some("shared_copy"));
+        assert_eq!(link.attr_string("buff_id").as_deref(), Some("shared_copy"));
+        assert_eq!(
+            perk.attr_string("description").as_deref(),
+            Some("mentions shared here"),
+            "unrelated text must not be rewritten"
+        );
+    }
+
+    #[test]
+    fn bundle_cap_reports_truncation() {
+        // Chain of 60 perks each referencing the next: bundle
+        // from the head caps at BUNDLE_CAP and says so; a
+        // bundle that fits exactly is not truncated.
+        let pool: Vec<ModItem> = (0..60)
+            .map(|i| {
+                let id = format!("p{i}");
+                let next = format!("p{}", i + 1);
+                item("Perk", &id, &[("perk_id", &id), ("parent_id", &next)])
+            })
+            .collect();
+        let refs: Vec<&ModItem> = pool.iter().collect();
+        let index = RelationIndex::build(refs.iter().copied());
+        let bundle = index.bundle_positions(0);
+        assert_eq!(bundle.positions.len(), BUNDLE_CAP);
+        assert!(bundle.truncated);
+        let tail = index.bundle_positions(59);
+        assert_eq!(tail.positions.len(), BUNDLE_CAP);
+        assert!(tail.truncated, "chain continues past the cap both ways");
+        let small: Vec<ModItem> = pool[..3].to_vec();
+        let refs: Vec<&ModItem> = small.iter().collect();
+        let bundle = RelationIndex::build(refs.iter().copied()).bundle_positions(0);
+        assert_eq!(bundle.positions.len(), 3);
+        assert!(!bundle.truncated);
     }
 }
