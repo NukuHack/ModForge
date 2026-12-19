@@ -32,6 +32,13 @@ pub struct IndexedFile {
     /// Loose path on disk; `None` for pak entries.
     pub loose: Option<PathBuf>,
     kind: &'static str,
+    /// Byte offset of the extension inside `inner`
+    /// (`inner.len()` when none), computed once at index
+    /// time: recomputing it per type-filter keystroke over
+    /// ~1M rows (rsplit + `.dds.` scan) was the slow search.
+    ext_start: u32,
+    /// Split-DDS part (`x.dds.1`): extension reports `dds.*`.
+    dds_part: bool,
 }
 
 impl IndexedFile {
@@ -43,6 +50,7 @@ impl IndexedFile {
         loose: Option<PathBuf>,
     ) -> Self {
         let kind = kind_of(&inner);
+        let (ext_start, dds_part) = extension_span(&inner);
         IndexedFile {
             pak,
             source,
@@ -50,6 +58,8 @@ impl IndexedFile {
             size,
             loose,
             kind,
+            ext_start,
+            dds_part,
         }
     }
 
@@ -66,7 +76,10 @@ impl IndexedFile {
     /// Split-DDS parts (`x.dds.1`) report `dds.*`.
     #[must_use]
     pub fn extension(&self) -> &str {
-        extension_of(&self.inner)
+        if self.dds_part {
+            return "dds.*";
+        }
+        &self.inner[self.ext_start as usize..]
     }
 
     /// Coarse kind for the detail pane / type filter,
@@ -98,29 +111,67 @@ impl IndexedFile {
     /// needle matches everything like the empty one.
     #[must_use]
     pub fn matches_type(&self, needle: &str) -> bool {
-        let mut any = false;
-        for alt in needle.split(',') {
-            let alt = alt.trim();
-            if alt.is_empty() {
-                continue;
-            }
-            any = true;
-            if self.extension().eq_ignore_ascii_case(alt) || self.kind.eq_ignore_ascii_case(alt) {
-                return true;
-            }
+        TypeFilter::parse(needle).matches(self)
+    }
+}
+
+/// Parsed type filter: comma-separated extension/kind
+/// alternatives, normalized once. Parsing per row (split +
+/// trim + extension recompute) over ~1M rows made every
+/// type-field keystroke scan at text-search prices without
+/// text search's parallelism or subset caching; parse once,
+/// match many, scan in parallel like the path search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeFilter {
+    alts: Vec<String>,
+}
+
+impl TypeFilter {
+    #[must_use]
+    pub fn parse(needle: &str) -> Self {
+        TypeFilter {
+            alts: needle
+                .split(',')
+                .map(|alt| alt.trim().to_ascii_lowercase())
+                .filter(|alt| !alt.is_empty())
+                .collect(),
         }
-        !any
+    }
+
+    /// No alternatives: matches everything, like empty text.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.alts.is_empty()
+    }
+
+    #[must_use]
+    pub fn matches(&self, file: &IndexedFile) -> bool {
+        self.alts.is_empty()
+            || self.alts.iter().any(|alt| {
+                file.extension().eq_ignore_ascii_case(alt) || file.kind.eq_ignore_ascii_case(alt)
+            })
     }
 }
 
 fn extension_of(inner: &str) -> &str {
-    let file = inner.rsplit('/').next().unwrap_or(inner);
-    if crate::util::contains_ignore_case(file, ".dds.") {
+    let (start, dds_part) = extension_span(inner);
+    if dds_part {
         return "dds.*";
     }
-    file.rfind('.')
-        .filter(|&i| i > 0)
-        .map_or("", |i| &file[i + 1..])
+    &inner[start as usize..]
+}
+
+/// (extension byte offset in `inner`, is split-DDS part).
+fn extension_span(inner: &str) -> (u32, bool) {
+    let file_start = inner.rfind('/').map_or(0, |i| i + 1);
+    let file = &inner[file_start..];
+    if crate::util::contains_ignore_case(file, ".dds.") {
+        return (inner.len() as u32, true);
+    }
+    match file.rfind('.').filter(|&i| i > 0) {
+        Some(i) => ((file_start + i + 1) as u32, false),
+        None => (inner.len() as u32, false),
+    }
 }
 
 fn kind_of(inner: &str) -> &'static str {
@@ -568,6 +619,74 @@ mod tests {
         assert!(file("Libs/c.xml").matches_type(""));
         assert!(file("Libs/c.xml").matches_type(" , "));
         assert!(file("Scripts/a.lua").matches_type(" LUA , ent "));
+    }
+
+    /// Synthetic base-game-scale filter benchmark (1M rows):
+    /// `cargo test --release -p modforge-core bench_type_filter -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark, run manually in release"]
+    fn bench_type_filter() {
+        let exts = ["dds", "dds.1", "xml", "lua", "cgf", "ogg", "mtl", "adb"];
+        let entries: Vec<IndexedFile> = (0..1_000_000)
+            .map(|i| {
+                IndexedFile::new(
+                    None,
+                    "Data/Textures.pak".into(),
+                    format!("Objects/area{}/tex_{i}.{}", i % 97, exts[i % exts.len()]),
+                    1024,
+                    None,
+                )
+            })
+            .collect();
+        // Pre-optimization algorithm, replicated for the
+        // before/after comparison: split+trim the needle and
+        // recompute the extension for every row.
+        let old_matches = |e: &IndexedFile, needle: &str| {
+            let mut any = false;
+            for alt in needle.split(',') {
+                let alt = alt.trim();
+                if alt.is_empty() {
+                    continue;
+                }
+                any = true;
+                if extension_of(&e.inner).eq_ignore_ascii_case(alt)
+                    || e.kind.eq_ignore_ascii_case(alt)
+                {
+                    return true;
+                }
+            }
+            !any
+        };
+        for needle in ["dds,dds.*", "xml", "lua,ent", "audio"] {
+            let start = std::time::Instant::now();
+            let mut hits = 0usize;
+            for _ in 0..5 {
+                hits = entries.iter().filter(|e| old_matches(e, needle)).count();
+            }
+            eprintln!(
+                "old matches_type {needle:?}: {:?}/scan, {hits} hits",
+                start.elapsed() / 5
+            );
+            let start = std::time::Instant::now();
+            let mut hits = 0usize;
+            let filter = TypeFilter::parse(needle);
+            for _ in 0..5 {
+                hits = entries.iter().filter(|e| filter.matches(e)).count();
+            }
+            eprintln!(
+                "matches_type {needle:?}: {:?}/scan, {hits} hits",
+                start.elapsed() / 5
+            );
+        }
+        let start = std::time::Instant::now();
+        let mut hits = 0usize;
+        for _ in 0..5 {
+            hits = entries
+                .iter()
+                .filter(|e| e.matches_path("tex_9999"))
+                .count();
+        }
+        eprintln!("matches_path: {:?}/scan, {hits} hits", start.elapsed() / 5);
     }
 
     #[test]

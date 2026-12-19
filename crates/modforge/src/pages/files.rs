@@ -12,7 +12,8 @@ use super::{
     FilePreview, FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
 };
 use modforge_core::files::{
-    clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml,
+    clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
+    TypeFilter,
 };
 use modforge_core::xml::XmlNode;
 
@@ -45,6 +46,46 @@ fn hex_dump(bytes: &[u8]) -> String {
         out.push_str("|\n");
     }
     out
+}
+
+/// Filter index rows by predicate; large bases scan in
+/// parallel chunks, order preserved by joining in chunk
+/// order. One helper for path search and type filter — the
+/// type scan used to be single-threaded over the full ~1M
+/// index while path search was parallel over a subset,
+/// which is why typing in the type field felt slow.
+fn filter_indices(
+    base: Vec<usize>,
+    entries: &[IndexedFile],
+    pred: &(dyn Fn(&IndexedFile) -> bool + Sync),
+) -> Vec<usize> {
+    if base.len() <= 40_000 {
+        return base.into_iter().filter(|&i| pred(&entries[i])).collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .min(8);
+    let chunk = base.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        // Collect handles first so all chunks spawn before
+        // any join (lazy iterator would run them serially).
+        #[allow(clippy::needless_collect, reason = "spawn all chunks before joining")]
+        let handles: Vec<_> = base
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .copied()
+                        .filter(|&i| pred(&entries[i]))
+                        .collect::<Vec<usize>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    })
 }
 
 impl App {
@@ -123,17 +164,15 @@ impl App {
             .as_ref()
             .is_none_or(|(key, _)| *key != self.files.type_filter)
         {
-            let type_needle = self.files.type_filter.trim().to_owned();
-            let subset: Vec<usize> = if type_needle.is_empty() {
+            let filter = TypeFilter::parse(&self.files.type_filter);
+            let subset: Vec<usize> = if filter.is_empty() {
                 (0..self.files.entries.len()).collect()
             } else {
-                self.files
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.matches_type(&type_needle))
-                    .map(|(i, _)| i)
-                    .collect()
+                filter_indices(
+                    (0..self.files.entries.len()).collect(),
+                    &self.files.entries,
+                    &|e| filter.matches(e),
+                )
             };
             self.files.type_cache = Some((self.files.type_filter.clone(), subset));
             self.files.filter_cache = None;
@@ -164,42 +203,10 @@ impl App {
                     .as_ref()
                     .map_or_else(Vec::new, |(_, subset)| subset.clone()),
             };
-            let entries = &self.files.entries;
             let indices: Vec<usize> = if needle.is_empty() {
                 base
-            } else if base.len() > 40_000 {
-                // Parallel chunks, order preserved by joining in
-                // chunk order.
-                let workers = std::thread::available_parallelism()
-                    .map_or(4, std::num::NonZeroUsize::get)
-                    .min(8);
-                let chunk = base.len().div_ceil(workers);
-                std::thread::scope(|scope| {
-                    // Collect handles first so all chunks spawn
-                    // before any join (lazy iterator would run
-                    // them one at a time).
-                    #[allow(clippy::needless_collect, reason = "spawn all chunks before joining")]
-                    let handles: Vec<_> = base
-                        .chunks(chunk)
-                        .map(|part| {
-                            let needle = &needle;
-                            scope.spawn(move || {
-                                part.iter()
-                                    .copied()
-                                    .filter(|&i| entries[i].matches_path(needle))
-                                    .collect::<Vec<usize>>()
-                            })
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .flat_map(|h| h.join().unwrap_or_default())
-                        .collect()
-                })
             } else {
-                base.into_iter()
-                    .filter(|&i| entries[i].matches_path(&needle))
-                    .collect()
+                filter_indices(base, &self.files.entries, &|e| e.matches_path(&needle))
             };
             self.files.filter_cache = Some((filter_key, indices));
         }
@@ -390,6 +397,16 @@ impl App {
             loading_placeholder(ui, height.min(320.0));
             return;
         }
+        // Textures Specific is the preview above; the hex
+        // dump is Generic-view only.
+        if textures && modforge_core::files::split_dds_base(&entry.inner).is_some() {
+            match action {
+                Some(FileAction::Clone) => self.clone_selected_file(),
+                Some(FileAction::Extract) => self.extract_selected_file(),
+                _ => {}
+            }
+            return;
+        }
         egui::ScrollArea::vertical()
             .id_salt("file_detail")
             .auto_shrink([false, false])
@@ -505,7 +522,7 @@ impl App {
     /// convert-to-PNG. Decode happens once per selected
     /// location and is cached (failures included); selecting
     /// is the deliberate trigger, like the hex/text preview.
-    fn texture_preview_ui(&mut self, ui: &mut egui::Ui, entry: &modforge_core::files::IndexedFile) {
+    fn texture_preview_ui(&mut self, ui: &mut egui::Ui, entry: &IndexedFile) {
         self.ensure_texture_preview(entry);
         let mut save_png = false;
         if self.browser.texture_pending.as_deref() == Some(entry.location().as_str()) {
@@ -534,7 +551,7 @@ impl App {
         }
     }
 
-    fn ensure_texture_preview(&mut self, entry: &modforge_core::files::IndexedFile) {
+    fn ensure_texture_preview(&mut self, entry: &IndexedFile) {
         let location = entry.location();
         if self
             .browser
@@ -560,7 +577,7 @@ impl App {
 
     /// Convert the selected texture to a PNG file (decoded
     /// fresh; the preview cache keeps only the GPU texture).
-    fn save_texture_png(&self, entry: &modforge_core::files::IndexedFile) {
+    fn save_texture_png(&self, entry: &IndexedFile) {
         let stem = entry
             .inner
             .rsplit('/')
@@ -776,7 +793,7 @@ impl App {
 
     /// Bytes a clone/extract writes: edited XML when dirty,
     /// else the file's raw bytes.
-    fn selected_bytes(&mut self) -> Option<(modforge_core::files::IndexedFile, Vec<u8>)> {
+    fn selected_bytes(&mut self) -> Option<(IndexedFile, Vec<u8>)> {
         let entry = self.files.entries.get(self.files.selected?)?.clone();
         if let Some(detail) = &self.files.detail
             && detail.dirty
@@ -795,7 +812,7 @@ impl App {
 
     /// Clone/extract payload: the selected file (edited XML
     /// when dirty) plus, for a split DDS, the whole set.
-    fn selected_set_bytes(&mut self) -> Option<(modforge_core::files::IndexedFile, ClonePayload)> {
+    fn selected_set_bytes(&mut self) -> Option<(IndexedFile, ClonePayload)> {
         let (entry, bytes) = self.selected_bytes()?;
         let mut bytes = Some(bytes);
         let set = clone_set(&self.files.entries, &entry);
@@ -904,7 +921,7 @@ impl App {
 
 /// Read + parse one file's preview/detail. Runs on a worker
 /// thread (see `open_file`); pure given the indexed entry.
-fn build_file_detail(entry: &modforge_core::files::IndexedFile) -> FileDetail {
+fn build_file_detail(entry: &IndexedFile) -> FileDetail {
     let note = |preview| FileDetail {
         preview,
         xml: None,
@@ -989,12 +1006,12 @@ fn build_file_detail(entry: &modforge_core::files::IndexedFile) -> FileDetail {
 /// companion. Returns the image plus a dimensions/parts
 /// note, or the reason no preview is possible.
 fn decode_texture_set(
-    set: Vec<modforge_core::files::IndexedFile>,
+    set: Vec<IndexedFile>,
 ) -> Result<(modforge_core::tex::codec::Rgba, String), String> {
     let mut color_main = None;
     let mut alpha_main = None;
-    let mut color_chunks: Vec<(u32, modforge_core::files::IndexedFile)> = Vec::new();
-    let mut alpha_chunks: Vec<(u32, modforge_core::files::IndexedFile)> = Vec::new();
+    let mut color_chunks: Vec<(u32, IndexedFile)> = Vec::new();
+    let mut alpha_chunks: Vec<(u32, IndexedFile)> = Vec::new();
     for member in set {
         let lower = member.inner.to_lowercase();
         let Some(pos) = lower.rfind(".dds") else {

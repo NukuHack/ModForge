@@ -388,7 +388,6 @@ the current path hurts, then a before/after number.
 | Discard-confirm clears all editors/forms regardless of pending action, flags cleared before action succeeds | M | Clear only what the specific PendingDiscard overwrites, after success; drop same-target exemptions |
 | Mod form applied before validation; export with duplicate id writes into other mod; export completion clears edits made during export | M | Validate incl. duplicate id first; dirty-generation snapshot at export start |
 | Related-item/lang jumps don't update `item_source`: edit/delete target wrong mod | S | Lookups return (source, item) |
-| Silent `spawn_job` refusals (empty trash, skin, audio, merge, icon replace) | S | Toast busy or disable buttons while busy |
 | Folder name ≠ manifest `modid` split-brain: export/delete act on manifest-id folder | M | Decide canonical identity; warn/fix on scan |
 | Incomplete mod load silent, export prune deletes previously-good pak (`pak.rs` map_entries, `services/items.rs`, export prune) | M | Load diagnostics; export refuses/confirms on incomplete load; sequential vs parallel completeness must match |
 | Export destination collisions overwrite earlier paks (`data.pak` staged vs loose, bare vs `English/` Dialog voiceovers, sanitized-stem collisions) | M | Detect duplicate destinations across phases, error or merge deliberately |
@@ -412,7 +411,6 @@ the current path hurts, then a before/after number.
 | Item | Effort | Notes |
 |---|---|---|
 | Archive-extraction hardening review: tar/7z symlink/hardlink containment, zip-bomb ratio limits, temp-dir + atomic move | M | Security-relevant; regression test per case. Highest in this tier |
-| Cross-platform path tests: case-insensitive FS, Windows reserved names (`CON`, `NUL`), long paths, NFC/NFD collisions | S | Cheap insurance |
 | Perfect round-trip for everything parseable: Lua, `.ent`, `.mtl`, `.adb`, Prefab, `.cdf`, blend spaces, command lists, animation JSON, Skald, GameXml registry, cfg, localization XML, manifest, table XML (detail below) | L | Parse→serialize→parse identity everywhere; byte-level fidelity where feasible. Editors flag lossy shapes until then |
 | Per-page state structs (`PageCtx`); split giant page functions and `scan_paks` CLI module, one page at a time behind egui_kittest smoke tests | M | Pure refactor; do opportunistically when touching a page |
 | Split largest files (`app.rs`, config page, `cfg.rs`, `adb.rs`, `editors.rs`, `scan.rs`) into module directories | M | Pure moves; same opportunistic rule |

@@ -250,6 +250,9 @@ impl App {
         job: impl FnOnce(Sender<JobMsg>) + Send + 'static,
     ) -> bool {
         if self.busy.is_some() {
+            // Never refuse silently: the click did nothing
+            // because another job is running, say so.
+            self.warn_key("ui_busy", &[]);
             return false;
         }
         let label = self.t(busy_key);

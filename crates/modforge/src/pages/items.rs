@@ -626,7 +626,11 @@ impl App {
                             selected: 0,
                         });
                     }
-                    if ui.button(self.t("ui_edit_lang")).clicked() {
+                    // Only rows that actually reference
+                    // localization keys (STORM documents don't).
+                    if item.has_lang_keys()
+                        && ui.button(self.t("ui_edit_lang")).clicked()
+                    {
                         self.open_lang_editor_item(&item);
                     }
                     if ui.button(self.t("ui_starting_inventory_toggle")).clicked() {

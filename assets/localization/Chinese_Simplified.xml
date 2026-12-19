@@ -416,6 +416,11 @@
 		<Cell>...</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_busy</Cell>
+		<Cell/>
+		<Cell>忙碌中——请等待当前任务完成。</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
 		<Cell/>
 		<Cell>启动时加载游戏数据</Cell>

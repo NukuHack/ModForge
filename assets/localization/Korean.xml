@@ -416,6 +416,11 @@
 		<Cell>...</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_busy</Cell>
+		<Cell/>
+		<Cell>작업 중입니다. 현재 작업이 끝날 때까지 기다리세요.</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
 		<Cell/>
 		<Cell>시작 시 게임 데이터 불러오기</Cell>

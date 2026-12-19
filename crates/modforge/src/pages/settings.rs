@@ -262,8 +262,9 @@ impl App {
                 self.load_audio_source(source);
             }
             Some(LoadAction::Load(LoadNow::Textures)) => {
-                "dds,dds.*".clone_into(&mut self.files.type_filter);
-                self.files.filter_cache = None;
+                // Load the shared index only; the Textures
+                // kind's own type filter is its saved state,
+                // not something Settings rewrites.
                 self.load_files_source(super::PageSource::BaseGame);
             }
             Some(LoadAction::Unload(kind)) => self.unload_kind(match kind {

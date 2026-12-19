@@ -416,6 +416,11 @@
 		<Cell>...</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_busy</Cell>
+		<Cell/>
+		<Cell>処理中です。現在のタスクが終わるまでお待ちください。</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
 		<Cell/>
 		<Cell>起動時にゲームデータを読み込む</Cell>

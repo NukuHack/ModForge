@@ -416,6 +416,11 @@
 		<Cell>...</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_busy</Cell>
+		<Cell/>
+		<Cell>Zajęte — poczekaj na zakończenie bieżącego zadania.</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
 		<Cell/>
 		<Cell>Ładuj dane gry przy starcie</Cell>

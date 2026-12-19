@@ -416,6 +416,11 @@
 		<Cell>...</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_busy</Cell>
+		<Cell/>
+		<Cell>Obsadené — počkajte na dokončenie aktuálnej úlohy.</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_load_game_data_startup</Cell>
 		<Cell/>
 		<Cell>Pri spustení načítať údaje hry</Cell>

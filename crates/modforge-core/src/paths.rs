@@ -369,6 +369,36 @@ mod tests {
     }
 
     #[test]
+    fn canonical_path_cross_platform_edges() {
+        // Windows reserved names, long segments and
+        // non-ASCII (NFC/NFD) file names pass through
+        // verbatim: canonicalization only respells known
+        // directory segments, it never renames user files.
+        assert_eq!(
+            canonical_inner_path("libs/tables/CON.xml"),
+            "Libs/Tables/CON.xml"
+        );
+        assert_eq!(canonical_inner_path("Objects/NUL.dds"), "Objects/NUL.dds");
+        let long = "a".repeat(200);
+        assert_eq!(
+            canonical_inner_path(&format!("libs/tables/{long}.xml")),
+            format!("Libs/Tables/{long}.xml")
+        );
+        // NFC and NFD spellings stay distinct and untouched.
+        let nfc = "Libs/Tables/caf\u{e9}.xml";
+        let nfd = "Libs/Tables/cafe\u{301}.xml";
+        assert_eq!(canonical_inner_path(nfc), nfc);
+        assert_eq!(canonical_inner_path(nfd), nfd);
+        assert_ne!(canonical_inner_path(nfc), canonical_inner_path(nfd));
+        // Backslash separators normalize; mixed case known
+        // segments canonicalize regardless of parent case.
+        assert_eq!(
+            canonical_inner_path(r"LiBs\TaBlEs\rpg\perk.xml"),
+            "Libs/Tables/rpg/perk.xml"
+        );
+    }
+
+    #[test]
     fn existing_child_ci_finds_lowercase_dirs() {
         let dir = crate::util::temp_dir("child-ci");
         std::fs::create_dir_all(dir.join("Mods/my_mod/data")).unwrap();

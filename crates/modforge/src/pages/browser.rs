@@ -11,9 +11,7 @@
 //! Texture Exporter/Importer page stays separate; Textures
 //! here is browse/preview/clone/convert-to-PNG.
 
-use super::{
-    muted_small, page_header, App, BrowserKind, BrowserView, ACCENT, SURFACE, TEXT, TITLEBAR,
-};
+use super::{page_header, App, BrowserKind, BrowserView, ACCENT, SURFACE, TEXT, TITLEBAR};
 
 impl App {
     /// Navigate a clickable relation to its Browser kind.
@@ -45,11 +43,11 @@ impl App {
                     Some(i) => super::PageSource::Mod(i),
                     None => super::PageSource::BaseGame,
                 };
+                self.set_browser(BrowserKind::Textures, BrowserView::Specific);
                 self.files.source = source;
                 self.files.search = basename(icon);
                 "dds,dds.*".clone_into(&mut self.files.type_filter);
                 self.files.filter_cache = None;
-                self.set_browser(BrowserKind::Textures, BrowserView::Specific);
                 if self.files.loaded_source == Some(source) {
                     let needle = basename(icon).to_ascii_lowercase();
                     let stem = needle.trim_end_matches(".dds").to_owned();
@@ -63,10 +61,10 @@ impl App {
                 }
             }
             AttrLink::File(path) => {
+                self.set_browser(BrowserKind::Files, BrowserView::Generic);
                 self.files.search = basename(path);
                 self.files.type_filter.clear();
                 self.files.filter_cache = None;
-                self.set_browser(BrowserKind::Files, BrowserView::Generic);
                 if self.files.loaded_source.is_some() {
                     let needle = path.replace('\\', "/").to_ascii_lowercase();
                     let found = self.files.entries.iter().position(|e| {
@@ -199,30 +197,6 @@ impl App {
         });
         if let Some((kind, view)) = switch {
             self.set_browser(kind, view);
-        }
-        // Say when a filter preset is in force, so an empty
-        // list reads as "filtered", not "nothing loaded".
-        let preset_note = match (self.browser.kind, self.browser.view) {
-            (_, BrowserView::Generic) => {
-                let filter = self.browser.kind.generic_type_filter();
-                (!filter.is_empty()).then(|| {
-                    format!(
-                        "Generic view: file list preset to type filter \"{filter}\" (edit or clear it in the type field)."
-                    )
-                })
-            }
-            (BrowserKind::Textures, BrowserView::Specific) => Some(
-                "Textures: file list preset to type filter \"dds,dds.*\" (main .dds plus split parts)."
-                    .to_owned(),
-            ),
-            (BrowserKind::Storm, BrowserView::Specific) => Some(
-                "Storm: item list preset to the Storm type; opening a row reaches the STORM editor."
-                    .to_owned(),
-            ),
-            _ => None,
-        };
-        if let Some(note) = preset_note {
-            muted_small(ui, note);
         }
         ui.add_space(4.0);
 

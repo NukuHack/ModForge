@@ -49,21 +49,37 @@ impl App {
             .localizations
             .contains_key(&self.lang_choice);
         if !language_loaded {
-            if self.lang_source.is_none() {
-                if self.busy.is_some() {
-                    loading_label(ui, &self.t("ui_loading"));
-                } else if load_button(ui, &format!("Load {}", self.lang_choice.display_name())) {
-                    self.load_language_async();
-                }
-            } else {
-                muted_label(
-                    ui,
-                    self.tf(
-                        "ui_no_localization_data",
-                        &[self.lang_choice.display_name()],
-                    ),
-                );
-            }
+            // Same layout as Items: Load button in the fixed
+            // left list column (42%), detail side empty.
+            ui.horizontal_top(|ui| {
+                let list_width = (ui.available_width() * 0.42).max(280.0);
+                ui.vertical(|ui| {
+                    ui.set_width(list_width);
+                    ui.set_max_width(list_width);
+                    if self.lang_source.is_none() {
+                        if self.busy.is_some() {
+                            loading_label(ui, &self.t("ui_loading"));
+                        } else if load_button(
+                            ui,
+                            &format!("Load {}", self.lang_choice.display_name()),
+                        ) {
+                            self.load_language_async();
+                        }
+                    } else {
+                        muted_label(
+                            ui,
+                            self.tf(
+                                "ui_no_localization_data",
+                                &[self.lang_choice.display_name()],
+                            ),
+                        );
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    muted_label(ui, self.t("ui_select_entry"));
+                });
+            });
             return;
         }
         self.ensure_lang_entries();
@@ -77,7 +93,7 @@ impl App {
             .map(|(_, indices)| indices.clone())
             .unwrap_or_default();
         ui.horizontal_top(|ui| {
-            let list_width = (ui.available_width() * 0.55).max(320.0);
+            let list_width = (ui.available_width() * 0.42).max(280.0);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);

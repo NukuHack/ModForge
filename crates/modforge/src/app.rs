@@ -189,6 +189,16 @@ impl BrowserKind {
         }
     }
 
+    /// Slot in `BrowserState::item_states` for kinds sharing
+    /// the Items body.
+    pub const fn item_slot(self) -> Option<usize> {
+        match self {
+            BrowserKind::Items => Some(0),
+            BrowserKind::Storm => Some(1),
+            _ => None,
+        }
+    }
+
     /// Ctrl+F target: the search field of the active view.
     pub const fn search_id(self, view: BrowserView) -> &'static str {
         match (self, view) {
@@ -214,10 +224,41 @@ pub enum BrowserView {
     Generic,
 }
 
+/// Per-kind Files-list state. Files/Textures and every
+/// kind's Generic view share one Files page body and one
+/// loaded index, but each kind keeps its own search, type
+/// filter, selection and source: opening Textures must not
+/// rewrite the Files type filter (and vice versa), and the
+/// Specific/Generic toggle must not touch any of it.
+#[derive(Default, Clone)]
+pub struct KindFileState {
+    pub search: String,
+    pub type_filter: String,
+    pub selected: Option<usize>,
+    pub source: crate::pages::PageSource,
+    /// Preset applied once, on first visit; afterwards the
+    /// user's own filter text is what gets restored.
+    pub visited: bool,
+}
+
+/// Per-kind Items-list state (Items vs Storm share the body).
+#[derive(Default, Clone)]
+pub struct KindItemState {
+    pub search: String,
+    pub type_filter: Option<&'static modforge_core::model::ItemEntry>,
+    pub selected: Option<ModItem>,
+    pub source: Option<usize>,
+    pub visited: bool,
+}
+
 #[derive(Default)]
 pub struct BrowserState {
     pub kind: BrowserKind,
     pub view: BrowserView,
+    /// Saved Files-list state per kind, indexed by kind.
+    pub file_states: [KindFileState; 9],
+    /// Saved Items-list state: [Items, Storm].
+    pub item_states: [KindItemState; 2],
     /// Decoded DDS preview for the Textures kind, cached by
     /// file location (failures cached too, so a broken texture
     /// is not re-decoded every frame).
@@ -971,40 +1012,61 @@ impl App {
     /// Nothing loads here — presets filter what is already
     /// loaded, the Load buttons stay the deliberate trigger.
     pub fn set_browser(&mut self, kind: BrowserKind, view: BrowserView) {
-        if self.browser.kind == kind && self.browser.view == view {
+        if self.browser.kind == kind {
+            // Specific/Generic toggle: only the right-side view
+            // changes. List, search, type filter, selection and
+            // source are exactly as they were.
+            self.browser.view = view;
             return;
+        }
+        // Save the outgoing kind's shared-body state, restore
+        // the incoming kind's own. Each kind is independent:
+        // Textures never rewrites the Files type filter,
+        // Storm never rewrites the Items search.
+        let old = self.browser.kind;
+        self.browser.file_states[old as usize] = KindFileState {
+            search: std::mem::take(&mut self.files.search),
+            type_filter: std::mem::take(&mut self.files.type_filter),
+            selected: self.files.selected,
+            source: self.files.source,
+            visited: true,
+        };
+        if let Some(slot) = old.item_slot() {
+            self.browser.item_states[slot] = KindItemState {
+                search: std::mem::take(&mut self.item_search),
+                type_filter: self.item_type_filter,
+                selected: self.selected_item.clone(),
+                source: self.item_source,
+                visited: true,
+            };
         }
         self.browser.kind = kind;
         self.browser.view = view;
-        match view {
-            BrowserView::Generic => {
-                kind.generic_type_filter()
-                    .clone_into(&mut self.files.type_filter);
-            }
-            BrowserView::Specific => match kind {
-                // Storm items list through the Items body with
-                // the type filter preset; opening one reaches
-                // the STORM editor exactly as before.
-                BrowserKind::Storm => {
-                    self.item_type_filter = modforge_core::model::ItemEntry::by_class("Storm");
-                }
-                BrowserKind::Items => {
-                    // Undo the Storm preset, keep a manual filter.
-                    if self
-                        .item_type_filter
-                        .is_some_and(modforge_core::model::ItemEntry::is_storm)
-                    {
-                        self.item_type_filter = None;
-                    }
-                }
-                BrowserKind::Textures => {
-                    "dds,dds.*".clone_into(&mut self.files.type_filter);
-                }
-                BrowserKind::Files => {
-                    self.files.type_filter.clear();
-                }
-                _ => {}
-            },
+        let saved = self.browser.file_states[kind as usize].clone();
+        self.files.search = saved.search;
+        self.files.type_filter = if saved.visited {
+            saved.type_filter
+        } else {
+            // First visit only: preset to the kind's types.
+            kind.generic_type_filter().to_owned()
+        };
+        self.files.selected = saved.selected;
+        self.files.source = saved.source;
+        self.files.filter_cache = None;
+        if let Some(slot) = kind.item_slot() {
+            let saved = self.browser.item_states[slot].clone();
+            self.item_search = saved.search;
+            self.item_type_filter = if saved.visited {
+                saved.type_filter
+            } else if kind == BrowserKind::Storm {
+                modforge_core::model::ItemEntry::by_class("Storm")
+            } else {
+                None
+            };
+            self.selected_item = saved.selected;
+            self.item_source = saved.source;
+            self.filter_cache = None;
+            self.detail_cache = None;
         }
     }
 
@@ -2618,21 +2680,45 @@ mod smoke_tests {
             assert_eq!(app.browser.kind, kind);
             assert_eq!(app.browser.view, BrowserView::Specific);
         }
-        // Generic presets land in the Files type filter.
+        // First visit presets the kind's type filter; after
+        // that each kind's search/type/selection is its own
+        // and switches restore it instead of overwriting.
         app.set_browser(BrowserKind::Scripts, BrowserView::Generic);
         assert_eq!(app.files.type_filter, "lua,ent");
+        app.files.search = "quest".to_owned();
+        app.files.type_filter = "lua".to_owned();
+        app.set_browser(BrowserKind::Textures, BrowserView::Specific);
+        assert_eq!(app.files.type_filter, "dds,dds.*");
+        assert_eq!(app.files.search, "");
+        app.files.search = "icon".to_owned();
+        // Toggle changes only the view, nothing else.
         app.set_browser(BrowserKind::Textures, BrowserView::Generic);
         assert_eq!(app.files.type_filter, "dds,dds.*");
+        assert_eq!(app.files.search, "icon");
         app.set_browser(BrowserKind::Files, BrowserView::Specific);
         assert_eq!(app.files.type_filter, "");
-        // Storm preset sets the item type filter; Items clears
-        // exactly that preset, a manual filter survives.
+        assert_eq!(app.files.search, "");
+        // Back to Textures/Scripts: their own state returns,
+        // Files state was never modified by visiting them.
+        app.set_browser(BrowserKind::Textures, BrowserView::Specific);
+        assert_eq!(app.files.search, "icon");
+        app.set_browser(BrowserKind::Scripts, BrowserView::Specific);
+        assert_eq!(app.files.search, "quest");
+        assert_eq!(app.files.type_filter, "lua");
+        // Items vs Storm: separate search/type state.
+        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        app.item_search = "sword".to_owned();
         app.set_browser(BrowserKind::Storm, BrowserView::Specific);
         assert!(app
             .item_type_filter
             .is_some_and(modforge_core::model::ItemEntry::is_storm));
+        assert_eq!(app.item_search, "");
+        app.item_search = "rain".to_owned();
         app.set_browser(BrowserKind::Items, BrowserView::Specific);
         assert!(app.item_type_filter.is_none());
+        assert_eq!(app.item_search, "sword");
+        app.set_browser(BrowserKind::Storm, BrowserView::Specific);
+        assert_eq!(app.item_search, "rain");
         // Dirty state survives kind/view switches untouched.
         app.scripts.dirty = true;
         app.materials.dirty = true;

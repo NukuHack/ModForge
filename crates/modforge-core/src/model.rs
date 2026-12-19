@@ -875,6 +875,21 @@ impl ModItem {
             })
             .filter(|v| !v.trim().is_empty())
     }
+    /// Any localization reference at all (alloc-free;
+    /// `lang_keys` builds the full list).
+    #[must_use]
+    pub fn has_lang_keys(&self) -> bool {
+        fn any_string_name(node: &XmlNode) -> bool {
+            node.attr("StringName")
+                .is_some_and(|k| !k.trim().is_empty())
+                || node.children.iter().any(any_string_name)
+        }
+        self.attributes().iter().any(|attr| match &attr.value {
+            AttrValue::Str(_) => LANG_ATTR_HINTS.contains(&attr.name),
+            AttrValue::XmlNode(node) => any_string_name(node),
+            _ => false,
+        })
+    }
     /// (attribute name, localization key) pairs this row references,
     /// including `StringName` child elements (menu/tutorial tables).
     #[must_use]

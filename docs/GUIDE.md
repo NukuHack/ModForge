@@ -121,9 +121,9 @@ Localization, Textures, Audio, Materials, ADB, Scripts** — and the big
 - **Generic** is the Files body preset to the kind's file types, for
   every kind: structured XML tree editor, text preview, hex dump with
   **Load next** paging, clone into mod, extract, save / save-as, copy
-  path. The preset is shown above the list and lives in the type field,
-  where you can edit or clear it (comma-separated alternatives match
-  any: `lua,ent`).
+  path. The preset is applied on a kind's first visit only and lives in
+  the type field, where you can edit or clear it (comma-separated
+  alternatives match any: `lua,ent`).
 
 | Kind | Specific | Generic type preset |
 |---|---|---|
@@ -137,8 +137,13 @@ Localization, Textures, Audio, Materials, ADB, Scripts** — and the big
 | ADB | typed `.adb` editor | `adb` |
 | Scripts | Lua + Entities (.ent) editor | `lua,ent` |
 
-Switching kind or view only moves filter presets: each kind's loaded
-data and unsaved edits stay put, and dirty-discard confirms on reload
+Each kind keeps its own search, type filter, selection and source —
+Textures and Files, Items and Storm included — so visiting one kind
+never rewrites another's filter, and the Specific/Generic toggle
+changes only the right-side view of the current row (list, search,
+selection and source untouched). Textures Specific shows the DDS
+preview only; the hex dump is Generic-view only. Each kind's loaded
+data and unsaved edits stay put across switches, and dirty-discard confirms on reload
 still guard them. Nothing loads by itself — opening Browser, picking a
 kind or a source loads nothing; each kind's **Load** button where its
 list would be (or Settings **Load now** / a startup toggle) is the
