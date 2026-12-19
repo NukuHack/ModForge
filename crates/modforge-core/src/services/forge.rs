@@ -30,7 +30,6 @@ pub struct Forge {
     /// `mods` means "not loaded" (load-mods off), not "none
     /// found" — the Mods page keys its empty state on this.
     pub mods_loaded: bool,
-    pub ui: crate::localization::UiStrings,
 }
 
 /// Base-game data as loaded off the UI thread: the GUI worker
@@ -48,10 +47,11 @@ pub struct GameData {
 
 impl Forge {
     #[must_use]
+    /// Config only: no game/mod load, no GUI strings (the GUI
+    /// `App` owns `UiStrings`, lazily per language), and no
+    /// config-dir creation — headless runs must not create
+    /// directories as a side effect; saves create parents.
     pub fn new(config_dir: PathBuf) -> Forge {
-        // Best-effort: config load falls back to defaults and the
-        // first save surfaces any real error.
-        let _ = std::fs::create_dir_all(&config_dir);
         let user_config = UserConfig::load(&UserConfig::path_in(&config_dir));
         Forge {
             config_dir,
@@ -60,7 +60,6 @@ impl Forge {
             game_data_loaded: false,
             mods: Vec::new(),
             mods_loaded: false,
-            ui: crate::localization::UiStrings::load(),
         }
     }
 
@@ -193,16 +192,6 @@ impl Forge {
         self.user_config
             .save(&UserConfig::path_in(&self.config_dir))
     }
-
-    #[must_use]
-    pub fn text(&self, key: &str, args: &[&str]) -> String {
-        self.ui.get(self.user_config.language, key, args)
-    }
-
-    #[must_use]
-    pub fn text_ref<'a>(&'a self, key: &'a str) -> std::borrow::Cow<'a, str> {
-        self.ui.get_ref(self.user_config.language, key)
-    }
 }
 
 #[cfg(test)]
@@ -227,6 +216,19 @@ mod tests {
         assert!(forge.game_data_loaded);
         assert!(forge.mods_loaded);
         assert!(forge.mods.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_creates_no_config_dir() {
+        // Headless construction is side-effect free; the first
+        // save creates the directory.
+        let dir = std::env::temp_dir().join(format!("modforge-forge-nodir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let forge = Forge::new(dir.clone());
+        assert!(!dir.exists(), "Forge::new created {}", dir.display());
+        forge.save_user_config().expect("save creates parent");
+        assert!(dir.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

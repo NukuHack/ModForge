@@ -562,6 +562,7 @@ impl App {
         }
         forge.user_config = self.settings.clone();
         let save_result = forge.save_user_config();
+        self.ensure_ui_language(self.settings.language);
         self.lang_choice = self.settings.language;
         match save_result {
             Ok(()) => self.success_key("ui_settings_saved", &[]),

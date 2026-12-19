@@ -127,4 +127,25 @@ fn main() {
         bytes = doc.serialize().len();
     }
     println!("render 10k-row xml x20: {:?} ({bytes} bytes)", t.elapsed());
+
+    // Headless construction: Forge::new used to parse all 17
+    // UI locales (~7 ms) and create the config dir; the GUI
+    // now parses only the shown language + English.
+    let dir = std::env::temp_dir().join("modforge-perf-forge");
+    let t = Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(modforge_core::services::Forge::new(dir.clone()));
+    }
+    println!("Forge::new x200: {:?}", t.elapsed());
+    let t = Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(modforge_core::localization::UiStrings::load());
+    }
+    println!("UiStrings::load (17 locales) x200: {:?}", t.elapsed());
+    let hu = modforge_core::language::Language::from_iso_code("hu").unwrap();
+    let t = Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(modforge_core::localization::UiStrings::load_for(hu));
+    }
+    println!("UiStrings::load_for(hu+en) x200: {:?}", t.elapsed());
 }

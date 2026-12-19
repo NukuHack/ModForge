@@ -132,7 +132,7 @@ pub fn resolve<'a>(
 
 // ── Bundled UI translations ───────────────────────────────────────────────
 
-fn ui_sources() -> Vec<(Language, &'static str)> {
+fn ui_source(lang: Language) -> Option<&'static str> {
     macro_rules! table {
         ($($name:literal),* $(,)?) => {
             &[$(($name, include_str!(concat!(
@@ -162,19 +162,15 @@ fn ui_sources() -> Vec<(Language, &'static str)> {
         "Turkish",
         "Ukrainian"
     );
-    Language::valid()
-        .filter_map(|lang| {
-            let stem = match lang.name() {
-                "Chinese (Simplified)" => "Chinese_Simplified",
-                "Chinese (Traditional)" => "Chinese_Traditional",
-                name => name,
-            };
-            files
-                .iter()
-                .find(|(n, _)| *n == stem)
-                .map(|(_, text)| (lang, *text))
-        })
-        .collect()
+    let stem = match lang.name() {
+        "Chinese (Simplified)" => "Chinese_Simplified",
+        "Chinese (Traditional)" => "Chinese_Traditional",
+        name => name,
+    };
+    files
+        .iter()
+        .find(|(n, _)| *n == stem)
+        .map(|(_, text)| *text)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -183,13 +179,37 @@ pub struct UiStrings {
 }
 
 impl UiStrings {
+    /// Every bundled locale. The GUI uses [`Self::load_for`]
+    /// instead: parsing all 17 tables (~469 KB) cost ~7 ms on
+    /// every `Forge::new`, headless CLI runs included, for the
+    /// one language actually shown.
     #[must_use]
     pub fn load() -> UiStrings {
         UiStrings {
-            map: ui_sources()
-                .into_iter()
+            map: Language::valid()
+                .filter_map(|lang| ui_source(lang).map(|text| (lang, text)))
                 .map(|(lang, text)| (lang, parse_table(text.as_bytes())))
                 .collect(),
+        }
+    }
+
+    /// One language plus the English fallback — all `get` /
+    /// `get_ref` ever read. Switching language reloads.
+    #[must_use]
+    pub fn load_for(lang: Language) -> UiStrings {
+        let mut ui = UiStrings::default();
+        ui.ensure(lang);
+        ui
+    }
+
+    /// Parse `lang` (and English) if not already loaded.
+    pub fn ensure(&mut self, lang: Language) {
+        for lang in [lang, Language::ENGLISH] {
+            if !self.map.contains_key(&lang)
+                && let Some(text) = ui_source(lang)
+            {
+                self.map.insert(lang, parse_table(text.as_bytes()));
+            }
         }
     }
 
@@ -333,5 +353,13 @@ mod tests {
         // Hungarian falls back to English for untranslated keys, never raw for known ones
         let hu = Language::from_iso_code("hu").unwrap();
         assert_ne!(ui.get(hu, "ui_open_mods", &[]), "ui_open_mods");
+        // load_for parses only the shown language + English.
+        let mut lazy = UiStrings::load_for(hu);
+        assert!(lazy.keys(hu) > 200);
+        assert!(lazy.keys(Language::ENGLISH) > 200);
+        let de = Language::from_iso_code("de").unwrap();
+        assert_eq!(lazy.keys(de), 0, "unshown locale not parsed");
+        lazy.ensure(de);
+        assert!(lazy.keys(de) > 200);
     }
 }

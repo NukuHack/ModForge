@@ -514,6 +514,11 @@ pub enum IncompleteLoadGate {
 
 pub struct App {
     pub forge: Option<Forge>,
+    /// GUI strings, owned here (not core `Forge`): parsed
+    /// lazily for the configured language + English on
+    /// forge-ready, so headless `Forge::new` parses nothing.
+    /// `None` while the splash shows; `t` falls back to the key.
+    pub ui: Option<modforge_core::localization::UiStrings>,
     /// Append-only log in the config dir, for bug reports. Every
     /// toast is mirrored here; write failures are swallowed.
     pub log: modforge_core::log::LogFile,
@@ -721,6 +726,7 @@ impl App {
     ) -> App {
         App {
             forge: None,
+            ui: None,
             log,
             recovery_refreshed: None,
             recovery_registered: false,
@@ -895,17 +901,32 @@ impl App {
 
     /// Borrowed `t` for per-frame labels (sidebar): no String
     /// allocation when the translation needs no substitution.
+    fn ui_language(&self) -> Language {
+        self.forge
+            .as_ref()
+            .map_or(Language::ENGLISH, |f| f.user_config.language)
+    }
+
     pub fn tr<'a>(&'a self, key: &'a str) -> std::borrow::Cow<'a, str> {
-        match &self.forge {
-            Some(f) => f.text_ref(key),
+        match &self.ui {
+            Some(ui) => ui.get_ref(self.ui_language(), key),
             None => std::borrow::Cow::Borrowed(key),
         }
     }
     pub fn tf(&self, key: &str, args: &[&str]) -> String {
-        match &self.forge {
-            Some(f) => f.text(key, args),
+        match &self.ui {
+            Some(ui) => ui.get(self.ui_language(), key, args),
             None => key.to_owned(),
         }
+    }
+
+    /// Parse the configured language's UI strings if needed
+    /// (forge-ready, settings save). Other locales stay
+    /// unparsed until selected.
+    pub fn ensure_ui_language(&mut self, lang: Language) {
+        self.ui
+            .get_or_insert_with(modforge_core::localization::UiStrings::default)
+            .ensure(lang);
     }
 
     pub fn toast(&mut self, kind: ToastKind, text: String) {
@@ -1682,7 +1703,10 @@ impl App {
         self.kcd = KcdPrefs::load(&dir.join("kcd-converter.properties"));
         self.loadouts = Loadouts::load(&dir.join("loadouts.properties"));
         self.conflict_prefs = ConflictPrefs::load(&dir.join("conflict-checker.properties"));
-        self.conflict_text = forge.text("ui_conflicts_hint", &[]);
+        self.ensure_ui_language(forge.user_config.language);
+        self.conflict_text = self.ui.as_ref().map_or_else(String::new, |ui| {
+            ui.get(forge.user_config.language, "ui_conflicts_hint", &[])
+        });
         self.recent = modforge_core::mods::RecentMods::load(&dir.join("recent-mods.properties"));
         let state = dir.join("update-check.properties");
         // History is session-only: start empty, and remove
@@ -2552,6 +2576,7 @@ mod smoke_tests {
         let dir = std::env::temp_dir().join(format!("modforge-smoke-{}", std::process::id()));
         let log = modforge_core::log::LogFile::in_config_dir(&dir);
         let mut app = App::blank(&ctx, tx, rx, log);
+        app.ensure_ui_language(Language::ENGLISH);
         app.forge = Some(Forge::new(dir));
         app
     }
