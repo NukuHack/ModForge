@@ -62,8 +62,8 @@ imported.
 is (table class, id). Export stages files under `Data/_stage/`, packs patch tables
 as `<table>__<modid>.xml` inside origin-named vanilla paks (`Tables.pak`, …;
 rows from a source mod's pak consolidate into `<modid>.pak`, duplicate-id
-rows kept from several mods into `<modid>_dup<N>.pak`),
-packs loose files under `Data/` into `data.pak` and removes the packed
+rows kept from several mods into `<modid>_dup<N>.pak`), and packs loose
+files under `Data/` into `data.pak`, removing the packed
 loose copies (re-export carries the pak), voiceover `.ogg` into the matching
 `<Language>.pak` (stored uncompressed, as the game expects for audio), and bumps
 the mod version automatically if the exported paks actually changed. Export is
@@ -77,6 +77,10 @@ pruned whole. Written pak stems and known inner-path segments use canonical
 vanilla casing (`Tables.pak`, `Libs/Tables`, `Libs/UI/Textures/Icons`,
 `Scripts/Mods`, `Localization/<Language>/Dialog`); lookups stay
 case-insensitive and existing on-disk folder/file casing is kept.
+Before export, a `supports` wildcard that claims every future game
+version (`*`, `1.*`) warns — pin it to the version the mod was made
+for (e.g. `1.5.*`) unless it was tested on newer, since the game
+disables mods whose `supports` does not match.
 
 ### Loadouts
 
@@ -638,6 +642,7 @@ tried by hand; the logic underneath is tested.
 | Copy console command (`wh_cheat_addItem`, `AddPerk`, `AddBuff`) from item detail/editor | Tested (command generation), Manual (button) |
 | Animation database (`.adb`) typed parser: fragment groups/variants, anim/proc layers, procedurals (61 kinds), blend lists, SubADBs; semantic round-trip, novel-shape detection | Tested |
 | `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb`/`.mtl`/format shapes grouped by signature with `Data/<pak>:<inner>` examples (`--json` too) | Tested |
+| Headless CLI exit codes (`--scan-paks`, `--list-mods`, `--conflicts`, `--export-plan`, `--settings`/`--set`, `tex`): 0 success, 1 runtime error or findings (new `--diff` failures, remaining conflicts), 2 usage error (`--scan-paks` validates usage before checking the root exists), so scripts/CI can tell "called wrong" from "found something" | Tested |
 | Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions, Skald quest/dialog Database parser, generic game XML registry (115 roots: BehaviorTrees, level Objects, unregistered database tables, Head, chrparams, Mannequin companions, config/library tail); `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed | Tested |
 
 ### Load order and conflicts

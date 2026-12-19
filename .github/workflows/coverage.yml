@@ -3,7 +3,12 @@ name: coverage
 # Informational coverage, weekly + manual. Not a per-push gate:
 # instrumented builds are slow, and a coverage percentage must
 # never block a fix. The summary lands in the run summary and
-# the lcov file is kept as an artifact.
+# the lcov file is kept as an artifact. Trend alerting: each run
+# compares core line coverage against the most recent previous
+# run's lcov artifact (scripts/coverage-trend.py); a drop beyond
+# the threshold fails this scheduled run and opens/updates a
+# tracking issue, like audit.yml — visible, but still not a gate
+# on pushes or releases.
 on:
   schedule:
     - cron: "17 5 * * 1"
@@ -11,6 +16,8 @@ on:
 
 permissions:
   contents: read
+  actions: read # download the previous run's lcov artifact
+  issues: write # tracking issue on a coverage drop
 
 jobs:
   coverage:
@@ -39,3 +46,75 @@ jobs:
           name: lcov
           path: lcov.info
           if-no-files-found: error
+      # Upload first, compare after: this run's lcov must exist as
+      # an artifact even when the trend step fails the run, or the
+      # next run would compare against an even older baseline.
+      - name: coverage trend vs previous run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Percentage points of core line coverage; a strictly
+          # larger drop alerts. Tune here, not in the script.
+          COVERAGE_DROP_THRESHOLD_PP: "1.0"
+        shell: bash
+        run: |
+          set -uo pipefail
+          # Most recent previous run that actually produced an lcov
+          # artifact (a cancelled/failed run may not have one).
+          # Completed runs only, newest first, excluding this run;
+          # a failed trend run still uploaded its lcov, so a drop
+          # alerts once and then becomes the new baseline.
+          PREVIOUS=""
+          for id in $(gh run list --workflow coverage.yml --status completed \
+              --limit 10 --json databaseId \
+              --jq ".[] | select(.databaseId != $GITHUB_RUN_ID) | .databaseId"); do
+            rm -rf prev-lcov
+            if gh run download "$id" -n lcov -D prev-lcov 2>/dev/null \
+                && [ -f prev-lcov/lcov.info ]; then
+              PREVIOUS="$id"
+              break
+            fi
+          done
+          if [ -z "$PREVIOUS" ]; then
+            echo "No previous lcov artifact; this run is the baseline." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "Comparing against run $PREVIOUS."
+          python3 scripts/coverage-trend.py \
+            --current lcov.info --previous prev-lcov/lcov.info \
+            --threshold "$COVERAGE_DROP_THRESHOLD_PP" | tee trend.md
+          STATUS=${PIPESTATUS[0]}
+          cat trend.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$STATUS" -eq 0 ]; then
+            exit 0
+          fi
+          if [ "$STATUS" -ne 1 ]; then
+            echo "coverage-trend.py failed with exit $STATUS" >&2
+            exit "$STATUS"
+          fi
+          # Regression: open/update the tracking issue (dedupe by
+          # trend-content hash, like audit.yml) and fail the run.
+          {
+            cat trend.md
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Previous run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$PREVIOUS"
+          } > issue-body.md
+          TITLE="coverage: core line coverage drop"
+          HASH=$(sha256sum trend.md | cut -d' ' -f1)
+          echo "<!-- coverage-trend-hash: $HASH -->" >> issue-body.md
+          EXISTING=$(gh issue list --state open --search "\"$TITLE\" in:title" \
+            --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ -n "$EXISTING" ]; then
+            LAST=$(gh issue view "$EXISTING" --json body,comments \
+              --jq '[.body] + [.comments[].body] | map(select(contains("coverage-trend-hash:"))) | last // ""')
+            if printf '%s' "$LAST" | grep -q "coverage-trend-hash: $HASH"; then
+              echo "Same drop already reported; not commenting again."
+            else
+              gh issue comment "$EXISTING" --body-file issue-body.md
+            fi
+          else
+            gh issue create --title "$TITLE" --body-file issue-body.md
+          fi
+          exit 1

@@ -62,7 +62,7 @@ the mod lifecycle doesn't.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| Extract one core `export_mod_full` first: GUI currently does manifest/config write, fingerprint, version bump around core packing (`pages/mods.rs:575-612` vs `services/export.rs:154-186`), swallowing errors (`mods.rs:461,591,602`); headless export on core alone would silently differ | M | Pin version-bump semantics by test; GUI keeps game-running gate + jobs |
+| Extract one core `export_mod_full` first: GUI still orchestrates manifest/config write, fingerprint and version bump around core packing (`pages/mods.rs` `start_export` vs `services/export.rs`); errors now abort/warn instead of being swallowed (2026-12-19), but headless export on core packing alone would still silently differ | M | Pin version-bump semantics by test; GUI keeps game-running gate + jobs |
 | `--export <mod>` silent pack (KCD-Mod-Builder `-silent PresetName` is the reference) | M | Exit code + `--json` report; same output as GUI export |
 | `--validate <mod>`: manifest, table XML, localisation keys, PTF checker findings | M | Depends on Tier 1 checker for full value; usable in CI |
 | Export presets (named option sets) → silent pack by preset name | S | After `--export`; presets stored in config |
@@ -74,8 +74,8 @@ the mod lifecycle doesn't.
 Parsers are done for almost everything (`--scan-paks
 --audit-unused` on full game data flags only genuinely novel
 shapes); what's left is editing UX per family. Generic XML
-view/edit/clone already works via the Files page, so bespoke
-editors must beat that to justify themselves.
+view/edit/clone already works via the Browser Generic view, so
+bespoke editors must beat that to justify themselves.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
@@ -84,7 +84,7 @@ editors must beat that to justify themselves.
 | DDS handling hardening + texture replace/compare/cross-links (detail below): browse/preview/clone/convert-to-PNG landed as the Browser Textures kind; replace in place, compare, bulk and back-links remain | M | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
 | Prefab editor; `.cdf` editor | M each | 🖥️ GUI eyeball |
 | BehaviorTree / level-Objects / database-table / Mannequin-companion editors on the generic registry | M each | Only where generic editor is demonstrably painful |
-| Skald quest/dialog graph editor | L | Graph UX is its own project; Files-page viewer covers inspection meanwhile |
+| Skald quest/dialog graph editor | L | Graph UX is its own project; Browser Generic viewer covers inspection meanwhile |
 | More `.xsd`-derived editors + schema validation beyond item.xsd | M | Schema-driven, not hand-written per file |
 | Parse `.gfx` / `.bk2` (binary payloads) | M | Read-only metadata first |
 | Model export MVP: static `.cgf` (+ `.cgfm` companion) → GLB / Open in Blender via an external converter (detail below) | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
@@ -181,7 +181,7 @@ physics handling, Blender version range) and decide whether ModForge
 should detect/launch it, recommend it, or ignore it in favour of
 GLB + `rc.exe`.
 
-Current ModForge state: the Files page can extract/clone raw binary
+Current ModForge state: the Browser Files kind can extract/clone raw binary
 models (`.cgf`, `.cgfm`, `.cga`, `.chr`, `.skin`, `.cax`) from paks,
 `.mtl` materials are editable, split DDS textures can be assembled and
 converted, and `.skin` parsing covers the chunk table plus
@@ -219,7 +219,7 @@ How the reference pipeline works:
 
 Proposed ModForge stages, in order:
 
-1. **Static GLB export (MVP).** Files page actions "Export GLB" and
+1. **Static GLB export (MVP).** Browser Files-kind actions "Export GLB" and
    "Open in Blender" for `.cgf` (`.cga` only if converter output proves
    sane on real KCD2 files). Core owns staging: model + `.cgfm`
    companion, embedded-`MtlName` extraction, `.mtl` resolution,
@@ -323,7 +323,6 @@ linking out.
 | Screenshots/GIF in README | S | 🖥️ Needs a real desktop session |
 | Code signing / notarisation (SignPath.io free-for-OSS Windows, Apple Developer ID macOS; first-start instructions stay on release page until then) | M | External accounts/approval; CI wiring after |
 | Accessibility pass: keyboard navigation, contrast both themes, CJK/symbol font fallback (accesskit already enabled) | M | 🖥️ Visual check |
-| Game-patch re-audit automation: one command/script running `--diff` → `--audit-unused` → summary vs expected (2 vanilla-malformed), per DEVELOPMENT checklist | S | 🎮 Needs updated game data to prove |
 
 ## Tier 5 — Performance (profiling-gated)
 
@@ -345,31 +344,30 @@ the current path hurts, then a before/after number.
   Deflate stays level 9: measured 23 MB synthetic table XML,
   level 6 ~2× faster (213 vs 442 ms) but +5.8% size; mod exports
   are small, size wins.
-- Concrete hot spots found by audit (2026-12-17), each 📊 before/after:
-  per-attr linear spec scans in catalog
-  (`catalog.rs:207,518,541`); pak write/pack/unpack/merge
-  all-RAM by signature (`pak.rs:509,565,600,1160,1255` — streaming
+- Concrete hot spots found by audit (2026-12-17; line refs dropped
+  2026-12-19 as they churn — grep the symbol), each 📊 before/after:
+  per-attr linear spec scans in catalog (`catalog.rs`); pak
+  write/pack/unpack/merge all-RAM by signature (`pak.rs` — streaming
   variants exist in-file); scan/audit `by_index` local-header seek per
-  entry incl. ~546k skipped binaries (`pak.rs:291`), typed deep-clone
-  just to count (`scan.rs:251-324,724-826`), `unknown_row_shapes`
-  alloc+linear-contains per row (`scan.rs:714-717`); conflict scan
-  retains every file of every mod in BTree+SipHash with `format!` keys
-  (`conflicts.rs:109,215-237`); archive Guard NFC+lowercase+join per
-  entry, no ASCII fast path (`archive.rs:73-131`); cfg O(n²) parse +
-  triple-lowercase analysis (`cfg.rs:198-201,560-618`, plus case-merge
-  correctness note `cfg.rs:221`); `novel_shapes()` formats before
-  deduping, 61 sites (`adb.rs`/`formats.rs`/`material.rs`), registry
-  linear scan (`formats.rs:802`); Lua missing-refs lowercases every
-  Scripts.pak entry (`lua.rs:127`); icon lookup linear + DDS decode per
-  call on render path (`model.rs:1047`, `services/icons.rs:77-90`);
-  GUI per-frame: config doc hashed ≥4×/frame + dump 2×
-  (`pages/config.rs:387,485,1160,1552`), clean-state form rebuild in
-  `has_unsaved` (`pages/mods.rs:244-256`), lang indices cloned/frame
-  (`pages/lang.rs:71-74`), merge conflicts rescanned/frame
-  (`pages/merge.rs:76`), material novel-shapes/sub-names recomputed
-  (`pages/materials.rs:242-275`), entities filter uncached
-  (`pages/scripts.rs:492-533`), completions 3×/frame
-  (`pages/scripts.rs:259,357,364`). Each has an in-repo cached
+  entry incl. ~546k skipped binaries (`pak.rs`), typed deep-clone
+  just to count (`scan.rs`); conflict scan retains every file of
+  every mod in BTree+SipHash with `format!` keys (`conflicts.rs`);
+  archive Guard NFC+lowercase+join per entry, no ASCII fast path
+  (`archive.rs`); cfg O(n²) parse + triple-lowercase analysis
+  (`cfg.rs`, plus case-merge correctness note); `novel_shapes()`
+  formats before deduping outside the GameXml registry (alloc-free
+  there since 2026-12-19), registry linear scan (`formats.rs`);
+  Lua missing-refs lowercases every Scripts.pak entry (`lua.rs`);
+  icon lookup linear + DDS decode per call on render path
+  (`model.rs`, `services/icons.rs`); GUI per-frame: config doc
+  hashed ≥4×/frame + dump 2× (`pages/config.rs`), merge conflicts
+  rescanned/frame (`pages/merge.rs`), material
+  novel-shapes/sub-names recomputed (`pages/materials.rs`),
+  entities filter uncached and completions recomputed per frame
+  (`pages/scripts.rs`). Fixed since the audit: lang filtered rows
+  are `Arc` (no per-frame index clone), mod-form dirty check is
+  fieldwise without rebuilding the form, `has_unsaved` runs only
+  on close request. Each remaining item has an in-repo cached
   precedent; fix opportunistically, measure the big ones.
 - Binary-size experiment: `opt-level = "s"` vs `3` + fat LTO,
   size against perf timings. Keep `panic = "unwind"`
@@ -382,19 +380,18 @@ the current path hurts, then a before/after number.
 | Item | Effort | Notes |
 |---|---|---|
 | Reload/rescan discards unexported edits without guard (`settings.rs` reload_all, `app.rs` rescan_mods; also auto after Install/Restore jobs) | M | Confirm-discard gate or preserve dirty mods; reconcile `unexported` |
-| Index remap incomplete after trash/rescan: scripts/modal/pending/icon-cache indices stale, wrong-mod actions, possible panic | M | Route trash through remap with pre-delete ids; remap every index field; verify target before success toast |
-| Discard-confirm clears all editors/forms regardless of pending action, flags cleared before action succeeds | M | Clear only what the specific PendingDiscard overwrites, after success; drop same-target exemptions |
+| Index remap after trash/rescan: scripts/modal/pending/icon-cache/saved-Browser-kind indices now remap by mod id (2026-12-19); remaining risk is any index field added without a remap entry, and actions verifying their target mod before the success toast | S–M | Audit index fields against `remap_after_rescan`; verify target before success toast |
+| Discard-confirm scope fixed 2026-12-19 (clears only what the pending action overwrites); flags still clear before the action succeeds, same-target exemptions remain | S–M | Clear after success; drop same-target exemptions |
 | Mod form applied before validation; export with duplicate id writes into other mod; export completion clears edits made during export | M | Validate incl. duplicate id first; dirty-generation snapshot at export start |
 | Folder name ≠ manifest `modid` split-brain: export/delete act on manifest-id folder | M | Decide canonical identity; warn/fix on scan |
 | Incomplete mod load: export prune deletes previously-good pak (export prune) | M | Skipped-entry count now surfaces as load warning toast (2026-12-19, sequential/parallel parity); remaining: export refuses/confirms on incomplete load |
 | Export destination collisions overwrite earlier paks (`data.pak` staged vs loose, bare vs `English/` Dialog voiceovers, sanitized-stem collisions) | M | Detect duplicate destinations across phases, error or merge deliberately |
 | Multi-mod archive install partial + same-modid roots overwrite (see archive atomicity below) | S–M | Validate/dedupe before placing |
 | Corrupt manifest load resets to defaults (save now refuses to overwrite an unparseable manifest; unknown fields patch-preserve) | M | Surface parse failure on load instead of the folder-name fallback |
-| `save_mod_config` drops bind/command/comment lines, `;` in value truncates | M | Preserve via CfgDocument (empty-save clearing fixed 2026-12-17) |
 | Bundle clone: id collisions across classes, rewrites unrelated text, 50-cap silent truncation | M | Remap per (class,id), reference attrs only, surface truncation |
 | cfg parser: `key = --flag` eaten (spacing-dependent), apostrophe swallows comment, case-variant merge, BOM/non-UTF8 | M | Position-based marker rule, paired-quote only, lossy decode |
-| Scan misreports: rootless command fragments = parse failed, lua/cfg unchecked, mid-pak error discards partials, nonexistent root = success | M | Fragment fallback, syntax check, keep partials, error on missing root |
-| Simplification, big: one `SourceGate` state+load flow for Materials/Files/ADB/Scripts; page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic | M–L | Measured 2026-12-17: PageSource unification −40 LOC, SettingsForm alias −91 LOC in pages/mod.rs; remaining twin plumbing ~85 lines + toolbar/detail patterns per page |
+| Scan misreports (narrowed 2026-12-19: rootless command fragments parse, nonexistent root errors): lua/cfg only UTF-8-checked, no syntax check; mid-pak error discards partials | M | Lua/cfg syntax check in scan; keep partials on mid-pak error |
+| Simplification, big: page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic | M–L | Landed since measured 2026-12-17: PageSource + `Custom(PathBuf)` source resolution, `EntryState<T>` twin-state unification, Browser kind collectors in core; remaining toolbar/detail patterns per page |
 
 | Item | Effort | Notes |
 |---|---|---|
@@ -406,16 +403,15 @@ the current path hurts, then a before/after number.
 | Export plan shares discovery with export: `export_plan` re-derives stems/localization/voiceover/loose inclusion (`services/export.rs:41-156` vs pack fns), honesty test covers only items+localization (`services/mod.rs:316-355`) | M | One `export_sources()` both consume; extend plan-match fixture (voice+loose+icon+starting inventory). Dry-run lying is worse than none |
 | Dirty-state single source: `has_unsaved` vs `recovery_dirty` disagree (materials/files excluded from recovery, `app.rs:825-935`), discard-clearing hand-rolled (`app/modal.rs:316-368`) | M | One `dirty_sources()` driving quit-guard/recovery/discard + test matrix; data-loss surface |
 | Settings toggle boilerplate: one bool still touches config load/save/`--set`/settings row/autoload sites (`user_config.rs`, `pages/settings.rs`) | S–M | `SettingsForm` is now a `UserConfig` alias; remaining win is a field-table macro (precedent `image.rs:322-335`) + settings rows as table (precedent `pages/textures.rs:95-120`) |
-| Materials/Files/ADB twin plumbing: load-source, pending gate, save toasts, toolbars (`materials.rs`, `files.rs`, `adb.rs`) | M | Source enums unified into `PageSource` 2026-12-17; core collectors unified 2026-12-19 (`pak::collect_kind` behind audio/.adb/.mtl, one sort); GUI twin plumbing remains: resolve+toast mechanical first, pending gate last (selector semantics). Load lifecycle needs a source/generation token in job messages (stale results misattribute entries) |
+| Materials/Files/ADB twin plumbing: load-source, pending gate, save toasts, toolbars (`materials.rs`, `files.rs`, `adb.rs`) | M | Source enums unified into `PageSource` 2026-12-17; core collectors unified 2026-12-19 (`pak::collect_kind` behind audio/.adb/.mtl, one sort); Source resolution unified 2026-12-19 (`Custom(PathBuf)`); GUI twin plumbing remains: toast mechanical first, pending gate last (selector semantics). Load lifecycle needs a source/generation token in job messages (stale results misattribute entries) |
 | Typed `serialize()` deep-clones tree before rendering; `Element`≡`XmlNode` clone conversions | M | Renderers unified 2026-12-19 (`xml::render_node_tab` + `escape_xml_into`, `clean_node`/`attr_in` one home); remaining: render typed structs directly or `Element = XmlNode` alias |
-| CLI dispatch testable: `ScanFilter` in binary crate, 0 tests, duplicated ext extraction (`main.rs:204-250,238-240,425-433`) | S–M | Pure `parse_args -> Command` + integration tests like `tests/tex_cli.rs` |
+| CLI dispatch testable: `ScanFilter` still in binary crate with duplicated ext extraction; exit codes unified (usage 2 / runtime 1) and integration tests exist (`tests/mods_cli.rs`, `tests/tex_cli.rs`), but arg parsing itself is untested | S–M | Pure `parse_args -> Command` in core + unit tests |
 | Core `Forge` owns GUI strings: every headless `Forge::new` parses 17 locale files (~469 KB) + creates config dir (`services/forge.rs:16-40`, `localization.rs:130-195`) | S–M | Move `UiStrings` to GUI `App` or lazy-load; only real core→GUI leak |
 | Texture dispatch duplicated GUI/CLI (`pages/textures.rs:142-259` vs `tex_cli.rs:89-185`, two direction enums); audio scan filter ×2 | S–M | One core `tex::run(...)`; GUI/CLI become formatters |
-| Archive install atomicity: roots placed sequentially, partial failure unreported, same-modid roots overwrite, enable step GUI-side + swallowed (`archive.rs:298-380`, `pages/mods.rs:202-207`) | S–M | Validate all roots/dests before placing; enable in core outcome |
+| Archive install atomicity: roots placed sequentially, partial failure unreported, same-modid roots overwrite, enable step GUI-side (error now surfaced, 2026-12-19) | S–M | Validate all roots/dests before placing; enable in core outcome |
 | Fault-injection tests: export mid-sequence failure, install-over-existing swap, dirty-XML clone/extract, save/export error paths | M | Pin behavior before export/install refactors above |
-| GUI widget non-adopters: manual ComboBoxes `combo_value` covers (`pages/items.rs:50-78`, `lang.rs:21-38`, `scripts.rs:21-36`, `config.rs:1520-1540`, `app/modal.rs:51-69`); undo/redo toolbar ×3 (`config.rs:309-345`, `editors.rs:504-570,826-866`); filter-cache ×4; `attr_rows` remove-dance ×7 + dead allocating `id_prefix` (`materials.rs:18-37,298-436`); pre-cloned `labels[N]` arrays ×4 (`editors.rs:347-408` etc.) | S–M each | ~45+55+50+45+30 lines; precedents already in `pages/widgets.rs` |
+| GUI widget non-adopters (`combo_value` adopted in items/lang/scripts/config/modal selectors 2026-12-19): undo/redo toolbar ×3 (`config.rs`, `editors.rs`); filter-cache ×4; `attr_rows` remove-dance ×7 + dead allocating `id_prefix` (`materials.rs`); pre-cloned `labels[N]` arrays ×4 (`editors.rs` etc.) | S–M each | ~55+50+45+30 lines; precedents already in `pages/widgets.rs` |
 | CI YAML dedup: plain-vs-packaging condition ×9, apt deps ×4, cache ×4 (`.github/workflows/build.yml`, `coverage.yml`) | M | Composite setup action + `mode` job; own change with a Testing run, touches release gating |
-| Coverage as trend: weekly job flags core-coverage drop beyond threshold | S | Reporting exists; alerting doesn't |
 | Valid RAR seed fixture for cargo-fuzz archive corpus | S | Needs a real RAR sample |
 
 ### Perfect round-trip for everything parseable

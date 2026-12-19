@@ -115,13 +115,20 @@ see [ARCHITECTURE.md](ARCHITECTURE.md#versioning).
 
 Scheduled workflows: weekly `cargo audit` + `cargo deny` (audit opens/updates
 a tracking issue and fails until advisories are resolved; deny checks
-licenses, bans, sources), weekly coverage, and a nightly deep-seed fuzz run
+licenses, bans, sources), weekly coverage (fails + tracking issue if core
+line coverage drops >1.0 pp vs the previous run; `scripts/coverage-trend.py`),
+and a nightly deep-seed fuzz run
 (100x iterations, seed logged for reproduction). Linux packages are built on
 Ubuntu 22.04 so they run on glibc 2.35+. Nothing needs secrets: the release
 uses the workflow's own `GITHUB_TOKEN`. Dependabot proposes GitHub Actions updates monthly and Cargo updates
 weekly (archive/TLS crates parse untrusted input).
 
 ## After a KCD2 game patch
+
+One command runs steps 1–2 and summarizes vs the expected two flagged
+files: `python3 scripts/game-patch-reaudit.py [game/Data dir]`
+(`--write-snapshot pre-patch.json` re-baselines after a clean run).
+Manual equivalent:
 
 1. Snapshot the new game data and diff against the pre-patch snapshot
    (exit 1 = new parse failures to investigate):
