@@ -95,17 +95,14 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
     // enabled a crasher on 1.5.6. Warn before export.
     for version in &mod_data.supports_game_versions {
         let v = version.trim();
-        let broad = v == "*"
-            || v.strip_suffix('*')
-                .is_some_and(|prefix| prefix.trim_end_matches('.').split('.').count() <= 1);
-        if broad {
+        if crate::mods::classify_supports_version(v) == crate::mods::SupportsVersion::Broad {
             findings.push(Finding {
                 item_id: None,
                 issue: Issue {
                     severity: Severity::Warning,
                     check: Check::Manifest,
                     message: format!(
-                        "supports '{v}' claims every future game version; pin it to the version this mod was made for (e.g. 1.5.*) unless it was tested on newer"
+                        "supports '{v}' claims every future game version and might cause issues on untested ones; pin it to the version this mod was made for (e.g. 1.5.*) unless it was tested on newer (warning only, export is not blocked)"
                     ),
                     attribute: None,
                 },
@@ -268,6 +265,7 @@ mod tests {
             (vec!["*"], true),
             (vec!["1*"], true),
             (vec!["1.5.*"], false),
+            (vec!["1.5*"], false),
             (vec!["1.5.6"], false),
             (vec!["1.1.*", "1.5.*"], false),
         ] {

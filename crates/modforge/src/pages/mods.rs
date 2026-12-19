@@ -464,23 +464,27 @@ impl App {
             self.error(msg);
             return false;
         }
+        let mut broad_supported: Vec<String> = Vec::new();
         for v in &self.mod_form.supported {
             let v = v.trim();
             if v.is_empty() {
                 continue;
             }
-            // game expects ^\d+\.\d+(\.\d+|\*)?$
-            let mut parts = v.split('.');
-            let numeric = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
-            let ok = parts.next().is_some_and(numeric)
-                && parts.next().is_some_and(numeric)
-                && parts.next().is_none_or(|p| p == "*" || numeric(p))
-                && parts.next().is_none();
-            if !ok {
-                self.error(format!(
-                    "Invalid game version: {v} (expected e.g. 1.2 or 1.2.*)"
-                ));
-                return false;
+            // KCD2 reads 1.* as any version and 1.5* as
+            // 1.5.*: both save/export fine. Broad forms only
+            // warn — they claim untested game versions and
+            // might cause issues there; never block on them.
+            match modforge_core::mods::classify_supports_version(v) {
+                modforge_core::mods::SupportsVersion::Pinned => {}
+                modforge_core::mods::SupportsVersion::Broad => {
+                    broad_supported.push(v.to_owned());
+                }
+                modforge_core::mods::SupportsVersion::Invalid => {
+                    self.error(format!(
+                        "Invalid game version: {v} (expected e.g. 1.2, 1.2.* or 1.2*)"
+                    ));
+                    return false;
+                }
             }
         }
         // Renaming/exporting onto another mod's id would
@@ -494,6 +498,11 @@ impl App {
             let msg = self.tf("ui_mod_already_exists", &[&self.mod_form.id]);
             self.error(msg);
             return false;
+        }
+        for v in broad_supported {
+            self.warn(format!(
+                "Supported version '{v}' claims every future game version and might cause issues on untested ones (saving anyway)"
+            ));
         }
         true
     }

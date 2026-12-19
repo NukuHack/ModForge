@@ -131,6 +131,10 @@ pub enum FindingKind {
     /// Manifest modid outside ModForge's id rule (kept verbatim;
     /// imported mods in the wild do this).
     InvalidModId,
+    /// Manifest supports claims every future game version
+    /// (`*`, `1.*`): allowed by the game, might cause
+    /// issues on untested versions. Warning, never error.
+    BroadSupportsVersion,
     /// A `Data/*.pak` whose central directory cannot be read.
     UnreadablePak,
     /// Localisation key(s) referenced by this table XML but
@@ -156,6 +160,7 @@ impl FindingKind {
             | Self::VanillaTableOverride
             | Self::DummyEmptyIdRow
             | Self::InvalidModId
+            | Self::BroadSupportsVersion
             | Self::MissingLangKey => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
@@ -174,6 +179,7 @@ impl FindingKind {
             Self::MissingManifest => "missing-manifest",
             Self::MalformedManifest => "malformed-manifest",
             Self::InvalidModId => "invalid-mod-id",
+            Self::BroadSupportsVersion => "broad-supports-version",
             Self::UnreadablePak => "unreadable-pak",
             Self::MissingLangKey => "missing-lang-key",
             Self::UnusedLangKey => "unused-lang-key",
@@ -200,6 +206,9 @@ impl FindingKind {
             Self::MalformedManifest => "mod.manifest does not parse or has a blank modid",
             Self::InvalidModId => {
                 "manifest modid is outside the lowercase-letters-and-underscore rule (kept verbatim)"
+            }
+            Self::BroadSupportsVersion => {
+                "manifest supports claims every future game version and might cause issues on untested ones (kept verbatim; pin e.g. 1.5.* if it was only tested there)"
             }
             Self::UnreadablePak => "pak cannot be read; its entries were not checked",
             Self::MissingLangKey => {
@@ -675,6 +684,18 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                         m.id.clone(),
                     );
                 }
+                for version in &m.supports_game_versions {
+                    if crate::mods::classify_supports_version(version)
+                        == crate::mods::SupportsVersion::Broad
+                    {
+                        collector.push(
+                            FindingKind::BroadSupportsVersion,
+                            "mod.manifest".to_owned(),
+                            Origin::Loose,
+                            version.trim().to_owned(),
+                        );
+                    }
+                }
                 report.mod_id = Some(m.id);
             }
             _ => collector.push(
@@ -980,6 +1001,34 @@ mod tests {
             panic!("missing folder must error");
         };
         assert!(e.to_string().contains("not a mod folder"), "{e}");
+    }
+
+    #[test]
+    fn validate_broad_supports_warns_never_errors() {
+        for (supports, broad) in [
+            ("1.*", true),
+            ("*", true),
+            ("1.5*", false),
+            ("1.5.*", false),
+        ] {
+            let dir = temp("validate-supports").join("m");
+            write(
+                &dir.join("mod.manifest"),
+                format!(
+                    "<kcd_mod><info><name>T</name><modid>m</modid></info><supports><version>{supports}</version></supports></kcd_mod>"
+                )
+                .as_bytes(),
+            );
+            let report = validate_mod_folder(&dir).unwrap();
+            assert_eq!(
+                kinds(&report).contains(&FindingKind::BroadSupportsVersion),
+                broad,
+                "{supports}: {:?}",
+                report.findings
+            );
+            assert_eq!(report.count(Severity::Error), 0, "{supports}");
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
     }
 
     #[test]

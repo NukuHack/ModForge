@@ -18,6 +18,59 @@ pub fn mod_id_valid(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_lowercase() || c == '_')
 }
 
+/// Shape of one manifest `<supports><version>` entry, as
+/// KCD2 reads it. The game is forgiving: `1.*` means any
+/// 1.x (effectively any version), `1.5*` means `1.5.*`.
+/// Broad forms are allowed everywhere ModForge saves or
+/// exports — they warn ("might cause issues": the mod
+/// claims game versions it was never tested on), they
+/// never block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupportsVersion {
+    /// `1.5`, `1.5.6`, `1.5.*`, `1.5*` — a pinned line.
+    Pinned,
+    /// `*`, `1.*`, `1*` — claims every (future) version.
+    Broad,
+    /// Not a version shape at all (`bogus`, `1.x`, `1..5`).
+    Invalid,
+}
+
+#[must_use]
+pub fn classify_supports_version(version: &str) -> SupportsVersion {
+    let v = version.trim();
+    if v == "*" {
+        return SupportsVersion::Broad;
+    }
+    // Optional trailing wildcard, attached (`1.5*`) or its
+    // own component (`1.5.*`); what remains must be dotted
+    // numbers, at least the major.
+    let (body, wildcard) = match v.strip_suffix('*') {
+        Some(rest) => (rest.strip_suffix('.').unwrap_or(rest), true),
+        None => (v, false),
+    };
+    let mut parts = body.split('.');
+    let numeric = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    let Some(major) = parts.next().filter(|p| numeric(p)) else {
+        return SupportsVersion::Invalid;
+    };
+    let _ = major;
+    let rest: Vec<&str> = parts.collect();
+    if rest.len() > 2 || !rest.iter().all(|p| numeric(p)) {
+        return SupportsVersion::Invalid;
+    }
+    // No minor pinned: `1`, `1.*`, `1*` claim the whole line.
+    // A bare `1` without wildcard is the old invalid shape
+    // (game expects at least major.minor) — keep refusing it.
+    if rest.is_empty() {
+        return if wildcard {
+            SupportsVersion::Broad
+        } else {
+            SupportsVersion::Invalid
+        };
+    }
+    SupportsVersion::Pinned
+}
+
 #[must_use]
 pub fn slugify(name: &str) -> String {
     let mut out = String::new();
@@ -748,6 +801,30 @@ mod tests {
         assert_eq!(slugify("123"), "my_mod");
         for _ in 0..200 {
             assert!(mod_id_valid(&generate_mod_id("new_mod", 8)));
+        }
+    }
+
+    #[test]
+    fn supports_version_shapes() {
+        use SupportsVersion::{Broad, Invalid, Pinned};
+        for (v, want) in [
+            ("1.5", Pinned),
+            ("1.5.6", Pinned),
+            ("1.5.*", Pinned),
+            ("1.5*", Pinned),
+            (" 1.5* ", Pinned),
+            ("1.*", Broad),
+            ("1*", Broad),
+            ("*", Broad),
+            ("bogus", Invalid),
+            ("1", Invalid),
+            ("1.x", Invalid),
+            ("1..5", Invalid),
+            ("1.5.6.7", Invalid),
+            ("", Invalid),
+            (".*", Invalid),
+        ] {
+            assert_eq!(classify_supports_version(v), want, "{v:?}");
         }
     }
 
