@@ -760,7 +760,7 @@ tried by hand; the logic underneath is tested.
 | Mod-id rule (lowercase letters + `_`), generated ids are valid | Tested |
 | Install folder always equals manifest `modid` (stage + swap, no stale merge) | Tested |
 | Recently opened mods, mod search, copy-id, Ctrl+F / Esc | Manual |
-| Unsaved/unexported changes guard on close; rescan remaps state by mod id and preserves unexported mods | Manual |
+| Unsaved/unexported changes guard on close (one dirty-source table drives quit guard, recovery dump and editor discard; matrix-tested per source); rescan remaps state by mod id and preserves unexported mods | Tested (dirty matrix), Manual (close) |
 
 ### Data editing
 

@@ -322,9 +322,7 @@ impl App {
                 }
             }
             ConfirmAction::DiscardAndGo(page) => {
-                self.item_editor = None;
-                self.lang_editor = None;
-                self.storm_editor = None;
+                self.discard_editor_sources();
                 self.navigate(page);
             }
             ConfirmAction::EmptyTrash => self.clear_config_subdir("Trash", "ui_trash_emptied"),

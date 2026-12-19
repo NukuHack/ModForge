@@ -512,6 +512,99 @@ pub enum IncompleteLoadGate {
     ConfirmedInPreview,
 }
 
+/// One place unsaved work can live. `App::dirty_sources` is
+/// the single enumeration: quit guard, recovery snapshot and
+/// discard clearing all derive from it, so a new editor/page
+/// cannot be guarded on quit but missing from recovery (the
+/// old `has_unsaved` vs `recovery_dirty` disagreement, where
+/// materials/files/textures/adb/mod-form/settings/unexported
+/// blocked quit but were absent from the panic dump).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirtySource {
+    Unexported,
+    ItemEditor,
+    LangEditor,
+    StormEditor,
+    Scripts,
+    Materials,
+    Files,
+    Textures,
+    Adb,
+    Config,
+    ModForm,
+    Settings,
+}
+
+impl DirtySource {
+    pub const ALL: [DirtySource; 12] = [
+        DirtySource::Unexported,
+        DirtySource::ItemEditor,
+        DirtySource::LangEditor,
+        DirtySource::StormEditor,
+        DirtySource::Scripts,
+        DirtySource::Materials,
+        DirtySource::Files,
+        DirtySource::Textures,
+        DirtySource::Adb,
+        DirtySource::Config,
+        DirtySource::ModForm,
+        DirtySource::Settings,
+    ];
+    /// Stable label for the recovery dump / tests.
+    pub const fn label(self) -> &'static str {
+        match self {
+            DirtySource::Unexported => "unexported mods",
+            DirtySource::ItemEditor => "item editor",
+            DirtySource::LangEditor => "localization editor",
+            DirtySource::StormEditor => "STORM editor",
+            DirtySource::Scripts => "Lua script",
+            DirtySource::Materials => "materials",
+            DirtySource::Files => "files",
+            DirtySource::Textures => "textures",
+            DirtySource::Adb => "adb",
+            DirtySource::Config => "config",
+            DirtySource::ModForm => "mod form",
+            DirtySource::Settings => "settings",
+        }
+    }
+    /// The three modal editors `navigate_back` discards.
+    pub const fn is_editor(self) -> bool {
+        matches!(
+            self,
+            DirtySource::ItemEditor | DirtySource::LangEditor | DirtySource::StormEditor
+        )
+    }
+}
+
+/// Bitset of [`DirtySource`]s: computed per frame on the
+/// recovery path, so no allocation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirtySources(u16);
+
+impl DirtySources {
+    pub const fn contains(self, source: DirtySource) -> bool {
+        self.0 & (1 << source as u16) != 0
+    }
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    pub fn any_editor(self) -> bool {
+        DirtySource::ALL
+            .into_iter()
+            .any(|s| s.is_editor() && self.contains(s))
+    }
+    pub fn iter(self) -> impl Iterator<Item = DirtySource> {
+        DirtySource::ALL
+            .into_iter()
+            .filter(move |s| self.contains(*s))
+    }
+    const fn set(&mut self, source: DirtySource, dirty: bool) {
+        if dirty {
+            self.0 |= 1 << source as u16;
+        }
+    }
+}
+
 pub struct App {
     pub forge: Option<Forge>,
     /// GUI strings, owned here (not core `Forge`): parsed
@@ -1297,16 +1390,56 @@ impl App {
         }
     }
 
-    pub fn editors_dirty(&self) -> bool {
-        self.item_editor.as_ref().is_some_and(|e| e.dirty)
-            || self.lang_editor.as_ref().is_some_and(|e| e.dirty)
-            || self.storm_editor.as_ref().is_some_and(|e| e.dirty)
+    /// Every dirty source, in one place. Quit guard
+    /// (`has_unsaved`), recovery dump and discard clearing
+    /// derive from this; add a source here and all three see
+    /// it (recovery may still only list it by name when its
+    /// content has no text form worth dumping).
+    pub fn dirty_sources(&self) -> DirtySources {
+        let mut out = DirtySources::default();
+        out.set(DirtySource::Unexported, !self.unexported.is_empty());
+        out.set(
+            DirtySource::ItemEditor,
+            self.item_editor.as_ref().is_some_and(|e| e.dirty),
+        );
+        out.set(
+            DirtySource::LangEditor,
+            self.lang_editor.as_ref().is_some_and(|e| e.dirty),
+        );
+        out.set(
+            DirtySource::StormEditor,
+            self.storm_editor.as_ref().is_some_and(|e| e.dirty),
+        );
+        out.set(DirtySource::Scripts, self.scripts.dirty);
+        out.set(DirtySource::Materials, self.materials.dirty);
+        out.set(DirtySource::Files, self.files.dirty());
+        out.set(DirtySource::Textures, self.textures.dirty());
+        out.set(DirtySource::Adb, self.adb.dirty);
+        out.set(DirtySource::Config, self.config_dirty);
+        out.set(DirtySource::ModForm, self.mod_form_dirty());
+        out.set(DirtySource::Settings, self.settings_dirty());
+        out
     }
 
-    /// Anything with unsaved editor state worth a recovery dump
-    /// (broader than `editors_dirty`: script and config edits too).
-    fn recovery_dirty(&self) -> bool {
-        self.editors_dirty() || self.scripts.dirty || self.config_dirty
+    pub fn editors_dirty(&self) -> bool {
+        self.dirty_sources().any_editor()
+    }
+
+    /// Discard exactly the modal-editor sources (the
+    /// `DiscardAndGo` confirm): driven by the same table, so
+    /// a fourth editor cannot be guarded but not cleared.
+    /// Other sources keep their own success-only clearing in
+    /// their load/save paths — clearing their flag here would
+    /// mark un-saved content as saved.
+    pub fn discard_editor_sources(&mut self) {
+        for source in DirtySource::ALL.into_iter().filter(|s| s.is_editor()) {
+            match source {
+                DirtySource::ItemEditor => self.item_editor = None,
+                DirtySource::LangEditor => self.lang_editor = None,
+                DirtySource::StormEditor => self.storm_editor = None,
+                _ => {}
+            }
+        }
     }
 
     /// Keep the shared recovery slot (dumped by the panic hook)
@@ -1315,7 +1448,7 @@ impl App {
     /// editor text, which must not happen per frame. Clears the
     /// slot once everything is saved/discarded.
     pub fn refresh_recovery_snapshot(&mut self) {
-        if !self.recovery_dirty() {
+        if self.dirty_sources().is_empty() {
             if self.recovery_registered {
                 modforge_core::recovery::set_recovery_snapshot(None);
                 self.recovery_registered = false;
@@ -1335,8 +1468,21 @@ impl App {
     }
 
     fn recovery_snapshot_text(&self) -> String {
+        use crate::pages::EntryDoc as _;
         use std::fmt::Write as _;
+        let dirty = self.dirty_sources();
         let mut out = String::new();
+        // Header from the single table: every dirty source is
+        // named even where no content section follows.
+        let _ = writeln!(
+            out,
+            "dirty sources: {}",
+            dirty
+                .iter()
+                .map(DirtySource::label)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         if let Some(editor) = &self.item_editor
             && editor.dirty
         {
@@ -1392,6 +1538,90 @@ impl App {
                 .map_or_else(|| "<unknown cfg>".to_owned(), |p| p.display().to_string());
             let _ = writeln!(out, "== config ({path}) ==\n{doc}\n");
         }
+        // Sources the old recovery dump omitted entirely.
+        if dirty.contains(DirtySource::Unexported) {
+            let mut ids: Vec<&str> = self.unexported.keys().map(String::as_str).collect();
+            ids.sort_unstable();
+            let _ = writeln!(out, "== unexported mods ==\n{}\n", ids.join(", "));
+        }
+        for (source, entries) in [
+            (
+                DirtySource::Materials,
+                self.materials
+                    .entries
+                    .iter()
+                    .filter(|e| e.cached_dirty)
+                    .map(|e| {
+                        (
+                            e.collected.source.as_str(),
+                            e.collected.inner.as_str(),
+                            e.collected.serialize_doc(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                DirtySource::Adb,
+                self.adb
+                    .entries
+                    .iter()
+                    .filter(|e| e.cached_dirty)
+                    .map(|e| {
+                        (
+                            e.collected.source.as_str(),
+                            e.collected.inner.as_str(),
+                            e.collected.serialize_doc(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        ] {
+            if dirty.contains(source) {
+                let _ = writeln!(out, "== {} ==", source.label());
+                if entries.is_empty() {
+                    // Flag set without a dirty entry (defensive:
+                    // refresh_dirty normally keeps them in sync).
+                    let _ = writeln!(out, "(dirty flag set, no dirty entry recorded)");
+                }
+                for (src, inner, text) in entries {
+                    let _ = writeln!(out, "-- {src}:{inner} --\n{text}");
+                }
+                out.push('\n');
+            }
+        }
+        for (source, state) in [
+            (DirtySource::Files, &self.files),
+            (DirtySource::Textures, &self.textures),
+        ] {
+            if dirty.contains(source)
+                && let Some(fingerprint) = state.dirty_fingerprint()
+            {
+                let entry = state
+                    .detail_entry
+                    .as_ref()
+                    .map_or("<unknown file>", |e| e.inner.as_str());
+                let _ = writeln!(
+                    out,
+                    "== {} ({entry}) ==\n{}\n",
+                    source.label(),
+                    fingerprint
+                        .strip_prefix("detail:\0")
+                        .unwrap_or(&fingerprint)
+                );
+            }
+        }
+        if dirty.contains(DirtySource::ModForm) {
+            let f = &self.mod_form;
+            let _ = writeln!(
+                out,
+                "== mod form ==\nid={} name={} author={} version={} created={} modifies_level={} supported={:?}\n{}\n",
+                f.id, f.name, f.author, f.version, f.created_on, f.modifies_level, f.supported,
+                f.description
+            );
+        }
+        if dirty.contains(DirtySource::Settings) {
+            let _ = writeln!(out, "== settings ==\n{}\n", self.settings.to_json());
+        }
         out
     }
 
@@ -1406,16 +1636,7 @@ impl App {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        !self.unexported.is_empty()
-            || self.editors_dirty()
-            || self.scripts.dirty
-            || self.materials.dirty
-            || self.files.dirty()
-            || self.textures.dirty()
-            || self.adb.dirty
-            || self.config_dirty
-            || self.mod_form_dirty()
-            || self.settings_dirty()
+        !self.dirty_sources().is_empty()
     }
 
     /// Drop state parked behind a modal (discard target, page
@@ -3031,6 +3252,134 @@ mod smoke_tests {
         assert!(!app.config_edit(|doc| doc.comment_out(3)));
         app.config_set_line_value(0, "1");
         assert!(!app.config_history.can_undo());
+    }
+
+    #[test]
+    fn dirty_sources_matrix_drives_quit_recovery_and_discard() {
+        // Each source alone: quit guard fires, recovery dump
+        // names it, and no other source leaks in. This is the
+        // matrix the old has_unsaved/recovery_dirty split
+        // failed (materials/files/etc. guarded quit only).
+        let dirty_detail = || crate::pages::FileDetail {
+            preview: crate::pages::FilePreview::Note("x".to_owned()),
+            xml: modforge_core::files::GenericXml::parse_str("<root a=\"1\"/>"),
+            novel: Vec::new(),
+            saved_text: None,
+            dirty: true,
+            show_raw: false,
+        };
+        type MakeDirty = Box<dyn Fn(&mut App)>;
+        let cases: Vec<(DirtySource, MakeDirty)> = vec![
+            (
+                DirtySource::Unexported,
+                Box::new(|app| {
+                    app.unexported.insert("my_mod".to_owned(), 1);
+                }),
+            ),
+            (
+                DirtySource::ItemEditor,
+                Box::new(|app| {
+                    let entry = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
+                    app.open_item_editor(
+                        ModItem::new(entry, "p1", "Tables.pak:Libs/Tables/perk.xml"),
+                        None,
+                    );
+                    app.item_editor.as_mut().unwrap().dirty = true;
+                }),
+            ),
+            (
+                DirtySource::LangEditor,
+                Box::new(|app| {
+                    app.open_lang_editor_standalone("k".to_owned(), "v".to_owned());
+                    app.lang_editor.as_mut().unwrap().dirty = true;
+                }),
+            ),
+            (
+                DirtySource::StormEditor,
+                Box::new(|app| {
+                    let mut items = Vec::new();
+                    modforge_core::services::read_items_from_xml(
+                        br#"<storm><rules><rule name="r"/></rules></storm>"#,
+                        "x.pak:storm.xml",
+                        &mut items,
+                    );
+                    app.open_item_editor(items.remove(0), None);
+                    app.storm_editor.as_mut().unwrap().dirty = true;
+                }),
+            ),
+            (
+                DirtySource::Scripts,
+                Box::new(|app| app.scripts.dirty = true),
+            ),
+            (
+                DirtySource::Materials,
+                Box::new(|app| app.materials.dirty = true),
+            ),
+            (
+                DirtySource::Files,
+                Box::new(move |app| app.files.detail = Some(dirty_detail())),
+            ),
+            (
+                DirtySource::Textures,
+                Box::new(move |app| app.textures.detail = Some(dirty_detail())),
+            ),
+            (DirtySource::Adb, Box::new(|app| app.adb.dirty = true)),
+            (
+                DirtySource::Config,
+                Box::new(|app| {
+                    app.config_doc = Some(modforge_core::cfg::CfgDocument::parse("a=1\n"));
+                    app.config_dirty = true;
+                }),
+            ),
+            (
+                DirtySource::ModForm,
+                Box::new(|app| {
+                    app.forge.as_mut().unwrap().mods =
+                        vec![ModData::new("my_mod", "My", "", "", "1.0", "")];
+                    app.edit_mod = Some(0);
+                    app.mod_form =
+                        crate::pages::ModForm::from_mod(&app.forge.as_ref().unwrap().mods[0]);
+                    app.mod_form.name = "Renamed".to_owned();
+                }),
+            ),
+            (
+                DirtySource::Settings,
+                Box::new(|app| {
+                    app.settings = app.forge.as_ref().unwrap().user_config.clone();
+                    app.settings.user_name = "someone".to_owned();
+                }),
+            ),
+        ];
+        assert_eq!(cases.len(), DirtySource::ALL.len(), "matrix covers ALL");
+        for (source, make_dirty) in cases {
+            let mut app = test_app();
+            // Settings form starts as a clone in a real session;
+            // test_app's default may differ from forge config.
+            app.settings = app.forge.as_ref().unwrap().user_config.clone();
+            assert!(app.dirty_sources().is_empty(), "clean baseline: {source:?}");
+            assert!(!app.has_unsaved());
+            make_dirty(&mut app);
+            let dirty = app.dirty_sources();
+            assert_eq!(
+                dirty.iter().collect::<Vec<_>>(),
+                vec![source],
+                "exactly one source"
+            );
+            assert!(app.has_unsaved(), "quit guard: {source:?}");
+            assert_eq!(app.editors_dirty(), source.is_editor(), "{source:?}");
+            let dump = app.recovery_snapshot_text();
+            assert!(
+                dump.contains(source.label()),
+                "recovery dump names {source:?}: {dump}"
+            );
+            // Discard clearing touches editors only.
+            app.discard_editor_sources();
+            if source.is_editor() {
+                assert!(app.dirty_sources().is_empty(), "editor discarded");
+            } else {
+                assert!(app.dirty_sources().contains(source), "kept: {source:?}");
+            }
+        }
     }
 
     #[test]
