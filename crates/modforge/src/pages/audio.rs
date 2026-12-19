@@ -6,9 +6,9 @@
 //! are indexed by name+size only; bytes read on play/clone.
 
 use super::{
-    header, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
-    search_field, truncate_ellipsis, vscroll_min, App, AudioSource, JobMsg, PathBuf,
-    PendingFileWrite, ACCENT, MUTED,
+    load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder, search_field,
+    truncate_ellipsis, vscroll_min, App, AudioSource, JobMsg, PathBuf, PendingFileWrite, ACCENT,
+    MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 
@@ -42,8 +42,11 @@ impl App {
         {
             self.space_toggle_audio();
         }
-        header(ui, &self.t("ui_audio"));
-        muted_label(ui, "Browse and play .ogg/.wav audio. Export packs Localization/Dialog into <Language>.pak.");
+        self.kind_header(
+            ui,
+            &self.t("ui_audio"),
+            "Browse and play .ogg/.wav audio; waveform seek, Space pauses.",
+        );
         ui.horizontal(|ui| {
             let mut source = self.audio.source.mod_index();
             self.mod_selector(ui, "audio_mod", &mut source, true);

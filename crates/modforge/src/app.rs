@@ -222,6 +222,9 @@ pub struct BrowserState {
     /// file location (failures cached too, so a broken texture
     /// is not re-decoded every frame).
     pub texture_preview: Option<TexturePreview>,
+    /// Location a DDS decode is running for (worker thread);
+    /// stale results for a deselected texture are dropped.
+    pub texture_pending: Option<String>,
 }
 
 /// One decoded texture preview: `handle` is `None` when the
@@ -1765,6 +1768,50 @@ impl App {
                         self.audio.waveform = Some((location, peaks, duration));
                     }
                 }
+                JobMsg::FileDetailLoaded(location, detail) => {
+                    if self.files.detail_pending.as_deref() == Some(location.as_str()) {
+                        self.files.detail_pending = None;
+                        let still_selected = self
+                            .files
+                            .selected
+                            .and_then(|i| self.files.entries.get(i))
+                            .is_some_and(|e| e.location() == location);
+                        if still_selected {
+                            self.files.detail = Some(*detail);
+                        }
+                    }
+                }
+                JobMsg::TexturePreviewLoaded(location, result) => {
+                    if self.browser.texture_pending.as_deref() == Some(location.as_str()) {
+                        self.browser.texture_pending = None;
+                        self.browser.texture_preview = Some(match result {
+                            Ok((rgba, note)) => {
+                                let image = egui::ColorImage::from_rgba_unmultiplied(
+                                    [rgba.width as usize, rgba.height as usize],
+                                    &rgba.pixels,
+                                );
+                                TexturePreview {
+                                    handle: Some(ctx.load_texture(
+                                        format!("browser-tex-{location}"),
+                                        image,
+                                        egui::TextureOptions::LINEAR,
+                                    )),
+                                    width: rgba.width,
+                                    height: rgba.height,
+                                    location,
+                                    note,
+                                }
+                            }
+                            Err(note) => TexturePreview {
+                                location,
+                                handle: None,
+                                width: 0,
+                                height: 0,
+                                note,
+                            },
+                        });
+                    }
+                }
                 JobMsg::MaterialsLoaded(source, label, entries, skipped) => {
                     if skipped > 0 {
                         self.warn(format!(
@@ -1788,6 +1835,8 @@ impl App {
                     self.files.entries = entries;
                     self.files.selected = None;
                     self.files.detail = None;
+                    self.files.detail_pending = None;
+                    self.files.type_cache = None;
                     self.files.filter_cache = None;
                     self.files.source_label = label;
                     self.files.loaded_source = Some(source);

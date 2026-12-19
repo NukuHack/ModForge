@@ -628,7 +628,7 @@
 	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
-		<Cell>KCD Texture Exporter / Importer</Cell>
+		<Cell>KCD Texture Tool</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_kcd_input_label</Cell>

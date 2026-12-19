@@ -628,7 +628,7 @@
 	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
-		<Cell>Exportador / importador de texturas KCD</Cell>
+		<Cell>Texturas KCD</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_kcd_input_label</Cell>
@@ -1058,7 +1058,7 @@
 	<Row>
 		<Cell>ui_conflicts</Cell>
 		<Cell/>
-		<Cell>Verificador de conflitos</Cell>
+		<Cell>Conflitos</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_conflicts_scan</Cell>
@@ -1243,7 +1243,7 @@
 	<Row>
 		<Cell>ui_skin</Cell>
 		<Cell/>
-		<Cell>Skin / grupos de ocultação</Cell>
+		<Cell>Skin / ocultação</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_merge</Cell>

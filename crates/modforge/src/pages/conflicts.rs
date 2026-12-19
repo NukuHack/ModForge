@@ -1,12 +1,16 @@
 //! conflicts page.
 
-use super::{card, header, mods_dir, muted_small, vscroll, App, JobMsg, Modal, PathBuf};
+use super::{card, mods_dir, muted_small, page_header, vscroll, App, JobMsg, Modal, PathBuf};
 
 impl App {
     // ── Conflicts ─────────────────────────────────────────────────────────
 
     pub(super) fn conflicts_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_conflicts"));
+        page_header(
+            ui,
+            &self.t("ui_conflicts"),
+            "Scan mods for shared paks, items and files.",
+        );
         ui.horizontal(|ui| {
             let lookup_label = self.t("ui_conflicts_lookup_names");
             ui.checkbox(&mut self.conflict_prefs.lookup_workshop_names, lookup_label);

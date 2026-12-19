@@ -1,16 +1,20 @@
 //! lang page.
 
 use super::{
-    header, language_selector, load_button, loading_label, muted_label, related_row,
-    related_section, search_field, truncate_ellipsis, vscroll_min, App, BrowserKind, BrowserView,
-    LangTypeFilter, ModItem, Page, LANG_ATTR_HINTS,
+    language_selector, load_button, loading_label, muted_label, related_row, related_section,
+    search_field, truncate_ellipsis, vscroll_min, App, BrowserKind, BrowserView, LangTypeFilter,
+    ModItem, Page, LANG_ATTR_HINTS,
 };
 
 impl App {
     // ── Localization browser ──────────────────────────────────────────────
 
     pub(super) fn lang_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_local_loaded"));
+        self.kind_header(
+            ui,
+            &self.t("ui_local_loaded"),
+            "Browse localization keys; related rows jump to their items.",
+        );
         ui.horizontal(|ui| {
             let mut source = self.lang_source;
             self.mod_selector(ui, "lang_mod", &mut source, true);

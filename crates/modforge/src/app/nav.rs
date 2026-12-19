@@ -27,12 +27,24 @@ pub(super) fn splash(ui: &mut egui::Ui) {
 impl App {
     pub(super) fn nav_button(&self, ui: &mut egui::Ui, page: Page) -> bool {
         let selected = self.page == page;
+        // Sidebar labels cap at 22 chars, single line: a long
+        // localized title truncates with the full text on hover
+        // instead of wrapping the tab onto two lines.
+        let full = self.tr(page.title_key()).into_owned();
+        let label: String = if full.chars().count() > 22 {
+            let mut short: String = full.chars().take(21).collect();
+            short.push('…');
+            short
+        } else {
+            full.clone()
+        };
         ui.add(
-            egui::Button::new(egui::RichText::new(self.tr(page.title_key()).as_ref()).size(15.0))
+            egui::Button::new(egui::RichText::new(label).size(15.0))
                 .fill(if selected { TITLEBAR } else { SURFACE })
                 .stroke(egui::Stroke::NONE)
                 .min_size(egui::vec2(ui.available_width(), 40.0)),
         )
+        .on_hover_text(full)
         .clicked()
     }
 

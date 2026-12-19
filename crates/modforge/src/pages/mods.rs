@@ -2,9 +2,9 @@
 
 use super::{
     bump_version, card, cfg, check_mod_items, danger_button, dropped_files, export_mod,
-    filled_frame, form_row, generate_mod_id, header, is_user_mod, load_button, load_mod,
-    loading_label, mod_folder, mod_id_valid, mods_dir, muted_label, muted_small,
-    open_in_file_manager, pak_fingerprint, primary_button, search_field, section_label, trash_list,
+    filled_frame, form_row, generate_mod_id, is_user_mod, load_button, load_mod, loading_label,
+    mod_folder, mod_id_valid, mods_dir, muted_label, muted_small, open_in_file_manager,
+    page_header, pak_fingerprint, primary_button, search_field, section_label, trash_list,
     trash_move, trash_restore, write_manifest, App, ConfirmAction, GameRunningGate, JobMsg,
     ModData, ModForm, ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
 };
@@ -13,7 +13,11 @@ impl App {
     // ── Mods ──────────────────────────────────────────────────────────────
 
     pub(super) fn mods_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_mods"));
+        page_header(
+            ui,
+            &self.t("ui_mods"),
+            "Installed mods; select one to edit, export or merge.",
+        );
         // drag & drop archives onto the page
         let dropped = dropped_files(ui);
         if !dropped.is_empty() {
@@ -302,7 +306,11 @@ impl App {
     }
 
     pub(super) fn mod_edit_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_mod_editor"));
+        page_header(
+            ui,
+            &self.t("ui_mod_editor"),
+            "Edit mod metadata, items and export.",
+        );
         let Some(index) = self.edit_mod else {
             ui.label(self.t("ui_no_item"));
             return;

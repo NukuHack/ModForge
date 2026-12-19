@@ -628,7 +628,7 @@
 	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
-		<Cell>KCD テクスチャエクスポーター / インポーター</Cell>
+		<Cell>KCD テクスチャ</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_kcd_input_label</Cell>

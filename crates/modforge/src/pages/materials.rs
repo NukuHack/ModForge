@@ -4,7 +4,7 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    attr_row, header, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
+    attr_row, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
     search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
@@ -38,10 +38,10 @@ fn attr_rows(
 
 impl App {
     pub(super) fn materials_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_materials"));
-        muted_label(
+        self.kind_header(
             ui,
-            "Browse and edit .mtl materials. Pak entries are read-only in place — Save as… writes a loose copy for your mod; loose files save in place.",
+            &self.t("ui_materials"),
+            "Browse and edit .mtl materials; pak entries save as a loose copy.",
         );
         ui.horizontal(|ui| {
             let mut source = self.materials.source.mod_index();

@@ -1,15 +1,18 @@
 //! skin page.
 
 use super::{
-    header, muted_label, muted_small, path_edit_row, primary_button, section_label, App, JobMsg,
-    PathBuf, PathPick,
+    muted_label, muted_small, page_header, path_edit_row, primary_button, section_label, App,
+    JobMsg, PathBuf, PathPick,
 };
 use modforge_core::error::Error;
 
 impl App {
     pub(super) fn skin_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_skin"));
-        muted_label(ui, "Patch .skin hiding groups (vertex-color alpha): checked groups are hidden when the item is equipped. Input can be a .skin file or a folder of them; output a file or folder.");
+        page_header(
+            ui,
+            &self.t("ui_skin"),
+            "Patch .skin hiding groups (vertex-color alpha).",
+        );
         match path_edit_row(
             ui,
             Some("Input:"),

@@ -628,7 +628,7 @@
 	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
-		<Cell>KCD 텍스처 내보내기 / 가져오기</Cell>
+		<Cell>KCD 텍스처 도구</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_kcd_input_label</Cell>

@@ -1,7 +1,7 @@
 //! loadouts page.
 
 use super::{
-    card, combo_value, header, invalid_mod_ids, mods_dir, muted_label, primary_button,
+    card, combo_value, invalid_mod_ids, mods_dir, muted_label, page_header, primary_button,
     section_label, vscroll, write_mod_order, App, LoadoutSlot, ModData,
 };
 
@@ -40,7 +40,11 @@ impl App {
     }
 
     pub(super) fn loadouts_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_loadouts"));
+        page_header(
+            ui,
+            &self.t("ui_loadouts"),
+            "Save and switch sets of enabled mods.",
+        );
         ui.horizontal(|ui| {
             combo_value(
                 ui,

@@ -6,7 +6,7 @@
 //! source loads nothing, the Load button (or Settings) does.
 
 use super::{
-    attr_row, header, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
+    attr_row, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
     search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, PendingFileWrite, ACCENT,
     MUTED, WARNING,
 };
@@ -419,10 +419,10 @@ fn variant_ui(
 
 impl App {
     pub(super) fn adb_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_adb"));
-        muted_label(
+        self.kind_header(
             ui,
-            "Browse and edit .adb Mannequin animation databases. Pak entries are read-only in place — Save as… or Clone into mod writes a loose copy; loose files save in place.",
+            &self.t("ui_adb"),
+            "Browse and edit .adb Mannequin animation databases.",
         );
         ui.horizontal(|ui| {
             let mut source = self.adb.source.mod_index();

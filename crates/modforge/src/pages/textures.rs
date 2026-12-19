@@ -1,7 +1,7 @@
 //! textures page.
 
 use super::{
-    card, dropped_files, header, path_edit_row, section_label, vscroll, App, JobMsg, PathBuf,
+    card, dropped_files, page_header, path_edit_row, section_label, vscroll, App, JobMsg, PathBuf,
     PathPick,
 };
 
@@ -11,7 +11,11 @@ impl App {
     // ── KCD converter ─────────────────────────────────────────────────────
 
     pub(super) fn kcd_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_kcd_title"));
+        page_header(
+            ui,
+            &self.t("ui_kcd_title"),
+            "Convert textures between DDS and editable images.",
+        );
         if let Some(first) = dropped_files(ui).first() {
             self.kcd.input = first.display().to_string();
         }

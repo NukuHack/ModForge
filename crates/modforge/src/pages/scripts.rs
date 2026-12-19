@@ -1,10 +1,9 @@
 //! scripts page.
 
 use super::{
-    entity_form, header, load_button, loading_label, mod_folder, muted_label, muted_small,
-    primary_button, search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf,
-    ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS,
-    TEXT, WARNING,
+    entity_form, load_button, loading_label, mod_folder, muted_label, muted_small, primary_button,
+    search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ScriptsAfterLoad,
+    ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -36,7 +35,11 @@ pub(super) fn collect_scripts_payload(
 
 impl App {
     pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_scripts"));
+        self.kind_header(
+            ui,
+            &self.t("ui_scripts"),
+            "Browse and edit Lua scripts and .ent entities.",
+        );
         if self.scripts.source == ScriptsSource::Unchosen {
             // Pick a default source but do not load: opening the
             // page and changing the selector are not load

@@ -1,9 +1,9 @@
 //! merge page.
 
 use super::{
-    card, cfg_badge, filled_frame, generate_mod_id, header, muted_label, muted_small, pick_folder,
-    primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeState, ModData,
-    Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TITLEBAR, WARNING,
+    card, cfg_badge, filled_frame, generate_mod_id, muted_label, muted_small, page_header,
+    pick_folder, primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg,
+    MergeState, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TITLEBAR, WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, Choice, ConflictKind, LooseStrategy, MergeMeta, MergeOptions,
@@ -654,7 +654,11 @@ impl App {
     }
 
     pub(super) fn merge_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_merge"));
+        page_header(
+            ui,
+            &self.t("ui_merge"),
+            "Merge mods or paks; conflicts are picked, never silently dropped.",
+        );
         self.merge_mods_section(ui);
         ui.add_space(12.0);
         ui.label(egui::RichText::new("Merge .pak files").strong().size(16.0));

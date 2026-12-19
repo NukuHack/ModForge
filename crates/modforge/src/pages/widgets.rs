@@ -63,6 +63,42 @@ pub fn header(ui: &mut egui::Ui, text: &str) {
     ui.add_space(8.0);
 }
 
+/// Shared page scaffold (Items layout): title, one single-line
+/// note, then the page's picker/button/selector row and its
+/// fixed list/detail columns. The note never wraps, so the
+/// controls below it never move between pages or locales.
+pub fn page_header(ui: &mut egui::Ui, title: &str, note: &str) {
+    header(ui, title);
+    if !note.is_empty() {
+        ui.add(
+            egui::Label::new(egui::RichText::new(note).color(MUTED).size(12.0))
+                .wrap_mode(egui::TextWrapMode::Truncate),
+        )
+        .on_hover_text(note);
+        ui.add_space(4.0);
+    }
+}
+
+/// Detail-pane placeholder while a preview/detail computes on
+/// a worker: blank framed area + spinner + "(Loading)", like
+/// the audio waveform's blank bar. The pane keeps its shape,
+/// then the real content swaps in.
+pub fn loading_placeholder(ui: &mut egui::Ui, height: f32) {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(height.max(80.0));
+            ui.vertical_centered(|ui| {
+                ui.add_space((height / 2.0 - 24.0).max(8.0));
+                ui.spinner();
+                ui.label(egui::RichText::new("(Loading)").color(MUTED));
+            });
+        });
+}
+
 pub fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(SURFACE)

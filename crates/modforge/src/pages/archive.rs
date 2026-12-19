@@ -1,7 +1,7 @@
 //! archive page.
 
 use super::{
-    card, header, muted_label, open_in_file_manager, pick_file, pick_folder, App, ArchiveMode,
+    card, open_in_file_manager, page_header, pick_file, pick_folder, App, ArchiveMode,
     ArchiveState, JobMsg, PathBuf, PathPick,
 };
 
@@ -9,8 +9,11 @@ impl App {
     // ── Archive ───────────────────────────────────────────────────────────
 
     pub(super) fn archive_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_archive_title"));
-        muted_label(ui, self.t("ui_archive_description"));
+        page_header(
+            ui,
+            &self.t("ui_archive_title"),
+            &self.t("ui_archive_description"),
+        );
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             for (mode, label) in [

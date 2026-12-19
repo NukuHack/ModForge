@@ -628,7 +628,7 @@
 	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
-		<Cell>KCD 紋理匯出器 / 匯入器</Cell>
+		<Cell>KCD 紋理工具</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_kcd_input_label</Cell>

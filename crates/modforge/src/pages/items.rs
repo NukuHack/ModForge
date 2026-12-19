@@ -1,7 +1,7 @@
 //! items page.
 
 use super::{
-    danger_button, header, icon_rgba_by_id, load_button, loading_label, mod_folder, muted_label,
+    danger_button, icon_rgba_by_id, load_button, loading_label, mod_folder, muted_label,
     muted_small, related_row, related_section, search_field, section_label, small_hover_button,
     starting_inventory_read, starting_inventory_write, truncate_ellipsis, vscroll_min, App,
     BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal,
@@ -10,8 +10,7 @@ use super::{
 
 impl App {
     pub(super) fn items_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_items"));
-        muted_small(ui, self.t("ui_items_tbl_note"));
+        self.kind_header(ui, &self.t("ui_items"), &self.t("ui_items_tbl_note"));
         ui.horizontal(|ui| {
             // item history (also mouse side buttons / Alt+arrows)
             let pos = self.item_history_pos;

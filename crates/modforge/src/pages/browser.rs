@@ -11,10 +11,44 @@
 //! Texture Exporter/Importer page stays separate; Textures
 //! here is browse/preview/clone/convert-to-PNG.
 
-use super::{muted_small, App, BrowserKind, BrowserView, ACCENT, SURFACE, TEXT, TITLEBAR};
+use super::{
+    muted_small, page_header, App, BrowserKind, BrowserView, ACCENT, SURFACE, TEXT, TITLEBAR,
+};
 
 impl App {
     pub(super) fn browser_page(&mut self, ui: &mut egui::Ui) {
+        // Items layout: title, single-line note, then the
+        // kind/toggle selector row, then list left / detail
+        // right (the kind body). Bodies do not repeat the
+        // heading inside Browser (see App::kind_header).
+        let title = format!(
+            "{} — {}",
+            self.t("ui_browser"),
+            self.t(self.browser.kind.title_key())
+        );
+        let note = match (self.browser.kind, self.browser.view) {
+            (_, BrowserView::Generic) => {
+                "Generic file view: XML tree editor, text, hex paging, clone/extract."
+            }
+            (BrowserKind::Files, _) => {
+                "Every file in the paks; preview, edit XML, clone into a mod."
+            }
+            (BrowserKind::Items, _) => {
+                "Items, perks, buffs and table rows; references are clickable."
+            }
+            (BrowserKind::Storm, _) => "STORM documents; opening a row reaches the STORM editor.",
+            (BrowserKind::Localization, _) => {
+                "Localization keys; related rows jump to their items."
+            }
+            (BrowserKind::Textures, _) => {
+                "DDS textures with split-set preview; clone carries the whole set."
+            }
+            (BrowserKind::Audio, _) => "Browse and play audio; waveform seek, Space pauses.",
+            (BrowserKind::Materials, _) => "Browse and edit .mtl materials.",
+            (BrowserKind::Adb, _) => "Browse and edit .adb Mannequin animation databases.",
+            (BrowserKind::Scripts, _) => "Browse and edit Lua scripts and .ent entities.",
+        };
+        page_header(ui, &title, note);
         // Kind selector row + big Specific/Generic toggle.
         let mut switch: Option<(BrowserKind, BrowserView)> = None;
         ui.horizontal_wrapped(|ui| {

@@ -628,7 +628,7 @@
 	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
-		<Cell>KCD textúraexportáló / -importáló</Cell>
+		<Cell>KCD textúra eszköz</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_kcd_input_label</Cell>
@@ -1243,7 +1243,7 @@
 	<Row>
 		<Cell>ui_skin</Cell>
 		<Cell/>
-		<Cell>Skin / Rejtési csoportok</Cell>
+		<Cell>Skin / rejtés</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_merge</Cell>

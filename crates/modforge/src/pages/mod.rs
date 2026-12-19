@@ -3,8 +3,8 @@
 
 use crate::app::{
     open_in_file_manager, App, BrowserKind, BrowserView, BundleIds, ConfirmAction, GameRunningGate,
-    JobMsg, LangTypeFilter, Modal, Page, TexturePreview, ACCENT, DANGER, MUTED, SUCCESS, SURFACE,
-    TEXT, TITLEBAR, WARNING,
+    JobMsg, LangTypeFilter, Modal, Page, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR,
+    WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;
@@ -41,10 +41,10 @@ mod widgets;
 
 pub use widgets::{
     attr_row, card, cfg_badge, combo_value, danger_button, entity_form, form_row, grid_row, header,
-    language_selector, load_button, loading_label, muted_label, muted_small, path_edit_row,
-    path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
-    removable_list, search_field, section_label, truncate_ellipsis, vscroll, vscroll_min,
-    wide_text, PathPick, CFG_RED,
+    language_selector, load_button, loading_label, loading_placeholder, muted_label, muted_small,
+    page_header, path_edit_row, path_pick_button, pick_file, pick_folder, primary_button,
+    primary_button_sized, related_row, removable_list, search_field, section_label,
+    truncate_ellipsis, vscroll, vscroll_min, wide_text, PathPick, CFG_RED,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -149,10 +149,14 @@ pub struct MaterialEntryState {
 }
 
 impl MaterialEntryState {
-    pub const fn new(collected: modforge_core::material::CollectedMaterial) -> Self {
+    pub fn new(collected: modforge_core::material::CollectedMaterial) -> Self {
+        // Baseline serialized here: constructors run on the
+        // collect worker, so selecting a material never
+        // serializes on the click frame.
+        let saved_text = Some(collected.file.serialize());
         MaterialEntryState {
             collected,
-            saved_text: None,
+            saved_text,
             cached_dirty: false,
         }
     }
@@ -344,6 +348,14 @@ pub struct FilesState {
     pub filter_cache: Option<((String, String), Vec<usize>)>,
     pub source_label: String,
     pub detail: Option<FileDetail>,
+    /// Location a preview/detail parse is running for on a
+    /// worker; detail pane shows the loading placeholder and
+    /// stale results are dropped.
+    pub detail_pending: Option<String>,
+    /// Type-filtered index subset, cached by type text so
+    /// search keystrokes scan only that subset (Textures
+    /// preset over the full ~1M index was the slow search).
+    pub type_cache: Option<(String, Vec<usize>)>,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
     pub pending_write: Option<PendingFileWrite>,
@@ -369,10 +381,11 @@ pub struct AdbEntryState {
 }
 
 impl AdbEntryState {
-    pub const fn new(collected: modforge_core::adb::CollectedAdb) -> Self {
+    pub fn new(collected: modforge_core::adb::CollectedAdb) -> Self {
+        let saved_text = Some(collected.db.serialize());
         AdbEntryState {
             collected,
-            saved_text: None,
+            saved_text,
             cached_dirty: false,
         }
     }
@@ -728,6 +741,16 @@ pub struct ConfigCache {
 }
 
 impl App {
+    /// Kind body heading: inside Browser the scaffold already
+    /// showed title + note + kind/toggle row, so the body must
+    /// not repeat them (that separation was the complaint);
+    /// standalone (tests/legacy) it shows the full scaffold.
+    pub(super) fn kind_header(&self, ui: &mut egui::Ui, title: &str, note: &str) {
+        if self.page != Page::Browser {
+            page_header(ui, title, note);
+        }
+    }
+
     /// Height for a page's main list: the viewport minus the chrome
     /// above it, with a floor for small windows. Replaces fixed caps
     /// (560px etc.) that made tall windows scroll for no reason.

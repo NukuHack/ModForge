@@ -3,9 +3,9 @@
 use super::{
     card, cfg, cfg_badge, cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge,
     cfg_format_number, cfg_line_has_issue, cfg_line_matches, cfg_numeric_step, cfg_text_field,
-    copy_button, filled_frame, fnv_hash, header, mod_folder, muted_label, muted_small, pick_file,
-    primary_button, radio_pair, search_field, small_hover_button, vscroll, vscroll_min, App,
-    ConfigCache, ConfigCatalogEntry, ConfigDuplicateDecision, ConfigPresence, PathBuf, ACCENT,
+    copy_button, filled_frame, fnv_hash, mod_folder, muted_label, muted_small, page_header,
+    pick_file, primary_button, radio_pair, search_field, small_hover_button, vscroll, vscroll_min,
+    App, ConfigCache, ConfigCatalogEntry, ConfigDuplicateDecision, ConfigPresence, PathBuf, ACCENT,
     CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
 };
 
@@ -232,7 +232,11 @@ impl App {
     }
 
     pub(super) fn config_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_config"));
+        page_header(
+            ui,
+            &self.t("ui_config"),
+            "Edit game and mod .cfg files; button edits are undoable.",
+        );
         ui.horizontal_wrapped(|ui| {
             for name in ["user.cfg", "autoexec.cfg"] {
                 if ui.button(format!("Game {name}")).clicked() {
@@ -1522,7 +1526,11 @@ impl App {
 
     pub(super) fn config_catalog(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
-        header(ui, "Cvar catalog");
+        page_header(
+            ui,
+            "Cvar catalog",
+            "Bundled cvar details; load a dump for your exact game build.",
+        );
         muted_small(ui, "Bundled English details cover every configurable key in cleanup.cfg plus modding cvars. \
                  Load a DumpCommandsVars dump for every cvar/command in your exact game build. \
                  Entries already active in the file are red.");

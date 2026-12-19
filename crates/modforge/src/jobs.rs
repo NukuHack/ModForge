@@ -77,6 +77,16 @@ pub enum JobMsg {
     /// plain worker thread, not a busy job: it must not block
     /// loads or show the busy spinner.
     AudioWaveform(String, Vec<f32>, Option<std::time::Duration>),
+    /// Files detail preview parsed on a plain worker thread
+    /// (location + detail; stale locations dropped). Not a
+    /// busy job: clicking through files must not block loads.
+    FileDetailLoaded(String, Box<crate::pages::FileDetail>),
+    /// DDS preview decoded on a plain worker thread
+    /// (location + image/note or failure note).
+    TexturePreviewLoaded(
+        String,
+        Result<(modforge_core::tex::codec::Rgba, String), String>,
+    ),
     /// Materials page: collect .mtl from a folder/pak/game Data.
     MaterialsLoaded(
         crate::pages::PageSource,

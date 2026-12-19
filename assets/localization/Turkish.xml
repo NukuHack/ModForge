@@ -628,7 +628,7 @@
 	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
-		<Cell>KCD Doku Dışa / İçe Aktarıcı</Cell>
+		<Cell>KCD Doku Aracı</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_kcd_input_label</Cell>
@@ -1058,7 +1058,7 @@
 	<Row>
 		<Cell>ui_conflicts</Cell>
 		<Cell/>
-		<Cell>Çakışma denetleyicisi</Cell>
+		<Cell>Çakışmalar</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_conflicts_scan</Cell>
@@ -1243,7 +1243,7 @@
 	<Row>
 		<Cell>ui_skin</Cell>
 		<Cell/>
-		<Cell>Skin / Gizleme Grupları</Cell>
+		<Cell>Skin / Gizleme</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_merge</Cell>

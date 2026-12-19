@@ -1,16 +1,20 @@
 //! settings page.
 
 use super::{
-    author_name_problem, card, game_dir_problems, grid_row, header, language_selector, muted_label,
-    path_pick_button, pick_folder, primary_button, wide_text, App, ConfirmAction, JobMsg, PathPick,
-    MUTED,
+    author_name_problem, card, game_dir_problems, grid_row, language_selector, muted_label,
+    page_header, path_pick_button, pick_folder, primary_button, wide_text, App, ConfirmAction,
+    JobMsg, PathPick, MUTED,
 };
 
 impl App {
     // ── Settings ──────────────────────────────────────────────────────────
 
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
-        header(ui, &self.t("ui_settings"));
+        page_header(
+            ui,
+            &self.t("ui_settings"),
+            "Game folder, startup loads and update check.",
+        );
         let (user_hint, auto_label, nexus_hint) = (
             self.t("ui_username_placeholder"),
             self.t("ui_load_game_data_startup"),

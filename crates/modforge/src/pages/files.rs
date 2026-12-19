@@ -7,9 +7,9 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_row, header, load_button, mod_folder, muted_label, muted_small, pick_file, pick_folder,
-    search_field, truncate_ellipsis, vscroll_min, App, ConfirmAction, FileDetail, FilePreview,
-    FilesSource, JobMsg, PathBuf, PendingFileWrite, TexturePreview, ACCENT, MUTED, WARNING,
+    attr_row, load_button, loading_placeholder, mod_folder, muted_label, muted_small, pick_file,
+    pick_folder, search_field, truncate_ellipsis, vscroll_min, App, ConfirmAction, FileDetail,
+    FilePreview, FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml,
@@ -53,10 +53,10 @@ impl App {
     /// Browser Textures specific view (DDS preview in the
     /// detail pane).
     pub(super) fn files_page(&mut self, ui: &mut egui::Ui, title: &str, textures: bool) {
-        header(ui, title);
-        muted_label(
+        self.kind_header(
             ui,
-            "Browse every file in the paks. Select to preview; XML edits structurally (semantic round-trip: comments/mixed text may move). Clone copies into a mod at the same inner path.",
+            title,
+            "Browse every file in the paks; preview, edit XML, clone into a mod.",
         );
         ui.horizontal(|ui| {
             let mut source = self.files.source.mod_index();
@@ -111,8 +111,33 @@ impl App {
         ui.add_space(8.0);
 
         // Filtered indices cached by (search, type filter).
-        // When the new search extends the old one (typing),
-        // rescan only the previous result set.
+        // The type subset is cached separately: with the
+        // Textures preset ("dds,dds.*") search keystrokes scan
+        // only textures, not the full ~1M-file index (that was
+        // the slow texture search). Large subsets filter in
+        // parallel chunks; typing that extends the previous
+        // search rescans only the previous result.
+        if self
+            .files
+            .type_cache
+            .as_ref()
+            .is_none_or(|(key, _)| *key != self.files.type_filter)
+        {
+            let type_needle = self.files.type_filter.trim().to_owned();
+            let subset: Vec<usize> = if type_needle.is_empty() {
+                (0..self.files.entries.len()).collect()
+            } else {
+                self.files
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.matches_type(&type_needle))
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            self.files.type_cache = Some((self.files.type_filter.clone(), subset));
+            self.files.filter_cache = None;
+        }
         let filter_key = (self.files.search.clone(), self.files.type_filter.clone());
         if self
             .files
@@ -120,8 +145,7 @@ impl App {
             .as_ref()
             .is_none_or(|(key, _)| *key != filter_key)
         {
-            let needle = self.files.search.trim();
-            let type_needle = self.files.type_filter.trim();
+            let needle = self.files.search.trim().to_owned();
             let reuse: Option<Vec<usize>> =
                 self.files
                     .filter_cache
@@ -132,20 +156,50 @@ impl App {
                             && self.files.search.starts_with(old_search.as_str()))
                         .then(|| indices.clone())
                     });
+            let base: Vec<usize> = match reuse {
+                Some(previous) => previous,
+                None => self
+                    .files
+                    .type_cache
+                    .as_ref()
+                    .map_or_else(Vec::new, |(_, subset)| subset.clone()),
+            };
             let entries = &self.files.entries;
-            let indices: Vec<usize> = match reuse {
-                Some(previous) => previous
-                    .into_iter()
-                    .filter(|&i| {
-                        entries[i].matches_path(needle) && entries[i].matches_type(type_needle)
-                    })
-                    .collect(),
-                None => entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.matches_path(needle) && e.matches_type(type_needle))
-                    .map(|(i, _)| i)
-                    .collect(),
+            let indices: Vec<usize> = if needle.is_empty() {
+                base
+            } else if base.len() > 40_000 {
+                // Parallel chunks, order preserved by joining in
+                // chunk order.
+                let workers = std::thread::available_parallelism()
+                    .map_or(4, std::num::NonZeroUsize::get)
+                    .min(8);
+                let chunk = base.len().div_ceil(workers);
+                std::thread::scope(|scope| {
+                    // Collect handles first so all chunks spawn
+                    // before any join (lazy iterator would run
+                    // them one at a time).
+                    #[allow(clippy::needless_collect, reason = "spawn all chunks before joining")]
+                    let handles: Vec<_> = base
+                        .chunks(chunk)
+                        .map(|part| {
+                            let needle = &needle;
+                            scope.spawn(move || {
+                                part.iter()
+                                    .copied()
+                                    .filter(|&i| entries[i].matches_path(needle))
+                                    .collect::<Vec<usize>>()
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .flat_map(|h| h.join().unwrap_or_default())
+                        .collect()
+                })
+            } else {
+                base.into_iter()
+                    .filter(|&i| entries[i].matches_path(&needle))
+                    .collect()
             };
             self.files.filter_cache = Some((filter_key, indices));
         }
@@ -332,6 +386,10 @@ impl App {
             }
         });
 
+        if self.files.detail.is_none() && self.files.detail_pending.is_some() {
+            loading_placeholder(ui, height.min(320.0));
+            return;
+        }
         egui::ScrollArea::vertical()
             .id_salt("file_detail")
             .auto_shrink([false, false])
@@ -448,9 +506,15 @@ impl App {
     /// location and is cached (failures included); selecting
     /// is the deliberate trigger, like the hex/text preview.
     fn texture_preview_ui(&mut self, ui: &mut egui::Ui, entry: &modforge_core::files::IndexedFile) {
-        self.ensure_texture_preview(ui.ctx(), entry);
+        self.ensure_texture_preview(entry);
         let mut save_png = false;
-        if let Some(preview) = &self.browser.texture_preview {
+        if self.browser.texture_pending.as_deref() == Some(entry.location().as_str()) {
+            loading_placeholder(ui, 220.0);
+            return;
+        }
+        if let Some(preview) = &self.browser.texture_preview
+            && preview.location == entry.location()
+        {
             if let Some(handle) = &preview.handle {
                 let scale = (ui.available_width() / preview.width.max(1) as f32)
                     .min(420.0 / preview.height.max(1) as f32)
@@ -470,144 +534,35 @@ impl App {
         }
     }
 
-    fn ensure_texture_preview(
-        &mut self,
-        ctx: &egui::Context,
-        entry: &modforge_core::files::IndexedFile,
-    ) {
+    fn ensure_texture_preview(&mut self, entry: &modforge_core::files::IndexedFile) {
         let location = entry.location();
         if self
             .browser
             .texture_preview
             .as_ref()
             .is_some_and(|p| p.location == location)
+            || self.browser.texture_pending.as_deref() == Some(location.as_str())
         {
             return;
         }
-        let preview = match self.decode_texture_set(entry) {
-            Ok((rgba, note)) => {
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [rgba.width as usize, rgba.height as usize],
-                    &rgba.pixels,
-                );
-                TexturePreview {
-                    handle: Some(ctx.load_texture(
-                        format!("browser-tex-{location}"),
-                        image,
-                        egui::TextureOptions::LINEAR,
-                    )),
-                    width: rgba.width,
-                    height: rgba.height,
-                    location,
-                    note,
-                }
-            }
-            Err(note) => TexturePreview {
-                location,
-                handle: None,
-                width: 0,
-                height: 0,
-                note,
-            },
-        };
-        self.browser.texture_preview = Some(preview);
-    }
-
-    /// Decode the selected texture, assembling its split-DDS
-    /// set from the indexed parts (pak or loose). The colour
-    /// main wins; an alpha-only set previews the alpha
-    /// companion. Returns the image plus a dimensions/parts
-    /// note, or the reason no preview is possible.
-    fn decode_texture_set(
-        &self,
-        entry: &modforge_core::files::IndexedFile,
-    ) -> Result<(modforge_core::tex::codec::Rgba, String), String> {
-        // Classify the set: mains plus numbered mip chunks
-        // per colour/alpha side.
+        self.browser.texture_pending = Some(location.clone());
         let set = clone_set(&self.files.entries, entry);
-        let mut color_main = None;
-        let mut alpha_main = None;
-        let mut color_chunks: Vec<(u32, modforge_core::files::IndexedFile)> = Vec::new();
-        let mut alpha_chunks: Vec<(u32, modforge_core::files::IndexedFile)> = Vec::new();
-        for member in set {
-            let lower = member.inner.to_lowercase();
-            let Some(pos) = lower.rfind(".dds") else {
-                continue;
-            };
-            match &lower[pos + 4..] {
-                "" => color_main = Some(member),
-                ".a" => alpha_main = Some(member),
-                suffix => {
-                    let Some(part) = suffix.strip_prefix('.') else {
-                        continue;
-                    };
-                    if let Some(digits) = part.strip_suffix('a') {
-                        if let Ok(n) = digits.parse() {
-                            alpha_chunks.push((n, member));
-                        }
-                    } else if let Ok(n) = part.parse() {
-                        color_chunks.push((n, member));
-                    }
-                }
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let result = decode_texture_set(set);
+            let _ = tx.send(JobMsg::TexturePreviewLoaded(location, result));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
             }
-        }
-        let alpha_present = alpha_main.is_some() || !alpha_chunks.is_empty();
-        let (main, mut chunks, trimmed_magic, alpha_only) = match color_main {
-            Some(main) => (main, color_chunks, false, false),
-            None => match alpha_main {
-                Some(main) => (main, alpha_chunks, true, true),
-                None => {
-                    return Err(
-                        "Preview unavailable: no main .dds (or .dds.a) in this split set."
-                            .to_owned(),
-                    );
-                }
-            },
-        };
-        // Largest mip first (.N .. .1), as assembly expects.
-        chunks.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
-        let total: u64 = main.size + chunks.iter().map(|(_, c)| c.size).sum::<u64>();
-        if total > 512 * 1024 * 1024 {
-            return Err(format!(
-                "Preview unavailable: texture set is {} (clone/extract still work).",
-                modforge_core::util::human_bytes(total)
-            ));
-        }
-        let part_count = 1 + chunks.len();
-        let main_bytes = read_indexed(&main).map_err(|e| format!("Preview unavailable: {e}"))?;
-        let mut chunk_bytes = Vec::with_capacity(chunks.len());
-        for (_, chunk) in &chunks {
-            chunk_bytes.push(read_indexed(chunk).map_err(|e| format!("Preview unavailable: {e}"))?);
-        }
-        let dds = modforge_core::tex::kcd::assemble_parts(main_bytes, trimmed_magic, &chunk_bytes)
-            .map_err(|e| format!("Preview unavailable: {e}"))?;
-        let rgba = modforge_core::tex::codec::decode_dds_obj(&dds)
-            .map_err(|e| format!("Preview unavailable: {e}"))?;
-        let mut note = format!(
-            "{}×{} · {}",
-            rgba.width,
-            rgba.height,
-            if part_count > 1 {
-                format!("split set assembled from {part_count} part(s)")
-            } else {
-                "single DDS".to_owned()
-            }
-        );
-        if alpha_only {
-            note.push_str(" · alpha companion (no colour main in set)");
-        } else if alpha_present {
-            note.push_str(
-                " · alpha companion present (not shown; clone/extract carry the whole set)",
-            );
-        }
-        Ok((rgba, note))
+        });
     }
 
     /// Convert the selected texture to a PNG file (decoded
     /// fresh; the preview cache keeps only the GPU texture).
     fn save_texture_png(&mut self, entry: &modforge_core::files::IndexedFile) {
         use image::ImageEncoder as _;
-        let rgba = match self.decode_texture_set(entry) {
+        let rgba = match decode_texture_set(clone_set(&self.files.entries, entry)) {
             Ok((rgba, _)) => rgba,
             Err(e) => {
                 self.error(e);
@@ -693,7 +648,9 @@ impl App {
         });
     }
 
-    /// Select + read a file for preview/edit. Dirty XML asks
+    /// Select a file: preview/detail parses on a plain worker
+    /// thread (placeholder + spinner meanwhile, stale results
+    /// dropped), never on the click frame. Dirty XML asks
     /// before being discarded.
     pub fn open_file(&mut self, index: usize) {
         if self.files.dirty() && self.files.selected != Some(index) {
@@ -705,92 +662,18 @@ impl App {
         };
         self.files.selected = Some(index);
         self.files.drafts.clear();
-        if entry.size > PREVIEW_CAP {
-            // Binary files still page in as hex; text/XML over
-            // the cap stays a note (clone/extract work either way).
-            let preview = match read_indexed_prefix(&entry, 512) {
-                Ok(bytes)
-                    if modforge_core::xml::decode_bytes(&bytes)
-                        .is_none_or(|t| t.contains('\0')) =>
-                {
-                    FilePreview::Hex {
-                        loaded: bytes.len(),
-                        text: hex_dump(&bytes),
-                    }
-                }
-                _ => FilePreview::Note(format!(
-                    "Too large to preview ({}); clone/extract still work.",
-                    modforge_core::util::human_bytes(entry.size)
-                )),
-            };
-            self.files.detail = Some(FileDetail {
-                preview,
-                xml: None,
-                novel: Vec::new(),
-                saved_text: None,
-                dirty: false,
-                show_raw: false,
-            });
-            return;
-        }
-        match read_indexed(&entry) {
-            Ok(bytes) => {
-                let xml = if entry.is_xml_like() {
-                    GenericXml::parse(&bytes)
-                } else {
-                    None
-                };
-                let (preview, saved_text, novel) = if let Some(doc) = &xml {
-                    let text = doc.serialize();
-                    (
-                        FilePreview::Text {
-                            truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
-                            text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
-                        },
-                        Some(text),
-                        doc.novel_shapes(),
-                    )
-                } else if let Some(text) =
-                    modforge_core::xml::decode_bytes(&bytes).filter(|t| !t.contains('\0'))
-                {
-                    (
-                        FilePreview::Text {
-                            truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
-                            text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
-                        },
-                        None,
-                        Vec::new(),
-                    )
-                } else {
-                    (
-                        FilePreview::Hex {
-                            loaded: bytes.len().min(512),
-                            text: hex_dump(&bytes[..bytes.len().min(512)]),
-                        },
-                        None,
-                        Vec::new(),
-                    )
-                };
-                self.files.detail = Some(FileDetail {
-                    preview,
-                    xml,
-                    novel,
-                    saved_text,
-                    dirty: false,
-                    show_raw: false,
-                });
+        self.files.detail = None;
+        let location = entry.location();
+        self.files.detail_pending = Some(location.clone());
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let detail = build_file_detail(&entry);
+            let _ = tx.send(JobMsg::FileDetailLoaded(location, Box::new(detail)));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
             }
-            Err(e) => {
-                self.files.detail = Some(FileDetail {
-                    preview: FilePreview::Note(format!("Cannot read: {e}")),
-                    xml: None,
-                    novel: Vec::new(),
-                    saved_text: None,
-                    dirty: false,
-                    show_raw: false,
-                });
-            }
-        }
+        });
     }
 
     /// Page more binary bytes into the hex preview (chunk size
@@ -1011,6 +894,170 @@ impl App {
             Err(e) => self.error(e.to_string()),
         }
     }
+}
+
+/// Read + parse one file's preview/detail. Runs on a worker
+/// thread (see `open_file`); pure given the indexed entry.
+fn build_file_detail(entry: &modforge_core::files::IndexedFile) -> FileDetail {
+    let note = |preview| FileDetail {
+        preview,
+        xml: None,
+        novel: Vec::new(),
+        saved_text: None,
+        dirty: false,
+        show_raw: false,
+    };
+    if entry.size > PREVIEW_CAP {
+        // Binary files still page in as hex; text/XML over
+        // the cap stays a note (clone/extract work either way).
+        let preview = match read_indexed_prefix(entry, 512) {
+            Ok(bytes)
+                if modforge_core::xml::decode_bytes(&bytes).is_none_or(|t| t.contains('\0')) =>
+            {
+                FilePreview::Hex {
+                    loaded: bytes.len(),
+                    text: hex_dump(&bytes),
+                }
+            }
+            _ => FilePreview::Note(format!(
+                "Too large to preview ({}); clone/extract still work.",
+                modforge_core::util::human_bytes(entry.size)
+            )),
+        };
+        return note(preview);
+    }
+    match read_indexed(entry) {
+        Ok(bytes) => {
+            let xml = if entry.is_xml_like() {
+                GenericXml::parse(&bytes)
+            } else {
+                None
+            };
+            let (preview, saved_text, novel) = if let Some(doc) = &xml {
+                let text = doc.serialize();
+                (
+                    FilePreview::Text {
+                        truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
+                        text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
+                    },
+                    Some(text),
+                    doc.novel_shapes(),
+                )
+            } else if let Some(text) =
+                modforge_core::xml::decode_bytes(&bytes).filter(|t| !t.contains('\0'))
+            {
+                (
+                    FilePreview::Text {
+                        truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
+                        text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
+                    },
+                    None,
+                    Vec::new(),
+                )
+            } else {
+                (
+                    FilePreview::Hex {
+                        loaded: bytes.len().min(512),
+                        text: hex_dump(&bytes[..bytes.len().min(512)]),
+                    },
+                    None,
+                    Vec::new(),
+                )
+            };
+            FileDetail {
+                preview,
+                xml,
+                novel,
+                saved_text,
+                dirty: false,
+                show_raw: false,
+            }
+        }
+        Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
+    }
+}
+
+/// Decode the selected texture, assembling its split-DDS
+/// set from the indexed parts (pak or loose). The colour
+/// main wins; an alpha-only set previews the alpha
+/// companion. Returns the image plus a dimensions/parts
+/// note, or the reason no preview is possible.
+fn decode_texture_set(
+    set: Vec<modforge_core::files::IndexedFile>,
+) -> Result<(modforge_core::tex::codec::Rgba, String), String> {
+    let mut color_main = None;
+    let mut alpha_main = None;
+    let mut color_chunks: Vec<(u32, modforge_core::files::IndexedFile)> = Vec::new();
+    let mut alpha_chunks: Vec<(u32, modforge_core::files::IndexedFile)> = Vec::new();
+    for member in set {
+        let lower = member.inner.to_lowercase();
+        let Some(pos) = lower.rfind(".dds") else {
+            continue;
+        };
+        match &lower[pos + 4..] {
+            "" => color_main = Some(member),
+            ".a" => alpha_main = Some(member),
+            suffix => {
+                let Some(part) = suffix.strip_prefix('.') else {
+                    continue;
+                };
+                if let Some(digits) = part.strip_suffix('a') {
+                    if let Ok(n) = digits.parse() {
+                        alpha_chunks.push((n, member));
+                    }
+                } else if let Ok(n) = part.parse() {
+                    color_chunks.push((n, member));
+                }
+            }
+        }
+    }
+    let alpha_present = alpha_main.is_some() || !alpha_chunks.is_empty();
+    let (main, mut chunks, trimmed_magic, alpha_only) = match color_main {
+        Some(main) => (main, color_chunks, false, false),
+        None => match alpha_main {
+            Some(main) => (main, alpha_chunks, true, true),
+            None => {
+                return Err(
+                    "Preview unavailable: no main .dds (or .dds.a) in this split set.".to_owned(),
+                );
+            }
+        },
+    };
+    // Largest mip first (.N .. .1), as assembly expects.
+    chunks.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    let total: u64 = main.size + chunks.iter().map(|(_, c)| c.size).sum::<u64>();
+    if total > 512 * 1024 * 1024 {
+        return Err(format!(
+            "Preview unavailable: texture set is {} (clone/extract still work).",
+            modforge_core::util::human_bytes(total)
+        ));
+    }
+    let part_count = 1 + chunks.len();
+    let main_bytes = read_indexed(&main).map_err(|e| format!("Preview unavailable: {e}"))?;
+    let mut chunk_bytes = Vec::with_capacity(chunks.len());
+    for (_, chunk) in &chunks {
+        chunk_bytes.push(read_indexed(chunk).map_err(|e| format!("Preview unavailable: {e}"))?);
+    }
+    let dds = modforge_core::tex::kcd::assemble_parts(main_bytes, trimmed_magic, &chunk_bytes)
+        .map_err(|e| format!("Preview unavailable: {e}"))?;
+    let rgba = modforge_core::tex::codec::decode_dds_obj(&dds)
+        .map_err(|e| format!("Preview unavailable: {e}"))?;
+    let mut note = format!(
+        "{}×{} · {}",
+        rgba.width,
+        rgba.height,
+        if part_count > 1 {
+            format!("split set assembled from {part_count} part(s)")
+        } else {
+            "single DDS".to_owned()
+        }
+    );
+    if alpha_only {
+        note.push_str(" · alpha companion (no colour main in set)");
+    } else if alpha_present {
+        note.push_str(" · alpha companion present (not shown; clone/extract carry the whole set)");
+    }
+    Ok((rgba, note))
 }
 
 enum FileAction {
