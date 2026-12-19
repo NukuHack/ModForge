@@ -226,8 +226,14 @@ pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result
 /// sequential decompress of a whole pak was the startup bottleneck,
 /// and holding every entry's bytes at once wasted RAM). Results come
 /// back in central-directory order. One unreadable entry is skipped
-/// instead of failing the pak.
-pub fn map_entries_parallel<T, F>(path: &Path, keep: impl Fn(&str) -> bool, map: F) -> Vec<T>
+/// instead of failing the pak; the skipped count says how many
+/// (unreadable, oversized, or in an unopenable pak) so an
+/// incomplete load is never silent.
+pub fn map_entries_parallel<T, F>(
+    path: &Path,
+    keep: impl Fn(&str) -> bool,
+    map: F,
+) -> (Vec<T>, usize)
 where
     T: Send,
     F: Fn(&str, &[u8]) -> T + Sync,
@@ -244,26 +250,35 @@ pub fn map_entries_parallel_budget<T, F>(
     keep: impl Fn(&str) -> bool,
     map: F,
     budget: usize,
-) -> Vec<T>
+) -> (Vec<T>, usize)
 where
     T: Send,
     F: Fn(&str, &[u8]) -> T + Sync,
 {
     let Ok(zip) = open_pak(path) else {
-        return Vec::new();
+        return (Vec::new(), 1);
     };
     let mut wanted: Vec<(usize, String)> = Vec::with_capacity(zip.len().min(8192));
+    let mut skipped = 0usize;
     for i in 0..zip.len() {
         let Ok(entry) = zip.by_index_data(i) else {
+            skipped += 1;
             continue;
         };
         if entry.is_dir() {
             continue;
         }
-        let Ok(raw_name) = entry.name() else { continue };
+        let Ok(raw_name) = entry.name() else {
+            skipped += 1;
+            continue;
+        };
         let name = normalized(&raw_name);
-        if keep(&name) && entry.size() <= MAX_PAK_ENTRY_BYTES {
-            wanted.push((i, name.into_owned()));
+        if keep(&name) {
+            if entry.size() <= MAX_PAK_ENTRY_BYTES {
+                wanted.push((i, name.into_owned()));
+            } else {
+                skipped += 1;
+            }
         }
     }
     drop(zip);
@@ -272,10 +287,24 @@ where
         .min(budget.max(1))
         .min(wanted.len().max(1));
     if threads <= 1 {
-        let Ok(entries) = read_entries_filtered(path, keep) else {
-            return Vec::new();
+        // Same per-entry skip as the parallel path: the old
+        // sequential branch failed the whole pak on one bad
+        // entry, so completeness depended on core count.
+        let Ok(mut zip) = open_pak(path) else {
+            return (Vec::new(), skipped + wanted.len());
         };
-        return entries.iter().map(|e| map(&e.name, &e.data)).collect();
+        let mut out = Vec::with_capacity(wanted.len());
+        for (index, name) in &wanted {
+            let data = zip
+                .by_index(*index)
+                .ok()
+                .and_then(|mut entry| read_capped(&mut entry).ok().flatten());
+            match data {
+                Some(data) => out.push(map(name, &data)),
+                None => skipped += 1,
+            }
+        }
+        return (out, skipped);
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     // Workers return (slot, value) pairs through their join handles
@@ -311,7 +340,8 @@ where
             .collect()
     });
     done.sort_by_key(|(slot, _)| *slot);
-    done.into_iter().map(|(_, value)| value).collect()
+    skipped += wanted.len() - done.len();
+    (done.into_iter().map(|(_, value)| value).collect(), skipped)
 }
 
 /// Streaming variant of [`read_entries_filtered`]: `on_entry` runs per
@@ -1037,6 +1067,37 @@ pub fn move_tree(src: &Path, dest: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_entries_counts_skipped_and_budget_parity() {
+        let dir = crate::util::temp_dir("pak-map-counted");
+        let pak = dir.join("x.pak");
+        let entries: Vec<(String, Vec<u8>)> = (0..20)
+            .map(|i| {
+                (
+                    format!("Libs/Tables/t{i}.xml"),
+                    format!("<x>{i}</x>").into_bytes(),
+                )
+            })
+            .collect();
+        write_pak(&pak, &entries).unwrap();
+        let (all, skipped) = map_entries_parallel(&pak, |_| true, |name, _| name.to_owned());
+        assert_eq!((all.len(), skipped), (20, 0));
+        // Sequential (budget 1) and parallel agree.
+        let (one, skipped_one) =
+            map_entries_parallel_budget(&pak, |_| true, |name, _| name.to_owned(), 1);
+        assert_eq!(one, all);
+        assert_eq!(skipped_one, 0);
+        // Unopenable pak is one skipped, not a clean empty.
+        let (none, skipped) = map_entries_parallel(
+            &dir.join("missing.pak"),
+            |_| true,
+            |name, _| name.to_owned(),
+        );
+        assert!(none.is_empty());
+        assert_eq!(skipped, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn pack_unpack_round_trip() {

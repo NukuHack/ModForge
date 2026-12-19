@@ -43,6 +43,7 @@ pub struct GameData {
     pub localizations: BTreeMap<Language, IndexMap<String, String>>,
     pub items: Vec<ModItem>,
     pub icons: Vec<Icon>,
+    pub load_warnings: Vec<String>,
 }
 
 impl Forge {
@@ -95,6 +96,8 @@ impl Forge {
     #[must_use]
     pub fn load_game_data_snapshot(user_config: &UserConfig) -> GameData {
         let game_dir = &user_config.game_dir;
+        let (items, skipped) =
+            load_items_inner(&crate::paths::data_dir(game_dir), GenericItems::Skip);
         GameData {
             config: load_game_config(game_dir),
             // Startup: configured language + English fallback only; the
@@ -103,13 +106,21 @@ impl Forge {
                 game_dir,
                 [user_config.language, Language::ENGLISH],
             ),
-            items: load_items_inner(&crate::paths::data_dir(game_dir), GenericItems::Skip),
+            items,
             // Java passed the pak file to a directory scanner, so base icons
             // never loaded; index IPL_GameData.pak directly.
             icons: index_icons_from_pak_mode(
                 &icons_pak(game_dir),
                 IconLoading::from_bool(user_config.load_all_icons),
             ),
+            load_warnings: if skipped > 0 {
+                vec![format!(
+                    "{skipped} base-game pak entr{} could not be read and were skipped — the load is incomplete",
+                    if skipped == 1 { "y" } else { "ies" }
+                )]
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -123,6 +134,7 @@ impl Forge {
         }
         self.game.items = data.items;
         self.game.icons = data.icons;
+        self.game.load_warnings = data.load_warnings;
         self.game_data_loaded = true;
     }
 

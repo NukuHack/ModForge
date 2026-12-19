@@ -388,7 +388,7 @@ the current path hurts, then a before/after number.
 | Discard-confirm clears all editors/forms regardless of pending action, flags cleared before action succeeds | M | Clear only what the specific PendingDiscard overwrites, after success; drop same-target exemptions |
 | Mod form applied before validation; export with duplicate id writes into other mod; export completion clears edits made during export | M | Validate incl. duplicate id first; dirty-generation snapshot at export start |
 | Folder name ≠ manifest `modid` split-brain: export/delete act on manifest-id folder | M | Decide canonical identity; warn/fix on scan |
-| Incomplete mod load silent, export prune deletes previously-good pak (`pak.rs` map_entries, `services/items.rs`, export prune) | M | Load diagnostics; export refuses/confirms on incomplete load; sequential vs parallel completeness must match |
+| Incomplete mod load: export prune deletes previously-good pak (export prune) | M | Skipped-entry count now surfaces as load warning toast (2026-12-19, sequential/parallel parity); remaining: export refuses/confirms on incomplete load |
 | Export destination collisions overwrite earlier paks (`data.pak` staged vs loose, bare vs `English/` Dialog voiceovers, sanitized-stem collisions) | M | Detect duplicate destinations across phases, error or merge deliberately |
 | Multi-mod archive install partial + same-modid roots overwrite (see archive atomicity below) | S–M | Validate/dedupe before placing |
 | Corrupt manifest load resets to defaults (save now refuses to overwrite an unparseable manifest; unknown fields patch-preserve) | M | Surface parse failure on load instead of the folder-name fallback |

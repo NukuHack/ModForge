@@ -38,7 +38,9 @@ pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
 #[must_use]
 pub fn index_icons_from_pak_mode(pak_path: &Path, loading: IconLoading) -> Vec<Icon> {
     let pak_name = os_string(pak_path.file_name());
-    map_entries_parallel(
+    // Skipped icons just don't render; the item load
+    // warning covers the pak being unreadable.
+    let (icons, _skipped) = map_entries_parallel(
         pak_path,
         |n| {
             crate::util::ends_with_ignore_case(n, ".dds")
@@ -51,10 +53,11 @@ pub fn index_icons_from_pak_mode(pak_path: &Path, loading: IconLoading) -> Vec<I
             path: ItemPath::new(Some(&pak_name), name),
             data: data.to_vec(),
         },
-    )
-    .into_iter()
-    .filter(|e| !stem_of(e.path.inner()).is_empty())
-    .collect()
+    );
+    icons
+        .into_iter()
+        .filter(|e| !stem_of(e.path.inner()).is_empty())
+        .collect()
 }
 
 #[must_use]

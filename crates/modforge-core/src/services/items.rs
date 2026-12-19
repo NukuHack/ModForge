@@ -507,6 +507,14 @@ fn start_row(
 /// Load items from every non-ignored `.pak` directly inside `data_dir`.
 #[must_use]
 pub fn load_items(data_dir: &Path) -> Vec<ModItem> {
+    load_items_counted(data_dir).0
+}
+
+/// [`load_items`] plus how many pak entries were skipped
+/// unreadable/oversized — an incomplete mod load must be
+/// visible before export prunes the previously-good pak.
+#[must_use]
+pub fn load_items_counted(data_dir: &Path) -> (Vec<ModItem>, usize) {
     load_items_inner(data_dir, GenericItems::Include)
 }
 
@@ -519,7 +527,7 @@ pub(super) fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> Vec<ModItem> {
+pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> (Vec<ModItem>, usize) {
     let paks: Vec<PathBuf> = sorted_dir_entries(data_dir)
         .into_iter()
         .filter(|p| {
@@ -546,13 +554,13 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> Vec<Mo
     // keeps the biggest paks (started first) fed.
     let outer = cores.min(2).min(paks.len().max(1));
     let inner_budget = (cores / outer.max(1)).max(1);
-    let parts: Vec<Vec<ModItem>> = if outer <= 1 || paks.len() <= 1 {
+    let parts: Vec<(Vec<ModItem>, usize)> = if outer <= 1 || paks.len() <= 1 {
         paks.iter()
             .map(|pak| load_pak_items(pak, generic, cores))
             .collect()
     } else {
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let mut done: Vec<(usize, Vec<ModItem>)> = std::thread::scope(|scope| {
+        let mut done: Vec<(usize, (Vec<ModItem>, usize))> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..outer)
                 .map(|_| {
                     scope.spawn(|| {
@@ -577,9 +585,14 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> Vec<Mo
                 .collect()
         });
         done.sort_by_key(|(slot, _)| *slot);
-        done.into_iter().map(|(_, items)| items).collect()
+        done.into_iter().map(|(_, part)| part).collect()
     };
-    merge_item_parts(parts, generic == GenericItems::Skip)
+    let skipped = parts.iter().map(|(_, n)| n).sum();
+    let parts = parts.into_iter().map(|(items, _)| items).collect();
+    (
+        merge_item_parts(parts, generic == GenericItems::Skip),
+        skipped,
+    )
 }
 
 /// Merge per-pak/per-entry item lists in order, dropping exact
@@ -635,9 +648,9 @@ fn base_game_table_entry(name: &str) -> bool {
 
 /// Parse one pak's XML tables: decompress+parse fused in parallel
 /// across cores, merged in entry order.
-fn load_pak_items(pak: &Path, generic: GenericItems, budget: usize) -> Vec<ModItem> {
+fn load_pak_items(pak: &Path, generic: GenericItems, budget: usize) -> (Vec<ModItem>, usize) {
     let pak_name = os_string(pak.file_name());
-    let parts = map_entries_parallel_budget(
+    let (parts, skipped) = map_entries_parallel_budget(
         pak,
         |n| {
             if generic == GenericItems::Include {
@@ -665,7 +678,10 @@ fn load_pak_items(pak: &Path, generic: GenericItems, budget: usize) -> Vec<ModIt
         },
         budget,
     );
-    merge_item_parts(parts, generic == GenericItems::Skip)
+    (
+        merge_item_parts(parts, generic == GenericItems::Skip),
+        skipped,
+    )
 }
 
 /// Deep-copy an item into another mod (path filename becomes base form).

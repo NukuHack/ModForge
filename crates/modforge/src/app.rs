@@ -2076,6 +2076,9 @@ impl App {
     /// Swap worker-loaded game data in + invalidate caches
     /// keyed on item/localization data.
     fn apply_game_data_loaded(&mut self, data: modforge_core::services::GameData) {
+        for warning in &data.load_warnings {
+            self.warn(warning.clone());
+        }
         if let Some(forge) = &mut self.forge {
             forge.apply_game_data(data);
         }
@@ -2086,6 +2089,9 @@ impl App {
     }
 
     fn apply_mods_loaded(&mut self, mods: Vec<ModData>, old: &[String]) {
+        for warning in mods.iter().flat_map(|m| &m.load_warnings) {
+            self.warn(warning.clone());
+        }
         if let Some(forge) = &mut self.forge {
             forge.apply_mods(mods);
         }

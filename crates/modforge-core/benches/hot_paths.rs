@@ -167,6 +167,7 @@ fn benches(c: &mut Criterion) {
                     sink.len()
                 },
             )
+            .0
             .iter()
             .sum::<usize>()
         });

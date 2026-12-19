@@ -171,7 +171,9 @@ pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
         }
     }
     for (pak, wanted) in &pak_wanted {
-        let found = crate::pak::map_entries_parallel(
+        // A skipped script only weakens the missing-refs
+        // list; it cannot corrupt anything.
+        let (found, _skipped) = crate::pak::map_entries_parallel(
             pak,
             |name| wanted.contains(&name.to_lowercase()),
             |name, data| {

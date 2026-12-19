@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::icons::load_mod_icons_mode;
 use super::icons::IconLoading;
-use super::items::load_items;
+use super::items::load_items_counted;
 
 // ── Manifest ──────────────────────────────────────────────────────────────
 
@@ -269,7 +269,15 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Opti
     let mut mod_data = load_mod_manifest(mod_path)?;
     mod_data.config = load_mod_config(mod_path);
     mod_data.localizations = load_game_localizations(&mod_path.to_string_lossy());
-    mod_data.items = load_items(&mod_path.join("Data"));
+    let (items, skipped) = load_items_counted(&mod_path.join("Data"));
+    mod_data.items = items;
+    if skipped > 0 {
+        mod_data.load_warnings.push(format!(
+            "{skipped} pak entr{} in mod {} could not be read and were skipped — the load is incomplete",
+            if skipped == 1 { "y" } else { "ies" },
+            mod_data.id
+        ));
+    }
     mod_data.icons = load_mod_icons_mode(&mod_path.join("Data"), loading);
     Some(mod_data)
 }

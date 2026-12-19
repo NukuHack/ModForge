@@ -995,6 +995,10 @@ pub struct ModData {
     pub mod_version: String,
     pub created_on: String,
     pub modifies_level: bool,
+    /// Load problems worth showing (skipped unreadable pak
+    /// entries): an incomplete load must not look clean,
+    /// especially before export prunes stale paks.
+    pub load_warnings: Vec<String>,
 }
 
 impl ModData {

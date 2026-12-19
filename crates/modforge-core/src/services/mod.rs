@@ -21,7 +21,10 @@ pub use icons::{
     icon_rgba_by_id, index_icons_from_pak, index_icons_from_pak_mode, load_mod_icons_mode,
     IconLoading, FALLBACK_ICON_ID,
 };
-pub use items::{deep_copy_item, load_items, output_file, read_items_from_xml, write_mod_items};
+pub use items::{
+    deep_copy_item, load_items, load_items_counted, output_file, read_items_from_xml,
+    write_mod_items,
+};
 pub use manifest::{
     load_mod, load_mod_manifest, load_mod_with_icon_loading, parse_manifest, render_manifest,
     write_manifest,

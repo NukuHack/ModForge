@@ -611,7 +611,7 @@ fn pak_random_and_mutated_never_panics() {
                 }
             },
         );
-        let mapped = modforge_core::pak::map_entries_parallel(
+        let (mapped, _skipped) = modforge_core::pak::map_entries_parallel(
             &case,
             |_| true,
             |name, data| (name.len(), data.len()),
