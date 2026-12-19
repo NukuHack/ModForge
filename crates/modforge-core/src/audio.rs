@@ -65,7 +65,12 @@ impl CollectedAudio {
     }
 }
 
-fn is_audio(name: &str) -> bool {
+/// Playable audio (what rodio decodes here): the one
+/// predicate the collector and the Items relation
+/// classifier share (was re-derived as `.ogg`/`.wav`
+/// ends-with checks in the GUI).
+#[must_use]
+pub fn is_playable_audio(name: &str) -> bool {
     crate::util::ends_with_ignore_case(name, ".ogg")
         || crate::util::ends_with_ignore_case(name, ".wav")
 }
@@ -81,7 +86,7 @@ fn is_audio(name: &str) -> bool {
 pub fn collect_audio(root: &Path) -> (Vec<CollectedAudio>, usize) {
     crate::pak::collect_kind(
         root,
-        is_audio,
+        is_playable_audio,
         &|path, inner| {
             std::fs::metadata(path).ok().map(|meta| CollectedAudio {
                 inner,
@@ -103,7 +108,7 @@ fn collect_audio_from_pak(pak: &Path, out: &mut Vec<CollectedAudio>) -> usize {
         return 1;
     };
     for (inner, size) in index {
-        if is_audio(&inner) {
+        if is_playable_audio(&inner) {
             out.push(CollectedAudio {
                 inner,
                 source: source.clone(),

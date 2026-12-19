@@ -32,13 +32,6 @@ OPTIONS (convert):
       --delete     delete the source files after a successful conversion
 ";
 
-/// Conversion direction (was `importer: bool`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TexDirection {
-    Convert,
-    Import,
-}
-
 /// CLI failure split, same as the main CLI: usage errors
 /// exit 2, runtime failures exit 1. Tex used to exit 2 for
 /// everything, so scripts could not tell a typo from a
@@ -104,8 +97,8 @@ fn run(args: &[String]) -> Result<ExitCode, CliError> {
             Ok(ExitCode::SUCCESS)
         }
         Some("info") => info(args.get(1).ok_or_else(|| usage("info needs a file"))?),
-        Some("convert") => convert_cmd(&args[1..], TexDirection::Convert),
-        Some("import") => convert_cmd(&args[1..], TexDirection::Import),
+        Some("convert") => convert_cmd(&args[1..], modforge_core::image::KcdDirection::Exporter),
+        Some("import") => convert_cmd(&args[1..], modforge_core::image::KcdDirection::Importer),
         Some(other) => Err(usage(format!("unknown command '{other}' (try --help)"))),
     }
 }
@@ -126,7 +119,10 @@ fn info(path: &str) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, CliError> {
+fn convert_cmd(
+    args: &[String],
+    direction: modforge_core::image::KcdDirection,
+) -> Result<ExitCode, CliError> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut recursive = false;
@@ -159,66 +155,37 @@ fn convert_cmd(args: &[String], direction: TexDirection) -> Result<ExitCode, Cli
             input.display()
         ))));
     }
-    if input.is_dir() {
-        let run_batch = if direction == TexDirection::Import {
-            convert::import_batch
-        } else {
-            convert::batch
-        };
-        let results = run_batch(&input, output.as_deref(), &opts, recursive)?;
-        let mut failed = 0;
-        for (file, r) in &results {
-            match r {
-                Ok(out) => {
-                    if let Some(p) = out.last() {
-                        println!("ok    {} -> {}", file.display(), p.display());
-                    } else {
-                        println!("ok    {} -> ", file.display());
+    // One core dispatch; this is only the CLI formatter.
+    match modforge_core::tex::run(direction, &input, output, &mut opts, recursive)? {
+        modforge_core::tex::TexOutcome::Batch(results) => {
+            let mut failed = 0;
+            for (file, r) in &results {
+                match r {
+                    Ok(out) => {
+                        if let Some(p) = out.last() {
+                            println!("ok    {} -> {}", file.display(), p.display());
+                        } else {
+                            println!("ok    {} -> ", file.display());
+                        }
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("FAIL  {}: {e}", file.display());
                     }
                 }
-                Err(e) => {
-                    failed += 1;
-                    eprintln!("FAIL  {}: {e}", file.display());
-                }
             }
+            println!("{} converted, {} failed", results.len() - failed, failed);
+            Ok(if failed == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
         }
-        println!("{} converted, {} failed", results.len() - failed, failed);
-        return Ok(if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::from(1)
-        });
-    }
-    match output {
-        Some(o)
-            if o.extension().is_some_and(|e| {
-                if direction == TexDirection::Import {
-                    e.eq_ignore_ascii_case("dds")
-                } else {
-                    e.eq_ignore_ascii_case("tif")
-                        || e.eq_ignore_ascii_case("tiff")
-                        || e.eq_ignore_ascii_case("png")
-                }
-            }) =>
-        {
-            opts.output = convert::Output::File(o);
-        }
-        Some(o) => opts.output = convert::Output::Dir(o),
-        None => {}
-    }
-    let run_one = if direction == TexDirection::Import {
-        convert::import
-    } else {
-        convert::convert
-    };
-    let result = run_one(&input, &opts);
-    match result {
-        Ok(out) => {
+        modforge_core::tex::TexOutcome::Single(out) => {
             for f in out {
                 println!("wrote {}", f.display());
             }
             Ok(ExitCode::SUCCESS)
         }
-        Err(e) => Err(CliError::from(e)),
     }
 }

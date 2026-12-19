@@ -179,24 +179,17 @@ impl App {
                 },
                 ..Default::default()
             };
-            let result: Result<Vec<String>, modforge_core::error::Error> = (|| {
-                if input.is_dir() {
-                    let results = if prefs.direction == modforge_core::image::KcdDirection::Importer
-                    {
-                        modforge_core::tex::convert::import_batch(
-                            &input,
-                            Some(&output),
-                            &opts,
-                            prefs.recursive,
-                        )
-                    } else {
-                        modforge_core::tex::convert::batch(
-                            &input,
-                            Some(&output),
-                            &opts,
-                            prefs.recursive,
-                        )
-                    }?;
+            // One core dispatch; this only formats the log.
+            // Batch failures keep their per-file lines (the old
+            // GUI dispatch dropped them on any failure).
+            let result: Result<Vec<String>, String> = match modforge_core::tex::run(
+                prefs.direction,
+                &input,
+                Some(output),
+                &mut opts,
+                prefs.recursive,
+            ) {
+                Ok(modforge_core::tex::TexOutcome::Batch(results)) => {
                     let mut lines = Vec::new();
                     let mut failed = 0;
                     for (file, r) in &results {
@@ -209,44 +202,18 @@ impl App {
                         }
                     }
                     if failed > 0 {
-                        return Err(modforge_core::error::Error::msg(format!(
-                            "{failed} file(s) failed"
-                        )));
+                        log.extend(lines);
+                        Err(format!("{failed} file(s) failed"))
+                    } else {
+                        Ok(lines)
                     }
-                    Ok(lines)
-                } else if input.is_file() {
-                    let out_ext = output
-                        .extension()
-                        .map(|e| e.to_string_lossy().to_lowercase())
-                        .unwrap_or_default();
-                    let single_file =
-                        if prefs.direction == modforge_core::image::KcdDirection::Importer {
-                            out_ext == "dds"
-                        } else {
-                            out_ext == "tif" || out_ext == "tiff" || out_ext == "png"
-                        };
-                    opts.output = if single_file {
-                        modforge_core::tex::convert::Output::File(output)
-                    } else {
-                        modforge_core::tex::convert::Output::Dir(output)
-                    };
-                    let written = if prefs.direction == modforge_core::image::KcdDirection::Importer
-                    {
-                        modforge_core::tex::convert::import(&input, &opts)
-                    } else {
-                        modforge_core::tex::convert::convert(&input, &opts)
-                    }?;
-                    Ok(written
-                        .iter()
-                        .map(|p| format!("wrote {}", p.display()))
-                        .collect())
-                } else {
-                    Err(modforge_core::error::Error::msg(format!(
-                        "Input path is not a file or a directory: {}",
-                        prefs.input
-                    )))
                 }
-            })();
+                Ok(modforge_core::tex::TexOutcome::Single(written)) => Ok(written
+                    .iter()
+                    .map(|p| format!("wrote {}", p.display()))
+                    .collect()),
+                Err(e) => Err(e.to_string()),
+            };
             let outcome = match result {
                 Ok(lines) => {
                     log.extend(lines);
