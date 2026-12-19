@@ -396,6 +396,35 @@ mod tests {
     }
 
     #[test]
+    fn starting_inventory_only_export_packs_and_survives_reexport() {
+        // No items at all, only the starting-inventory
+        // sidecar: export must still pack the preset table
+        // (was a silent no-op that pruned the old pak).
+        let (dir, game) = game_fixture("export-starting-inventory");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        crate::mods::starting_inventory_write(&mod_dir, &["apple".into()]).unwrap();
+        let m = my_mod();
+        assert!(m.items.is_empty());
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        let pak = mod_dir.join("Data/my_mod.pak");
+        assert!(pak.exists(), "inventory-only export wrote no pak");
+        let entries = read_entries(&pak).unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.name.ends_with("InventoryPreset__my_mod.xml")),
+            "{:?}",
+            entries.iter().map(|e| &e.name).collect::<Vec<_>>()
+        );
+        // Second export must not prune it as stale.
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        assert!(pak.exists(), "re-export pruned the inventory pak");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn localization_export_keeps_user_loose_files() {
         let (dir, game) = game_fixture("export-loc-notes");
         let config = dir.join("config");

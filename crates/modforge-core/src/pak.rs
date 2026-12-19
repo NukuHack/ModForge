@@ -733,6 +733,141 @@ pub fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// A collected Browser-kind row: display source + inner path,
+/// the two fields every kind sorts and searches by.
+pub trait Collected {
+    fn source(&self) -> &str;
+    fn inner(&self) -> &str;
+}
+
+fn sort_collected<T: Collected>(out: &mut [T]) {
+    out.sort_by(|a, b| {
+        a.source()
+            .bytes()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.source().bytes().map(|c| c.to_ascii_lowercase()))
+            .then_with(|| {
+                a.inner()
+                    .bytes()
+                    .map(|c| c.to_ascii_lowercase())
+                    .cmp(b.inner().bytes().map(|c| c.to_ascii_lowercase()))
+            })
+    });
+}
+
+/// The one loose+pak collector behind the Browser kinds
+/// (audio, .adb, .mtl — three hand-copied twins before):
+/// a single kind file, a single `.pak`, or a directory tree
+/// (loose kind files plus kind entries inside every `.pak`,
+/// recursively — a game `Data/` folder works). Paks run in
+/// parallel across cores, largest first; entries sequential
+/// per pak. Sorted by location. Returns the rows plus how
+/// many sources were skipped as unreadable/unparseable —
+/// a nonexistent root counts as one skipped source, never
+/// an empty success, and a panicking worker's unfinished
+/// tasks count as skipped instead of vanishing.
+pub fn collect_kind<T: Collected + Send>(
+    root: &Path,
+    is_kind: fn(&str) -> bool,
+    loose: &(dyn Fn(&Path, String) -> Option<T> + Sync),
+    from_pak: &(dyn Fn(&Path, &mut Vec<T>) -> usize + Sync),
+) -> (Vec<T>, usize) {
+    if !root.exists() {
+        return (Vec::new(), 1);
+    }
+    let mut out = Vec::new();
+    let mut skipped = 0usize;
+    if root.is_file() {
+        if is_kind(&root.to_string_lossy()) {
+            let inner = root
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            if let Some(row) = loose(root, inner) {
+                out.push(row);
+            }
+        } else {
+            skipped += from_pak(root, &mut out);
+        }
+        if out.is_empty() && skipped == 0 {
+            skipped = 1;
+        }
+        sort_collected(&mut out);
+        return (out, skipped);
+    }
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    files.sort();
+    enum Task {
+        Pak(PathBuf),
+        Loose(PathBuf),
+    }
+    let mut tasks: Vec<(u64, Task)> = Vec::new();
+    for path in files {
+        let name = path.to_string_lossy();
+        if is_kind(&name) {
+            tasks.push((0, Task::Loose(path)));
+        } else if crate::util::ends_with_ignore_case(&name, ".pak") {
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            tasks.push((size, Task::Pak(path)));
+        }
+    }
+    tasks.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+    let task_count = tasks.len();
+    let root = root.to_path_buf();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(task_count.max(1));
+    let results: Vec<(Vec<T>, usize)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((_, task)) = tasks.get(slot) else {
+                            break;
+                        };
+                        let mut entries = Vec::new();
+                        let skipped = match task {
+                            Task::Pak(path) => from_pak(path, &mut entries),
+                            Task::Loose(path) => {
+                                let inner = path
+                                    .strip_prefix(&root)
+                                    .unwrap_or(path)
+                                    .to_string_lossy()
+                                    .replace('\\', "/");
+                                match loose(path, inner) {
+                                    Some(row) => {
+                                        entries.push(row);
+                                        0
+                                    }
+                                    None => 1,
+                                }
+                            }
+                        };
+                        mine.push((entries, skipped));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    // A panicked worker drops its unfinished tasks; count
+    // them skipped instead of reporting a clean partial load.
+    skipped += task_count.saturating_sub(results.len());
+    for (entries, task_skipped) in results {
+        out.extend(entries);
+        skipped += task_skipped;
+    }
+    sort_collected(&mut out);
+    (out, skipped)
+}
+
 /// True when any existing component of `target` below `base`
 /// (excluding `base` itself, which the caller chose) is a
 /// symlink/junction — writing through it would escape `base`.
@@ -1167,7 +1302,7 @@ mod tests {
 // ── Pak merging with conflict resolution ─────────────────────────────────
 
 /// One source's version of a merged entry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct MergeCandidate {
     pub source: usize,
     pub size: usize,
@@ -1212,9 +1347,11 @@ pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
 
 impl MergePlan {
     fn same_content(candidates: &[MergeCandidate]) -> bool {
-        candidates
-            .first()
-            .is_some_and(|first| candidates.iter().all(|c| c.hash == first.hash))
+        candidates.first().is_some_and(|first| {
+            candidates
+                .iter()
+                .all(|c| c.hash == first.hash && c.size == first.size)
+        })
     }
     /// Entries whose candidates differ in content.
     #[must_use]
@@ -1268,25 +1405,54 @@ pub fn execute_merge<S: std::hash::BuildHasher>(
                 .join(", ")
         )));
     }
-    // winner source per entry
-    let mut wanted: std::collections::BTreeMap<usize, Vec<&String>> =
+    // Winner per entry, re-validated against the plan: a
+    // choice naming a non-candidate source used to panic on
+    // plan.sources[winner] or silently drop the entry.
+    let mut wanted: std::collections::BTreeMap<usize, Vec<(&String, MergeCandidate)>> =
         std::collections::BTreeMap::new();
     for (key, candidates) in &plan.entries {
         let winner = choices
             .get(key)
             .copied()
             .unwrap_or_else(|| candidates.first().map_or(0, |c| c.source));
-        wanted.entry(winner).or_default().push(key);
+        let Some(candidate) = candidates.iter().find(|c| c.source == winner) else {
+            return Err(Error::msg(format!(
+                "merge choice for {key} names source {winner}, which does not contain it"
+            )));
+        };
+        wanted.entry(winner).or_default().push((key, *candidate));
     }
     let mut merged: Vec<(String, Vec<u8>)> = Vec::new();
     for (source, keys) in wanted {
-        let key_set: std::collections::HashSet<&str> = keys.iter().map(|k| k.as_str()).collect();
-        for entry in read_entries(&plan.sources[source])? {
+        let Some(path) = plan.sources.get(source) else {
+            return Err(Error::msg(format!("merge plan has no source {source}")));
+        };
+        let mut remaining: std::collections::HashMap<&str, MergeCandidate> =
+            keys.iter().map(|(k, c)| (k.as_str(), *c)).collect();
+        for entry in read_entries(path)? {
             let key = entry.name.to_lowercase();
-            if key_set.contains(key.as_str()) {
-                let display = plan.display_names.get(&key).cloned().unwrap_or(entry.name);
-                merged.push((display, entry.data));
+            let Some(candidate) = remaining.remove(key.as_str()) else {
+                continue;
+            };
+            // Source changed since planning: never ship bytes
+            // the plan did not analyze.
+            if entry.data.len() != candidate.size || fnv1a(&entry.data) != candidate.hash {
+                return Err(Error::msg(format!(
+                    "merge source {} entry {key} changed since planning; re-analyze",
+                    path.display()
+                )));
             }
+            let display = plan.display_names.get(&key).cloned().unwrap_or(entry.name);
+            merged.push((display, entry.data));
+        }
+        if !remaining.is_empty() {
+            let mut missing: Vec<&str> = remaining.keys().copied().collect();
+            missing.sort_unstable();
+            return Err(Error::msg(format!(
+                "merge source {} no longer contains: {}",
+                path.display(),
+                missing.join(", ")
+            )));
         }
     }
     merged.sort_by_cached_key(|a| a.0.to_lowercase());
@@ -1345,6 +1511,31 @@ mod merge_tests {
             .find(|e| e.name.eq_ignore_ascii_case("libs/tables/perk.xml"))
             .unwrap();
         assert_eq!(perk.data, b"from-b");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_execute_revalidates_plan() {
+        let dir = crate::util::temp_dir("merge-revalidate");
+        let a = dir.join("a.pak");
+        let b = dir.join("b.pak");
+        write_pak(&a, &[("x.txt".into(), b"from-a".to_vec())]).unwrap();
+        write_pak(&b, &[("x.txt".into(), b"from-b".to_vec())]).unwrap();
+        let plan = plan_merge(&[a, b.clone()]).unwrap();
+        let dest = dir.join("merged.pak");
+        // Winner that is not a candidate: error, not panic/drop.
+        let bad = std::collections::HashMap::from([("x.txt".to_owned(), 9usize)]);
+        let _ = execute_merge(&plan, &bad, &dest).unwrap_err();
+        assert!(!dest.exists());
+        // Source mutated after planning: error, no dest.
+        write_pak(&b, &[("x.txt".into(), b"tampered!".to_vec())]).unwrap();
+        let choice = std::collections::HashMap::from([("x.txt".to_owned(), 1usize)]);
+        let _ = execute_merge(&plan, &choice, &dest).unwrap_err();
+        assert!(!dest.exists());
+        // Entry vanished after planning: error, no dest.
+        write_pak(&b, &[("y.txt".into(), b"other".to_vec())]).unwrap();
+        let _ = execute_merge(&plan, &choice, &dest).unwrap_err();
+        assert!(!dest.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

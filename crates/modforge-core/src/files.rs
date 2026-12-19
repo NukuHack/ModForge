@@ -87,6 +87,18 @@ impl IndexedFile {
         }
     }
 
+    /// Same file as `other`, without building location
+    /// strings: loose paths compare directly, pak entries by
+    /// source + inner path.
+    #[must_use]
+    pub fn same_location(&self, other: &Self) -> bool {
+        match (&self.loose, &other.loose) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.source == other.source && self.inner == other.inner,
+            _ => false,
+        }
+    }
+
     /// Extension without the dot, as written ("" when none).
     /// Split-DDS parts (`x.dds.1`) report `dds.*`.
     #[must_use]
@@ -232,6 +244,10 @@ fn kind_of(inner: &str) -> &'static str {
 /// lowercased key strings allocated per row) was seconds of
 /// the load.
 pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
+    if !root.exists() {
+        // A typo'd path is one skipped source, not an empty index.
+        return (Vec::new(), 1);
+    }
     if root.is_file() {
         if crate::util::ends_with_ignore_case(&root.to_string_lossy(), ".pak")
             || crate::util::ends_with_ignore_case(&root.to_string_lossy(), ".zip")
@@ -333,7 +349,9 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
     for (slot, entries, pak_skipped) in partials.into_iter().flatten() {
         results[slot] = Some((entries, pak_skipped));
     }
-    let mut skipped = 0usize;
+    // Slots left empty are paks a panicking worker never
+    // finished: count them skipped, never silently partial.
+    let mut skipped = results.iter().filter(|r| r.is_none()).count();
     // `files` was sorted, so paks are already in source order.
     for (entries, pak_skipped) in results.into_iter().flatten() {
         out.extend(entries);
@@ -594,6 +612,10 @@ mod tests {
         assert_eq!(read_indexed(perk).unwrap(), b"<database/>");
         let tbl = index.iter().find(|f| f.extension() == "tbl").unwrap();
         assert_eq!(tbl.kind(), "Binary table");
+
+        // Nonexistent root: skipped, not an empty index.
+        let (none, skipped) = collect_file_index(&dir.join("no-such-place"));
+        assert_eq!((none.len(), skipped), (0, 1));
 
         // Data root directly.
         let (index, _) = collect_file_index(&data);

@@ -26,6 +26,15 @@ pub struct CollectedAudio {
     pub size: u64,
 }
 
+impl crate::pak::Collected for CollectedAudio {
+    fn source(&self) -> &str {
+        &self.source
+    }
+    fn inner(&self) -> &str {
+        &self.inner
+    }
+}
+
 impl CollectedAudio {
     /// `source:inner`, or just `inner` for loose files.
     #[must_use]
@@ -61,21 +70,6 @@ fn is_audio(name: &str) -> bool {
         || crate::util::ends_with_ignore_case(name, ".wav")
 }
 
-fn sort_collected(out: &mut [CollectedAudio]) {
-    out.sort_by(|a, b| {
-        a.source
-            .bytes()
-            .map(|c| c.to_ascii_lowercase())
-            .cmp(b.source.bytes().map(|c| c.to_ascii_lowercase()))
-            .then_with(|| {
-                a.inner
-                    .bytes()
-                    .map(|c| c.to_ascii_lowercase())
-                    .cmp(b.inner.bytes().map(|c| c.to_ascii_lowercase()))
-            })
-    });
-}
-
 /// Collect every playable audio file under `root`: a single
 /// `.ogg`/`.wav` file, a single `.pak`, or a directory tree
 /// (loose files plus audio entries inside every `.pak`,
@@ -85,100 +79,20 @@ fn sort_collected(out: &mut [CollectedAudio]) {
 /// the files plus how many paks were unreadable.
 #[must_use]
 pub fn collect_audio(root: &Path) -> (Vec<CollectedAudio>, usize) {
-    let mut out = Vec::new();
-    let mut skipped = 0usize;
-    if root.is_file() {
-        if is_audio(&root.to_string_lossy()) {
-            if let Ok(meta) = std::fs::metadata(root) {
-                out.push(CollectedAudio {
-                    inner: root
-                        .file_name()
-                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-                    source: String::new(),
-                    pak: None,
-                    loose: Some(root.to_path_buf()),
-                    size: meta.len(),
-                });
-            }
-        } else {
-            skipped += collect_audio_from_pak(root, &mut out);
-        }
-        if out.is_empty() && skipped == 0 {
-            skipped = 1;
-        }
-        sort_collected(&mut out);
-        return (out, skipped);
-    }
-    let mut files = Vec::new();
-    crate::pak::collect_files(root, &mut files);
-    files.sort();
-    enum Task {
-        Pak(PathBuf),
-        Loose(PathBuf),
-    }
-    let mut tasks: Vec<(u64, Task)> = Vec::new();
-    for path in files {
-        let name = path.to_string_lossy();
-        if is_audio(&name) {
-            tasks.push((0, Task::Loose(path)));
-        } else if crate::util::ends_with_ignore_case(&name, ".pak") {
-            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-            tasks.push((size, Task::Pak(path)));
-        }
-    }
-    tasks.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
-    let root = root.to_path_buf();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(tasks.len().max(1));
-    let results: Vec<(Vec<CollectedAudio>, usize)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((_, task)) = tasks.get(slot) else {
-                            break;
-                        };
-                        let mut entries = Vec::new();
-                        let skipped = match task {
-                            Task::Pak(path) => collect_audio_from_pak(path, &mut entries),
-                            Task::Loose(path) => {
-                                if let Ok(meta) = std::fs::metadata(path) {
-                                    entries.push(CollectedAudio {
-                                        inner: path
-                                            .strip_prefix(&root)
-                                            .unwrap_or(path)
-                                            .to_string_lossy()
-                                            .replace('\\', "/"),
-                                        source: String::new(),
-                                        pak: None,
-                                        loose: Some(path.clone()),
-                                        size: meta.len(),
-                                    });
-                                }
-                                0
-                            }
-                        };
-                        mine.push((entries, skipped));
-                    }
-                    mine
-                })
+    crate::pak::collect_kind(
+        root,
+        is_audio,
+        &|path, inner| {
+            std::fs::metadata(path).ok().map(|meta| CollectedAudio {
+                inner,
+                source: String::new(),
+                pak: None,
+                loose: Some(path.to_path_buf()),
+                size: meta.len(),
             })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
-    for (entries, task_skipped) in results {
-        out.extend(entries);
-        skipped += task_skipped;
-    }
-    sort_collected(&mut out);
-    (out, skipped)
+        },
+        &collect_audio_from_pak,
+    )
 }
 
 fn collect_audio_from_pak(pak: &Path, out: &mut Vec<CollectedAudio>) -> usize {
@@ -272,6 +186,12 @@ mod tests {
         assert_eq!((one.len(), skipped), (1, 0));
         let (one, skipped) = collect_audio(&dir.join("English.pak"));
         assert_eq!((one.len(), skipped), (2, 0));
+        // Nonexistent root: skipped, not empty success. The
+        // shared collector gives .adb/.mtl the same contract.
+        let (none, skipped) = collect_audio(&dir.join("no-such-place"));
+        assert_eq!((none.len(), skipped), (0, 1));
+        assert_eq!(crate::adb::collect_adbs(&dir.join("nope")).1, 1);
+        assert_eq!(crate::material::collect_materials(&dir.join("nope")).1, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

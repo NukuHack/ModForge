@@ -1372,6 +1372,15 @@ pub struct CollectedAdb {
     pub db: AnimDb,
 }
 
+impl crate::pak::Collected for CollectedAdb {
+    fn source(&self) -> &str {
+        &self.source
+    }
+    fn inner(&self) -> &str {
+        &self.inner
+    }
+}
+
 impl CollectedAdb {
     /// `source:inner`, or just `inner` for loose files.
     #[must_use]
@@ -1406,21 +1415,6 @@ fn is_adb(name: &str) -> bool {
     crate::util::ends_with_ignore_case(name, ".adb")
 }
 
-fn sort_collected(out: &mut [CollectedAdb]) {
-    out.sort_by(|a, b| {
-        a.source
-            .bytes()
-            .map(|c| c.to_ascii_lowercase())
-            .cmp(b.source.bytes().map(|c| c.to_ascii_lowercase()))
-            .then_with(|| {
-                a.inner
-                    .bytes()
-                    .map(|c| c.to_ascii_lowercase())
-                    .cmp(b.inner.bytes().map(|c| c.to_ascii_lowercase()))
-            })
-    });
-}
-
 /// Collect every parseable `.adb` under `root`: a single `.adb`
 /// file, a single `.pak`, or a directory tree (loose files plus
 /// `.adb` entries inside every `.pak`, recursively — a game
@@ -1432,110 +1426,23 @@ fn sort_collected(out: &mut [CollectedAdb]) {
 /// as unreadable/unparseable.
 #[must_use]
 pub fn collect_adbs(root: &std::path::Path) -> (Vec<CollectedAdb>, usize) {
-    let mut out = Vec::new();
-    let mut skipped = 0usize;
-    if root.is_file() {
-        if is_adb(&root.to_string_lossy()) {
-            if let Ok(bytes) = std::fs::read(root)
-                && let Some(db) = AnimDb::parse(&bytes)
-            {
-                out.push(CollectedAdb {
-                    inner: root
-                        .file_name()
-                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-                    source: String::new(),
-                    loose: Some(root.to_path_buf()),
-                    pak: None,
-                    size: bytes.len() as u64,
-                    db,
-                });
-            }
-        } else {
-            skipped += collect_adb_from_pak(root, &mut out);
-        }
-        if out.is_empty() && skipped == 0 {
-            skipped = 1;
-        }
-        sort_collected(&mut out);
-        return (out, skipped);
-    }
-    let mut files = Vec::new();
-    crate::pak::collect_files(root, &mut files);
-    files.sort();
-    enum Task {
-        Pak(std::path::PathBuf),
-        Loose(std::path::PathBuf),
-    }
-    let mut tasks: Vec<(u64, Task)> = Vec::new();
-    for path in files {
-        let name = path.to_string_lossy();
-        if is_adb(&name) {
-            tasks.push((0, Task::Loose(path)));
-        } else if crate::util::ends_with_ignore_case(&name, ".pak") {
-            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-            tasks.push((size, Task::Pak(path)));
-        }
-    }
-    tasks.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
-    let root = root.to_path_buf();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(tasks.len().max(1));
-    let results: Vec<(Vec<CollectedAdb>, usize)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((_, task)) = tasks.get(slot) else {
-                            break;
-                        };
-                        let mut entries = Vec::new();
-                        let skipped = match task {
-                            Task::Pak(path) => collect_adb_from_pak(path, &mut entries),
-                            Task::Loose(path) => {
-                                let parsed = std::fs::read(path).ok().and_then(|bytes| {
-                                    AnimDb::parse(&bytes).map(|db| (bytes.len() as u64, db))
-                                });
-                                match parsed {
-                                    Some((size, db)) => {
-                                        entries.push(CollectedAdb {
-                                            inner: path
-                                                .strip_prefix(&root)
-                                                .unwrap_or(path)
-                                                .to_string_lossy()
-                                                .replace('\\', "/"),
-                                            source: String::new(),
-                                            loose: Some(path.clone()),
-                                            pak: None,
-                                            size,
-                                            db,
-                                        });
-                                        0
-                                    }
-                                    None => 1,
-                                }
-                            }
-                        };
-                        mine.push((entries, skipped));
-                    }
-                    mine
-                })
+    crate::pak::collect_kind(
+        root,
+        is_adb,
+        &|path, inner| {
+            let bytes = std::fs::read(path).ok()?;
+            let db = AnimDb::parse(&bytes)?;
+            Some(CollectedAdb {
+                inner,
+                source: String::new(),
+                loose: Some(path.to_path_buf()),
+                pak: None,
+                size: bytes.len() as u64,
+                db,
             })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
-    for (entries, task_skipped) in results {
-        out.extend(entries);
-        skipped += task_skipped;
-    }
-    sort_collected(&mut out);
-    (out, skipped)
+        },
+        &collect_adb_from_pak,
+    )
 }
 
 fn collect_adb_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedAdb>) -> usize {
