@@ -376,6 +376,7 @@ pub enum Check {
     Value,
     Balance,
     Duplicate,
+    Manifest,
 }
 
 impl Check {
@@ -392,6 +393,7 @@ impl Check {
             Check::Value => "Value",
             Check::Balance => "Balance",
             Check::Duplicate => "Duplicate",
+            Check::Manifest => "Manifest",
         }
     }
 }

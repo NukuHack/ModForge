@@ -17,7 +17,6 @@ TODOs — don't start them without the gate.
 | Item | Effort | Gate / done means |
 |---|---|---|
 | PTF checker: flag 0-byte vanilla-named `Libs/Tables/**/*.tbl` and full-file table overrides in imported paks/loose mods, offer in-place fix (detail below) | M | Fixture paks per class; fix never rewrites silently |
-| Manifest check: warn when `supports` is widened past the game version a mod was made for, especially with the above | S | Warning shown before install/export |
 | PTF converter: full-file override → patched table with only differing rows/attrs (Warbox "Save Patch" is the reference; modding.wiki PTF guide) | M | 🎮 Converted mod loads *and applies*; delete-all-rows question answered first (below) |
 | Real binary `.tbl` writer: reverse format from vanilla `.tbl`/XML pairs, round-trip, generate valid (incl. empty) tables | L | 🎮 Only route making a vanilla-named override certainly apply; also load-time optimisation |
 

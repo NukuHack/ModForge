@@ -89,6 +89,29 @@ pub struct Finding {
 pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
     let catalog = ItemCatalog::load(Path::new(game_dir));
     let mut findings = Vec::new();
+    // A supports wildcard covering future minor versions
+    // (1.*, *) claims the mod works on game versions it was
+    // never tested on; that is how the anyperk repackage
+    // enabled a crasher on 1.5.6. Warn before export.
+    for version in &mod_data.supports_game_versions {
+        let v = version.trim();
+        let broad = v == "*"
+            || v.strip_suffix('*')
+                .is_some_and(|prefix| prefix.trim_end_matches('.').split('.').count() <= 1);
+        if broad {
+            findings.push(Finding {
+                item_id: None,
+                issue: Issue {
+                    severity: Severity::Warning,
+                    check: Check::Manifest,
+                    message: format!(
+                        "supports '{v}' claims every future game version; pin it to the version this mod was made for (e.g. 1.5.*) unless it was tested on newer"
+                    ),
+                    attribute: None,
+                },
+            });
+        }
+    }
     // Structural checks beyond Libs/Tables schema validation:
     // they need no game data, so they run even when the catalog
     // cannot load. Warnings first (domain forgiveness: made-up
@@ -236,5 +259,22 @@ mod tests {
             messages.iter().any(|m| m.contains("no image data")),
             "{messages:?}"
         );
+    }
+    #[test]
+    fn broad_supports_wildcard_warns() {
+        let mut m = ModData::new("my_mod", "My Mod", "", "tester", "1.0", "2026");
+        for (supports, warns) in [
+            (vec!["1.*"], true),
+            (vec!["*"], true),
+            (vec!["1*"], true),
+            (vec!["1.5.*"], false),
+            (vec!["1.5.6"], false),
+            (vec!["1.1.*", "1.5.*"], false),
+        ] {
+            m.supports_game_versions = supports.iter().map(ToString::to_string).collect();
+            let findings = check_mod_items(&m, "/nonexistent-game-dir");
+            let warned = findings.iter().any(|f| f.issue.check == Check::Manifest);
+            assert_eq!(warned, warns, "{supports:?}");
+        }
     }
 }
