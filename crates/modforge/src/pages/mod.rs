@@ -101,6 +101,7 @@ pub struct AudioState {
     /// Source the current entries were loaded from; selector
     /// changes only move `source`, loading is a button click.
     pub loaded_source: Option<AudioSource>,
+    pub pending_source: Option<AudioSource>,
     pub entries: Vec<modforge_core::audio::CollectedAudio>,
     /// Filtered row indices, keyed by search text; cleared when
     /// the entry list is replaced.
@@ -235,13 +236,18 @@ impl<T: EntryDoc> EntryState<T> {
 }
 
 /// Source for the Materials/Files/ADB/Audio pages: base game
-/// Data or one mod's folder. One type, four aliases — they
-/// were identical enums with identical impls.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// Data, one mod's folder, or a folder/pak/file the user
+/// opened directly. One type, four aliases — they were
+/// identical enums with identical impls. `Custom` matters:
+/// an opened pak used to be stamped with whatever the
+/// selector said (usually BaseGame), so relation jumps and
+/// Settings treated its entries as base-game data.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum PageSource {
     #[default]
     BaseGame,
     Mod(usize),
+    Custom(PathBuf),
 }
 
 impl PageSource {
@@ -252,13 +258,21 @@ impl PageSource {
             PageSource::Mod(index) => {
                 remap(Some(index)).map_or(PageSource::BaseGame, PageSource::Mod)
             }
-            PageSource::BaseGame => PageSource::BaseGame,
+            other => other,
         }
     }
-    pub const fn mod_index(self) -> Option<usize> {
+    pub const fn mod_index(&self) -> Option<usize> {
         match self {
-            PageSource::BaseGame => None,
-            PageSource::Mod(index) => Some(index),
+            PageSource::Mod(index) => Some(*index),
+            PageSource::BaseGame | PageSource::Custom(_) => None,
+        }
+    }
+    /// Selector label for a custom source (its path), so the
+    /// combo never claims "Base game" over an opened pak.
+    pub fn custom_label(&self) -> Option<String> {
+        match self {
+            PageSource::Custom(path) => Some(path.display().to_string()),
+            _ => None,
         }
     }
     pub const fn from_mod_index(index: Option<usize>) -> Self {
@@ -266,6 +280,29 @@ impl PageSource {
             Some(index) => PageSource::Mod(index),
             None => PageSource::BaseGame,
         }
+    }
+}
+
+/// Resolve a page source to (collect root, label): base
+/// game Data, a mod folder, or the opened custom path.
+/// None = no game dir configured or the mod vanished.
+/// The four kinds each had this match copied out.
+pub fn page_source_path(
+    forge: &modforge_core::services::Forge,
+    source: &PageSource,
+) -> Option<(PathBuf, String)> {
+    let game_dir = &forge.user_config.game_dir;
+    match source {
+        PageSource::Custom(path) => Some((path.clone(), path.display().to_string())),
+        PageSource::BaseGame if !game_dir.trim().is_empty() => Some((
+            modforge_core::paths::data_dir(game_dir),
+            format!("{game_dir}/Data"),
+        )),
+        PageSource::Mod(index) if !game_dir.trim().is_empty() => {
+            let m = forge.mods.get(*index)?;
+            Some((mod_folder(game_dir, &m.id), format!("mod {}", m.id)))
+        }
+        _ => None,
     }
 }
 
@@ -879,5 +916,23 @@ impl App {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageSource;
+    use std::path::PathBuf;
+
+    #[test]
+    fn custom_source_is_not_base_game() {
+        let custom = PageSource::Custom(PathBuf::from("/tmp/some.pak"));
+        assert_ne!(custom, PageSource::BaseGame);
+        assert_eq!(custom.mod_index(), None);
+        assert_eq!(custom.custom_label().as_deref(), Some("/tmp/some.pak"));
+        assert_eq!(PageSource::BaseGame.custom_label(), None);
+        // A mods rescan must not move a custom source.
+        assert_eq!(custom.clone().remapped(|_| None), custom);
+        assert_eq!(PageSource::Mod(2).remapped(|_| None), PageSource::BaseGame);
     }
 }

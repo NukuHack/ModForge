@@ -49,7 +49,7 @@ impl App {
         }
         let mut selector = self.scripts.source.mod_index();
         ui.horizontal(|ui| {
-            self.mod_selector(ui, "scripts_mod", &mut selector, true);
+            self.mod_selector(ui, "scripts_mod", &mut selector, true, None);
             let type_label = ui.label(self.t("ui_type"));
             egui::ComboBox::from_id_salt("scripts_type")
                 .selected_text(match self.scripts.tab {

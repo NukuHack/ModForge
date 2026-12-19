@@ -49,22 +49,27 @@ impl App {
         );
         ui.horizontal(|ui| {
             let mut source = self.audio.source.mod_index();
-            self.mod_selector(ui, "audio_mod", &mut source, true);
-            if source != self.audio.source.mod_index() {
+            let custom = self.audio.source.custom_label();
+            let picked = self.mod_selector(ui, "audio_mod", &mut source, true, custom.as_deref());
+            if picked {
                 // Selector only picks the source; loading is the
                 // Load button in the list area (or Settings).
+                // The click matters: picking Base game over a
+                // Custom source leaves `source` at None.
                 self.audio.source = AudioSource::from_mod_index(source);
             }
             if ui.button("Open folder…").clicked()
                 && let Some(dir) = pick_folder()
             {
                 let label = dir.display().to_string();
+                self.audio.pending_source = Some(super::PageSource::Custom(dir.clone()));
                 self.load_audio_from(dir, label);
             }
             if ui.button("Open pak/file…").clicked()
                 && let Some(file) = pick_file("Audio", &["pak", "ogg", "wav"])
             {
                 let label = file.display().to_string();
+                self.audio.pending_source = Some(super::PageSource::Custom(file.clone()));
                 self.load_audio_from(file, label);
             }
             search_field(
@@ -126,7 +131,7 @@ impl App {
                     .filter_cache
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
-                if self.audio.loaded_source != Some(self.audio.source) {
+                if self.audio.loaded_source.as_ref() != Some(&self.audio.source) {
                     if load_button(ui, "Load audio") {
                         load_clicked = true;
                     }
@@ -137,7 +142,7 @@ impl App {
                 } else if indices.is_empty() {
                     muted_label(ui, "No audio files match.");
                 }
-                let row_count = if self.audio.loaded_source == Some(self.audio.source) {
+                let row_count = if self.audio.loaded_source.as_ref() == Some(&self.audio.source) {
                     indices.len()
                 } else {
                     0
@@ -186,7 +191,7 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if self.audio.loaded_source == Some(self.audio.source) {
+                if self.audio.loaded_source.as_ref() == Some(&self.audio.source) {
                     if generic {
                         match self.audio.selected.and_then(|i| self.audio.entries.get(i)) {
                             Some(entry) => {
@@ -211,8 +216,8 @@ impl App {
             });
         });
         if load_clicked {
-            let source = self.audio.source;
-            self.load_audio_source(source);
+            let source = self.audio.source.clone();
+            self.load_audio_source(&source);
         }
         if let Some(idx) = select {
             self.audio.selected = Some(idx);
@@ -263,7 +268,7 @@ impl App {
             }
             ui.separator();
             let mut clone_mod = self.audio.clone_mod;
-            self.mod_selector(ui, "audio_clone_mod", &mut clone_mod, false);
+            self.mod_selector(ui, "audio_clone_mod", &mut clone_mod, false, None);
             self.audio.clone_mod = clone_mod;
             if ui
                 .add_enabled(clone_mod.is_some(), egui::Button::new("Clone into mod"))
@@ -544,36 +549,28 @@ impl App {
 
     /// Load audio for the selector source: base game Data, or
     /// the selected mod's folder (loose + its paks).
-    pub fn load_audio_source(&mut self, source: AudioSource) {
+    pub fn load_audio_source(&mut self, source: &AudioSource) {
+        self.audio.pending_source = Some(source.clone());
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
-        let game_dir = forge.user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
-            self.warn("No game directory configured (Settings).".to_owned());
-            return;
-        }
-        match source {
-            AudioSource::BaseGame => {
-                let data = modforge_core::paths::data_dir(&game_dir);
-                self.load_audio_from(data, format!("{game_dir}/Data"));
+        match super::page_source_path(forge, source) {
+            Some((path, label)) => self.load_audio_from(path, label),
+            None if forge.user_config.game_dir.trim().is_empty() => {
+                self.warn("No game directory configured (Settings).".to_owned());
             }
-            AudioSource::Mod(index) => {
-                let Some(m) = forge.mods.get(index) else {
-                    return;
-                };
-                let folder = mod_folder(&game_dir, &m.id);
-                let label = format!("mod {}", m.id);
-                self.load_audio_from(folder, label);
-            }
+            None => {}
         }
     }
 
     pub fn load_audio_from(&mut self, path: PathBuf, label: String) {
+        if let Some(source) = self.audio.pending_source.take() {
+            self.audio.source = source;
+        }
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
-        let source = self.audio.source;
+        let source = self.audio.source.clone();
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = collect_audio(&path);
             let _ = tx.send(JobMsg::AudioLoaded(source, label, entries, skipped));

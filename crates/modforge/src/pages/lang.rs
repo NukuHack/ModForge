@@ -17,7 +17,7 @@ impl App {
         );
         ui.horizontal(|ui| {
             let mut source = self.lang_source;
-            self.mod_selector(ui, "lang_mod", &mut source, true);
+            self.mod_selector(ui, "lang_mod", &mut source, true, None);
             self.lang_source = source;
             // Picker only picks; loading an unloaded language
             // is the Load button in the list area.

@@ -1028,7 +1028,7 @@ impl App {
             search: std::mem::take(&mut self.files.search),
             type_filter: std::mem::take(&mut self.files.type_filter),
             selected: self.files.selected,
-            source: self.files.source,
+            source: self.files.source.clone(),
             visited: true,
         };
         if let Some(slot) = old.item_slot() {
@@ -1214,6 +1214,7 @@ impl App {
         self.adb.pending_source = None;
         self.adb.pending_write = None;
         self.audio.pending_write = None;
+        self.audio.pending_source = None;
     }
 
     pub fn mark_unexported(&mut self, mod_index: usize) {
@@ -1257,7 +1258,8 @@ impl App {
             &mut self.adb.source,
             &mut self.audio.source,
         ] {
-            *source = source.remapped(remap);
+            let taken = std::mem::take(source);
+            *source = taken.remapped(remap);
         }
         self.item_source = remap(self.item_source);
         self.lang_source = remap(self.lang_source);
@@ -1276,16 +1278,18 @@ impl App {
             &mut self.materials.pending_source,
             &mut self.files.pending_source,
             &mut self.adb.pending_source,
+            &mut self.audio.pending_source,
         ] {
-            *loaded = loaded.map(|s| s.remapped(remap));
+            *loaded = loaded.take().map(|s| s.remapped(remap));
         }
         // Saved per-kind Browser states carry their own
         // source/selection: remap them too, or returning to
         // a kind restores whichever mod now sits at the old
         // index. A vanished mod clears its saved selection.
         for state in &mut self.browser.file_states {
-            let before = state.source;
-            state.source = state.source.remapped(remap);
+            let before = state.source.clone();
+            let taken = std::mem::take(&mut state.source);
+            state.source = taken.remapped(remap);
             if state.source != before {
                 state.selected = None;
             }

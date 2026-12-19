@@ -46,11 +46,11 @@ impl App {
             AttrLink::Texture(icon) => {
                 let source = origin;
                 self.set_browser(BrowserKind::Textures, BrowserView::Specific);
-                self.files.source = source;
+                self.files.source = source.clone();
                 self.files.search = basename(icon);
                 "dds,dds.*".clone_into(&mut self.files.type_filter);
                 self.files.filter_cache = None;
-                if self.files.loaded_source == Some(source) {
+                if self.files.loaded_source.as_ref() == Some(&source) {
                     let needle = basename(icon);
                     let stem = needle
                         .strip_suffix(".dds")
@@ -67,11 +67,11 @@ impl App {
             }
             AttrLink::File(path) => {
                 self.set_browser(BrowserKind::Files, BrowserView::Generic);
-                self.files.source = origin;
+                self.files.source = origin.clone();
                 self.files.search = basename(path);
                 self.files.type_filter.clear();
                 self.files.filter_cache = None;
-                if self.files.loaded_source == Some(origin) {
+                if self.files.loaded_source.as_ref() == Some(&origin) {
                     let needle = path.replace('\\', "/");
                     let found = self.files.entries.iter().position(|e| {
                         modforge_core::util::ends_with_ignore_case(
@@ -88,8 +88,8 @@ impl App {
                 self.audio.search = basename(name);
                 self.audio.filter_cache = None;
                 self.set_browser(BrowserKind::Audio, BrowserView::Specific);
-                self.audio.source = origin;
-                if self.audio.loaded_source == Some(origin) {
+                self.audio.source = origin.clone();
+                if self.audio.loaded_source.as_ref() == Some(&origin) {
                     let needle = basename(name);
                     self.audio.selected =
                         self.audio.entries.iter().position(|e| {
@@ -107,8 +107,8 @@ impl App {
                 self.materials.search = basename(path);
                 self.materials.filter_cache = None;
                 self.set_browser(BrowserKind::Materials, BrowserView::Specific);
-                self.materials.source = origin;
-                if self.materials.loaded_source == Some(origin) {
+                self.materials.source = origin.clone();
+                if self.materials.loaded_source.as_ref() == Some(&origin) {
                     let needle = basename(path);
                     self.materials.selected = self.materials.entries.iter().position(|e| {
                         modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)
@@ -119,8 +119,8 @@ impl App {
                 self.adb.search = basename(name);
                 self.adb.filter_cache = None;
                 self.set_browser(BrowserKind::Adb, BrowserView::Specific);
-                self.adb.source = origin;
-                if self.adb.loaded_source == Some(origin) {
+                self.adb.source = origin.clone();
+                if self.adb.loaded_source.as_ref() == Some(&origin) {
                     let needle = basename(name);
                     self.adb.selected = self.adb.entries.iter().position(|e| {
                         modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)

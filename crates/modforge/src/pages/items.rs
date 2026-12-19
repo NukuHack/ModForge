@@ -113,7 +113,7 @@ impl App {
             }
             ui.separator();
             let mut source = self.item_source;
-            self.mod_selector(ui, "items_mod", &mut source, true);
+            self.mod_selector(ui, "items_mod", &mut source, true, None);
             if source != self.item_source {
                 self.item_source = source;
                 self.selected_item = None;

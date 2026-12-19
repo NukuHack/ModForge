@@ -426,22 +426,27 @@ impl App {
         );
         ui.horizontal(|ui| {
             let mut source = self.adb.source.mod_index();
-            self.mod_selector(ui, "adb_mod", &mut source, true);
-            if source != self.adb.source.mod_index() {
+            let custom = self.adb.source.custom_label();
+            let picked = self.mod_selector(ui, "adb_mod", &mut source, true, custom.as_deref());
+            if picked {
                 // Selector only picks the source; loading is the
                 // Load button in the list area (or Settings).
+                // The click matters: picking Base game over a
+                // Custom source leaves `source` at None.
                 self.adb.source = super::AdbSource::from_mod_index(source);
             }
             if ui.button("Open folder…").clicked()
                 && let Some(dir) = pick_folder()
             {
                 let label = dir.display().to_string();
+                self.adb.pending_source = Some(super::PageSource::Custom(dir.clone()));
                 self.load_adb_from(dir, label);
             }
             if ui.button("Open pak/file…").clicked()
                 && let Some(file) = pick_file("Animation databases", &["pak", "adb", "zip"])
             {
                 let label = file.display().to_string();
+                self.adb.pending_source = Some(super::PageSource::Custom(file.clone()));
                 self.load_adb_from(file, label);
             }
             search_field(
@@ -516,7 +521,7 @@ impl App {
                     .filter_cache
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
-                if self.adb.loaded_source != Some(self.adb.source) {
+                if self.adb.loaded_source.as_ref() != Some(&self.adb.source) {
                     if load_button(ui, "Load adb") {
                         load_clicked = true;
                     }
@@ -527,7 +532,7 @@ impl App {
                 } else if indices.is_empty() {
                     muted_label(ui, "No .adb files match.");
                 }
-                let row_count = if self.adb.loaded_source == Some(self.adb.source) {
+                let row_count = if self.adb.loaded_source.as_ref() == Some(&self.adb.source) {
                     indices.len()
                 } else {
                     0
@@ -570,7 +575,7 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if self.adb.loaded_source == Some(self.adb.source) {
+                if self.adb.loaded_source.as_ref() == Some(&self.adb.source) {
                     if generic {
                         match self.adb.selected.and_then(|i| self.adb.entries.get(i)) {
                             Some(entry) => {
@@ -595,8 +600,8 @@ impl App {
             });
         });
         if load_clicked {
-            let source = self.adb.source;
-            self.load_adb_source(source);
+            let source = self.adb.source.clone();
+            self.load_adb_source(&source);
         }
         if let Some(idx) = select {
             self.adb.selected = Some(idx);
@@ -615,7 +620,7 @@ impl App {
         let mut clone_clicked = false;
         ui.horizontal(|ui| {
             let mut clone_mod = self.adb.clone_mod;
-            self.mod_selector(ui, "adb_clone_mod", &mut clone_mod, false);
+            self.mod_selector(ui, "adb_clone_mod", &mut clone_mod, false, None);
             self.adb.clone_mod = clone_mod;
             if ui
                 .add_enabled(clone_mod.is_some(), egui::Button::new("Clone into mod"))
@@ -861,29 +866,17 @@ impl App {
 
     /// Load .adb files for the selector source: base game
     /// Data, or the selected mod's folder (loose + its paks).
-    pub fn load_adb_source(&mut self, source: super::AdbSource) {
-        self.adb.pending_source = Some(source);
+    pub fn load_adb_source(&mut self, source: &super::AdbSource) {
+        self.adb.pending_source = Some(source.clone());
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
-        let game_dir = forge.user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
-            self.warn("No game directory configured (Settings).".to_owned());
-            return;
-        }
-        match source {
-            super::AdbSource::BaseGame => {
-                let data = modforge_core::paths::data_dir(&game_dir);
-                self.load_adb_from(data, format!("{game_dir}/Data"));
+        match super::page_source_path(forge, source) {
+            Some((path, label)) => self.load_adb_from(path, label),
+            None if forge.user_config.game_dir.trim().is_empty() => {
+                self.warn("No game directory configured (Settings).".to_owned());
             }
-            super::AdbSource::Mod(index) => {
-                let Some(m) = forge.mods.get(index) else {
-                    return;
-                };
-                let folder = mod_folder(&game_dir, &m.id);
-                let label = format!("mod {}", m.id);
-                self.load_adb_from(folder, label);
-            }
+            None => {}
         }
     }
 
@@ -902,7 +895,7 @@ impl App {
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
-        let source = self.adb.source;
+        let source = self.adb.source.clone();
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = modforge_core::adb::collect_adbs(&path);
             let entries = entries.into_iter().map(super::AdbEntryState::new).collect();

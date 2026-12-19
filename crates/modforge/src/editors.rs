@@ -339,7 +339,7 @@ impl App {
     ) -> (Option<usize>, bool) {
         let mut target = target;
         ui.label(self.t("ui_target_mod"));
-        self.mod_selector(ui, id_salt, &mut target, false);
+        self.mod_selector(ui, id_salt, &mut target, false, None);
         let clicked = primary_button(ui, button_label).clicked();
         (target, clicked)
     }

@@ -236,16 +236,16 @@ impl App {
                 self.rescan_mods_announcing(true);
             }
             Some(LoadAction::Load(LoadNow::Materials)) => {
-                let source = self.materials.source;
-                self.load_materials_source(source);
+                let source = self.materials.source.clone();
+                self.load_materials_source(&source);
             }
             Some(LoadAction::Load(LoadNow::Files)) => {
-                let source = self.files.source;
-                self.load_files_source(source);
+                let source = self.files.source.clone();
+                self.load_files_source(&source);
             }
             Some(LoadAction::Load(LoadNow::Adb)) => {
-                let source = self.adb.source;
-                self.load_adb_source(source);
+                let source = self.adb.source.clone();
+                self.load_adb_source(&source);
             }
             Some(LoadAction::Load(LoadNow::Lua)) => {
                 if self.scripts.dirty {
@@ -258,14 +258,14 @@ impl App {
                 }
             }
             Some(LoadAction::Load(LoadNow::Audio)) => {
-                let source = self.audio.source;
-                self.load_audio_source(source);
+                let source = self.audio.source.clone();
+                self.load_audio_source(&source);
             }
             Some(LoadAction::Load(LoadNow::Textures)) => {
                 // Load the shared index only; the Textures
                 // kind's own type filter is its saved state,
                 // not something Settings rewrites.
-                self.load_files_source(super::PageSource::BaseGame);
+                self.load_files_source(&super::PageSource::BaseGame);
             }
             Some(LoadAction::Unload(kind)) => self.unload_kind(match kind {
                 LoadNow::GameData => "game",

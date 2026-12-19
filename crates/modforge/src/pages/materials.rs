@@ -4,9 +4,8 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    attr_row, ensure_filtered, load_button, mod_folder, muted_label, muted_small, pick_file,
-    pick_folder, search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED,
-    WARNING,
+    attr_row, ensure_filtered, load_button, muted_label, muted_small, pick_file, pick_folder,
+    search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -46,22 +45,28 @@ impl App {
         );
         ui.horizontal(|ui| {
             let mut source = self.materials.source.mod_index();
-            self.mod_selector(ui, "materials_mod", &mut source, true);
-            if source != self.materials.source.mod_index() {
+            let custom = self.materials.source.custom_label();
+            let picked =
+                self.mod_selector(ui, "materials_mod", &mut source, true, custom.as_deref());
+            if picked {
                 // Selector only picks the source; loading is the
                 // Load button in the list area (or Settings).
+                // The click matters: picking Base game over a
+                // Custom source leaves `source` at None.
                 self.materials.source = super::MaterialsSource::from_mod_index(source);
             }
             if ui.button("Open folder…").clicked()
                 && let Some(dir) = pick_folder()
             {
                 let label = dir.display().to_string();
+                self.materials.pending_source = Some(super::PageSource::Custom(dir.clone()));
                 self.load_materials_from(dir, label);
             }
             if ui.button("Open pak/file…").clicked()
                 && let Some(file) = pick_file("Materials", &["pak", "mtl", "zip"])
             {
                 let label = file.display().to_string();
+                self.materials.pending_source = Some(super::PageSource::Custom(file.clone()));
                 self.load_materials_from(file, label);
             }
             search_field(
@@ -140,7 +145,7 @@ impl App {
                     .filter_cache
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
-                if self.materials.loaded_source != Some(self.materials.source) {
+                if self.materials.loaded_source.as_ref() != Some(&self.materials.source) {
                     if load_button(ui, "Load materials") {
                         load_clicked = true;
                     }
@@ -151,7 +156,7 @@ impl App {
                 } else if indices.is_empty() {
                     muted_label(ui, "No materials match.");
                 }
-                let row_count = if self.materials.loaded_source == Some(self.materials.source) {
+                let row_count = if self.materials.loaded_source.as_ref() == Some(&self.materials.source) {
                     indices.len()
                 } else {
                     0
@@ -189,7 +194,7 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if self.materials.loaded_source == Some(self.materials.source) {
+                if self.materials.loaded_source.as_ref() == Some(&self.materials.source) {
                     if generic {
                         match self
                             .materials
@@ -218,8 +223,8 @@ impl App {
             });
         });
         if load_clicked {
-            let source = self.materials.source;
-            self.load_materials_source(source);
+            let source = self.materials.source.clone();
+            self.load_materials_source(&source);
         }
         if let Some(idx) = select {
             self.materials.selected = Some(idx);
@@ -485,29 +490,17 @@ impl App {
 
     /// Load materials for the mod-selector source: base game
     /// Data, or the selected mod's folder (loose + its paks).
-    pub fn load_materials_source(&mut self, source: super::MaterialsSource) {
-        self.materials.pending_source = Some(source);
+    pub fn load_materials_source(&mut self, source: &super::MaterialsSource) {
+        self.materials.pending_source = Some(source.clone());
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
-        let game_dir = forge.user_config.game_dir.clone();
-        if game_dir.trim().is_empty() {
-            self.warn("No game directory configured (Settings).".to_owned());
-            return;
-        }
-        match source {
-            super::MaterialsSource::BaseGame => {
-                let data = modforge_core::paths::data_dir(&game_dir);
-                self.load_materials_from(data, format!("{game_dir}/Data"));
+        match super::page_source_path(forge, source) {
+            Some((path, label)) => self.load_materials_from(path, label),
+            None if forge.user_config.game_dir.trim().is_empty() => {
+                self.warn("No game directory configured (Settings).".to_owned());
             }
-            super::MaterialsSource::Mod(index) => {
-                let Some(m) = forge.mods.get(index) else {
-                    return;
-                };
-                let folder = mod_folder(&game_dir, &m.id);
-                let label = format!("mod {}", m.id);
-                self.load_materials_from(folder, label);
-            }
+            None => {}
         }
     }
 
@@ -528,7 +521,7 @@ impl App {
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
-        let source = self.materials.source;
+        let source = self.materials.source.clone();
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = modforge_core::material::collect_materials(&path);
             // Search haystacks built here, not on the UI thread.
