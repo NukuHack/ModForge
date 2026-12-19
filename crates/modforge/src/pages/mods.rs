@@ -236,13 +236,16 @@ impl App {
                     modforge_core::archive::RarExtractor::Subprocess,
                 );
                 match modforge_core::archive::install_archive_with(&file, &mods, &rar) {
-                    Ok(names) => {
-                        for name in &names {
-                            if let Err(e) = modforge_core::mods::enable_in_mod_order(&mods, name) {
-                                errors.push(format!("{name} installed but not enabled: {e}"));
+                    Ok(outcome) => {
+                        errors.extend(outcome.warnings);
+                        for name in outcome.placed {
+                            if placed.contains(&name) {
+                                errors.push(format!(
+                                    "{name} was installed twice in this batch; the later archive replaced the earlier one"
+                                ));
                             }
+                            placed.push(name);
                         }
-                        placed.extend(names);
                     }
                     Err(e) => errors.push(e.to_string()),
                 }

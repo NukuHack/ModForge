@@ -43,7 +43,12 @@ wrong folder name, stale files from a previous version.
 *Technical:* installing extracts to a staging folder, reads the manifest, then
 swaps the folder in under the manifest's `modid` — so the folder name always
 matches what the game expects, and a failed install never half-overwrites a working
-mod. Archives are size/entry capped and cannot write outside the target folder.
+mod. Every mod root in the archive is resolved and validated (duplicate
+modids, symlink/file/case-variant destinations) and staged before any is
+swapped in; a mid-swap failure rolls the already-swapped mods back and
+reports what could not be restored. Installed mods are enabled in
+`mod_order.txt` by the core install, with an enable failure reported as a
+warning; installing the same mod twice in one batch is called out. Archives are size/entry capped and cannot write outside the target folder.
 A `mod.manifest` that is unreadable, unparseable, empty, or carries a
 blank/invalid `modid` no longer silently resets the mod to folder-name
 defaults: the mod stays listed under its folder name (parsed fields kept

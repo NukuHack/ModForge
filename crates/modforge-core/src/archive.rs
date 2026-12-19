@@ -284,8 +284,20 @@ pub enum RarExtractor {
     Subprocess(PathBuf),
 }
 
-/// Install one archive into `mods_dir`; returns placed folder names.
-pub fn install_archive(archive: &Path, mods_dir: &Path) -> Result<Vec<String>> {
+/// Outcome of a successful archive install. Enabling in
+/// `mod_order.txt` happens here in core (not GUI-side); a
+/// failure there does not undo the install but is reported
+/// as a warning instead of looking like full success.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct InstallOutcome {
+    /// Placed folder names (= manifest modids), in root order.
+    pub placed: Vec<String>,
+    /// Non-fatal problems (installed but not enabled).
+    pub warnings: Vec<String>,
+}
+
+/// Install one archive into `mods_dir`.
+pub fn install_archive(archive: &Path, mods_dir: &Path) -> Result<InstallOutcome> {
     install_archive_with(archive, mods_dir, &RarExtractor::InProcess)
 }
 
@@ -294,7 +306,7 @@ pub fn install_archive_with(
     archive: &Path,
     mods_dir: &Path,
     rar: &RarExtractor,
-) -> Result<Vec<String>> {
+) -> Result<InstallOutcome> {
     std::fs::create_dir_all(mods_dir)?;
     let staging = mods_dir.join(format!(".install-{}", random_string(12)));
     std::fs::create_dir_all(&staging)?;
@@ -303,20 +315,33 @@ pub fn install_archive_with(
     result
 }
 
+/// One mod root resolved to its destination, validated before
+/// anything is placed.
+struct PlannedInstall {
+    root: PathBuf,
+    folder: String,
+    dest: PathBuf,
+    manifest_path: Option<PathBuf>,
+}
+
 fn install_inner(
     archive: &Path,
     mods_dir: &Path,
     staging: &Path,
     rar: &RarExtractor,
-) -> Result<Vec<String>> {
+) -> Result<InstallOutcome> {
     extract(archive, staging, rar)?;
     let roots = find_mod_roots(staging);
     if roots.is_empty() {
         return Err(Error::msg(
-            "No mod.manifest found in the archive – this does not look like a KCD2 mod.",
+            "No mod.manifest found in the archive \u{2013} this does not look like a KCD2 mod.",
         ));
     }
-    let mut placed = Vec::new();
+    // Resolve and validate every root/destination before
+    // placing any: same-modid roots used to overwrite each
+    // other sequentially, and a late failure (symlink dest)
+    // left earlier roots installed with no report.
+    let mut plans: Vec<PlannedInstall> = Vec::new();
     for root in roots {
         // Folder must equal modid: scan/edit/export address Mods/<modid>.
         let manifest_path = find_manifest(&root, false);
@@ -335,24 +360,65 @@ fn install_inner(
                     .map_or_else(|| "mod".to_owned(), |n| n.to_string_lossy().into_owned()),
             ),
         };
-        let dest = mods_dir.join(&folder);
-        if dest
-            .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_symlink())
+        if let Some(first) = plans
+            .iter()
+            .find(|plan| plan.folder.eq_ignore_ascii_case(&folder))
         {
             return Err(Error::msg(format!(
-                "Refusing to install over symlink {}",
-                dest.display()
+                "archive contains two mod roots for the same destination folder {folder:?} ({} and {}); refusing to install either",
+                first.root.display(),
+                root.display()
             )));
         }
-        // stage + swap so a reinstall never merges stale files and a
-        // failed install leaves the previous version intact
-        let fresh = mods_dir.join(format!(".install-new-{}", random_string(12)));
-        let copy_result = (|| -> Result<()> {
+        let dest = mods_dir.join(&folder);
+        if let Ok(meta) = dest.symlink_metadata() {
+            if meta.file_type().is_symlink() {
+                return Err(Error::msg(format!(
+                    "Refusing to install over symlink {}",
+                    dest.display()
+                )));
+            }
+            if !meta.is_dir() {
+                return Err(Error::msg(format!(
+                    "Refusing to install over non-folder {}",
+                    dest.display()
+                )));
+            }
+        }
+        // An existing folder differing only by case would end
+        // up beside the new one on Linux (duplicate modid on
+        // scan) and is the same folder on Windows/macOS.
+        if let Ok(rd) = std::fs::read_dir(mods_dir) {
+            for entry in rd.filter_map(std::result::Result::ok) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name != folder && name.eq_ignore_ascii_case(&folder) {
+                    return Err(Error::msg(format!(
+                        "folder {} already exists with different casing than install destination {folder:?}; rename or remove it first",
+                        entry.path().display()
+                    )));
+                }
+            }
+        }
+        plans.push(PlannedInstall {
+            root,
+            folder,
+            dest,
+            manifest_path,
+        });
+    }
+
+    // Stage every fresh copy before swapping any in: a copy
+    // failure then leaves all previous versions intact.
+    let mut staged: Vec<PathBuf> = Vec::new();
+    let stage_result = (|| -> Result<()> {
+        for plan in &plans {
+            let fresh = mods_dir.join(format!(".install-new-{}", random_string(12)));
             std::fs::create_dir_all(&fresh)?;
-            copy_tree(&root, &fresh)?;
+            // Track before copying so a failed copy is cleaned too.
+            staged.push(fresh.clone());
+            copy_tree(&plan.root, &fresh)?;
             // normalize manifest casing for case-sensitive filesystems
-            if let Some(mp) = &manifest_path {
+            if let Some(mp) = &plan.manifest_path {
                 let name = mp
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -360,31 +426,82 @@ fn install_inner(
                     let _ = std::fs::rename(fresh.join(&name), fresh.join("mod.manifest"));
                 }
             }
-            Ok(())
-        })();
-        copy_result.inspect_err(|_| delete_tree_quiet(&fresh))?;
-        let backup = mods_dir.join(format!(".install-old-{}", random_string(12)));
-        let had_dest = dest.exists();
-        if had_dest {
-            std::fs::rename(&dest, &backup)?;
         }
-        match std::fs::rename(&fresh, &dest) {
-            Ok(()) => {
-                if had_dest {
-                    delete_tree_quiet(&backup);
-                }
-            }
-            Err(e) => {
-                if had_dest {
-                    let _ = std::fs::rename(&backup, &dest);
-                }
-                delete_tree_quiet(&fresh);
-                return Err(e.into());
-            }
+        Ok(())
+    })();
+    if let Err(e) = stage_result {
+        for fresh in &staged {
+            delete_tree_quiet(fresh);
         }
-        placed.push(folder);
+        return Err(e);
     }
-    Ok(placed)
+
+    // Swap all in, keeping every replaced folder as a backup
+    // until the last swap lands. A mid-swap failure rolls the
+    // already-swapped mods back; if rollback itself fails the
+    // error names what was installed, what was restored, and
+    // where the leftover backup is.
+    let mut backups: Vec<Option<PathBuf>> = vec![None; plans.len()];
+    let mut swapped = 0usize;
+    let mut swap_error: Option<Error> = None;
+    for (i, plan) in plans.iter().enumerate() {
+        let backup = mods_dir.join(format!(".install-old-{}", random_string(12)));
+        let had_dest = plan.dest.exists();
+        if had_dest {
+            if let Err(e) = std::fs::rename(&plan.dest, &backup) {
+                swap_error = Some(e.into());
+                break;
+            }
+            backups[i] = Some(backup);
+        }
+        match std::fs::rename(&staged[i], &plan.dest) {
+            Ok(()) => swapped += 1,
+            Err(e) => {
+                swap_error = Some(e.into());
+                break;
+            }
+        }
+    }
+    if let Some(e) = swap_error {
+        let mut report = format!(
+            "install failed while placing {}: {e}",
+            plans[swapped].folder
+        );
+        // Roll back swapped mods and the half-swapped one.
+        for i in (0..=swapped).rev() {
+            let plan = &plans[i];
+            if i < swapped {
+                delete_tree_quiet(&plan.dest);
+            }
+            if let Some(backup) = &backups[i]
+                && std::fs::rename(backup, &plan.dest).is_err()
+            {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    report,
+                    "; could not restore previous {} (backup left at {})",
+                    plan.folder,
+                    backup.display()
+                );
+            }
+        }
+        for fresh in &staged {
+            delete_tree_quiet(fresh);
+        }
+        return Err(Error::msg(report));
+    }
+    for backup in backups.into_iter().flatten() {
+        delete_tree_quiet(&backup);
+    }
+
+    let placed: Vec<String> = plans.iter().map(|plan| plan.folder.clone()).collect();
+    let mut warnings = Vec::new();
+    for name in &placed {
+        if let Err(e) = crate::mods::enable_in_mod_order(mods_dir, name) {
+            warnings.push(format!("{name} installed but not enabled: {e}"));
+        }
+    }
+    Ok(InstallOutcome { placed, warnings })
 }
 
 fn find_mod_roots(staging: &Path) -> Vec<PathBuf> {
@@ -769,12 +886,12 @@ mod tests {
             ],
         );
         // folder is the modid, not the wrapper folder name
-        assert_eq!(install_archive(&zip, &mods).unwrap(), ["cool_mod"]);
+        assert_eq!(install_archive(&zip, &mods).unwrap().placed, ["cool_mod"]);
         assert!(mods.join("cool_mod/Data/x.pak").exists());
         // reinstall replaces instead of merging: stale files disappear
         let zip2 = dir.join("whatever.zip");
         make_zip(&zip2, &[("Mod.manifest", MANIFEST)]);
-        assert_eq!(install_archive(&zip2, &mods).unwrap(), ["cool_mod"]);
+        assert_eq!(install_archive(&zip2, &mods).unwrap().placed, ["cool_mod"]);
         assert!(!mods.join("cool_mod/Data/x.pak").exists());
         assert!(mods.join("cool_mod/mod.manifest").exists());
         // staging cleaned
@@ -783,6 +900,101 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with(".install")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_same_modid_roots_refused_before_placing() {
+        let dir = temp("archive-same-modid");
+        let mods = dir.join("Mods");
+        // A previous install that must survive the refusal.
+        std::fs::create_dir_all(mods.join("cool_mod")).unwrap();
+        std::fs::write(mods.join("cool_mod/keep.txt"), "old").unwrap();
+        let zip = dir.join("two.zip");
+        make_zip(
+            &zip,
+            &[
+                ("one/mod.manifest", MANIFEST),
+                ("one/Data/a.txt", "a"),
+                ("two/mod.manifest", MANIFEST),
+                ("two/Data/b.txt", "b"),
+            ],
+        );
+        let err = install_archive(&zip, &mods).unwrap_err().to_string();
+        assert!(err.contains("same destination"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(mods.join("cool_mod/keep.txt")).unwrap(),
+            "old",
+            "neither root placed over the previous install"
+        );
+        assert!(!mods.join("cool_mod/Data").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_multi_mod_places_and_enables_all() {
+        let dir = temp("archive-multi");
+        let mods = dir.join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("mod_order.txt"), "existing_mod\n").unwrap();
+        let other = "<kcd_mod><info><modid>other_mod</modid></info></kcd_mod>";
+        let zip = dir.join("multi.zip");
+        make_zip(
+            &zip,
+            &[
+                ("cool/mod.manifest", MANIFEST),
+                ("other/mod.manifest", other),
+            ],
+        );
+        let outcome = install_archive(&zip, &mods).unwrap();
+        assert_eq!(outcome.placed, ["cool_mod", "other_mod"]);
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let order = std::fs::read_to_string(mods.join("mod_order.txt")).unwrap();
+        assert_eq!(order, "existing_mod\ncool_mod\nother_mod\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_enable_failure_is_warning_not_silent() {
+        let dir = temp("archive-enable-fail");
+        let mods = dir.join("Mods");
+        // mod_order.txt as a directory: enable must fail.
+        std::fs::create_dir_all(mods.join("mod_order.txt")).unwrap();
+        let zip = dir.join("cool.zip");
+        make_zip(&zip, &[("cool_mod/mod.manifest", MANIFEST)]);
+        let outcome = install_archive(&zip, &mods).unwrap();
+        assert_eq!(outcome.placed, ["cool_mod"]);
+        assert_eq!(outcome.warnings.len(), 1, "{:?}", outcome.warnings);
+        assert!(
+            outcome.warnings[0].contains("installed but not enabled"),
+            "{}",
+            outcome.warnings[0]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_symlink_dest_blocks_whole_archive() {
+        let dir = temp("archive-symlink-dest");
+        let mods = dir.join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), mods.join("other_mod")).unwrap();
+        let other = "<kcd_mod><info><modid>other_mod</modid></info></kcd_mod>";
+        let zip = dir.join("multi.zip");
+        make_zip(
+            &zip,
+            &[
+                ("cool/mod.manifest", MANIFEST),
+                ("other/mod.manifest", other),
+            ],
+        );
+        let err = install_archive(&zip, &mods).unwrap_err().to_string();
+        assert!(err.contains("symlink"), "{err}");
+        assert!(
+            !mods.join("cool_mod").exists(),
+            "first root must not be placed when a later dest is invalid"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -823,7 +1035,7 @@ mod tests {
                 .unwrap();
             tar.into_inner().unwrap().finish().unwrap()
         };
-        assert_eq!(install_archive(&path, &mods).unwrap(), ["cool_mod"]);
+        assert_eq!(install_archive(&path, &mods).unwrap().placed, ["cool_mod"]);
         assert_eq!(archive_stem(Path::new("a.tar.gz")), "a");
         assert_eq!(archive_stem(Path::new("a.TGZ")), "a");
         let _ = std::fs::remove_dir_all(&dir);
@@ -883,7 +1095,10 @@ mod tests {
                 .unwrap();
             zip.finish().unwrap()
         };
-        assert_eq!(install_archive(&zip_path, &mods).unwrap(), ["cool_mod"]);
+        assert_eq!(
+            install_archive(&zip_path, &mods).unwrap().placed,
+            ["cool_mod"]
+        );
         // Platform-independent: `add_symlink` only sets the unix
         // mode bits in the zip header (no OS link is created), and
         // the assertion is absence — neither a link nor a regular
@@ -935,7 +1150,7 @@ mod tests {
                 ("cool_mod/Data/hard", tar::EntryType::Link, ""),
             ],
         );
-        assert_eq!(install_archive(&links, &mods).unwrap(), ["cool_mod"]);
+        assert_eq!(install_archive(&links, &mods).unwrap().placed, ["cool_mod"]);
         mods.join("cool_mod/Data/sym")
             .symlink_metadata()
             .unwrap_err();
@@ -1173,7 +1388,7 @@ mod tests {
                 ),
             ],
         );
-        assert_eq!(install_archive(&path, &mods).unwrap(), ["cool_mod"]);
+        assert_eq!(install_archive(&path, &mods).unwrap().placed, ["cool_mod"]);
         assert!(mods.join("cool_mod/Data/x.pak").exists());
         mods.join("cool_mod/Data/evil")
             .symlink_metadata()
