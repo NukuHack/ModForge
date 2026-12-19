@@ -97,13 +97,16 @@ impl App {
                 (id.as_str(), name)
             })
             .collect();
-        let (avail_title, active_title) =
-            (self.t("ui_loadout_available"), self.t("ui_loadout_active"));
+        let lang = self.ui_language();
+        let (avail_title, active_title) = (
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_loadout_available").into_owned(),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_loadout_active").into_owned(),
+        );
         let button_labels = [
-            self.t("ui_loadout_add"),
-            self.t("ui_loadout_remove"),
-            self.t("ui_loadout_up"),
-            self.t("ui_loadout_down"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_loadout_add"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_loadout_remove"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_loadout_up"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_loadout_down"),
         ];
         let list_width = (self.page_width * 0.34).clamp(300.0, 560.0);
         let list_height = self.page_list_height(260.0);
@@ -126,16 +129,16 @@ impl App {
             }
             ui.vertical(|ui| {
                 ui.add_space(40.0);
-                if ui.button(&button_labels[0]).clicked() {
+                if ui.button(button_labels[0].as_ref()).clicked() {
                     add_id.clone_from(&self.loadout_available_sel);
                 }
-                if ui.button(&button_labels[1]).clicked() {
+                if ui.button(button_labels[1].as_ref()).clicked() {
                     remove_id.clone_from(&self.loadout_active_sel);
                 }
-                if ui.button(&button_labels[2]).clicked() {
+                if ui.button(button_labels[2].as_ref()).clicked() {
                     move_delta = -1;
                 }
-                if ui.button(&button_labels[3]).clicked() {
+                if ui.button(button_labels[3].as_ref()).clicked() {
                     move_delta = 1;
                 }
             });

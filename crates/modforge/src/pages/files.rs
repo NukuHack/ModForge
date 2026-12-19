@@ -7,7 +7,7 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_row, kind_controls, kind_status_line, load_prompt, loading_placeholder, mod_folder,
+    attr_rows, kind_controls, kind_status_line, load_prompt, loading_placeholder, mod_folder,
     muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min,
     App, ConfirmAction, FileDetail, FilePreview, FilesSource, JobMsg, PathBuf, PendingFileWrite,
     ACCENT, MUTED, WARNING,
@@ -1224,21 +1224,9 @@ fn xml_element_ui(
         .id_salt(path)
         .default_open(is_root)
         .show(ui, |ui| {
-            // Attributes, Materials-style rows (width captured
-            // once per element; see widgets::attr_row).
+            // Attributes, Materials-style rows.
             let row_width = ui.available_width();
-            let mut remove_attr: Option<usize> = None;
-            for (i, (name, value)) in node.attrs.iter_mut().enumerate() {
-                let (row_changed, row_remove) = attr_row(ui, row_width, name, value);
-                *changed |= row_changed;
-                if row_remove {
-                    remove_attr = Some(i);
-                }
-            }
-            if let Some(i) = remove_attr {
-                node.attrs.remove(i);
-                *changed = true;
-            }
+            *changed |= attr_rows(ui, &mut node.attrs);
             // Text content (leaf text, or mixed text kept as-is).
             if !node.text.trim().is_empty() || node.children.is_empty() {
                 ui.horizontal(|ui| {

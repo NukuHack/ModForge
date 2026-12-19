@@ -14,48 +14,45 @@ use super::{
 /// though no item row carries it, a `ui_*` value is a
 /// localization key, a model path is a generic file; only
 /// then does the loaded pool decide item vs unresolved.
-#[allow(
-    clippy::case_sensitive_file_extension_comparisons,
-    reason = "value is lowercased before extension checks"
-)]
 pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Option<AttrLink> {
+    use modforge_core::util::{contains_ignore_case, ends_with_ignore_case, eq_ignore_case};
     let v = value.trim();
     if v.is_empty() {
         return None;
     }
-    let lower = v.to_ascii_lowercase();
-    let name_lower = name.to_ascii_lowercase();
-    if matches!(name, "IconId" | "icon_id" | "Icon" | "icon") || lower.ends_with(".dds") {
+    // Allocation-free case checks: this runs per attribute on
+    // every item click (detail-cache build); it used to
+    // lowercase both name and value first.
+    if matches!(name, "IconId" | "icon_id" | "Icon" | "icon") || ends_with_ignore_case(v, ".dds") {
         return Some(AttrLink::Texture(v.to_owned()));
     }
     if matches!(name, "UIName" | "UIDesc" | "UIInfo")
-        || (v.starts_with("ui_") && name_lower.contains("ui"))
+        || (v.starts_with("ui_") && contains_ignore_case(name, "ui"))
     {
         return Some(AttrLink::Localization(v.to_owned()));
     }
-    if lower.ends_with(".mtl") {
+    if ends_with_ignore_case(v, ".mtl") {
         return Some(AttrLink::Material(v.to_owned()));
     }
-    if lower.ends_with(".adb") {
+    if ends_with_ignore_case(v, ".adb") {
         return Some(AttrLink::Adb(v.to_owned()));
     }
-    if lower.ends_with(".lua") || name_lower.contains("script") {
+    if ends_with_ignore_case(v, ".lua") || contains_ignore_case(name, "script") {
         return Some(AttrLink::Script(v.to_owned()));
     }
     if [".cgf", ".skin", ".chr", ".cga", ".cdf"]
         .iter()
-        .any(|ext| lower.ends_with(ext))
-        || name_lower == "model"
+        .any(|ext| ends_with_ignore_case(v, ext))
+        || eq_ignore_case(name, "model")
     {
         return Some(AttrLink::File(v.to_owned()));
     }
     if in_pool {
         return Some(AttrLink::Item(v.to_owned()));
     }
-    if lower.ends_with(".ogg")
-        || lower.ends_with(".wav")
-        || name_lower.contains("sound")
-        || name_lower.contains("audio")
+    if modforge_core::audio::is_playable_audio(v)
+        || contains_ignore_case(name, "sound")
+        || contains_ignore_case(name, "audio")
     {
         return Some(AttrLink::Audio(v.to_owned()));
     }
@@ -74,7 +71,7 @@ pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Opti
             | "BlacksmithRecipeId"
     ) || name.ends_with("Id")
         || name.ends_with("_id")
-        || name_lower.contains("preset");
+        || contains_ignore_case(name, "preset");
     if known_ref {
         return Some(AttrLink::Unresolved);
     }
@@ -464,22 +461,6 @@ impl App {
             muted_label(ui, self.t("ui_details_appear_here"));
             return;
         };
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(item.display_label())
-                    .strong()
-                    .size(16.0),
-            );
-            ui.label(
-                egui::RichText::new(item.entry.class)
-                    .color(ACCENT)
-                    .size(12.0),
-            );
-            if let Some(tex) = self.icon_texture(ui.ctx(), &item) {
-                ui.image((tex.id(), egui::vec2(48.0, 48.0)));
-            }
-        });
-        muted_small(ui, format!("{} {}", self.t("ui_path"), item.path));
         // Related items (Perk <-> PerkBuff <-> Buff etc.), excluding the
         // item itself — it is already on screen, listing it again under
         // Related was a duplicate. The full bundle (with self) is still
@@ -564,6 +545,10 @@ impl App {
                         .collect()
                 },
                 storm_xml: item.storm().map(modforge_core::storm::Storm::serialize),
+                label: item.display_label(),
+                console_command: item.console_command(),
+                has_lang_keys: item.has_lang_keys(),
+                has_icon: item.icon_id_ref().is_some(),
             });
         }
         let Some(detail) = self.detail_cache.take() else {
@@ -572,6 +557,22 @@ impl App {
             self.selected_item = Some(item);
             return;
         };
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(detail.label.as_str())
+                    .strong()
+                    .size(16.0),
+            );
+            ui.label(
+                egui::RichText::new(item.entry.class)
+                    .color(ACCENT)
+                    .size(12.0),
+            );
+            if let Some(tex) = self.icon_texture(ui.ctx(), &item) {
+                ui.image((tex.id(), egui::vec2(48.0, 48.0)));
+            }
+        });
+        muted_small(ui, format!("{} {}", self.tr("ui_path"), item.path));
         let related = &detail.related;
         let mut jump: Option<(Option<usize>, ModItem)> = None;
         let mut jump_pos: Option<usize> = None;
@@ -584,27 +585,27 @@ impl App {
             ui.group(|ui| {
                 section_label(ui, "Actions");
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(self.t("ui_copy_id")).clicked() {
+                    if ui.button(self.tr("ui_copy_id")).clicked() {
                         ui.ctx().copy_text(item.id.clone());
                         self.success_key("ui_copied_id", &[&item.id]);
                     }
-                    if ui.button(self.t("ui_copy_all_details")).clicked() {
+                    if ui.button(self.tr("ui_copy_all_details")).clicked() {
                         ui.ctx().copy_text(item.details());
                         self.success_key("ui_copied_all_details", &[]);
                     }
-                    if let Some(command) = item.console_command()
+                    if let Some(command) = &detail.console_command
                         && ui
-                            .button(self.t("ui_copy_console_command"))
-                            .on_hover_text(&command)
+                            .button(self.tr("ui_copy_console_command"))
+                            .on_hover_text(command)
                             .clicked()
                     {
                         ui.ctx().copy_text(command.clone());
-                        self.success_key("ui_copied_console_command", &[&command]);
+                        self.success_key("ui_copied_console_command", &[command]);
                     }
-                    if ui.button(self.t("ui_edit_item")).clicked() {
+                    if ui.button(self.tr("ui_edit_item")).clicked() {
                         self.open_item_editor(item.clone(), self.item_source);
                     }
-                    if ui.button(self.t("ui_add_to_mod")).clicked() {
+                    if ui.button(self.tr("ui_add_to_mod")).clicked() {
                         self.modal = Some(Modal::AddToMod {
                             item: item.clone(),
                             selected: 0,
@@ -612,17 +613,17 @@ impl App {
                     }
                     // Only rows that actually reference
                     // localization keys (STORM documents don't).
-                    if item.has_lang_keys()
-                        && ui.button(self.t("ui_edit_lang")).clicked()
+                    if detail.has_lang_keys
+                        && ui.button(self.tr("ui_edit_lang")).clicked()
                     {
                         self.open_lang_editor_item(&item);
                     }
-                    if ui.button(self.t("ui_starting_inventory_toggle")).clicked() {
+                    if ui.button(self.tr("ui_starting_inventory_toggle")).clicked() {
                         self.toggle_starting_inventory(&item);
                     }
                     if self.item_source.is_some()
-                        && item.icon_id_ref().is_some()
-                        && ui.button(self.t("ui_replace_icon")).clicked()
+                        && detail.has_icon
+                        && ui.button(self.tr("ui_replace_icon")).clicked()
                     {
                         self.replace_icon(&item);
                     }

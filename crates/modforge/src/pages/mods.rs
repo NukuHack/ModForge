@@ -351,16 +351,17 @@ impl App {
             ui.label(self.t("ui_no_item"));
             return;
         }
+        let lang = self.ui_language();
         let labels = [
-            self.t("ui_mod_id"),
-            self.t("ui_mod_name"),
-            self.t("ui_mod_author"),
-            self.t("ui_mod_version"),
-            self.t("ui_mod_creation"),
-            self.t("ui_mod_description"),
-            self.t("ui_mod_modifies_level"),
-            self.t("ui_mod_supported_versions"),
-            self.t("ui_add_version"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_id"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_name"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_author"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_version"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_creation"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_description"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_modifies_level"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_supported_versions"),
+            crate::app::tr_of(self.ui.as_ref(), lang, "ui_add_version"),
         ];
         let form = &mut self.mod_form;
         card(ui, "", |ui| {
@@ -368,7 +369,7 @@ impl App {
                 .num_columns(2)
                 .spacing([12.0, 10.0])
                 .show(ui, |ui| {
-                    ui.label(&labels[0]);
+                    ui.label(labels[0].as_ref());
                     ui.horizontal(|ui| {
                         ui.text_edit_singleline(&mut form.id);
                         if ui
@@ -380,19 +381,19 @@ impl App {
                         }
                     });
                     ui.end_row();
-                    form_row(ui, &labels[1], &mut form.name);
-                    form_row(ui, &labels[2], &mut form.author);
-                    form_row(ui, &labels[3], &mut form.version);
-                    form_row(ui, &labels[4], &mut form.created_on);
-                    ui.label(&labels[5]);
+                    form_row(ui, labels[1].as_ref(), &mut form.name);
+                    form_row(ui, labels[2].as_ref(), &mut form.author);
+                    form_row(ui, labels[3].as_ref(), &mut form.version);
+                    form_row(ui, labels[4].as_ref(), &mut form.created_on);
+                    ui.label(labels[5].as_ref());
                     ui.text_edit_multiline(&mut form.description);
                     ui.end_row();
                     ui.label("");
-                    ui.checkbox(&mut form.modifies_level, &labels[6]);
+                    ui.checkbox(&mut form.modifies_level, labels[6].as_ref());
                     ui.end_row();
                 });
             ui.add_space(8.0);
-            section_label(ui, &labels[7]);
+            section_label(ui, labels[7].as_ref());
             let mut remove: Option<usize> = None;
             for (i, v) in form.supported.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
@@ -405,7 +406,7 @@ impl App {
             if let Some(i) = remove {
                 form.supported.remove(i);
             }
-            if ui.button(&labels[8]).clicked() {
+            if ui.button(labels[8].as_ref()).clicked() {
                 form.supported.push(String::new());
             }
         });
@@ -413,10 +414,10 @@ impl App {
             if primary_button(ui, &self.t("ui_settings_save")).clicked() {
                 self.save_mod(index);
             }
-            if primary_button(ui, &self.t("ui_mod_export")).clicked() {
+            if primary_button(ui, &crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_export")).clicked() {
                 self.export_clicked(index);
             }
-            if danger_button(ui, &self.t("ui_mod_delete")).clicked() {
+            if danger_button(ui, &crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_delete")).clicked() {
                 let title = self.t("ui_confirm_delete");
                 let body = self.tf("ui_delete_mod_confirm", &[&self.mod_form.name]);
                 self.confirm(title, body, ConfirmAction::DeleteMod(index));

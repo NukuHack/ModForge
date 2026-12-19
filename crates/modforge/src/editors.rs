@@ -368,6 +368,7 @@ impl App {
         }
         ui.add_space(8.0);
 
+        let lang = self.ui_language();
         let labels = [
             "ui_path_prefix",
             "ui_clear_prefix",
@@ -380,7 +381,7 @@ impl App {
             "ui_live_preview",
             "ui_copy_console_command",
         ]
-        .map(|k| self.t(k));
+        .map(|k| crate::app::tr_of(self.ui.as_ref(), lang, k));
         // add_to_mod above may have closed/replaced the editor;
         // render nothing rather than panic if it is gone.
         let Some(editor) = self.item_editor.as_mut() else {
@@ -389,7 +390,7 @@ impl App {
         let mut changed = false;
         card(ui, "", |ui| {
             ui.horizontal(|ui| {
-                ui.label(&labels[0]);
+                ui.label(labels[0].as_ref());
                 let resp = ui.text_edit_singleline(&mut editor.prefix_draft);
                 // Apply live (not only on focus loss) so the
                 // preview below always shows the edited item.
@@ -411,14 +412,14 @@ impl App {
                         editor.prefix_draft.truncate(trimmed_len);
                     }
                 }
-                if ui.button(&labels[1]).clicked() {
+                if ui.button(labels[1].as_ref()).clicked() {
                     editor.prefix_draft.clear();
                     if editor.item.path_prefix().is_some() {
                         editor.item.remove_path_prefix();
                         changed = true;
                     }
                 }
-                if ui.button(&labels[2]).clicked() {
+                if ui.button(labels[2].as_ref()).clicked() {
                     ui.ctx()
                         .copy_text(editor.item.path_prefix().unwrap_or_default().to_owned());
                 }
@@ -426,15 +427,18 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(format!("{} ({})", labels[3], editor.item.entry.id_key));
                 changed |= ui.text_edit_singleline(&mut editor.item.id).changed();
-                if ui.button(&labels[4]).clicked() {
+                if ui.button(labels[4].as_ref()).clicked() {
                     editor.item.id = uuid_like();
                     changed = true;
                 }
-                if ui.button(&labels[5]).clicked() {
+                if ui.button(labels[5].as_ref()).clicked() {
                     ui.ctx().copy_text(editor.item.id.clone());
                 }
                 if let Some(command) = editor.item.console_command()
-                    && ui.button(&labels[9]).on_hover_text(&command).clicked()
+                    && ui
+                        .button(labels[9].as_ref())
+                        .on_hover_text(&command)
+                        .clicked()
                 {
                     ui.ctx().copy_text(command);
                 }
@@ -456,7 +460,7 @@ impl App {
         // huge tree opens them all. `original.id` is stable while the
         // id field itself is being edited.
         let editor_scope = format!("{}:{}", editor.item.path, editor.original.id);
-        card(ui, &labels[6], |ui| {
+        card(ui, labels[6].as_ref(), |ui| {
             let mut remove_attr: Option<usize> = None;
             for (i, attr) in editor
                 .item
@@ -501,13 +505,16 @@ impl App {
                 .history
                 .checkpoint(&snapshot, false, ModItem::same_content);
         }
-        // Live preview: recomputed every frame from the
-        // edited item (details() is a handful of lines), so
-        // no edit path can leave a stale preview behind.
-        editor.preview = Some(editor.item.details());
+        // Live preview: cached; every edit path above sets
+        // `changed` (invalidating it) and undo/redo clear it,
+        // so it recomputes exactly when the item changes —
+        // not details() on every frame.
+        if editor.preview.is_none() {
+            editor.preview = Some(editor.item.details());
+        }
 
         // live preview
-        card(ui, &labels[8], |ui| {
+        card(ui, labels[8].as_ref(), |ui| {
             ui.label(
                 egui::RichText::new(editor.preview.as_deref().unwrap_or_default())
                     .monospace()

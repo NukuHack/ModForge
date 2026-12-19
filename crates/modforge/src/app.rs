@@ -714,6 +714,21 @@ macro_rules! toast_methods {
     };
 }
 
+/// Borrowed translation from the strings field alone, so a
+/// page can hold label `Cow`s while mutating another `App`
+/// field (the pre-cloned `labels[N]` arrays this replaced
+/// allocated every label every frame).
+pub fn tr_of<'a>(
+    ui: Option<&'a modforge_core::localization::UiStrings>,
+    lang: Language,
+    key: &'a str,
+) -> std::borrow::Cow<'a, str> {
+    match ui {
+        Some(ui) => ui.get_ref(lang, key),
+        None => std::borrow::Cow::Borrowed(key),
+    }
+}
+
 impl App {
     /// App with default presentation state and no data loaded.
     /// `new` adds boot/font threads and recovery notice; tests
@@ -901,17 +916,14 @@ impl App {
 
     /// Borrowed `t` for per-frame labels (sidebar): no String
     /// allocation when the translation needs no substitution.
-    fn ui_language(&self) -> Language {
+    pub(crate) fn ui_language(&self) -> Language {
         self.forge
             .as_ref()
             .map_or(Language::ENGLISH, |f| f.user_config.language)
     }
 
     pub fn tr<'a>(&'a self, key: &'a str) -> std::borrow::Cow<'a, str> {
-        match &self.ui {
-            Some(ui) => ui.get_ref(self.ui_language(), key),
-            None => std::borrow::Cow::Borrowed(key),
-        }
+        tr_of(self.ui.as_ref(), self.ui_language(), key)
     }
     pub fn tf(&self, key: &str, args: &[&str]) -> String {
         match &self.ui {

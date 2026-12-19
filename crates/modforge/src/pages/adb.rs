@@ -6,7 +6,7 @@
 //! source loads nothing, the Load button (or Settings) does.
 
 use super::{
-    attr_row, ensure_filtered, kind_controls, kind_status_line, load_prompt, mod_folder,
+    attr_rows, ensure_filtered, kind_controls, kind_status_line, load_prompt, mod_folder,
     muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min,
     App, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
 };
@@ -14,26 +14,6 @@ use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
     FragmentGroupChild, Layer, ProcEntry, Procedural, ProceduralParam,
 };
-
-/// Editable attribute rows over a projected `(name, value)` vec;
-/// returns true when anything changed (edit or remove).
-fn edit_attrs(ui: &mut egui::Ui, attrs: &mut Vec<(String, String)>) -> bool {
-    let row_width = ui.available_width();
-    let mut changed = false;
-    let mut remove = None;
-    for (i, (name, value)) in attrs.iter_mut().enumerate() {
-        let (row_changed, row_remove) = attr_row(ui, row_width, name, value);
-        changed |= row_changed;
-        if row_remove {
-            remove = Some(i);
-        }
-    }
-    if let Some(i) = remove {
-        attrs.remove(i);
-        changed = true;
-    }
-    changed
-}
 
 /// Project typed fields + extra attrs into one editable vec.
 fn project(typed: &[(&str, &Option<String>)], extra: &[(String, String)]) -> Vec<(String, String)> {
@@ -207,7 +187,7 @@ fn animation_ui(ui: &mut egui::Ui, animation: &mut Animation) -> bool {
         &[("flags", &animation.flags)],
         &animation.extra_attrs,
     );
-    if !edit_attrs(ui, &mut attrs) {
+    if !attr_rows(ui, &mut attrs) {
         return false;
     }
     let mut extra = std::mem::take(&mut animation.extra_attrs);
@@ -224,7 +204,7 @@ fn animation_ui(ui: &mut egui::Ui, animation: &mut Animation) -> bool {
 fn procedural_ui(ui: &mut egui::Ui, procedural: &mut Procedural) -> bool {
     let mut changed = false;
     let mut attrs = required_attrs(&[("type", &procedural.kind)], &[], &procedural.extra_attrs);
-    if edit_attrs(ui, &mut attrs) {
+    if attr_rows(ui, &mut attrs) {
         let mut extra = std::mem::take(&mut procedural.extra_attrs);
         apply_required(
             attrs,
@@ -253,7 +233,7 @@ fn param_ui(ui: &mut egui::Ui, param: &mut ProceduralParam) -> bool {
     );
     // The param element tag is its name in the file; the
     // projected "name" row edits that tag.
-    if !edit_attrs(ui, &mut attrs) {
+    if !attr_rows(ui, &mut attrs) {
         return false;
     }
     let mut extra = std::mem::take(&mut param.extra_attrs);
@@ -269,7 +249,7 @@ fn param_ui(ui: &mut egui::Ui, param: &mut ProceduralParam) -> bool {
 
 fn blend_timing_ui(ui: &mut egui::Ui, timing: &mut BlendTiming) -> bool {
     let mut attrs = blend_timing_attrs(timing);
-    if !edit_attrs(ui, &mut attrs) {
+    if !attr_rows(ui, &mut attrs) {
         return false;
     }
     apply_blend_timing_attrs(timing, attrs);
@@ -284,7 +264,7 @@ fn fragment_ui(
 ) -> bool {
     let mut changed = false;
     let mut attrs = fragment_attrs(fragment);
-    if edit_attrs(ui, &mut attrs) {
+    if attr_rows(ui, &mut attrs) {
         apply_fragment_attrs(fragment, attrs);
         changed = true;
     }
@@ -352,7 +332,7 @@ fn blend_ui(
         &[],
         &blend.extra_attrs,
     );
-    if edit_attrs(ui, &mut attrs) {
+    if attr_rows(ui, &mut attrs) {
         let mut extra = std::mem::take(&mut blend.extra_attrs);
         apply_required(
             attrs,
@@ -397,7 +377,7 @@ fn variant_ui(
         &[("fromFrag", &variant.from_frag)],
         &variant.extra_attrs,
     );
-    if edit_attrs(ui, &mut attrs) {
+    if attr_rows(ui, &mut attrs) {
         let mut extra = std::mem::take(&mut variant.extra_attrs);
         apply_required(
             attrs,
@@ -688,7 +668,7 @@ impl App {
                 let db = &mut entry.collected.db;
                 ui.label(egui::RichText::new("AnimDB attributes").strong());
                 let mut attrs = root_attrs(db);
-                if edit_attrs(ui, &mut attrs) {
+                if attr_rows(ui, &mut attrs) {
                     apply_root_attrs(db, attrs);
                     changed = true;
                 }
@@ -719,7 +699,7 @@ impl App {
                                 .id_salt(("adb_group", gi, &group.id))
                                 .show(ui, |ui| {
                                     let mut attrs = group.extra_attrs.clone();
-                                    if edit_attrs(ui, &mut attrs) {
+                                    if attr_rows(ui, &mut attrs) {
                                         group.extra_attrs = attrs;
                                         changed = true;
                                     }

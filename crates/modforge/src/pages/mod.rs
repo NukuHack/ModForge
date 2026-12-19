@@ -41,7 +41,7 @@ mod textures;
 mod widgets;
 
 pub use widgets::{
-    attr_row, card, cfg_badge, combo_value, danger_button, ensure_filtered, entity_form, form_row,
+    attr_rows, card, cfg_badge, combo_value, danger_button, ensure_filtered, entity_form, form_row,
     grid_row, header, kind_controls, kind_status_line, kind_warning_line, language_selector,
     load_prompt, loading_placeholder, loading_prompt, muted_label, muted_small, page_header,
     path_edit_row, path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized,
@@ -751,6 +751,13 @@ pub struct ItemDetailCache {
     /// clickable relation target when the value references one).
     pub attrs: Vec<(usize, &'static str, String, bool, Option<AttrLink>)>,
     pub storm_xml: Option<String>,
+    /// Per-frame detail header/actions, computed once per
+    /// selection instead of every frame (label clone, console
+    /// command formatting, lang-key/icon attribute scans).
+    pub label: String,
+    pub console_command: Option<String>,
+    pub has_lang_keys: bool,
+    pub has_icon: bool,
 }
 
 /// Where a clickable item-attribute value leads in the

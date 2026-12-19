@@ -87,6 +87,22 @@ pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
 /// ASCII case-insensitive suffix check, for file extensions: game files
 /// are not consistent about `.XML` vs `.xml`, and lowercasing the whole
 /// path just to check the end allocates.
+/// Case-insensitive equality without allocating lowercased
+/// copies (Browser pending-jump scans ran `to_lowercase()`
+/// per entry per frame while waiting for a load). ASCII fast
+/// path; otherwise Unicode lowercase comparison, matching
+/// `a.to_lowercase() == b.to_lowercase()`.
+#[must_use]
+pub fn eq_ignore_case(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.chars()
+            .flat_map(char::to_lowercase)
+            .eq(b.chars().flat_map(char::to_lowercase))
+    }
+}
+
 #[must_use]
 pub fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
     // Byte-wise: slicing &text[len-suffix..] panics when a
@@ -596,6 +612,13 @@ mod tests {
         assert!(!contains_ignore_case("abc", "d"));
         assert!(contains_ignore_case("Magyar", "MAGYAR"));
         assert!(contains_ignore_case("Čeština", "češ"));
+        assert!(eq_ignore_case(
+            "Libs/Tables/Item.XML",
+            "libs/tables/item.xml"
+        ));
+        assert!(eq_ignore_case("Čeština", "ČEŠTINA"));
+        assert!(!eq_ignore_case("abc", "abd"));
+        assert!(!eq_ignore_case("abc", "abcd"));
     }
 
     #[test]

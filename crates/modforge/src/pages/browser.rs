@@ -195,7 +195,7 @@ impl App {
                 self.scripts.source = super::ScriptsSource::from_mod_index(source.mod_index());
                 self.scripts.search = basename;
                 self.scripts.filtered_cache = None;
-                self.scripts.tab = if inner.to_lowercase().ends_with(".ent") {
+                self.scripts.tab = if modforge_core::util::ends_with_ignore_case(&inner, ".ent") {
                     super::ScriptsTab::Entities
                 } else {
                     super::ScriptsTab::Scripts
@@ -245,7 +245,9 @@ impl App {
         let Some((kind, inner)) = self.browser.pending_jump.clone() else {
             return;
         };
-        let lower = inner.to_lowercase();
+        // No per-entry to_lowercase(): this runs every frame
+        // while a jump waits for its kind to load, over lists
+        // that can hold tens of thousands of entries.
         let found = match kind {
             BrowserKind::Textures => {
                 if self.textures.loaded_source.as_ref() == Some(&self.textures.source) {
@@ -253,7 +255,7 @@ impl App {
                         .textures
                         .entries
                         .iter()
-                        .position(|e| e.inner.to_lowercase() == lower)
+                        .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
                     {
                         Some(idx) => {
                             self.with_textures_state(|app| app.open_file(idx));
@@ -269,7 +271,7 @@ impl App {
                 .audio
                 .entries
                 .iter()
-                .position(|e| e.inner.to_lowercase() == lower)
+                .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
             {
                 Some(idx) => {
                     self.audio.selected = Some(idx);
@@ -281,7 +283,7 @@ impl App {
                 .materials
                 .entries
                 .iter()
-                .position(|e| e.collected.inner.to_lowercase() == lower)
+                .position(|e| modforge_core::util::eq_ignore_case(&e.collected.inner, &inner))
             {
                 Some(idx) => {
                     self.materials.selected = Some(idx);
@@ -294,7 +296,7 @@ impl App {
                 .adb
                 .entries
                 .iter()
-                .position(|e| e.collected.inner.to_lowercase() == lower)
+                .position(|e| modforge_core::util::eq_ignore_case(&e.collected.inner, &inner))
             {
                 Some(idx) => {
                     self.adb.selected = Some(idx);
@@ -303,12 +305,12 @@ impl App {
                 None => self.adb.loaded_source.as_ref() == Some(&self.adb.source),
             },
             BrowserKind::Scripts => {
-                if inner.to_lowercase().ends_with(".ent") {
+                if modforge_core::util::ends_with_ignore_case(&inner, ".ent") {
                     match self
                         .scripts
                         .entities
                         .iter()
-                        .position(|e| e.inner.to_lowercase() == lower)
+                        .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
                     {
                         Some(idx) => {
                             self.scripts.entity_selected = Some(idx);
@@ -324,7 +326,7 @@ impl App {
                         .scripts
                         .scripts
                         .iter()
-                        .position(|s| s.inner.to_lowercase() == lower)
+                        .position(|s| modforge_core::util::eq_ignore_case(&s.inner, &inner))
                     {
                         Some(idx) => {
                             if self.scripts.dirty {

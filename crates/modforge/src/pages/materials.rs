@@ -4,7 +4,7 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    attr_row, ensure_filtered, kind_controls, kind_status_line, load_prompt, muted_label,
+    attr_rows, ensure_filtered, kind_controls, kind_status_line, load_prompt, muted_label,
     muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min, App, JobMsg,
     PathBuf, ACCENT, MUTED, WARNING,
 };
@@ -12,32 +12,6 @@ use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
 fn material_mut(file: &mut MaterialFile, index: usize) -> Option<&mut Material> {
     file.material_mut(index)
-}
-
-/// Editable attribute rows; returns true when anything changed,
-/// including a row removed via its ✕ (applied here, after the
-/// rows render — every caller used to repeat that remove dance,
-/// plus pass an unused id prefix two of them `format!`ed per
-/// texture per frame).
-fn attr_rows(ui: &mut egui::Ui, attrs: &mut Vec<(String, String)>) -> bool {
-    // Manual rows, not a Grid: a Grid sizes columns to content,
-    // so the value column collapsed to a few chars. Row width
-    // captured once (see widgets::attr_row).
-    let row_width = ui.available_width();
-    let mut changed = false;
-    let mut remove = None;
-    for (i, (name, value)) in attrs.iter_mut().enumerate() {
-        let (row_changed, row_remove) = attr_row(ui, row_width, name, value);
-        changed |= row_changed;
-        if row_remove {
-            remove = Some(i);
-        }
-    }
-    if let Some(i) = remove {
-        attrs.remove(i);
-        changed = true;
-    }
-    changed
 }
 
 impl App {

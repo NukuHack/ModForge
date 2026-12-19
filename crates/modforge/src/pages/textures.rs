@@ -96,18 +96,21 @@ impl App {
             );
             ui.add_space(10.0);
             section_label(ui, self.t("ui_kcd_options"));
+            let lang = self.ui_language();
             let kcd_labels = [
-                self.t(
+                crate::app::tr_of(
+                    self.ui.as_ref(),
+                    lang,
                     if self.kcd.direction == modforge_core::image::KcdDirection::Importer {
                         "ui_kcd_save_combined"
                     } else {
                         "ui_kcd_save_raw"
                     },
                 ),
-                self.t("ui_kcd_separate_gloss"),
-                self.t("ui_kcd_delete_source"),
-                self.t("ui_kcd_recursive"),
-                self.t("ui_kcd_remember_paths"),
+                crate::app::tr_of(self.ui.as_ref(), lang, "ui_kcd_separate_gloss"),
+                crate::app::tr_of(self.ui.as_ref(), lang, "ui_kcd_delete_source"),
+                crate::app::tr_of(self.ui.as_ref(), lang, "ui_kcd_recursive"),
+                crate::app::tr_of(self.ui.as_ref(), lang, "ui_kcd_remember_paths"),
             ];
             for (flag, text) in [
                 &mut self.kcd.save_raw,
@@ -119,7 +122,7 @@ impl App {
             .into_iter()
             .zip(&kcd_labels)
             {
-                ui.checkbox(flag, text);
+                ui.checkbox(flag, text.as_ref());
             }
         });
         if ui

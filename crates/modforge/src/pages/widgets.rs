@@ -818,6 +818,29 @@ pub fn attr_row(ui: &mut egui::Ui, row_width: f32, name: &str, value: &mut Strin
     (changed, remove)
 }
 
+/// Editable attribute rows over a `(name, value)` vec;
+/// returns true when anything changed, including a row
+/// removed via its ✕ (applied after the rows render). The
+/// one home for the remove dance Materials/ADB/Files each
+/// repeated. Row width captured once (see [`attr_row`]).
+pub fn attr_rows(ui: &mut egui::Ui, attrs: &mut Vec<(String, String)>) -> bool {
+    let row_width = ui.available_width();
+    let mut changed = false;
+    let mut remove = None;
+    for (i, (name, value)) in attrs.iter_mut().enumerate() {
+        let (row_changed, row_remove) = attr_row(ui, row_width, name, value);
+        changed |= row_changed;
+        if row_remove {
+            remove = Some(i);
+        }
+    }
+    if let Some(i) = remove {
+        attrs.remove(i);
+        changed = true;
+    }
+    changed
+}
+
 /// Empty-state load button, where the list would be: the only
 /// load trigger besides Settings (startup toggle / Load now)
 /// and opening a folder/file. Selecting a source never loads.
