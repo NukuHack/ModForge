@@ -95,6 +95,17 @@ pub fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
         && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
+/// ASCII case-insensitive ordering without allocating lowercased
+/// copies (the one home for the sort/binary-search comparators in
+/// cfg, files and pak). Non-ASCII bytes compare as themselves,
+/// matching `to_ascii_lowercase` on both sides.
+#[must_use]
+pub(crate) fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+}
+
 /// `file_name()`/`file_stem()` as a lossy String, empty when absent.
 #[must_use]
 pub fn os_string(s: Option<&std::ffi::OsStr>) -> String {
@@ -157,17 +168,46 @@ pub fn escape_xml_into(out: &mut String, s: &str) {
 }
 
 /// Single-pass reverse of the entities [`escape_xml`] emits (plus `&nbsp;`).
+/// One scan, one allocation: the chained-`replace` version made
+/// nine passes and up to nine Strings per call, and decoded text
+/// is never rescanned, so `&amp;lt;` stays the literal `&lt;`.
+/// Unknown entities and bare `&` pass through verbatim.
 #[must_use]
 pub fn unescape_xml(s: &str) -> String {
-    s.replace("&#10;", "\n")
-        .replace("&#13;", "\r")
-        .replace("&#9;", "\t")
-        .replace("&nbsp;", " ")
-        .replace("&apos;", "'")
-        .replace("&quot;", "\"")
-        .replace("&gt;", ">")
-        .replace("&lt;", "<")
-        .replace("&amp;", "&")
+    if !s.contains('&') {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let (decoded, len) = if tail.starts_with("&#10;") {
+            ("\n", 5)
+        } else if tail.starts_with("&#13;") {
+            ("\r", 5)
+        } else if tail.starts_with("&#9;") {
+            ("\t", 4)
+        } else if tail.starts_with("&nbsp;") {
+            (" ", 6)
+        } else if tail.starts_with("&apos;") {
+            ("'", 6)
+        } else if tail.starts_with("&quot;") {
+            ("\"", 6)
+        } else if tail.starts_with("&gt;") {
+            (">", 4)
+        } else if tail.starts_with("&lt;") {
+            ("<", 4)
+        } else if tail.starts_with("&amp;") {
+            ("&", 5)
+        } else {
+            ("&", 1)
+        };
+        out.push_str(decoded);
+        rest = &tail[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Valid XML name (attribute/element): letter or `_` first,
@@ -572,6 +612,23 @@ mod tests {
         assert_eq!(format_double(f64::NAN), "1");
         assert_eq!(format_double_java(25.0), "25.0");
         assert_eq!(unescape_xml("&amp;lt;"), "&lt;");
+        assert_eq!(
+            unescape_xml("a &amp; b &lt;c&gt; &quot;d&quot; it&apos;s&nbsp;e&#10;f&#13;g&#9;h"),
+            "a & b <c> \"d\" it's e\nf\rg\th"
+        );
+        // Unknown entities, bare &, and partial entities verbatim;
+        // decoded output is never rescanned.
+        assert_eq!(
+            unescape_xml("&unknown; & &am&amp; &amp"),
+            "&unknown; & &am& &amp"
+        );
+        assert_eq!(unescape_xml("plain Čeština"), "plain Čeština");
+        assert_eq!(
+            cmp_ignore_ascii_case("Libs/Tables", "libs/tables"),
+            std::cmp::Ordering::Equal
+        );
+        assert!(cmp_ignore_ascii_case("b", "A").is_gt());
+        assert!(cmp_ignore_ascii_case("ab", "a").is_gt());
         let x = normalize_xml("<a b=\"x/>\"><c/></a>");
         assert!(x.contains("b=\"x/>\""), "{x}");
         assert!(x.contains("<c />"), "{x}");

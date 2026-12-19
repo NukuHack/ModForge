@@ -772,16 +772,8 @@ pub trait Collected {
 
 fn sort_collected<T: Collected>(out: &mut [T]) {
     out.sort_by(|a, b| {
-        a.source()
-            .bytes()
-            .map(|c| c.to_ascii_lowercase())
-            .cmp(b.source().bytes().map(|c| c.to_ascii_lowercase()))
-            .then_with(|| {
-                a.inner()
-                    .bytes()
-                    .map(|c| c.to_ascii_lowercase())
-                    .cmp(b.inner().bytes().map(|c| c.to_ascii_lowercase()))
-            })
+        crate::util::cmp_ignore_ascii_case(a.source(), b.source())
+            .then_with(|| crate::util::cmp_ignore_ascii_case(a.inner(), b.inner()))
     });
 }
 

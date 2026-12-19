@@ -1214,7 +1214,8 @@ pub fn cvar_catalog() -> &'static [CvarInfo] {
                 })
             })
             .collect();
-        rows.sort_by_key(|row| row.key.to_ascii_lowercase());
+        // Cached key: sort_by_key would re-lowercase (alloc) per comparison.
+        rows.sort_by_cached_key(|row| row.key.to_ascii_lowercase());
         rows
     })
 }
@@ -1223,13 +1224,8 @@ pub fn cvar_catalog() -> &'static [CvarInfo] {
 pub fn cvar_info(key: &str) -> Option<&'static CvarInfo> {
     // Catalog is sorted by ascii-lowercased key; compare in place
     // instead of lowercasing the probe and every visited row.
-    let cmp_lower = |a: &str, b: &str| {
-        a.bytes()
-            .map(|c| c.to_ascii_lowercase())
-            .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
-    };
     cvar_catalog()
-        .binary_search_by(|row| cmp_lower(&row.key, key))
+        .binary_search_by(|row| crate::util::cmp_ignore_ascii_case(&row.key, key))
         .ok()
         .map(|i| &cvar_catalog()[i])
 }
@@ -1355,7 +1351,7 @@ pub fn parse_cvar_dump(text: &str) -> Vec<DumpedCvar> {
             out.push(entry);
         }
     }
-    out.sort_by_key(|entry| entry.name.to_ascii_lowercase());
+    out.sort_by_cached_key(|entry| entry.name.to_ascii_lowercase());
     out
 }
 

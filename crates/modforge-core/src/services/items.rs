@@ -546,7 +546,11 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> (Vec<M
     // left cores idle at the tail. Work order is by size,
     // result order stays the sorted-name order.
     let mut order: Vec<usize> = (0..paks.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(std::fs::metadata(&paks[i]).map_or(0, |m| m.len())));
+    // Cached key: sort_by_key re-runs the key fn per comparison,
+    // i.e. a metadata syscall per comparison, not per pak.
+    order.sort_by_cached_key(|&i| {
+        std::cmp::Reverse(std::fs::metadata(&paks[i]).map_or(0, |m| m.len()))
+    });
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     // Outer x inner thread budget: two pak workers, each with
     // cores/2 entry workers. Literal cores/outer with outer =

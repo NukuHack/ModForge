@@ -209,10 +209,53 @@ impl UiStrings {
         if !raw.contains("''") && !raw.contains('{') {
             return raw.to_owned();
         }
-        let mut out = raw.replace("''", "'");
-        for (i, arg) in args.iter().enumerate() {
-            out = out.replace(&format!("{{{i}}}"), arg);
+        // Single pass over the template: the chained-`replace`
+        // version allocated once per arg (plus once for `''`)
+        // and rescanned already-inserted args, so an arg that
+        // itself contained `{1}` or `''` was substituted again.
+        // Inserted text is literal here. Placeholders with no
+        // matching arg (or a leading zero, `{01}`) stay verbatim,
+        // as they did when no `replace` pattern matched them.
+        let bytes = raw.as_bytes();
+        let mut out = String::with_capacity(raw.len());
+        let (mut i, mut start) = (0, 0);
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\'' if bytes.get(i + 1) == Some(&b'\'') => {
+                    out.push_str(&raw[start..i]);
+                    out.push('\'');
+                    i += 2;
+                    start = i;
+                }
+                b'{' => {
+                    let mut j = i + 1;
+                    let mut idx: usize = 0;
+                    while j < bytes.len() && bytes[j].is_ascii_digit() {
+                        idx = idx
+                            .saturating_mul(10)
+                            .saturating_add(usize::from(bytes[j] - b'0'));
+                        j += 1;
+                    }
+                    let digits = j - i - 1;
+                    let arg = (digits > 0
+                        && bytes.get(j) == Some(&b'}')
+                        && !(digits > 1 && bytes[i + 1] == b'0'))
+                        .then(|| args.get(idx))
+                        .flatten();
+                    match arg {
+                        Some(arg) => {
+                            out.push_str(&raw[start..i]);
+                            out.push_str(arg);
+                            i = j + 1;
+                            start = i;
+                        }
+                        None => i += 1,
+                    }
+                }
+                _ => i += 1,
+            }
         }
+        out.push_str(&raw[start..]);
         out
     }
 
@@ -256,6 +299,22 @@ mod tests {
         assert_eq!(map["k1"], "v <1>");
         let rendered = render_table(&map);
         assert_eq!(parse_table(rendered.as_bytes()), map);
+    }
+
+    #[test]
+    fn substitution_is_single_pass() {
+        // Raw key is its own template when untranslated.
+        let ui = UiStrings::default();
+        let get = |key: &str, args: &[&str]| ui.get(Language::ENGLISH, key, args);
+        assert_eq!(get("Open {0} ({1})", &["Mods", "42"]), "Open Mods (42)");
+        assert_eq!(get("it''s {0}", &["fine"]), "it's fine");
+        // Regression: inserted args are literal, never rescanned
+        // for placeholders or '' escapes.
+        assert_eq!(get("{0}", &["{1}", "x"]), "{1}");
+        assert_eq!(get("{0}", &["it''s"]), "it''s");
+        // Unmatched / malformed placeholders stay verbatim.
+        assert_eq!(get("{5} {01} {{0}} {0", &["x"]), "{5} {01} {x} {0");
+        assert_eq!(get("{10}", &["a"; 11]), "a");
     }
 
     #[test]

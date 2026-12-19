@@ -796,7 +796,9 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
             entries.push((canonical_inner_path(&rel), std::fs::read(file)?));
         }
     }
-    let existing_names: Vec<String> = entries.iter().map(|(n, _)| n.to_lowercase()).collect();
+    // Set, not Vec: the .tbl probe below is one lookup per patch
+    // table against every entry name (was O(tables x entries)).
+    let existing_names: HashSet<String> = entries.iter().map(|(n, _)| n.to_lowercase()).collect();
     let table_xmls: Vec<String> = entries
         .iter()
         .filter(|(n, _)| {

@@ -381,12 +381,7 @@ fn index_pak(pak: &Path, source: &str) -> (Vec<IndexedFile>, usize) {
             // Alloc-free case-insensitive sort, in the worker:
             // central-directory order is usually sorted already,
             // so this is near-linear in practice.
-            entries.sort_by(|a, b| {
-                a.inner
-                    .bytes()
-                    .map(|c| c.to_ascii_lowercase())
-                    .cmp(b.inner.bytes().map(|c| c.to_ascii_lowercase()))
-            });
+            entries.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(&a.inner, &b.inner));
             (entries, 0)
         }
         Err(_) => (Vec::new(), 1),
