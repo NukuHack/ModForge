@@ -152,7 +152,7 @@ impl App {
     }
 
     pub(crate) fn new_mod(&mut self) {
-        if self.mod_form_dirty() {
+        if self.mod_form_dirty() && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::NewMod);
             return;
         }
@@ -295,7 +295,12 @@ impl App {
     /// Open Settings, resetting the form from config — guarded
     /// when that reset would discard unsaved settings edits.
     pub fn open_settings(&mut self) {
-        if self.page != Page::Settings && self.settings_dirty() {
+        // Already on Settings: clicking it again must not
+        // reset unsaved settings edits.
+        if self.page == Page::Settings && !self.discard_confirmed {
+            return;
+        }
+        if self.settings_dirty() && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::OpenSettings);
             return;
         }
@@ -304,7 +309,14 @@ impl App {
     }
 
     pub fn open_mod_edit(&mut self, index: usize) {
-        if self.edit_mod != Some(index) && self.mod_form_dirty() {
+        // Re-opening the mod already being edited navigates
+        // without resetting the form (its edits are the
+        // current version), instead of silently discarding.
+        if self.edit_mod == Some(index) && !self.discard_confirmed {
+            self.navigate(Page::ModEdit);
+            return;
+        }
+        if self.mod_form_dirty() && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::OpenModEdit(index));
             return;
         }

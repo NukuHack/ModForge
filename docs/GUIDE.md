@@ -686,6 +686,12 @@ findings machine-readably (severity, kind, path, origin, message).
 
 - **Nothing is written until export/apply.** Editing happens in memory; closing
   with unexported changes asks first. Export keeps rollback copies.
+  Discard confirms clear dirty state only when the confirmed action actually
+  succeeds (editor replaced, script read, load landed with the exact dirty
+  state confirmed at spawn) — a busy-refused load or a missing target leaves
+  the edits protected. Re-opening the already-selected script/file prompts
+  like switching does; re-opening the mod/settings already being edited
+  navigates without resetting the form.
 - **Formats are the game's, unchanged.** Mod folders, manifests, patch tables,
   `mod_order.txt`, config files — a mod made here is a normal mod, and mods made
   elsewhere load here. Data formats match the original Java version too, so old

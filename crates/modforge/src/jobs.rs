@@ -102,12 +102,16 @@ pub enum JobMsg {
         String,
         Result<(modforge_core::tex::codec::Rgba, String), String>,
     ),
-    /// Materials page: collect .mtl from a folder/pak/game Data.
+    /// Materials page: collect .mtl from a folder/pak/game
+    /// Data. Last field: fingerprint of the dirty state the
+    /// user confirmed discarding at spawn (`None` = clean or
+    /// unconfirmed); landing applies only if it still matches.
     MaterialsLoaded(
         crate::pages::PageSource,
         String,
         Vec<crate::pages::MaterialEntryState>,
         usize,
+        Option<String>,
     ),
     /// Files/Textures index of a source (names+sizes only);
     /// first field is the textures-state target.
@@ -117,6 +121,7 @@ pub enum JobMsg {
         String,
         Vec<modforge_core::files::IndexedFile>,
         usize,
+        Option<String>,
     ),
     /// ADB page: collect .adb from a folder/pak/game Data.
     AdbLoaded(
@@ -124,6 +129,7 @@ pub enum JobMsg {
         String,
         Vec<crate::pages::AdbEntryState>,
         usize,
+        Option<String>,
     ),
     /// Skin page: batch patch done (Ok = summary, Err = failures).
     SkinPatchDone(Result<String, Error>),

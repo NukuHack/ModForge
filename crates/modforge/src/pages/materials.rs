@@ -462,7 +462,7 @@ impl App {
 
     pub fn load_materials_from(&mut self, path: PathBuf, label: String) {
         if let Some(source) = self.materials.pending_source.take() {
-            if self.materials.dirty {
+            if self.materials.dirty && !self.discard_confirmed {
                 // Put it back: applied on confirm, dropped on cancel
                 // only in the sense the selector never moved.
                 self.materials.pending_source = Some(source);
@@ -470,7 +470,7 @@ impl App {
                 self.materials.source = source;
             }
         }
-        if self.materials.dirty || self.files.dirty() {
+        if (self.materials.dirty || self.files.dirty()) && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::LoadMaterials(path, label));
             return;
         }
@@ -478,6 +478,11 @@ impl App {
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
         let source = self.materials.source.clone();
+        let discard_fingerprint = if self.discard_confirmed {
+            self.materials.dirty_fingerprint(&self.files)
+        } else {
+            None
+        };
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = modforge_core::material::collect_materials(&path);
             // Search haystacks built here, not on the UI thread.
@@ -485,7 +490,13 @@ impl App {
                 .into_iter()
                 .map(super::MaterialEntryState::new)
                 .collect();
-            let _ = tx.send(JobMsg::MaterialsLoaded(source, label, entries, skipped));
+            let _ = tx.send(JobMsg::MaterialsLoaded(
+                source,
+                label,
+                entries,
+                skipped,
+                discard_fingerprint,
+            ));
         });
     }
 

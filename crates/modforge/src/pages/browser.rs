@@ -446,6 +446,7 @@ impl App {
                 label.clone(),
                 entries.clone(),
                 skipped,
+                None,
             ));
             let _ = tx.send(JobMsg::FilesLoaded(
                 true,
@@ -453,6 +454,7 @@ impl App {
                 label.clone(),
                 entries,
                 skipped,
+                None,
             ));
             let (mats, skipped) = modforge_core::material::collect_materials(&root);
             let _ = tx.send(JobMsg::MaterialsLoaded(
@@ -462,6 +464,7 @@ impl App {
                     .map(super::MaterialEntryState::new)
                     .collect(),
                 skipped,
+                None,
             ));
             let (adbs, skipped) = modforge_core::adb::collect_adbs(&root);
             let _ = tx.send(JobMsg::AdbLoaded(
@@ -469,6 +472,7 @@ impl App {
                 label.clone(),
                 adbs.into_iter().map(super::AdbEntryState::new).collect(),
                 skipped,
+                None,
             ));
             let (audio, skipped) = modforge_core::audio::collect_audio(&root);
             let _ = tx.send(JobMsg::AudioLoaded(source, label, audio, skipped));

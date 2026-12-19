@@ -628,6 +628,7 @@ impl App {
                     label.clone(),
                     entries,
                     skipped,
+                    None,
                 ));
             }
             // Files and Textures have independent indexes:
@@ -642,6 +643,7 @@ impl App {
                         label.clone(),
                         entries.clone(),
                         skipped,
+                        None,
                     ));
                 }
                 if load_textures {
@@ -651,6 +653,7 @@ impl App {
                         label.clone(),
                         entries,
                         skipped,
+                        None,
                     ));
                 }
             }
@@ -662,6 +665,7 @@ impl App {
                     label.clone(),
                     entries,
                     skipped,
+                    None,
                 ));
             }
             if load_audio {

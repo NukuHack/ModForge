@@ -737,13 +737,13 @@ impl App {
 
     pub fn load_files_from(&mut self, path: PathBuf, label: String) {
         if let Some(source) = self.files.pending_source.take() {
-            if self.files.dirty() {
+            if self.files.dirty() && !self.discard_confirmed {
                 self.files.pending_source = Some(source);
             } else {
                 self.files.source = source;
             }
         }
-        if self.files.dirty() {
+        if self.files.dirty() && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::LoadFiles(
                 path,
                 label,
@@ -756,10 +756,23 @@ impl App {
         // page loaded-but-empty when spawn was busy-refused.
         let source = self.files.source.clone();
         let textures = self.files_target_textures;
+        // Fingerprint of the confirmed-discarded dirty state:
+        // dirty flags stay set until the load lands and
+        // matches, so a refused/failed spawn loses nothing.
+        let discard_fingerprint = if self.discard_confirmed {
+            self.files.dirty_fingerprint()
+        } else {
+            None
+        };
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = collect_file_index(&path);
             let _ = tx.send(JobMsg::FilesLoaded(
-                textures, source, label, entries, skipped,
+                textures,
+                source,
+                label,
+                entries,
+                skipped,
+                discard_fingerprint,
             ));
         });
     }
@@ -769,7 +782,9 @@ impl App {
     /// dropped), never on the click frame. Dirty XML asks
     /// before being discarded.
     pub fn open_file(&mut self, index: usize) {
-        if self.files.dirty() && self.files.selected != Some(index) {
+        // No same-target exemption: re-opening the selected
+        // file discards its Generic edits just like switching.
+        if self.files.dirty() && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::OpenFile(
                 index,
                 self.files_target_textures,

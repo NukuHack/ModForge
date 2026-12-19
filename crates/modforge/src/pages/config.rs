@@ -1726,9 +1726,11 @@ impl App {
     }
 
     pub(super) fn open_config(&mut self, path: PathBuf) {
-        if self.config_dirty && self.config_path.as_ref() != Some(&path) {
+        // No same-path exemption: re-opening the current
+        // file discards unsaved edits just like another file.
+        if self.config_dirty {
             self.warn(
-                "Unsaved cfg changes: save them, or Reload / discard before opening another file."
+                "Unsaved cfg changes: save them, or Reload / discard before opening a file."
                     .to_owned(),
             );
             return;

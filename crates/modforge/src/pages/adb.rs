@@ -879,13 +879,13 @@ impl App {
 
     pub fn load_adb_from(&mut self, path: PathBuf, label: String) {
         if let Some(source) = self.adb.pending_source.take() {
-            if self.adb.dirty {
+            if self.adb.dirty && !self.discard_confirmed {
                 self.adb.pending_source = Some(source);
             } else {
                 self.adb.source = source;
             }
         }
-        if self.adb.dirty || self.files.dirty() {
+        if (self.adb.dirty || self.files.dirty()) && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::LoadAdb(path, label));
             return;
         }
@@ -893,10 +893,21 @@ impl App {
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
         let source = self.adb.source.clone();
+        let discard_fingerprint = if self.discard_confirmed {
+            self.adb.dirty_fingerprint(&self.files)
+        } else {
+            None
+        };
         self.spawn_job("ui_loading", move |tx| {
             let (entries, skipped) = modforge_core::adb::collect_adbs(&path);
             let entries = entries.into_iter().map(super::AdbEntryState::new).collect();
-            let _ = tx.send(JobMsg::AdbLoaded(source, label, entries, skipped));
+            let _ = tx.send(JobMsg::AdbLoaded(
+                source,
+                label,
+                entries,
+                skipped,
+                discard_fingerprint,
+            ));
         });
     }
 

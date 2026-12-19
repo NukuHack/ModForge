@@ -326,111 +326,66 @@ impl App {
                 self.clear_config_subdir("Backups", "ui_backups_cleared");
             }
             ConfirmAction::DiscardPending => {
-                // Clear only the dirty state this pending
-                // action overwrites: clearing every editor
-                // marked unrelated unsaved work clean, so it
-                // could later be discarded without prompting.
+                // Run the pending action with guards bypassed,
+                // WITHOUT pre-clearing dirty flags: each action
+                // clears/replaces the state it overwrites only
+                // when it actually succeeds (editor replaced,
+                // script read, load landed matching the
+                // confirmed fingerprint). A refused spawn or a
+                // missing target leaves dirty work protected.
+                self.discard_confirmed = true;
                 match self.pending_discard.take() {
                     Some(PendingDiscard::OpenItemEditor(item, source)) => {
-                        // Same-kind editor only (the other kind
-                        // is retained, not overwritten).
-                        if item.is_storm() {
-                            if let Some(editor) = &mut self.storm_editor {
-                                editor.dirty = false;
-                            }
-                        } else if let Some(editor) = &mut self.item_editor {
-                            editor.dirty = false;
-                        }
                         self.open_item_editor(item, source);
                     }
                     Some(PendingDiscard::OpenLangEditorItem(item)) => {
-                        if let Some(editor) = &mut self.lang_editor {
-                            editor.dirty = false;
-                        }
                         self.open_lang_editor_item(&item);
                     }
                     Some(PendingDiscard::OpenLangEditorStandalone(key, value)) => {
-                        if let Some(editor) = &mut self.lang_editor {
-                            editor.dirty = false;
-                        }
                         self.open_lang_editor_standalone(key, value);
                     }
                     Some(PendingDiscard::OpenScript(index)) => {
-                        self.scripts.dirty = false;
                         self.scripts_open(index);
                     }
                     Some(PendingDiscard::ReloadScripts) => {
-                        self.scripts.dirty = false;
                         self.scripts_reload();
                     }
                     Some(PendingDiscard::OpenModEdit(index)) => {
-                        if let Some(m) =
-                            self.edit_mod.and_then(|i| self.forge.as_ref()?.mods.get(i))
-                        {
-                            self.mod_form = crate::pages::ModForm::from_mod(m);
-                        }
                         self.open_mod_edit(index);
                     }
                     Some(PendingDiscard::OpenSettings) => {
-                        if let Some(forge) = &self.forge {
-                            self.settings = forge.user_config.clone();
-                        }
                         self.open_settings();
                     }
                     Some(PendingDiscard::NewMod) => {
-                        if let Some(m) =
-                            self.edit_mod.and_then(|i| self.forge.as_ref()?.mods.get(i))
-                        {
-                            self.mod_form = crate::pages::ModForm::from_mod(m);
-                        }
                         self.new_mod();
                     }
                     Some(PendingDiscard::LoadMaterials(path, label)) => {
-                        self.materials.dirty = false;
-                        if let Some(detail) = &mut self.files.detail {
-                            detail.dirty = false;
-                        }
                         self.load_materials_from(path, label);
                     }
                     Some(PendingDiscard::LoadFiles(path, label, textures)) => {
                         if textures {
                             self.with_textures_state(|app| {
-                                if let Some(detail) = &mut app.files.detail {
-                                    detail.dirty = false;
-                                }
                                 app.load_files_from(path, label);
                             });
                         } else {
-                            if let Some(detail) = &mut self.files.detail {
-                                detail.dirty = false;
-                            }
                             self.load_files_from(path, label);
                         }
                     }
                     Some(PendingDiscard::LoadAdb(path, label)) => {
-                        self.adb.dirty = false;
-                        if let Some(detail) = &mut self.files.detail {
-                            detail.dirty = false;
-                        }
                         self.load_adb_from(path, label);
                     }
                     Some(PendingDiscard::OpenFile(index, textures)) => {
                         if textures {
                             self.with_textures_state(|app| {
-                                if let Some(detail) = &mut app.files.detail {
-                                    detail.dirty = false;
-                                }
                                 app.open_file(index);
                             });
                         } else {
-                            if let Some(detail) = &mut self.files.detail {
-                                detail.dirty = false;
-                            }
                             self.open_file(index);
                         }
                     }
                     None => {}
                 }
+                self.discard_confirmed = false;
             }
             ConfirmAction::OverwriteFile => {
                 // Files, ADB and Audio pages park writes separately.

@@ -231,7 +231,7 @@ impl App {
         } else {
             self.item_editor.as_ref().is_some_and(|e| e.dirty)
         };
-        if overwrites_dirty {
+        if overwrites_dirty && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::OpenItemEditor(item, source));
             return;
         }
@@ -261,7 +261,7 @@ impl App {
     }
 
     pub fn open_lang_editor_item(&mut self, item: &ModItem) {
-        if self.lang_editor.as_ref().is_some_and(|e| e.dirty) {
+        if self.lang_editor.as_ref().is_some_and(|e| e.dirty) && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::OpenLangEditorItem(item.clone()));
             return;
         }
@@ -289,7 +289,7 @@ impl App {
     }
 
     pub fn open_lang_editor_standalone(&mut self, key: String, value: String) {
-        if self.lang_editor.as_ref().is_some_and(|e| e.dirty) {
+        if self.lang_editor.as_ref().is_some_and(|e| e.dirty) && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::OpenLangEditorStandalone(
                 key, value,
             ));

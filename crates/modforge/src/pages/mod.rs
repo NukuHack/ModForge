@@ -358,6 +358,23 @@ impl MaterialsState {
     pub fn refresh_dirty(&mut self) {
         self.dirty = self.entries.iter().any(|e| e.cached_dirty);
     }
+    /// Fingerprint of the dirty state a load would discard
+    /// (dirty entries + the shared Generic detail), captured
+    /// when the user confirms the discard: the landing load
+    /// applies only if this still matches, so edits made
+    /// while loading are kept. `None` = nothing dirty.
+    pub fn dirty_fingerprint(&self, files: &FilesState) -> Option<String> {
+        let mut parts: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.cached_dirty)
+            .map(|e| format!("material:\0{}", e.collected.serialize_doc()))
+            .collect();
+        if let Some(detail) = files.dirty_fingerprint() {
+            parts.push(detail);
+        }
+        (!parts.is_empty()).then(|| parts.join("\0"))
+    }
 }
 
 /// What the Files detail pane shows for the selected file.
@@ -467,6 +484,17 @@ impl FilesState {
     pub fn dirty(&self) -> bool {
         self.detail.as_ref().is_some_and(|d| d.dirty)
     }
+    /// See `MaterialsState::dirty_fingerprint`.
+    pub fn dirty_fingerprint(&self) -> Option<String> {
+        let detail = self.detail.as_ref().filter(|d| d.dirty)?;
+        let text = detail
+            .xml
+            .as_ref()
+            .map(modforge_core::files::GenericXml::serialize)
+            .or_else(|| detail.saved_text.clone())
+            .unwrap_or_default();
+        Some(format!("detail:\0{text}"))
+    }
 }
 
 #[derive(Default)]
@@ -490,6 +518,19 @@ pub struct AdbState {
 impl AdbState {
     pub fn refresh_dirty(&mut self) {
         self.dirty = self.entries.iter().any(|e| e.cached_dirty);
+    }
+    /// See `MaterialsState::dirty_fingerprint`.
+    pub fn dirty_fingerprint(&self, files: &FilesState) -> Option<String> {
+        let mut parts: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.cached_dirty)
+            .map(|e| format!("adb:\0{}", e.collected.serialize_doc()))
+            .collect();
+        if let Some(detail) = files.dirty_fingerprint() {
+            parts.push(detail);
+        }
+        (!parts.is_empty()).then(|| parts.join("\0"))
     }
 }
 

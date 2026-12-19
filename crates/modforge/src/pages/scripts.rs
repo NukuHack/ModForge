@@ -1212,7 +1212,9 @@ impl App {
 
     /// Open a script in the editor by index into `scripts.scripts`.
     pub(crate) fn scripts_open(&mut self, index: usize) {
-        if self.scripts.dirty && self.scripts.selected != Some(index) {
+        // No same-target exemption: re-opening the selected
+        // script discards its edits just like switching.
+        if self.scripts.dirty && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::OpenScript(index));
             return;
         }

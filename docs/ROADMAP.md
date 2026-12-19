@@ -383,7 +383,6 @@ the current path hurts, then a before/after number.
 | Item | Effort | Notes |
 |---|---|---|
 | Index remap after trash/rescan: scripts/modal/pending/icon-cache/saved-Browser-kind indices now remap by mod id (2026-12-19); remaining risk is any index field added without a remap entry, and actions verifying their target mod before the success toast | S–M | Audit index fields against `remap_after_rescan`; verify target before success toast |
-| Discard-confirm scope fixed 2026-12-19 (clears only what the pending action overwrites); flags still clear before the action succeeds, same-target exemptions remain | S–M | Clear after success; drop same-target exemptions |
 | Folder name ≠ manifest `modid` split-brain: export/delete act on manifest-id folder | M | Decide canonical identity; warn/fix on scan |
 | Incomplete mod load: export prune deletes previously-good pak (export prune) | M | Skipped-entry count now surfaces as load warning toast (2026-12-19, sequential/parallel parity); remaining: export refuses/confirms on incomplete load |
 | Export destination collisions overwrite earlier paks (`data.pak` staged vs loose, bare vs `English/` Dialog voiceovers, sanitized-stem collisions) | M | Detect duplicate destinations across phases, error or merge deliberately |

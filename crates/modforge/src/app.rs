@@ -517,6 +517,11 @@ pub struct App {
     pub toasts: Vec<Toast>,
     pub modal: Option<Modal>,
     pub pending_discard: Option<PendingDiscard>,
+    /// True only while a confirmed discard action runs:
+    /// guards let it through without pre-clearing dirty
+    /// flags, so a failed/refused action leaves the dirty
+    /// state (and its protection) intact.
+    pub discard_confirmed: bool,
     pub tx: Sender<JobMsg>,
     pub rx: Receiver<JobMsg>,
     pub busy: Option<String>,
@@ -713,6 +718,7 @@ impl App {
             toasts: Vec::new(),
             modal: None,
             pending_discard: None,
+            discard_confirmed: false,
             tx,
             rx,
             busy: None,
@@ -1997,10 +2003,15 @@ impl App {
                         });
                     }
                 }
-                JobMsg::MaterialsLoaded(source, label, entries, skipped) => {
+                JobMsg::MaterialsLoaded(source, label, entries, skipped, discard) => {
                     // Edits made while loading win over the
-                    // landing result (Specific or Generic).
-                    if self.materials.dirty || self.files.dirty() {
+                    // landing result (Specific or Generic),
+                    // unless they are exactly the dirty state
+                    // the user confirmed discarding at spawn.
+                    let dirty = self.materials.dirty || self.files.dirty();
+                    let confirmed = discard.is_some()
+                        && discard == self.materials.dirty_fingerprint(&self.files);
+                    if dirty && !confirmed {
                         self.warn(
                             "Materials load finished, but unsaved edits made meanwhile were kept — load again to discard them"
                                 .to_owned(),
@@ -2018,17 +2029,30 @@ impl App {
                         self.materials.source_label = label;
                         self.materials.loaded_source = Some(source);
                         self.materials.dirty = false;
+                        if self.files.dirty() {
+                            // The confirmed-discarded Generic
+                            // detail goes with the old entries.
+                            self.files.detail = None;
+                            self.files.detail_entry = None;
+                            self.files.detail_pending = None;
+                        }
                     }
                 }
-                JobMsg::FilesLoaded(textures, source, label, entries, skipped) => {
+                JobMsg::FilesLoaded(textures, source, label, entries, skipped, discard) => {
                     // Files and Textures indexes are independent:
                     // the landing touches only its target state.
-                    let dirty = if textures {
-                        self.textures.dirty()
+                    let (dirty, confirmed) = if textures {
+                        (
+                            self.textures.dirty(),
+                            discard.is_some() && discard == self.textures.dirty_fingerprint(),
+                        )
                     } else {
-                        self.files.dirty()
+                        (
+                            self.files.dirty(),
+                            discard.is_some() && discard == self.files.dirty_fingerprint(),
+                        )
                     };
-                    if dirty {
+                    if dirty && !confirmed {
                         self.warn(
                             "Load finished, but unsaved edits made meanwhile were kept — load again to discard them"
                                 .to_owned(),
@@ -2059,8 +2083,11 @@ impl App {
                         }
                     }
                 }
-                JobMsg::AdbLoaded(source, label, entries, skipped) => {
-                    if self.adb.dirty || self.files.dirty() {
+                JobMsg::AdbLoaded(source, label, entries, skipped, discard) => {
+                    let dirty = self.adb.dirty || self.files.dirty();
+                    let confirmed =
+                        discard.is_some() && discard == self.adb.dirty_fingerprint(&self.files);
+                    if dirty && !confirmed {
                         self.warn(
                             "ADB load finished, but unsaved edits made meanwhile were kept — load again to discard them"
                                 .to_owned(),
@@ -2077,6 +2104,11 @@ impl App {
                         self.adb.source_label = label;
                         self.adb.loaded_source = Some(source);
                         self.adb.dirty = false;
+                        if self.files.dirty() {
+                            self.files.detail = None;
+                            self.files.detail_entry = None;
+                            self.files.detail_pending = None;
+                        }
                     }
                 }
                 JobMsg::SkinPatchDone(result) => match result {
@@ -2614,6 +2646,7 @@ mod smoke_tests {
                 "x".to_owned(),
                 Vec::new(),
                 0,
+                None,
             ))
             .expect("send result");
         app.poll_jobs(&ctx);
@@ -2809,6 +2842,93 @@ mod smoke_tests {
         assert!(!app.save_mod(0));
         assert_eq!(app.forge.as_ref().expect("forge").mods[0].name, "My");
         assert!(app.mod_form_dirty(), "form stays dirty for retry");
+    }
+
+    #[test]
+    fn discard_confirm_clears_dirty_only_after_success() {
+        let mut app = test_app();
+        // Same-target script re-open prompts instead of
+        // silently discarding (no exemption).
+        let dir = std::env::temp_dir().join(format!("modforge-discard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let script = dir.join("a.lua");
+        std::fs::write(&script, "orig").expect("script");
+        app.scripts.scripts = vec![modforge_core::lua::LuaScript {
+            inner: "Scripts/a.lua".to_owned(),
+            loose: Some(script),
+            pak: None,
+        }];
+        app.scripts.selected = Some(0);
+        app.scripts.text = "edited".to_owned();
+        app.scripts.dirty = true;
+        app.scripts_open(0);
+        assert!(app.modal.is_some(), "same-target re-open must prompt");
+        assert!(app.scripts.dirty && app.scripts.text == "edited");
+        app.modal = None;
+        app.run_confirm(ConfirmAction::DiscardPending);
+        assert_eq!(app.scripts.text, "orig");
+        assert!(!app.scripts.dirty);
+        assert!(!app.discard_confirmed, "bypass flag reset after action");
+
+        // Busy-refused load: dirty flag survives the confirm.
+        app.materials.dirty = true;
+        app.busy = Some("Loading".to_owned());
+        app.pending_discard = Some(PendingDiscard::LoadMaterials(dir.clone(), "x".to_owned()));
+        app.run_confirm(ConfirmAction::DiscardPending);
+        assert!(
+            app.materials.dirty,
+            "refused spawn must not clear dirty before success"
+        );
+        app.busy = None;
+        app.materials.dirty = false;
+
+        // Landing load applies only for the exact dirty
+        // state confirmed at spawn.
+        let dirty_detail = || crate::pages::FileDetail {
+            preview: crate::pages::FilePreview::Note("x".to_owned()),
+            xml: modforge_core::files::GenericXml::parse_str("<root a=\"1\"/>"),
+            novel: Vec::new(),
+            saved_text: None,
+            dirty: true,
+            show_raw: false,
+        };
+        app.files.detail = Some(dirty_detail());
+        let fingerprint = app.files.dirty_fingerprint();
+        assert!(fingerprint.is_some());
+        let ctx = egui::Context::default();
+        app.tx
+            .send(JobMsg::FilesLoaded(
+                false,
+                crate::pages::PageSource::BaseGame,
+                "x".to_owned(),
+                Vec::new(),
+                0,
+                fingerprint,
+            ))
+            .expect("send files loaded");
+        app.poll_jobs(&ctx);
+        assert!(app.files.detail.is_none(), "confirmed discard applied");
+        assert_eq!(
+            app.files.loaded_source,
+            Some(crate::pages::PageSource::BaseGame)
+        );
+        // A stale fingerprint (edits changed since confirm)
+        // keeps the dirty detail.
+        app.files.detail = Some(dirty_detail());
+        app.tx
+            .send(JobMsg::FilesLoaded(
+                false,
+                crate::pages::PageSource::BaseGame,
+                "y".to_owned(),
+                Vec::new(),
+                0,
+                Some("detail:\0<other/>".to_owned()),
+            ))
+            .expect("send files loaded");
+        app.poll_jobs(&ctx);
+        assert!(app.files.dirty(), "changed edits kept over landing load");
+        assert_eq!(app.files.source_label, "x", "landing refused");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
