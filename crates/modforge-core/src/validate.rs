@@ -494,9 +494,13 @@ impl LangKeys {
 }
 
 /// `3 key(s): in_a, nm_b, ui_c (+2 more)` — enough to act on
-/// without a finding per key. Input is sorted (sets above).
+/// without a finding per key. Sorted here so the detail is
+/// deterministic whatever order callers collected keys in.
 fn summarise_keys(keys: &[&str]) -> String {
     const SAMPLE: usize = 8;
+    let mut keys: Vec<&str> = keys.to_vec();
+    keys.sort_unstable();
+    let keys = &keys[..];
     let sample = keys[..keys.len().min(SAMPLE)].join(", ");
     if keys.len() > SAMPLE {
         format!(
@@ -1090,7 +1094,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             loose.detail,
-            "3 key(s): in_missing, menu_missing, info_missing"
+            "3 key(s): in_missing, info_missing, menu_missing"
         );
         let packed = missing
             .iter()
