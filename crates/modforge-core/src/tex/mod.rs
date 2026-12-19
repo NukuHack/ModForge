@@ -17,13 +17,13 @@ pub enum TexError {
     Io(std::io::Error),
     Dds(rusty_dds::Error),
     Tiff(tiff::TiffError),
-    Msg(String),
+    Msg(std::borrow::Cow<'static, str>),
 }
 
 pub type Result<T> = std::result::Result<T, TexError>;
 
 impl TexError {
-    pub fn msg(s: impl Into<String>) -> Self {
+    pub fn msg(s: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         TexError::Msg(s.into())
     }
 }

@@ -207,9 +207,16 @@ fn log_cli_error(msg: &str) {
 }
 
 fn usage_error(msg: &str) -> std::process::ExitCode {
-    log_cli_error(msg);
     eprintln!("error: {msg}");
     std::process::ExitCode::from(2)
+}
+
+/// Runtime failure (exit 1), logged for bug reports.
+/// Usage errors (exit 2) are the caller's typo, not a bug.
+fn runtime_error(msg: &str) -> std::process::ExitCode {
+    log_cli_error(msg);
+    eprintln!("error: {msg}");
+    std::process::ExitCode::FAILURE
 }
 
 fn load_config() -> (std::path::PathBuf, modforge_core::user_config::UserConfig) {
@@ -383,14 +390,14 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
     } else {
         let (_, config) = load_config();
         if config.game_dir.trim().is_empty() {
-            return usage_error(
+            return runtime_error(
                 "no game directory configured; pass a path: ModForge --scan-paks <game-or-Data-dir>",
             );
         }
         std::path::Path::new(&config.game_dir).join("Data")
     };
     if !root.is_dir() && !root.is_file() {
-        return usage_error(&format!("not a directory or pak file: {}", root.display()));
+        return runtime_error(&format!("not a directory or pak file: {}", root.display()));
     }
     if audit_json && !audit_unused {
         return usage_error("--json only applies with --audit-unused");
@@ -529,7 +536,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
     if let Some(file) = &diff_arg {
         let old = match std::fs::read_to_string(file) {
             Ok(text) => text,
-            Err(e) => return usage_error(&format!("cannot read snapshot {file}: {e}")),
+            Err(e) => return runtime_error(&format!("cannot read snapshot {file}: {e}")),
         };
         let new = modforge_core::services::scan_snapshot_new_failures(&old, &reports);
         if new.is_empty() {
@@ -546,7 +553,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         let json = modforge_core::services::scan_snapshot_json(&reports, &totals);
         match std::fs::write(file, json) {
             Ok(()) => println!("Snapshot written to {file}"),
-            Err(e) => return usage_error(&format!("cannot write snapshot {file}: {e}")),
+            Err(e) => return runtime_error(&format!("cannot write snapshot {file}: {e}")),
         }
     }
     std::process::ExitCode::SUCCESS
@@ -737,7 +744,6 @@ fn set_setting(args: &[String]) -> std::process::ExitCode {
         },
         [key, value] => (key.as_str(), value.as_str()),
         _ => {
-            log_cli_error("usage: ModForge --set KEY=VALUE");
             eprintln!("usage: ModForge --set KEY=VALUE  (one setting at a time; see --settings)");
             return std::process::ExitCode::from(2);
         }

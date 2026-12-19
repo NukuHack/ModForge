@@ -7,7 +7,7 @@ use std::fmt;
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
-    Msg(String),
+    Msg(std::borrow::Cow<'static, str>),
     Zip(zip::result::ZipError),
     Tex(crate::tex::TexError),
     Image(image::ImageError),
@@ -38,7 +38,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    pub fn msg(s: impl Into<String>) -> Self {
+    pub fn msg(s: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         Error::Msg(s.into())
     }
 }
@@ -86,17 +86,34 @@ from_error! {
     zip::result::ZipError => Zip,
     crate::tex::TexError => Tex,
     image::ImageError => Image,
-    String => Msg,
+}
+impl From<String> for Error {
+    fn from(s: String) -> Self {
+        Error::Msg(s.into())
+    }
 }
 impl From<&str> for Error {
     fn from(s: &str) -> Self {
-        Error::Msg(s.to_owned())
+        Error::Msg(s.to_owned().into())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn msg_literal_is_borrowed() {
+        assert!(matches!(
+            Error::msg("literal"),
+            Error::Msg(std::borrow::Cow::Borrowed("literal"))
+        ));
+        assert!(matches!(
+            Error::msg(format!("owned {}", 1)),
+            Error::Msg(std::borrow::Cow::Owned(_))
+        ));
+        assert_eq!(Error::from("x").to_string(), "x");
+    }
 
     #[test]
     fn typed_kinds_display_english_fallback() {
