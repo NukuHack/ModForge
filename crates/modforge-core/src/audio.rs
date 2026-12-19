@@ -49,10 +49,7 @@ impl CollectedAudio {
     /// Extension without the dot, as written ("" when none).
     #[must_use]
     pub fn extension(&self) -> &str {
-        let file = self.inner.rsplit('/').next().unwrap_or(&self.inner);
-        file.rfind('.')
-            .filter(|&i| i > 0)
-            .map_or("", |i| &file[i + 1..])
+        crate::util::extension_of(&self.inner).unwrap_or("")
     }
 
     /// Search match over inner path/source, alloc-free; runs

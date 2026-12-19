@@ -167,18 +167,11 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "pak", "zip", "rar", "7z",
 ];
 
-/// Extension after the last dot, `None` when there is none (was an
-/// empty-string sentinel).
-fn extension_of(name: &str) -> Option<&str> {
-    let file = name.rsplit('/').next().unwrap_or(name);
-    file.rfind('.').filter(|&i| i > 0).map(|i| &file[i + 1..])
-}
-
 /// Obvious binary payload: skipped without decompression, still
 /// counted as not parsed. Split-DDS parts (`.1`, `.2`, …, `.a`)
 /// count too.
 fn is_obvious_binary(name: &str) -> bool {
-    let Some(ext) = extension_of(name) else {
+    let Some(ext) = crate::util::extension_of(name) else {
         return false;
     };
     ext.eq_ignore_ascii_case("a")
@@ -249,7 +242,7 @@ pub fn parse_json_lenient(data: &[u8]) -> Result<serde_json::Value, serde_json::
 
 /// Try to parse one entry. Ok((kind, items extracted)) or Err(reason).
 fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFailureReason> {
-    let raw_ext = extension_of(name).unwrap_or("");
+    let raw_ext = crate::util::extension_of(name).unwrap_or("");
     let ext = if raw_ext.bytes().any(|b| b.is_ascii_uppercase()) {
         std::borrow::Cow::Owned(raw_ext.to_ascii_lowercase())
     } else {
@@ -466,7 +459,8 @@ pub fn scan_all_paks(root: &Path, on_report: &mut dyn FnMut(&PakScanReport)) -> 
     crate::pak::collect_files(root, &mut files);
     files.sort();
     let (paks, loose): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| {
-        extension_of(&p.to_string_lossy()).is_some_and(|ext| ext.eq_ignore_ascii_case("pak"))
+        crate::util::extension_of(&p.to_string_lossy())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pak"))
     });
     let mut totals = PakScanTotals::default();
     let mut emit = |report: PakScanReport, totals: &mut PakScanTotals| {
@@ -919,7 +913,7 @@ fn audit_json(data: &[u8]) -> AuditOutcome {
 }
 
 fn audit_entry(name: &str, data: &[u8]) -> AuditOutcome {
-    let raw_ext = extension_of(name).unwrap_or("");
+    let raw_ext = crate::util::extension_of(name).unwrap_or("");
     let ext = raw_ext.to_ascii_lowercase();
     match ext.as_str() {
         "adb" => match crate::adb::AnimDb::parse(data) {
@@ -998,7 +992,7 @@ fn audit_candidate(name: &str) -> bool {
     if is_obvious_binary(name) {
         return false;
     }
-    match extension_of(name) {
+    match crate::util::extension_of(name) {
         Some(ext) => {
             let ext = ext.to_ascii_lowercase();
             matches!(
@@ -1124,7 +1118,8 @@ pub fn audit_all_paks(root: &Path, example_limit: usize) -> AuditReport {
         crate::pak::collect_files(root, &mut files);
         files.sort();
         let (paks, loose): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| {
-            extension_of(&p.to_string_lossy()).is_some_and(|ext| ext.eq_ignore_ascii_case("pak"))
+            crate::util::extension_of(&p.to_string_lossy())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pak"))
         });
         for pak in &paks {
             audit_pak(pak, root, &mut report, &mut record);

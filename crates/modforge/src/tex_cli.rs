@@ -6,7 +6,7 @@
 //! ModForge tex info <file.dds>
 //! ```
 use modforge_core::error::Error;
-use modforge_core::tex::convert::{self, Options};
+use modforge_core::tex::convert::Options;
 use modforge_core::tex::kcd;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -32,39 +32,14 @@ OPTIONS (convert):
       --delete     delete the source files after a successful conversion
 ";
 
-/// CLI failure split, same as the main CLI: usage errors
-/// exit 2, runtime failures exit 1. Tex used to exit 2 for
-/// everything, so scripts could not tell a typo from a
-/// failed conversion.
-enum CliError {
-    Usage(String),
-    Runtime(Error),
-}
+/// Runtime failures exit 1 (usage errors exit 2 in the core
+/// parser, before this runs).
+type CliError = Error;
 
-impl From<Error> for CliError {
-    fn from(e: Error) -> Self {
-        CliError::Runtime(e)
-    }
-}
-
-impl From<modforge_core::tex::TexError> for CliError {
-    fn from(e: modforge_core::tex::TexError) -> Self {
-        CliError::Runtime(Error::from(e))
-    }
-}
-
-fn usage(msg: impl Into<String>) -> CliError {
-    CliError::Usage(msg.into())
-}
-
-pub fn main_entry(args: &[String]) -> ExitCode {
-    match run(args) {
+pub fn main_entry(cmd: modforge_core::cli::TexCommand) -> ExitCode {
+    match run(cmd) {
         Ok(code) => code,
-        Err(CliError::Usage(msg)) => {
-            eprintln!("error: {msg}");
-            ExitCode::from(2)
-        }
-        Err(CliError::Runtime(msg)) => {
+        Err(msg) => {
             modforge_core::log::LogFile::in_config_dir(&modforge_core::paths::config_dir())
                 .error(&msg.to_string());
             eprintln!("error: {msg}");
@@ -73,33 +48,27 @@ pub fn main_entry(args: &[String]) -> ExitCode {
     }
 }
 
-fn run(args: &[String]) -> Result<ExitCode, CliError> {
-    // Argument-less commands and `info` reject trailing junk
-    // instead of silently ignoring it.
-    let max_args = match args.first().map(String::as_str) {
-        Some("info") => 2,
-        Some("-h" | "--help" | "help" | "-V" | "--version") => 1,
-        _ => usize::MAX,
-    };
-    if args.len() > max_args {
-        return Err(usage(format!(
-            "unexpected extra argument '{}' (try --help)",
-            args[max_args]
-        )));
-    }
-    match args.first().map(String::as_str) {
-        None | Some("-h" | "--help" | "help") => {
+/// Execute a parsed tex command (parsing is core
+/// `cli::parse_args`, unit-tested there).
+fn run(cmd: modforge_core::cli::TexCommand) -> Result<ExitCode, CliError> {
+    use modforge_core::cli::TexCommand;
+    match cmd {
+        TexCommand::Help => {
             print!("{HELP}");
             Ok(ExitCode::SUCCESS)
         }
-        Some("-V" | "--version") => {
+        TexCommand::Version => {
             println!("ModForge {}", modforge_core::update::app_version());
             Ok(ExitCode::SUCCESS)
         }
-        Some("info") => info(args.get(1).ok_or_else(|| usage("info needs a file"))?),
-        Some("convert") => convert_cmd(&args[1..], modforge_core::image::KcdDirection::Exporter),
-        Some("import") => convert_cmd(&args[1..], modforge_core::image::KcdDirection::Importer),
-        Some(other) => Err(usage(format!("unknown command '{other}' (try --help)"))),
+        TexCommand::Info(path) => info(&path.to_string_lossy()),
+        TexCommand::Convert {
+            direction,
+            input,
+            output,
+            recursive,
+            mut opts,
+        } => convert_cmd(direction, &input, output, recursive, &mut opts),
     }
 }
 
@@ -120,43 +89,17 @@ fn info(path: &str) -> Result<ExitCode, CliError> {
 }
 
 fn convert_cmd(
-    args: &[String],
     direction: modforge_core::image::KcdDirection,
+    input: &std::path::Path,
+    output: Option<PathBuf>,
+    recursive: bool,
+    opts: &mut Options,
 ) -> Result<ExitCode, CliError> {
-    let mut input: Option<PathBuf> = None;
-    let mut output: Option<PathBuf> = None;
-    let mut recursive = false;
-    let mut opts = Options::default();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-o" | "--output" => {
-                output = Some(it.next().ok_or_else(|| usage("-o needs a path"))?.into());
-            }
-            "-r" | "--recursive" => recursive = true,
-            "--raw" => opts.save_raw_dds = true,
-            "--gloss" => opts.separate_gloss = true,
-            "--delete" => opts.delete_sources = true,
-            "--png" => opts.format = convert::ImageFormat::Png,
-            s if s.starts_with('-') => {
-                return Err(usage(format!("unknown option '{s}'")));
-            }
-            s => {
-                if input.replace(s.into()).is_some() {
-                    return Err(usage("only one input is allowed"));
-                }
-            }
-        }
-    }
-    let input = input.ok_or_else(|| usage("convert needs an input file or folder"))?;
     if !input.exists() {
-        return Err(CliError::Runtime(Error::msg(format!(
-            "{} does not exist",
-            input.display()
-        ))));
+        return Err(Error::msg(format!("{} does not exist", input.display())));
     }
     // One core dispatch; this is only the CLI formatter.
-    match modforge_core::tex::run(direction, &input, output, &mut opts, recursive)? {
+    match modforge_core::tex::run(direction, input, output, opts, recursive)? {
         modforge_core::tex::TexOutcome::Batch(results) => {
             let mut failed = 0;
             for (file, r) in &results {

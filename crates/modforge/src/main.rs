@@ -89,10 +89,6 @@ fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args_os()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let argv0 = args.first().map_or("", String::as_str);
-    if argv0.contains("modforge-tex") {
-        return tex_cli::main_entry(&args[1..]);
-    }
     if args.get(1).map(String::as_str) == Some("--extract-rar") {
         // Child-process RAR extraction (see archive::RarExtractor).
         // Paths come from args_os so non-UTF8 names survive.
@@ -116,31 +112,32 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
-    // Argument-less commands reject trailing junk instead of
-    // silently ignoring it (a typo'd flag must not look like
-    // success in scripts/CI).
-    if matches!(
-        args.get(1).map(String::as_str),
-        Some("--version" | "-V" | "--help" | "-h" | "--settings")
-    ) && args.len() > 2
-    {
-        eprintln!("unexpected extra argument '{}' (try --help)", args[2]);
-        return std::process::ExitCode::from(2);
-    }
-    match args.get(1).map(String::as_str) {
-        Some("--version" | "-V") => {
+    // Pure parsing in core (cli::parse_args, unit-tested);
+    // this only executes/formats. A typo'd subcommand must
+    // not silently start the GUI: it is a usage error there.
+    use modforge_core::cli::Command;
+    match modforge_core::cli::parse_args(&args) {
+        Err(msg) => {
+            eprintln!("{msg}");
+            return std::process::ExitCode::from(2);
+        }
+        Ok(Command::Version) => {
             println!("ModForge {}", modforge_core::update::app_version());
             return std::process::ExitCode::SUCCESS;
         }
-        Some("tex") => return tex_cli::main_entry(&args[2..]),
-        Some("--scan-paks") => return scan_paks(&args[2..]),
-        Some("--export-plan") => return export_plan_cli(&args[2..]),
-        Some("--list-mods") => return list_mods_cli(&args[2..]),
-        Some("--conflicts") => return conflicts_cli(&args[2..]),
-        Some("--validate") => return validate_cli(&args[2..]),
-        Some("--set") => return set_setting(&args[2..]),
-        Some("--settings") => return show_settings(),
-        Some("--help" | "-h") => {
+        Ok(Command::Tex(cmd)) => return tex_cli::main_entry(cmd),
+        Ok(Command::ScanPaks(scan)) => return scan_paks(&scan),
+        Ok(Command::ScanHelp) => {
+            print_scan_help();
+            return std::process::ExitCode::SUCCESS;
+        }
+        Ok(Command::ExportPlan(mod_id)) => return export_plan_cli(&mod_id),
+        Ok(Command::ListMods { json }) => return list_mods_cli(json),
+        Ok(Command::Conflicts { json }) => return conflicts_cli(json),
+        Ok(Command::Validate { folder, json }) => return validate_cli(&folder, json),
+        Ok(Command::Set { key, value }) => return set_setting(&key, &value),
+        Ok(Command::Settings) => return show_settings(),
+        Ok(Command::Help) => {
             println!(
                 "ModForge {}\n\nUSAGE:\n  ModForge                     start the GUI\n  \
                  ModForge tex …               texture converter CLI (see: ModForge tex --help)\n  \
@@ -163,12 +160,12 @@ fn main() -> std::process::ExitCode {
             );
             return std::process::ExitCode::SUCCESS;
         }
-        Some(other) => {
-            // A typo'd subcommand must not silently start the GUI.
-            eprintln!("unknown argument: {other} (try --help)");
+        // Intercepted above with args_os; unreachable via parse.
+        Ok(Command::ExtractRar { .. }) => {
+            eprintln!("usage: ModForge --extract-rar <archive> <staging-dir>");
             return std::process::ExitCode::from(2);
         }
-        None => {}
+        Ok(Command::Gui) => {}
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ModForge")
@@ -237,154 +234,45 @@ fn load_config() -> (std::path::PathBuf, modforge_core::user_config::UserConfig)
 /// did not. Filters keep the multi-MB report readable:
 /// `--summary`, `--failed-only`, `--hide-skipped`, `--grep TEXT`,
 /// `--ext EXT`, `--limit N`.
-#[derive(Default)]
-struct ScanFilter {
-    summary: bool,
-    by_ext: bool,
-    failed_only: bool,
-    hide_skipped: bool,
-    grep: Option<String>,
-    exts: Vec<String>,
-    skip_exts: Vec<String>,
-    limit: Option<usize>,
+fn print_scan_help() {
+    println!(
+        "ModForge --scan-paks [path] [filters]\n\n\
+         Load every .pak under path (recursive, default: configured\n\
+         game dir's Data/) plus loose files; report per pak.\n\n\
+         FILTERS (display only, totals stay complete):\n  \
+         --summary        one line per pak, no file names\n  \
+         --by-ext         not-parsed counts by extension+reason\n                               \
+         instead of file names\n  \
+         --failed-only    only paks with shown failures\n  \
+         --hide-skipped   hide skipped binary/image/table files\n  \
+         --grep TEXT      only failures whose name/reason contains TEXT\n  \
+         --ext EXT[,EXT]  only failures with these extensions\n  \
+         --skip-ext EXT[,EXT]  hide failures with these extensions\n                               \
+         (dds also hides split parts x.dds.1/.a)\n  \
+         --limit N        at most N failure names per pak\n  \
+         --snapshot FILE  also write a JSON snapshot (counts + non-skipped\n                               \
+         failures) for game-patch regression diffs\n  \
+         --diff FILE      compare against a previous snapshot; exit 1\n                               \
+         when new parse failures appear\n  \
+         --audit-unused   instead of the parse report: list accepted-but-\n                               \
+         unused data, grouped by shape with examples — XML with\n                               \
+         no typed items, unknown table rows, all JSON, and .adb\n                               \
+         shapes differing from the known examples (.adb/.mtl). --limit N\n                               \
+         caps examples per shape (default 3)\n  \
+         --json           with --audit-unused: print the audit as JSON"
+    );
 }
 
-impl ScanFilter {
-    fn shows(&self, failure: &modforge_core::services::PakScanFailure) -> bool {
-        if self.hide_skipped && failure.reason.is_skipped() {
-            return false;
-        }
-        if let Some(grep) = &self.grep {
-            // grep is stored pre-lowercased; check both fields
-            // without building a haystack string per failure
-            let reason = failure.reason.to_string();
-            let hit = modforge_core::util::contains_ignore_case(&failure.name, grep)
-                || modforge_core::util::contains_ignore_case(&reason, grep)
-                || (grep.contains(' ')
-                    && format!("{} {}", failure.name, failure.reason)
-                        .to_lowercase()
-                        .contains(grep.as_str()));
-            if !hit {
-                return false;
-            }
-        }
-        let file = failure.name.rsplit('/').next().unwrap_or(&failure.name);
-        let ext = file.rfind('.').map_or("", |i| &file[i + 1..]);
-        if !self.exts.is_empty() && !self.exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
-            return false;
-        }
-        if self.skip_exts.iter().any(|e| {
-            e.eq_ignore_ascii_case(ext)
-                // `--skip-ext dds` also skips split parts
-                // (x.dds.1, x.dds.1a, x.dds.a).
-                || (e.eq_ignore_ascii_case("dds")
-                    && file.to_ascii_lowercase().contains(".dds."))
-        }) {
-            return false;
-        }
-        true
-    }
-}
-
-fn scan_paks(args: &[String]) -> std::process::ExitCode {
-    let mut filter = ScanFilter::default();
-    let mut audit_unused = false;
-    let mut audit_json = false;
-    let mut snapshot_arg: Option<String> = None;
-    let mut diff_arg: Option<String> = None;
-    let mut path_arg: Option<&str> = None;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--audit-unused" => audit_unused = true,
-            "--json" => audit_json = true,
-            "--summary" => filter.summary = true,
-            "--by-ext" => filter.by_ext = true,
-            "--failed-only" => filter.failed_only = true,
-            "--hide-skipped" | "--no-skipped" => filter.hide_skipped = true,
-            "--snapshot" | "--diff" => {
-                let Some(value) = iter.next() else {
-                    return usage_error(&format!("{arg} needs a file argument"));
-                };
-                if arg == "--snapshot" {
-                    snapshot_arg = Some(value.clone());
-                } else {
-                    diff_arg = Some(value.clone());
-                }
-            }
-            "--grep" | "--ext" | "--skip-ext" | "--limit" => {
-                let Some(value) = iter.next() else {
-                    let what = match arg.as_str() {
-                        "--grep" => "a text",
-                        "--ext" | "--skip-ext" => "an extension",
-                        _ => "a number",
-                    };
-                    return usage_error(&format!("{arg} needs {what} argument"));
-                };
-                match arg.as_str() {
-                    "--grep" => filter.grep = Some(value.to_lowercase()),
-                    "--ext" | "--skip-ext" => {
-                        let target = if arg == "--ext" {
-                            &mut filter.exts
-                        } else {
-                            &mut filter.skip_exts
-                        };
-                        target.extend(
-                            value
-                                .split(',')
-                                .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
-                                .filter(|e| !e.is_empty()),
-                        );
-                    }
-                    _ => match value.parse::<usize>() {
-                        Ok(n) => filter.limit = Some(n),
-                        Err(_) => return usage_error("--limit needs a number argument"),
-                    },
-                }
-            }
-            "--help" | "-h" => {
-                println!(
-                    "ModForge --scan-paks [path] [filters]\n\n\
-                     Load every .pak under path (recursive, default: configured\n\
-                     game dir's Data/) plus loose files; report per pak.\n\n\
-                     FILTERS (display only, totals stay complete):\n  \
-                     --summary        one line per pak, no file names\n  \
-                     --by-ext         not-parsed counts by extension+reason\n                               \
-                     instead of file names\n  \
-                     --failed-only    only paks with shown failures\n  \
-                     --hide-skipped   hide skipped binary/image/table files\n  \
-                     --grep TEXT      only failures whose name/reason contains TEXT\n  \
-                     --ext EXT[,EXT]  only failures with these extensions\n  \
-                     --skip-ext EXT[,EXT]  hide failures with these extensions\n                               \
-                     (dds also hides split parts x.dds.1/.a)\n  \
-                     --limit N        at most N failure names per pak\n  \
-                     --snapshot FILE  also write a JSON snapshot (counts + non-skipped\n                               \
-                     failures) for game-patch regression diffs\n  \
-                     --diff FILE      compare against a previous snapshot; exit 1\n                               \
-                     when new parse failures appear\n  \
-                     --audit-unused   instead of the parse report: list accepted-but-\n                               \
-                     unused data, grouped by shape with examples — XML with\n                               \
-                     no typed items, unknown table rows, all JSON, and .adb\n                               \
-                     shapes differing from the known examples (.adb/.mtl). --limit N\n                               \
-                     caps examples per shape (default 3)\n  \
-                     --json           with --audit-unused: print the audit as JSON"
-                );
-                return std::process::ExitCode::SUCCESS;
-            }
-            other if other.starts_with("--") => {
-                return usage_error(&format!(
-                    "unknown --scan-paks option '{other}' (try --scan-paks --help)"
-                ));
-            }
-            other => {
-                if path_arg.is_some() {
-                    return usage_error(&format!("unexpected extra argument '{other}'"));
-                }
-                path_arg = Some(other);
-            }
-        }
-    }
-    let root = if let Some(path) = path_arg {
+fn scan_paks(scan: &modforge_core::cli::ScanArgs) -> std::process::ExitCode {
+    let modforge_core::cli::ScanArgs {
+        path: path_arg,
+        filter,
+        audit_unused,
+        audit_json,
+        snapshot: snapshot_arg,
+        diff: diff_arg,
+    } = scan.clone();
+    let root = if let Some(path) = &path_arg {
         let path = std::path::PathBuf::from(path);
         // Accept a game dir as well as a Data/ dir (or any folder).
         let data = path.join("Data");
@@ -402,31 +290,9 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         }
         std::path::Path::new(&config.game_dir).join("Data")
     };
-    if audit_json && !audit_unused {
-        return usage_error("--json only applies with --audit-unused");
-    }
-    if audit_unused && (snapshot_arg.is_some() || diff_arg.is_some()) {
-        return usage_error("--audit-unused cannot combine with --snapshot/--diff");
-    }
-    if audit_unused
-        && (filter.summary
-            || filter.by_ext
-            || filter.failed_only
-            || filter.hide_skipped
-            || filter.grep.is_some()
-            || !filter.exts.is_empty()
-            || !filter.skip_exts.is_empty())
-    {
-        // Display filters were parsed then silently dropped
-        // in audit mode; only --limit/--json apply there.
-        return usage_error(
-            "--audit-unused takes only --limit/--json; display filters do not apply",
-        );
-    }
-    if let (Some(snapshot), Some(diff)) = (&snapshot_arg, &diff_arg)
-        && snapshot == diff
-    {
-        return usage_error("--snapshot and --diff must be different files");
+    if let Err(msg) = scan.validate() {
+        eprintln!("{msg}");
+        return std::process::ExitCode::from(2);
     }
     // Usage validation above runs first: a bad flag combo is
     // exit 2 even when the root also does not exist.
@@ -497,13 +363,11 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
         );
         if filter.by_ext {
             for failure in &shown {
-                let file = failure.name.rsplit('/').next().unwrap_or(&failure.name);
-                let lower = file.to_ascii_lowercase();
-                let ext = if lower.contains(".dds.") {
+                let ext = if modforge_core::util::contains_ignore_case(&failure.name, ".dds.") {
                     "dds.*".to_owned()
                 } else {
-                    file.rfind('.')
-                        .map_or_else(|| "(none)".to_owned(), |i| lower[i + 1..].to_owned())
+                    modforge_core::util::extension_of(&failure.name)
+                        .map_or_else(|| "(none)".to_owned(), str::to_ascii_lowercase)
                 };
                 *by_ext.entry((ext, failure.reason.to_string())).or_default() += 1;
             }
@@ -572,11 +436,7 @@ fn scan_paks(args: &[String]) -> std::process::ExitCode {
 /// files an export would write and prune, writing nothing.
 /// Uses the configured game dir and scans mods only (no game
 /// data load), so it stays fast enough for scripts/CI.
-fn export_plan_cli(args: &[String]) -> std::process::ExitCode {
-    let [mod_id] = args else {
-        eprintln!("usage: ModForge --export-plan <mod-id>");
-        return std::process::ExitCode::from(2);
-    };
+fn export_plan_cli(mod_id: &str) -> std::process::ExitCode {
     let config_dir = modforge_core::paths::config_dir();
     let mut forge = modforge_core::services::Forge::new(config_dir.clone());
     if forge.user_config.game_dir.trim().is_empty() {
@@ -584,7 +444,7 @@ fn export_plan_cli(args: &[String]) -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
     forge.scan_mods();
-    let Some(m) = forge.mods.iter().find(|m| &m.id == mod_id) else {
+    let Some(m) = forge.mods.iter().find(|m| m.id == mod_id) else {
         eprintln!(
             "mod not found: {mod_id} ({} mods scanned)",
             forge.mods.len()
@@ -613,14 +473,6 @@ fn export_plan_cli(args: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-fn json_flag(args: &[String], cmd: &str) -> Result<bool, std::process::ExitCode> {
-    match args {
-        [] => Ok(false),
-        [flag] if flag == "--json" => Ok(true),
-        _ => Err(usage_error(&format!("usage: ModForge {cmd} [--json]"))),
-    }
-}
-
 fn configured_game_dir() -> Result<(std::path::PathBuf, String), std::process::ExitCode> {
     let config_dir = modforge_core::paths::config_dir();
     let (_, config) = load_config();
@@ -633,11 +485,7 @@ fn configured_game_dir() -> Result<(std::path::PathBuf, String), std::process::E
 
 /// `--list-mods [--json]`: mods in the configured game dir,
 /// manifest fields only (no item load), sorted by folder.
-fn list_mods_cli(args: &[String]) -> std::process::ExitCode {
-    let json = match json_flag(args, "--list-mods") {
-        Ok(j) => j,
-        Err(code) => return code,
-    };
+fn list_mods_cli(json: bool) -> std::process::ExitCode {
     let (_, game_dir) = match configured_game_dir() {
         Ok(v) => v,
         Err(code) => return code,
@@ -686,11 +534,7 @@ fn list_mods_cli(args: &[String]) -> std::process::ExitCode {
 /// `--conflicts [--json]`: same scan + whitelist as the GUI
 /// Conflicts page (workshop titles from cache only, no network).
 /// Exit 1 when conflicts remain after the whitelist, for CI.
-fn conflicts_cli(args: &[String]) -> std::process::ExitCode {
-    let json = match json_flag(args, "--conflicts") {
-        Ok(j) => j,
-        Err(code) => return code,
-    };
+fn conflicts_cli(json: bool) -> std::process::ExitCode {
     let (config_dir, game_dir) = match configured_game_dir() {
         Ok(v) => v,
         Err(code) => return code,
@@ -747,12 +591,8 @@ fn conflicts_cli(args: &[String]) -> std::process::ExitCode {
 /// (or the folder cannot be scanned), 0 when clean or
 /// warnings/info only, 2 on usage errors — the same code
 /// scheme as the other headless commands, for CI.
-fn validate_cli(args: &[String]) -> std::process::ExitCode {
-    let Some((folder, json)) = modforge_core::validate::parse_validate_args(args) else {
-        eprintln!("usage: ModForge --validate <mod-folder> [--json]");
-        return std::process::ExitCode::from(2);
-    };
-    match modforge_core::validate::validate_mod_folder(&folder) {
+fn validate_cli(folder: &std::path::Path, json: bool) -> std::process::ExitCode {
+    match modforge_core::validate::validate_mod_folder(folder) {
         Ok(report) => {
             if json {
                 println!("{}", report.to_json());
@@ -784,18 +624,7 @@ fn show_settings() -> std::process::ExitCode {
 
 /// `--set KEY=VALUE` (or `--set KEY VALUE`): update exactly one
 /// setting in userconfig.json and print the result.
-fn set_setting(args: &[String]) -> std::process::ExitCode {
-    let (key, value) = match args {
-        [pair] => match pair.split_once('=') {
-            Some((k, v)) if !k.trim().is_empty() => (k.trim(), v),
-            _ => return usage_error("expected KEY=VALUE (see: ModForge --settings)"),
-        },
-        [key, value] => (key.as_str(), value.as_str()),
-        _ => {
-            eprintln!("usage: ModForge --set KEY=VALUE  (one setting at a time; see --settings)");
-            return std::process::ExitCode::from(2);
-        }
-    };
+fn set_setting(key: &str, value: &str) -> std::process::ExitCode {
     let (path, mut config) = load_config();
     match config.set_setting(key, value) {
         Ok(canonical) => {

@@ -22,6 +22,7 @@ pub mod archive;
 pub mod audio;
 pub mod catalog;
 pub mod cfg;
+pub mod cli;
 pub mod conflicts;
 pub mod data_tables;
 pub mod entities;

@@ -219,6 +219,16 @@ pub fn is_xml_name(name: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
 }
 
+/// Extension after the last dot in the file name (only `/`
+/// directories), `None` when there is none; a leading dot is
+/// not an extension. The one home for the extraction the
+/// scan filter, audio list and `--scan-paks` each re-derived.
+#[must_use]
+pub fn extension_of(name: &str) -> Option<&str> {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    file.rfind('.').filter(|&i| i > 0).map(|i| &file[i + 1..])
+}
+
 /// Filename stem: strips directory (only `/`) and last extension
 /// (a leading dot is not an extension).
 #[must_use]
