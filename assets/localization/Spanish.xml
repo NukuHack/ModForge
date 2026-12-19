@@ -466,6 +466,21 @@
 		<Cell>Cargar objetos</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_reload</Cell>
+		<Cell/>
+		<Cell>Recargar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unload</Cell>
+		<Cell/>
+		<Cell>Descargar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_textures_startup</Cell>
+		<Cell/>
+		<Cell>Cargar texturas al iniciar</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>Copiar clave</Cell>

@@ -1,12 +1,84 @@
 //! items page.
 
 use super::{
-    danger_button, icon_rgba_by_id, load_button, loading_label, mod_folder, muted_label,
-    muted_small, related_row, related_section, search_field, section_label, small_hover_button,
-    starting_inventory_read, starting_inventory_write, truncate_ellipsis, vscroll_min, App,
-    BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal,
-    RelationCache, ACCENT, MUTED,
+    danger_button, icon_rgba_by_id, load_button, loading_label, loading_placeholder, mod_folder,
+    muted_label, muted_small, related_row, related_section, search_field, section_label,
+    small_hover_button, starting_inventory_read, starting_inventory_write, truncate_ellipsis,
+    vscroll_min, App, AttrLink, BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry,
+    JobMsg, ModItem, Modal, RelationCache, ACCENT, MUTED,
 };
+
+/// Classify an item attribute value as a clickable Browser
+/// relation. Order matters: an icon id is a texture even
+/// though no item row carries it, a `ui_*` value is a
+/// localization key, a model path is a generic file; only
+/// then does the loaded pool decide item vs unresolved.
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "value is lowercased before extension checks"
+)]
+pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Option<AttrLink> {
+    let v = value.trim();
+    if v.is_empty() {
+        return None;
+    }
+    let lower = v.to_ascii_lowercase();
+    let name_lower = name.to_ascii_lowercase();
+    if matches!(name, "IconId" | "icon_id" | "Icon" | "icon") || lower.ends_with(".dds") {
+        return Some(AttrLink::Texture(v.to_owned()));
+    }
+    if matches!(name, "UIName" | "UIDesc" | "UIInfo")
+        || (v.starts_with("ui_") && name_lower.contains("ui"))
+    {
+        return Some(AttrLink::Localization(v.to_owned()));
+    }
+    if lower.ends_with(".mtl") {
+        return Some(AttrLink::Material(v.to_owned()));
+    }
+    if lower.ends_with(".adb") {
+        return Some(AttrLink::Adb(v.to_owned()));
+    }
+    if lower.ends_with(".lua") || name_lower.contains("script") {
+        return Some(AttrLink::Script(v.to_owned()));
+    }
+    if [".cgf", ".skin", ".chr", ".cga", ".cdf"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+        || name_lower == "model"
+    {
+        return Some(AttrLink::File(v.to_owned()));
+    }
+    if in_pool {
+        return Some(AttrLink::Item(v.to_owned()));
+    }
+    if lower.ends_with(".ogg")
+        || lower.ends_with(".wav")
+        || name_lower.contains("sound")
+        || name_lower.contains("audio")
+    {
+        return Some(AttrLink::Audio(v.to_owned()));
+    }
+    if v.starts_with("ui_") {
+        return Some(AttrLink::Localization(v.to_owned()));
+    }
+    let known_ref = matches!(
+        name,
+        "perk_id"
+            | "first_perk_id"
+            | "second_perk_id"
+            | "buff_id"
+            | "item_id"
+            | "parent_id"
+            | "owner_id"
+            | "BlacksmithRecipeId"
+    ) || name.ends_with("Id")
+        || name.ends_with("_id")
+        || name_lower.contains("preset");
+    if known_ref {
+        return Some(AttrLink::Unresolved);
+    }
+    None
+}
 
 impl App {
     pub(super) fn items_page(&mut self, ui: &mut egui::Ui) {
@@ -233,11 +305,23 @@ impl App {
         self.filter_cache = Some((key, indices));
     }
 
-    pub(super) fn ensure_relation_cache(&mut self) {
-        let fresh = self.relation_cache.as_ref().is_some_and(|cache| {
+    pub(super) fn relation_cache_fresh(&self) -> bool {
+        self.relation_cache.as_ref().is_some_and(|cache| {
             cache.generation == self.items_generation && cache.source == self.item_source
-        });
-        if fresh {
+        })
+    }
+
+    /// Start building the relation index if stale. Small pools
+    /// build inline (no placeholder flicker); base-game scale
+    /// extracts rows in parallel here, then builds the index
+    /// on a worker — the detail pane shows "(Loading)" for
+    /// Related meanwhile and stale results are dropped.
+    pub(super) fn ensure_relation_cache(&mut self) {
+        if self.relation_cache_fresh() {
+            return;
+        }
+        let key = (self.items_generation, self.item_source);
+        if self.relation_pending == Some(key) {
             return;
         }
         let Some(forge) = &self.forge else { return };
@@ -259,12 +343,49 @@ impl App {
                 }
             }
         }
-        let index = modforge_core::relations::RelationIndex::build_parallel(&refs);
-        self.relation_cache = Some(RelationCache {
-            generation: self.items_generation,
-            source: self.item_source,
-            pool,
-            index,
+        if refs.len() < 4096 {
+            let index = modforge_core::relations::RelationIndex::build_parallel(&refs);
+            self.relation_cache = Some(RelationCache {
+                generation: key.0,
+                source: key.1,
+                pool,
+                index,
+            });
+            return;
+        }
+        // Parallel row extraction (owned), index build on worker.
+        let threads = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZeroUsize::get)
+            .min(refs.len());
+        let chunk = refs.len().div_ceil(threads.max(1));
+        let rows: Vec<(&'static str, String, Vec<String>)> = std::thread::scope(|scope| {
+            #[allow(clippy::needless_collect, reason = "spawn all chunks before joining")]
+            let handles: Vec<_> = refs
+                .chunks(chunk)
+                .map(|part| {
+                    scope.spawn(move || {
+                        part.iter()
+                            .map(|item| {
+                                (
+                                    item.entry.class,
+                                    item.id.clone(),
+                                    modforge_core::relations::referenced_ids_owned(item),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+        self.relation_pending = Some(key);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let index = modforge_core::relations::RelationIndex::build_from_rows(rows);
+            let _ = tx.send(JobMsg::RelationCacheLoaded(key.0, key.1, pool, index));
         });
     }
 
@@ -447,9 +568,10 @@ impl App {
                             let link = match &attr.value {
                                 modforge_core::model::AttrValue::Str(v)
                                 | modforge_core::model::AttrValue::Uuid(v)
-                                    if link_ids.contains(v.as_str()) =>
+                                    if v != &item.id
+                                        && !item.entry.id_keys().any(|k| k == attr.name) =>
                                 {
-                                    Some(v.clone())
+                                    classify_attr_link(attr.name, v, link_ids.contains(v.as_str()))
                                 }
                                 _ => None,
                             };
@@ -469,7 +591,7 @@ impl App {
         let related = &detail.related;
         let mut jump: Option<ModItem> = None;
         let mut jump_pos: Option<usize> = None;
-        let mut jump_id: Option<&str> = None;
+        let mut jump_link: Option<AttrLink> = None;
         // One scroll area for actions + related + attributes, with its
         // own id so it never shares scroll state with the items list,
         // and auto_shrink off so the scrollbar stays at the right edge
@@ -532,6 +654,11 @@ impl App {
                     }
                 });
             });
+            if self.relation_pending.is_some() && related.is_empty() {
+                ui.add_space(8.0);
+                section_label(ui, "Related");
+                loading_placeholder(ui, 72.0);
+            }
             if !related.is_empty() {
                 ui.add_space(8.0);
                 // Collapsed by default: relations run both ways, so
@@ -636,14 +763,38 @@ impl App {
                             .color(ACCENT)
                             .size(13.0),
                     );
-                    if let Some(target_id) = link {
-                        // The referenced id itself is the link.
+                    if matches!(link, Some(AttrLink::Unresolved)) {
+                        // Known reference, target not in the
+                        // loaded pool: muted, reason on hover,
+                        // never a dead click.
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(shown).size(13.0).color(MUTED),
+                            )
+                            .selectable(true),
+                        )
+                        .on_hover_text(
+                            "Referenced item not found in the loaded pool (load its source to resolve)",
+                        );
+                    } else if let Some(target) = link {
+                        // The referenced value itself is the link.
+                        let hover = match target {
+                            AttrLink::Item(_) => "Open the referenced item",
+                            AttrLink::Localization(_) => "Open in Browser Localization",
+                            AttrLink::Texture(_) => "Open in Browser Textures",
+                            AttrLink::File(_) => "Open in Browser Files (generic)",
+                            AttrLink::Audio(_) => "Open in Browser Audio",
+                            AttrLink::Script(_) => "Open in Browser Scripts",
+                            AttrLink::Material(_) => "Open in Browser Materials",
+                            AttrLink::Adb(_) => "Open in Browser ADB",
+                            AttrLink::Unresolved => "",
+                        };
                         if ui
                             .link(egui::RichText::new(shown).size(13.0).monospace())
-                            .on_hover_text("Open the referenced item")
+                            .on_hover_text(hover)
                             .clicked()
                         {
-                            jump_id = Some(target_id);
+                            jump_link = Some(target.clone());
                         }
                     } else {
                         ui.add(
@@ -665,8 +816,11 @@ impl App {
                 });
             }
         });
-        if let Some(id) = jump_id {
-            jump = self.item_by_id(id);
+        if let Some(link) = jump_link {
+            match link {
+                AttrLink::Item(id) => jump = self.item_by_id(&id),
+                other => self.open_relation(&other),
+            }
         } else if let Some(pos) = jump_pos {
             jump = self.pool_item(pos);
         }
@@ -830,5 +984,48 @@ impl App {
         }
         let _ = starting_inventory_write(&folder, &names);
         self.success(message);
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::{classify_attr_link, AttrLink};
+
+    #[test]
+    fn relations_classify_by_shape() {
+        assert_eq!(
+            classify_attr_link("IconId", "boarRumpCooked", false),
+            Some(AttrLink::Texture("boarRumpCooked".into()))
+        );
+        assert_eq!(
+            classify_attr_link("UIName", "nm_boarRumpCooked", false),
+            Some(AttrLink::Localization("nm_boarRumpCooked".into()))
+        );
+        assert_eq!(
+            classify_attr_link("UIInfo", "in_boarRump", false),
+            Some(AttrLink::Localization("in_boarRump".into()))
+        );
+        assert_eq!(
+            classify_attr_link("Model", "manmade/x/skinned_deer_piece_c.cgf", false),
+            Some(AttrLink::File("manmade/x/skinned_deer_piece_c.cgf".into()))
+        );
+        assert_eq!(
+            classify_attr_link("UiSound", "consume_cake", true),
+            Some(AttrLink::Item("consume_cake".into()))
+        );
+        assert_eq!(
+            classify_attr_link("UiSound", "consume_cake", false),
+            Some(AttrLink::Audio("consume_cake".into()))
+        );
+        assert_eq!(
+            classify_attr_link("BlacksmithRecipeId", "r_sword", true),
+            Some(AttrLink::Item("r_sword".into()))
+        );
+        assert_eq!(
+            classify_attr_link("perk_id", "gone", false),
+            Some(AttrLink::Unresolved)
+        );
+        assert_eq!(classify_attr_link("Weight", "1.5", false), None);
+        assert_eq!(classify_attr_link("Name", "Boar rump", false), None);
     }
 }

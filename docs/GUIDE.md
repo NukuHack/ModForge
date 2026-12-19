@@ -143,7 +143,20 @@ still guard them. Nothing loads by itself — opening Browser, picking a
 kind or a source loads nothing; each kind's **Load** button where its
 list would be (or Settings **Load now** / a startup toggle) is the
 deliberate trigger, and loads run in the background with only the
-sidebar spinner showing. Ctrl+F focuses the active kind/view search;
+sidebar spinner showing. Clicking a row never blocks the window either:
+DDS previews, generic XML parses and the item relation index build on
+workers, with a blank placeholder, spinner and "(Loading)" in the
+detail pane until the result swaps in (stale results for a deselected
+row are dropped) — the same pattern as the audio waveform. Reference
+values in item details are clickable relations: `IconId` opens Browser
+Textures, `UIName`/`UIDesc`/`UIInfo` open Localization, `Model` (`.cgf`)
+opens Files (generic), sound/script/material/adb references open their
+kinds, and perk/buff/item/recipe ids open the referenced item; a known
+reference whose target is not in the loaded pool is shown muted with the
+reason instead of as a dead click. Material texture files, ADB
+animation names and script `LoadScript` targets are clickable the same
+way. Navigation only presets search/selection — if the target kind is
+not loaded, its Load button is the next deliberate click. Ctrl+F focuses the active kind/view search;
 Ctrl+S saves the active kind/view (Scripts, Materials, ADB, and
 Files/Textures/Generic XML). The KCD Texture Exporter/Importer page
 stays separate — it converts files in and out; Browser Textures
@@ -527,9 +540,13 @@ console/config documentation, with per-row cleanup.cfg/community-guide sources.
 
 Game directory (or mods-only folder, see above), author name, UI language,
 auto-load game data on startup, Nexus mods folder, refresh. **Load
-materials/audio/LUA/files/adb at startup** (grouped as Browser kinds) pre-load those kinds from the game Data folder
+textures/materials/audio/LUA/files/adb at startup** (grouped as Browser kinds) pre-load those kinds from the game Data folder
 and work even when auto-load game data is off; each startup toggle has a
-**Load now** button beside it (game data, mods, materials, LUA, audio, files).
+**Load now** button beside it while that kind is not loaded, replaced by
+**Reload** + **Unload** once it is (game data, mods, textures, materials,
+LUA, audio, files, adb). Unload frees the kind's data and returns its page
+to the not-loaded state; it refuses while that kind has unsaved/unexported
+work. Textures shares the Files index, so unloading either frees both.
 Opening a page or Browser kind never loads its data by itself:
 without a startup toggle it shows an empty state with a Load button until
 you click it, Load now here, or open a folder/file in the kind. Changing a
@@ -540,11 +557,9 @@ Likewise the Browser Items kind shows **Load items** in its list area while base
 data is not loaded; a selected mod's items arrive with the mod scan. Every
 Load button and Load now (game data, mods, localization, scripts, entities,
 materials, files, adb, audio) runs in the background: the window stays usable
-with only the sidebar spinner showing, and results swap in when ready. **Load all
-icons** scans every UI texture out of the game/mod paks and keeps it in RAM
-for the items list; turn it off to save memory/startup time, and only the
-placeholder fallback icon (the searching bunny shown for `0`/`replaceme`
-icon ids, e.g. buffs) is loaded. From a terminal,
+with only the sidebar spinner showing, and results swap in when ready. Item icons load with
+game data (the old load-icons toggle is gone from Settings; the
+`loadAllIcons` config key is still honoured when set by hand). From a terminal,
 `ModForge --settings` shows current values and keys, and
 `ModForge --set KEY=VALUE` updates one setting at a time
 (e.g. `--set loadAllIcons=false`, `--set language=hu`). Author names the game

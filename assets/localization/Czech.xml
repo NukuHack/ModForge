@@ -466,6 +466,21 @@
 		<Cell>Načíst položky</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_reload</Cell>
+		<Cell/>
+		<Cell>Znovu načíst</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unload</Cell>
+		<Cell/>
+		<Cell>Uvolnit</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_textures_startup</Cell>
+		<Cell/>
+		<Cell>Načíst textury při spuštění</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>Kopírovat klíč</Cell>

@@ -521,6 +521,9 @@ pub struct App {
     /// Relation index over the current pool, built once per data
     /// generation (rebuilding per selection was the item-open hitch).
     pub relation_cache: Option<crate::pages::RelationCache>,
+    /// (generation, source) a relation-index worker is
+    /// building; detail shows a loading placeholder meanwhile.
+    pub relation_pending: Option<(u64, Option<usize>)>,
     pub detail_cache: Option<crate::pages::ItemDetailCache>,
     // editors
     pub item_editor: Option<crate::editors::ItemEditor>,
@@ -666,6 +669,7 @@ impl App {
             bundle_cache: None,
             direct_bundle_cache: None,
             relation_cache: None,
+            relation_pending: None,
             detail_cache: None,
             item_editor: None,
             lang_editor: None,
@@ -1569,6 +1573,26 @@ impl App {
                     self.apply_game_data_loaded(*data);
                     if announce {
                         self.success_key("ui_refresh_success", &[]);
+                    }
+                }
+                JobMsg::FileWritten(Ok(msg)) => self.success(msg),
+                JobMsg::FileWritten(Err(msg)) => self.error(msg),
+                JobMsg::RelationCacheLoaded(generation, source, pool, index) => {
+                    if self.relation_pending == Some((generation, source)) {
+                        self.relation_pending = None;
+                    }
+                    // Stale (data changed / source switched
+                    // since spawn): drop, next detail rebuilds.
+                    if generation == self.items_generation && source == self.item_source {
+                        self.relation_cache = Some(crate::pages::RelationCache {
+                            generation,
+                            source,
+                            pool,
+                            index,
+                        });
+                        self.detail_cache = None;
+                        self.bundle_cache = None;
+                        self.direct_bundle_cache = None;
                     }
                 }
                 JobMsg::ModsLoaded(mods, old, announce) => {

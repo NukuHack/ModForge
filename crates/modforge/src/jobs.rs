@@ -42,6 +42,17 @@ pub enum JobMsg {
     /// forge is never taken, so no splash lock). Bool =
     /// announce with the refresh-success toast.
     GameDataLoaded(Box<GameData>, bool),
+    /// Relation index built on a worker (generation, source,
+    /// pool, index); stale generations/sources are dropped.
+    /// Background file write finished (Save as PNG):
+    /// Ok = success toast, Err = error toast.
+    FileWritten(Result<String, String>),
+    RelationCacheLoaded(
+        u64,
+        Option<usize>,
+        Vec<(Option<usize>, usize)>,
+        modforge_core::relations::RelationIndex,
+    ),
     /// Mods rescan done: mods, mod ids from before the scan
     /// (for index remapping), announce-count flag.
     ModsLoaded(Vec<ModData>, Vec<String>, bool),

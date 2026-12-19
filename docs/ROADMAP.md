@@ -82,7 +82,7 @@ editors must beat that to justify themselves.
 |---|---|---|
 | Lua autocomplete from official `script_bind` docs (muyuanjin/kcd2-mod-docs mirror + `lua_dump_state`) through the existing generator, instead of vanilla call sites only | M | Generator input swap; coverage count vs current |
 | Blacksmith recipe-builder wizard: guided form generating Document sketch + `BlacksmithRecipes` + perk + perk_script + `ui_nm/ui_in_recipe_*` rows, ingredient picker, vanilla templates, build-all validation (gap vs KCD2 Recipe Builder 0.2 by jigsawpizzle; derive catalogue from vanilla data, not its unlicensed bundled JSON) | L | 🎮 Generated bundle applies in game; tables already editable individually, this is guided UX |
-| DDS handling hardening + texture replace/compare/cross-links (detail below): browse/preview/clone/convert-to-PNG landed as the Browser Textures kind; replace in place, compare, bulk and cross-links remain | M | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
+| DDS handling hardening + texture replace/compare/cross-links (detail below): browse/preview/clone/convert-to-PNG landed as the Browser Textures kind; replace in place, compare, bulk and back-links remain | M | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
 | Prefab editor; `.cdf` editor | M each | 🖥️ GUI eyeball |
 | BehaviorTree / level-Objects / database-table / Mannequin-companion editors on the generic registry | M each | Only where generic editor is demonstrably painful |
 | Skald quest/dialog graph editor | L | Graph UX is its own project; Files-page viewer covers inspection meanwhile |
@@ -122,10 +122,9 @@ Still missing from the original page sketch:
 - Compare vanilla vs mod version side by side (dimensions/format/
   size diff, blink/slider), bulk convert a selection/folder with
   per-file error report.
-- Cross-links: icon textures reachable from the item/perk/buff that
-  references them (and back: which items use this icon);
-  `.mtl` texture refs (Diffuse/Bumpmap/…) jump to the Textures
-  kind entry and back to Materials.
+- Cross-links back: which items use this icon, and from a texture
+  back to the Materials referencing it. (Forward links landed:
+  item `IconId` and `.mtl` texture refs jump to Browser Textures.)
 
 **Handling hardening** (core, page-independent; S–M each, do the
 first two before the page so preview/validation share them):

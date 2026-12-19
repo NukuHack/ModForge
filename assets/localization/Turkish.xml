@@ -466,6 +466,21 @@
 		<Cell>Öğeleri yükle</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_reload</Cell>
+		<Cell/>
+		<Cell>Yeniden yükle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unload</Cell>
+		<Cell/>
+		<Cell>Boşalt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_textures_startup</Cell>
+		<Cell/>
+		<Cell>Başlangıçta dokuları yükle</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>Anahtarı Kopyala</Cell>

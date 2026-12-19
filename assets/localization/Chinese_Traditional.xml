@@ -466,6 +466,21 @@
 		<Cell>載入物品</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_reload</Cell>
+		<Cell/>
+		<Cell>重新載入</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unload</Cell>
+		<Cell/>
+		<Cell>卸載</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_textures_startup</Cell>
+		<Cell/>
+		<Cell>啟動時載入紋理</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>複製鍵</Cell>

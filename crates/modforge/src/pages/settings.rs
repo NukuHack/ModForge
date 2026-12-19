@@ -29,8 +29,65 @@ impl App {
             Audio,
             Files,
             Adb,
+            Textures,
         }
-        let mut load_now: Option<LoadNow> = None;
+        #[derive(Clone, Copy)]
+        enum LoadAction {
+            Load(LoadNow),
+            Unload(LoadNow),
+        }
+        let mut load_action: Option<LoadAction> = None;
+        // Loaded state per row: Load now only when not loaded;
+        // loaded rows get Reload + Unload instead.
+        let loaded = |kind: LoadNow, app: &Self| match kind {
+            LoadNow::GameData => app.forge.as_ref().is_some_and(|f| f.game_data_loaded),
+            LoadNow::Mods => app.forge.as_ref().is_some_and(|f| f.mods_loaded),
+            LoadNow::Materials => app.materials.loaded_source.is_some(),
+            LoadNow::Lua => app.scripts.loaded,
+            LoadNow::Audio => app.audio.loaded_source.is_some(),
+            LoadNow::Files => app.files.loaded_source.is_some(),
+            LoadNow::Adb => app.adb.loaded_source.is_some(),
+            LoadNow::Textures => app.files.loaded_source == Some(super::PageSource::BaseGame),
+        };
+        let loaded_flags: Vec<(LoadNow, bool)> = [
+            LoadNow::GameData,
+            LoadNow::Mods,
+            LoadNow::Materials,
+            LoadNow::Lua,
+            LoadNow::Audio,
+            LoadNow::Files,
+            LoadNow::Adb,
+            LoadNow::Textures,
+        ]
+        .into_iter()
+        .map(|k| (k, loaded(k, self)))
+        .collect();
+        let is_loaded = |kind: LoadNow| {
+            loaded_flags
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .is_some_and(|(_, v)| *v)
+        };
+        let (reload_label, unload_label, textures_label) = (
+            self.t("ui_reload"),
+            self.t("ui_unload"),
+            self.t("ui_load_textures_startup"),
+        );
+        let load_buttons =
+            |ui: &mut egui::Ui, is_loaded: bool, kind: LoadNow, action: &mut Option<LoadAction>| {
+                ui.horizontal(|ui| {
+                    if is_loaded {
+                        if ui.button(&reload_label).clicked() {
+                            *action = Some(LoadAction::Load(kind));
+                        }
+                        if ui.button(&unload_label).clicked() {
+                            *action = Some(LoadAction::Unload(kind));
+                        }
+                    } else if ui.button("Load now").clicked() {
+                        *action = Some(LoadAction::Load(kind));
+                    }
+                });
+            };
         card(ui, "", |ui| {
             egui::Grid::new("settings_form")
                 .num_columns(3)
@@ -102,32 +159,26 @@ impl App {
                     );
                     ui.label("");
                     ui.checkbox(&mut self.settings.auto_load_game_data, &auto_label);
-                    if ui.button("Load now").clicked() {
-                        load_now = Some(LoadNow::GameData);
-                    }
+                    load_buttons(ui, is_loaded(LoadNow::GameData), LoadNow::GameData, &mut load_action);
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_mods, "Load mods at startup")
                         .on_hover_text(
                             "Scan the Mods folder when ModForge starts. Off starts                              with no mods loaded; Load now / Refresh all still scan.",
                         );
-                    if ui.button("Load now").clicked() {
-                        load_now = Some(LoadNow::Mods);
-                    }
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(
-                        &mut self.settings.load_all_icons,
-                        "Load all icons (off: only the placeholder fallback icon)",
-                    )
-                    .on_hover_text(
-                        "Scanning every UI texture out of the game/mod paks and keeping \
-                         it in RAM. Turn off to save memory/startup time; items then \
-                         show no icon except the placeholder fallback.",
-                    );
-                    ui.label("");
+                    load_buttons(ui, is_loaded(LoadNow::Mods), LoadNow::Mods, &mut load_action);
                     ui.end_row();
                     ui.label("Browser kinds:");
+                    ui.checkbox(
+                        &mut self.settings.load_textures,
+                        &textures_label,
+                    )
+                    .on_hover_text(
+                        "Index game Data textures when ModForge starts, so the Browser Textures kind is ready (shares the Files index). Works even when Load game data at startup is off.",
+                    );
+                    load_buttons(ui, is_loaded(LoadNow::Textures), LoadNow::Textures, &mut load_action);
+                    ui.end_row();
+                    ui.label("");
                     ui.checkbox(
                         &mut self.settings.load_materials,
                         "Load materials at startup",
@@ -135,45 +186,35 @@ impl App {
                     .on_hover_text(
                         "Collect .mtl materials from the game Data folder when                          ModForge starts, so the Browser Materials kind is ready. Works                          even when Load game data at startup is off.",
                     );
-                    if ui.button("Load now").clicked() {
-                        load_now = Some(LoadNow::Materials);
-                    }
+                    load_buttons(ui, is_loaded(LoadNow::Materials), LoadNow::Materials, &mut load_action);
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_files, "Load files at startup")
                         .on_hover_text(
                             "Index every file in the game Data paks when ModForge                              starts, so the Browser Files kind (and every Generic view) is ready. Works even when                              Load game data at startup is off.",
                         );
-                    if ui.button("Load now").clicked() {
-                        load_now = Some(LoadNow::Files);
-                    }
+                    load_buttons(ui, is_loaded(LoadNow::Files), LoadNow::Files, &mut load_action);
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_adb, "Load adb at startup")
                         .on_hover_text(
                             "Collect .adb animation databases from the game Data                              folder when ModForge starts, so the Browser ADB kind is ready.                              Works even when Load game data at startup is off.",
                         );
-                    if ui.button("Load now").clicked() {
-                        load_now = Some(LoadNow::Adb);
-                    }
+                    load_buttons(ui, is_loaded(LoadNow::Adb), LoadNow::Adb, &mut load_action);
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_lua, "Load LUA at startup")
                         .on_hover_text(
                             "Collect base-game Lua scripts when ModForge starts,                              so the Browser Scripts kind is ready. Works even when Load                              game data at startup is off.",
                         );
-                    if ui.button("Load now").clicked() {
-                        load_now = Some(LoadNow::Lua);
-                    }
+                    load_buttons(ui, is_loaded(LoadNow::Lua), LoadNow::Lua, &mut load_action);
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.settings.load_audio, "Load audio at startup")
                         .on_hover_text(
                             "Scan the game Data folder for .ogg/.wav audio when                              ModForge starts, so the Browser Audio kind is ready. Works                              even when Load game data at startup is off.",
                         );
-                    if ui.button("Load now").clicked() {
-                        load_now = Some(LoadNow::Audio);
-                    }
+                    load_buttons(ui, is_loaded(LoadNow::Audio), LoadNow::Audio, &mut load_action);
                     ui.end_row();
                     ui.label(self.t("ui_nexus_dir"));
                     wide_text(ui, &mut self.settings.nexus_mods_dir, &nexus_hint);
@@ -187,24 +228,26 @@ impl App {
                     ui.end_row();
                 });
         });
-        match load_now {
-            Some(LoadNow::GameData) => self.reload_all(),
-            Some(LoadNow::Mods) => {
+        match load_action {
+            Some(LoadAction::Load(LoadNow::GameData)) => {
+                self.load_game_data_async();
+            }
+            Some(LoadAction::Load(LoadNow::Mods)) => {
                 self.rescan_mods_announcing(true);
             }
-            Some(LoadNow::Materials) => {
+            Some(LoadAction::Load(LoadNow::Materials)) => {
                 let source = self.materials.source;
                 self.load_materials_source(source);
             }
-            Some(LoadNow::Files) => {
+            Some(LoadAction::Load(LoadNow::Files)) => {
                 let source = self.files.source;
                 self.load_files_source(source);
             }
-            Some(LoadNow::Adb) => {
+            Some(LoadAction::Load(LoadNow::Adb)) => {
                 let source = self.adb.source;
                 self.load_adb_source(source);
             }
-            Some(LoadNow::Lua) => {
+            Some(LoadAction::Load(LoadNow::Lua)) => {
                 if self.scripts.dirty {
                     self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
                 } else {
@@ -214,10 +257,25 @@ impl App {
                     self.scripts_reload();
                 }
             }
-            Some(LoadNow::Audio) => {
+            Some(LoadAction::Load(LoadNow::Audio)) => {
                 let source = self.audio.source;
                 self.load_audio_source(source);
             }
+            Some(LoadAction::Load(LoadNow::Textures)) => {
+                "dds,dds.*".clone_into(&mut self.files.type_filter);
+                self.files.filter_cache = None;
+                self.load_files_source(super::PageSource::BaseGame);
+            }
+            Some(LoadAction::Unload(kind)) => self.unload_kind(match kind {
+                LoadNow::GameData => "game",
+                LoadNow::Mods => "mods",
+                LoadNow::Materials => "materials",
+                LoadNow::Lua => "lua",
+                LoadNow::Audio => "audio",
+                LoadNow::Files => "files",
+                LoadNow::Adb => "adb",
+                LoadNow::Textures => "textures",
+            }),
             None => {}
         }
         // Loads run on workers and swap into the live forge:
@@ -318,6 +376,134 @@ impl App {
         });
     }
 
+    /// Settings Unload: free one kind's data and return its
+    /// page to the not-loaded state. Dirty/unexported work is
+    /// never silently dropped: unload refuses with a warning
+    /// until it is saved/exported.
+    pub(super) fn unload_kind(&mut self, kind: &str) {
+        match kind {
+            "game" => {
+                if let Some(forge) = &mut self.forge {
+                    forge.game = modforge_core::model::ModData::game();
+                    forge.game_data_loaded = false;
+                }
+                if self.item_source.is_none() {
+                    self.selected_item = None;
+                }
+                self.detail_cache = None;
+                self.relation_cache = None;
+                self.filter_cache = None;
+                self.bundle_cache = None;
+                self.direct_bundle_cache = None;
+                self.icon_cache.clear();
+                self.items_generation += 1;
+                if self.lang_source.is_none() {
+                    self.lang_selected = None;
+                }
+                self.lang_cache = None;
+                self.lang_filtered = None;
+            }
+            "mods" => {
+                let unexported = !self.unexported.is_empty();
+                if unexported {
+                    self.warn(
+                        "Unload refused: a mod has unexported changes — export or discard them first"
+                            .to_owned(),
+                    );
+                    return;
+                }
+                if let Some(forge) = &mut self.forge {
+                    forge.mods.clear();
+                    forge.mods_loaded = false;
+                }
+                self.edit_mod = None;
+                if self.item_source.is_some() {
+                    self.item_source = None;
+                    self.selected_item = None;
+                }
+                if self.lang_source.is_some() {
+                    self.lang_source = None;
+                    self.lang_selected = None;
+                }
+                self.detail_cache = None;
+                self.relation_cache = None;
+                self.filter_cache = None;
+                self.bundle_cache = None;
+                self.direct_bundle_cache = None;
+                self.icon_cache.clear();
+                self.items_generation += 1;
+                self.lang_cache = None;
+                self.lang_filtered = None;
+            }
+            "materials" => {
+                if self.materials.dirty {
+                    self.warn("Unload refused: unsaved material edits".to_owned());
+                    return;
+                }
+                self.materials.entries.clear();
+                self.materials.selected = None;
+                self.materials.loaded_source = None;
+                self.materials.filter_cache = None;
+                self.materials.source_label.clear();
+            }
+            "adb" => {
+                if self.adb.dirty {
+                    self.warn("Unload refused: unsaved ADB edits".to_owned());
+                    return;
+                }
+                self.adb.entries.clear();
+                self.adb.selected = None;
+                self.adb.loaded_source = None;
+                self.adb.filter_cache = None;
+                self.adb.source_label.clear();
+            }
+            "audio" => {
+                self.stop_audio();
+                self.audio.entries.clear();
+                self.audio.selected = None;
+                self.audio.loaded_source = None;
+                self.audio.filter_cache = None;
+                self.audio.source_label.clear();
+                self.audio.waveform = None;
+            }
+            "files" | "textures" => {
+                if self.files.dirty() {
+                    self.warn("Unload refused: unsaved file edits".to_owned());
+                    return;
+                }
+                // Textures shares the Files index: unloading
+                // either frees the shared index (Files/Generic/
+                // Textures all return to not-loaded).
+                self.files.entries.clear();
+                self.files.selected = None;
+                self.files.detail = None;
+                self.files.detail_pending = None;
+                self.files.loaded_source = None;
+                self.files.filter_cache = None;
+                self.files.type_cache = None;
+                self.files.source_label.clear();
+                self.browser.texture_preview = None;
+                self.browser.texture_pending = None;
+            }
+            "lua" => {
+                if self.scripts.dirty {
+                    self.warn("Unload refused: unsaved script edits".to_owned());
+                    return;
+                }
+                self.scripts.scripts.clear();
+                self.scripts.entities.clear();
+                self.scripts.selected = None;
+                self.scripts.text.clear();
+                self.scripts.loaded = false;
+                self.scripts.loaded_source = None;
+                self.scripts.missing_refs.clear();
+                self.scripts.missing_refs_joined.clear();
+            }
+            _ => return,
+        }
+        self.success(format!("Unloaded {kind}"));
+    }
+
     pub(crate) fn save_settings(&mut self) {
         if let Some(problem) = author_name_problem(&self.settings.user_name) {
             self.error_key(&problem, &[]);
@@ -349,6 +535,7 @@ impl App {
                 || (self.settings.load_audio && !f.user_config.load_audio)
                 || (self.settings.load_lua && !f.user_config.load_lua)
                 || (self.settings.load_files && !f.user_config.load_files)
+                || (self.settings.load_textures && !f.user_config.load_textures)
                 || (self.settings.load_adb && !f.user_config.load_adb)
         });
         let Some(forge) = self.forge.as_mut() else {
@@ -395,7 +582,8 @@ impl App {
             forge.user_config.load_materials && !self.materials.dirty,
             forge.user_config.load_audio,
             forge.user_config.load_lua,
-            forge.user_config.load_files && !self.files.dirty(),
+            (forge.user_config.load_files || forge.user_config.load_textures)
+                && !self.files.dirty(),
             forge.user_config.load_adb && !self.adb.dirty,
         );
         let game_dir = forge.user_config.game_dir.clone();

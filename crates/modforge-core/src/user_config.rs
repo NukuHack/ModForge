@@ -67,6 +67,11 @@ pub struct UserConfig {
     /// Collect game-Data `.adb` animation databases at startup
     /// (ADB page), independent of `auto_load_game_data`.
     pub load_adb: bool,
+    /// Index game-Data textures at startup (Browser Textures
+    /// kind; shares the Files index), independent of
+    /// `auto_load_game_data`. Replaces the old load-icons
+    /// settings row (icons themselves always load now).
+    pub load_textures: bool,
 }
 
 impl Default for UserConfig {
@@ -84,6 +89,7 @@ impl Default for UserConfig {
             load_mods: true,
             load_files: false,
             load_adb: false,
+            load_textures: false,
         }
     }
 }
@@ -96,7 +102,7 @@ impl UserConfig {
 
     /// The bool toggles as (JSON key, field) — one table driving
     /// load/save/settings/--set instead of four hand-synced lists.
-    const fn bool_fields(&self) -> [(&'static str, bool); 8] {
+    const fn bool_fields(&self) -> [(&'static str, bool); 9] {
         [
             ("autoLoadGameData", self.auto_load_game_data),
             ("loadAllIcons", self.load_all_icons),
@@ -106,10 +112,11 @@ impl UserConfig {
             ("loadMods", self.load_mods),
             ("loadFiles", self.load_files),
             ("loadAdb", self.load_adb),
+            ("loadTextures", self.load_textures),
         ]
     }
 
-    const fn bool_fields_mut(&mut self) -> [(&'static str, &mut bool); 8] {
+    const fn bool_fields_mut(&mut self) -> [(&'static str, &mut bool); 9] {
         [
             ("autoLoadGameData", &mut self.auto_load_game_data),
             ("loadAllIcons", &mut self.load_all_icons),
@@ -119,6 +126,7 @@ impl UserConfig {
             ("loadMods", &mut self.load_mods),
             ("loadFiles", &mut self.load_files),
             ("loadAdb", &mut self.load_adb),
+            ("loadTextures", &mut self.load_textures),
         ]
     }
 
@@ -204,6 +212,7 @@ impl UserConfig {
         ("loadMods", "true/false"),
         ("loadFiles", "true/false"),
         ("loadAdb", "true/false"),
+        ("loadTextures", "true/false"),
     ];
 
     /// Current settings as (key, value) pairs, in file order.

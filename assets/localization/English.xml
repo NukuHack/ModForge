@@ -466,6 +466,21 @@
 		<Cell>Load items</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_reload</Cell>
+		<Cell/>
+		<Cell>Reload</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_unload</Cell>
+		<Cell/>
+		<Cell>Unload</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_textures_startup</Cell>
+		<Cell/>
+		<Cell>Load textures at startup</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_copy_key</Cell>
 		<Cell/>
 		<Cell>Copy Key</Cell>

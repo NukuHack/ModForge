@@ -560,15 +560,7 @@ impl App {
 
     /// Convert the selected texture to a PNG file (decoded
     /// fresh; the preview cache keeps only the GPU texture).
-    fn save_texture_png(&mut self, entry: &modforge_core::files::IndexedFile) {
-        use image::ImageEncoder as _;
-        let rgba = match decode_texture_set(clone_set(&self.files.entries, entry)) {
-            Ok((rgba, _)) => rgba,
-            Err(e) => {
-                self.error(e);
-                return;
-            }
-        };
+    fn save_texture_png(&self, entry: &modforge_core::files::IndexedFile) {
         let stem = entry
             .inner
             .rsplit('/')
@@ -584,19 +576,33 @@ impl App {
         else {
             return;
         };
-        let mut buf = Vec::new();
-        let encoded = image::codecs::png::PngEncoder::new(&mut buf).write_image(
-            &rgba.pixels,
-            rgba.width,
-            rgba.height,
-            image::ExtendedColorType::Rgba8,
-        );
-        match encoded {
-            Ok(()) => {
-                self.write_file_toast(&path, buf, format!("Saved {}", path.display()));
+        // Decode + encode + write on a worker: a 4K texture
+        // must not freeze the click frame.
+        let set = clone_set(&self.files.entries, entry);
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            use image::ImageEncoder as _;
+            let result = (|| -> Result<String, String> {
+                let (rgba, _) = decode_texture_set(set)?;
+                let mut buf = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut buf)
+                    .write_image(
+                        &rgba.pixels,
+                        rgba.width,
+                        rgba.height,
+                        image::ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| format!("Cannot encode PNG: {e}"))?;
+                std::fs::write(&path, buf)
+                    .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+                Ok(format!("Saved {}", path.display()))
+            })();
+            let _ = tx.send(JobMsg::FileWritten(result));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
             }
-            Err(e) => self.error(format!("Cannot encode PNG: {e}")),
-        }
+        });
     }
 
     /// Load the file index for the selector source.

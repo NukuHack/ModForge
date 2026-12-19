@@ -55,6 +55,15 @@ fn referenced_ids(item: &ModItem) -> Vec<&str> {
     out
 }
 
+/// Owned referenced ids of `item` (see `referenced_ids`),
+/// for extraction on one thread and index building on another.
+#[must_use]
+pub fn referenced_ids_owned(item: &ModItem) -> Vec<String> {
+    let mut targets = referenced_ids(item);
+    targets.retain(|id| item.entry.id_key.contains('+') || *id != item.id);
+    targets.into_iter().map(str::to_owned).collect()
+}
+
 fn collect_node_refs<'a>(node: &'a crate::xml::XmlNode, out: &mut Vec<&'a str>) {
     for (name, value) in &node.attrs {
         if (matches!(name.as_str(), "Name" | "Id" | "id" | "StringName")
@@ -145,6 +154,27 @@ impl RelationIndex {
             self.referrers.entry(target).or_default().push(pos);
         }
         self.refs.push(refs);
+    }
+
+    /// Build from pre-extracted owned rows `(class, id, refs)`:
+    /// the GUI extracts rows in parallel on selection, then
+    /// builds the index on a worker so the click frame only
+    /// shows a loading placeholder.
+    #[must_use]
+    pub fn build_from_rows(rows: Vec<(&'static str, String, Vec<String>)>) -> RelationIndex {
+        let mut index = RelationIndex::with_capacity(rows.len());
+        for (pos, (class, id, refs)) in rows.into_iter().enumerate() {
+            let own = index.intern_id(&id);
+            index.own_ids.push(own);
+            index.by_id.entry(own).or_default().push(pos);
+            index.classes.push(class);
+            let refs: Vec<u32> = refs.iter().map(|r| index.intern_id(r)).collect();
+            for &target in &refs {
+                index.referrers.entry(target).or_default().push(pos);
+            }
+            index.refs.push(refs);
+        }
+        index
     }
 
     #[must_use]
@@ -457,6 +487,29 @@ mod tests {
             ),
             item("Perk", "other", &[("perk_id", "other")]),
         ]
+    }
+
+    #[test]
+    fn build_from_rows_matches_build() {
+        let pool = pool();
+        let refs: Vec<&ModItem> = pool.iter().collect();
+        let direct = RelationIndex::build_parallel(&refs);
+        let rows = pool
+            .iter()
+            .map(|i| (i.entry.class, i.id.clone(), referenced_ids_owned(i)))
+            .collect();
+        let from_rows = RelationIndex::build_from_rows(rows);
+        for item in &pool {
+            assert_eq!(
+                direct.positions_with_id(&item.id),
+                from_rows.positions_with_id(&item.id)
+            );
+            let pos = direct.position_of(item.entry.class, &item.id).unwrap();
+            assert_eq!(
+                direct.bundle_positions(pos),
+                from_rows.bundle_positions(pos)
+            );
+        }
     }
 
     #[test]

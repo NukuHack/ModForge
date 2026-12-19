@@ -457,7 +457,7 @@ impl App {
         });
     }
 
-    fn stop_audio(&mut self) {
+    pub(super) fn stop_audio(&mut self) {
         if let Some(sink) = &self.audio.sink {
             sink.stop();
         }

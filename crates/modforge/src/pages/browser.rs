@@ -16,6 +16,118 @@ use super::{
 };
 
 impl App {
+    /// Navigate a clickable relation to its Browser kind.
+    /// Presets search/selection only: when the target kind is
+    /// not loaded, its Load button is the deliberate next
+    /// click (no autoload). When loaded, the matching row is
+    /// selected (detail loads on a worker where applicable).
+    pub(super) fn open_relation(&mut self, link: &super::AttrLink) {
+        use super::AttrLink;
+        let basename = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_owned();
+        match link {
+            AttrLink::Item(id) => {
+                self.set_browser(BrowserKind::Items, BrowserView::Specific);
+                id.clone_into(&mut self.item_search);
+                self.filter_cache = None;
+                if let Some(item) = self.item_by_id(id) {
+                    self.select_item(item);
+                }
+            }
+            AttrLink::Localization(key) => {
+                self.lang_source = self.item_source;
+                key.clone_into(&mut self.lang_search);
+                self.lang_selected = None;
+                self.lang_filtered = None;
+                self.set_browser(BrowserKind::Localization, BrowserView::Specific);
+            }
+            AttrLink::Texture(icon) => {
+                let source = match self.item_source {
+                    Some(i) => super::PageSource::Mod(i),
+                    None => super::PageSource::BaseGame,
+                };
+                self.files.source = source;
+                self.files.search = basename(icon);
+                "dds,dds.*".clone_into(&mut self.files.type_filter);
+                self.files.filter_cache = None;
+                self.set_browser(BrowserKind::Textures, BrowserView::Specific);
+                if self.files.loaded_source == Some(source) {
+                    let needle = basename(icon).to_ascii_lowercase();
+                    let stem = needle.trim_end_matches(".dds").to_owned();
+                    let found = self.files.entries.iter().position(|e| {
+                        let inner = e.inner.to_ascii_lowercase();
+                        inner.contains(&stem)
+                    });
+                    if let Some(idx) = found {
+                        self.open_file(idx);
+                    }
+                }
+            }
+            AttrLink::File(path) => {
+                self.files.search = basename(path);
+                self.files.type_filter.clear();
+                self.files.filter_cache = None;
+                self.set_browser(BrowserKind::Files, BrowserView::Generic);
+                if self.files.loaded_source.is_some() {
+                    let needle = path.replace('\\', "/").to_ascii_lowercase();
+                    let found = self.files.entries.iter().position(|e| {
+                        e.inner
+                            .replace('\\', "/")
+                            .to_ascii_lowercase()
+                            .ends_with(&needle)
+                    });
+                    if let Some(idx) = found {
+                        self.open_file(idx);
+                    }
+                }
+            }
+            AttrLink::Audio(name) => {
+                self.audio.search = basename(name);
+                self.audio.filter_cache = None;
+                self.set_browser(BrowserKind::Audio, BrowserView::Specific);
+                if self.audio.loaded_source.is_some() {
+                    let needle = basename(name).to_ascii_lowercase();
+                    self.audio.selected = self
+                        .audio
+                        .entries
+                        .iter()
+                        .position(|e| e.inner.to_ascii_lowercase().contains(&needle));
+                }
+            }
+            AttrLink::Script(name) => {
+                self.scripts.search = basename(name);
+                self.set_browser(BrowserKind::Scripts, BrowserView::Specific);
+            }
+            AttrLink::Material(path) => {
+                self.materials.search = basename(path);
+                self.materials.filter_cache = None;
+                self.set_browser(BrowserKind::Materials, BrowserView::Specific);
+                if self.materials.loaded_source.is_some() {
+                    let needle = basename(path).to_ascii_lowercase();
+                    self.materials.selected = self
+                        .materials
+                        .entries
+                        .iter()
+                        .position(|e| e.collected.inner.to_ascii_lowercase().contains(&needle));
+                }
+            }
+            AttrLink::Adb(name) => {
+                self.adb.search = basename(name);
+                self.adb.filter_cache = None;
+                self.set_browser(BrowserKind::Adb, BrowserView::Specific);
+                if self.adb.loaded_source.is_some() {
+                    let needle = basename(name).to_ascii_lowercase();
+                    self.adb.selected = self
+                        .adb
+                        .entries
+                        .iter()
+                        .position(|e| e.collected.inner.to_ascii_lowercase().contains(&needle));
+                }
+            }
+            AttrLink::Unresolved => {}
+        }
+        self.page = crate::app::Page::Browser;
+    }
+
     pub(super) fn browser_page(&mut self, ui: &mut egui::Ui) {
         // Items layout: title, single-line note, then the
         // kind/toggle selector row, then list left / detail

@@ -598,6 +598,9 @@ pub struct ScriptsState {
     pub known_scripts: std::collections::HashSet<String>,
     pub scripts: Vec<modforge_core::lua::LuaScript>,
     pub selected: Option<usize>,
+    /// LoadScript refs of the open script, cached by
+    /// (selected, text hash) for clickable relation links.
+    pub refs_cache: Option<(usize, u64, Vec<String>)>,
     pub text: String,
     /// Text as last opened/saved; `dirty` is derived from it so
     /// undoing back to the saved text clears the unsaved state.
@@ -658,9 +661,26 @@ pub struct ItemDetailCache {
     /// (bundle index, class, label, id), excluding the item itself.
     pub related: Vec<(usize, &'static str, String, String)>,
     /// (attribute index, name, shown value, has Copy-XML button,
-    /// referenced item id when the value itself is a link).
-    pub attrs: Vec<(usize, &'static str, String, bool, Option<String>)>,
+    /// clickable relation target when the value references one).
+    pub attrs: Vec<(usize, &'static str, String, bool, Option<AttrLink>)>,
     pub storm_xml: Option<String>,
+}
+
+/// Where a clickable item-attribute value leads in the
+/// Browser. `Unresolved` is a known reference shape whose
+/// target is not in the loaded pool: shown muted with a
+/// reason, never a dead click.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttrLink {
+    Item(String),
+    Localization(String),
+    Texture(String),
+    File(String),
+    Audio(String),
+    Script(String),
+    Material(String),
+    Adb(String),
+    Unresolved,
 }
 
 /// Cached relation index over the current item pool (source rows

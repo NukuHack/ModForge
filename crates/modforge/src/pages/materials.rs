@@ -232,6 +232,7 @@ impl App {
         let mut new_param_value = std::mem::take(&mut self.materials.new_param_value);
         let mut material_index = self.materials.material_index;
         let mut changed = false;
+        let mut open_texture: Option<String> = None;
 
         let entry = &mut self.materials.entries[selected];
         entry.ensure_saved_text();
@@ -327,14 +328,26 @@ impl App {
                             ui.add_space(8.0);
                             ui.label(egui::RichText::new("Textures").strong());
                             for (ti, texture) in textures.textures.iter_mut().enumerate() {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} — {}",
-                                        texture.map().unwrap_or("?"),
-                                        texture.file().unwrap_or("")
-                                    ))
-                                    .color(ACCENT),
-                                );
+                                // Texture file is a clickable
+                                // relation to Browser Textures.
+                                let file = texture.file().unwrap_or("").to_owned();
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} —",
+                                            texture.map().unwrap_or("?")
+                                        ))
+                                        .color(ACCENT),
+                                    );
+                                    if !file.is_empty()
+                                        && ui
+                                            .link(&file)
+                                            .on_hover_text("Open in Browser Textures")
+                                            .clicked()
+                                    {
+                                        open_texture = Some(file.clone());
+                                    }
+                                });
                                 let mut remove = None;
                                 changed |= attr_rows(
                                     ui,
@@ -448,6 +461,9 @@ impl App {
         self.materials.new_attr_value = new_attr_value;
         self.materials.new_param_name = new_param_name;
         self.materials.new_param_value = new_param_value;
+        if let Some(file) = open_texture {
+            self.open_relation(&super::AttrLink::Texture(file));
+        }
         if changed {
             if let Some(entry) = self.materials.entries.get_mut(selected) {
                 entry.recompute_dirty();

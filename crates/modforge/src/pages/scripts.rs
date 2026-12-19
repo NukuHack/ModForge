@@ -229,6 +229,63 @@ impl App {
                     )
                     .on_hover_text(full);
                 }
+                // Clickable LoadScript relations: present
+                // targets open that script; missing ones are
+                // muted with the reason (also listed above).
+                if let Some(selected) = self.scripts.selected {
+                    use std::hash::{Hash as _, Hasher as _};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    self.scripts.text.hash(&mut hasher);
+                    let hash = hasher.finish();
+                    if !self
+                        .scripts
+                        .refs_cache
+                        .as_ref()
+                        .is_some_and(|(sel, h, _)| *sel == selected && *h == hash)
+                    {
+                        let refs =
+                            modforge_core::lua::load_script_refs(&self.scripts.text);
+                        self.scripts.refs_cache = Some((selected, hash, refs));
+                    }
+                    let refs = self
+                        .scripts
+                        .refs_cache
+                        .as_ref()
+                        .map(|(_, _, refs)| refs.clone())
+                        .unwrap_or_default();
+                    if !refs.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            muted_label(ui, "LoadScript:");
+                            for target in &refs {
+                                let found = self.scripts.scripts.iter().position(|sc| {
+                                    sc.inner.eq_ignore_ascii_case(target)
+                                });
+                                match found {
+                                    Some(idx) => {
+                                        if ui
+                                            .link(target)
+                                            .on_hover_text("Open this script")
+                                            .clicked()
+                                        {
+                                            open = Some(idx);
+                                        }
+                                    }
+                                    None => {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(target).color(MUTED),
+                                            )
+                                            .selectable(true),
+                                        )
+                                        .on_hover_text(
+                                            "Not in this source (see missing LoadScript targets above)",
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
                 self.scripts_editor(ui);
                 for problem in self.scripts_syntax_problems() {
                     ui.colored_label(DANGER, problem);

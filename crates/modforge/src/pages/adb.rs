@@ -805,6 +805,45 @@ impl App {
 
         self.adb.new_attr_name = draft_name;
         self.adb.new_attr_value = draft_value;
+        // Animation names are clickable relations to Browser
+        // Files (generic): the .caf/.anim file behind the name.
+        let anim_names: Vec<String> = self
+            .adb
+            .entries
+            .get(selected)
+            .map(|e| {
+                e.collected
+                    .db
+                    .animation_names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !anim_names.is_empty() {
+            let mut open_anim: Option<String> = None;
+            egui::CollapsingHeader::new(format!(
+                "Animation names ({}) — click to find the file",
+                anim_names.len()
+            ))
+            .id_salt("adb_anim_names")
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for name in &anim_names {
+                        if ui
+                            .link(name)
+                            .on_hover_text("Open in Browser Files (generic)")
+                            .clicked()
+                        {
+                            open_anim = Some(name.clone());
+                        }
+                    }
+                });
+            });
+            if let Some(name) = open_anim {
+                self.open_relation(&super::AttrLink::File(name));
+            }
+        }
         if changed {
             if let Some(entry) = self.adb.entries.get_mut(selected) {
                 entry.recompute_dirty();
