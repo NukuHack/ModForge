@@ -1,11 +1,11 @@
 //! items page.
 
 use super::{
-    danger_button, icon_rgba_by_id, load_button, loading_label, loading_placeholder, mod_folder,
-    muted_label, muted_small, related_row, related_section, search_field, section_label,
-    small_hover_button, starting_inventory_read, starting_inventory_write, truncate_ellipsis,
-    vscroll_min, App, AttrLink, BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry,
-    JobMsg, ModItem, Modal, RelationCache, ACCENT, MUTED,
+    combo_value, danger_button, icon_rgba_by_id, load_button, loading_label, loading_placeholder,
+    mod_folder, muted_label, muted_small, related_row, related_section, search_field,
+    section_label, small_hover_button, starting_inventory_read, starting_inventory_write,
+    truncate_ellipsis, vscroll_min, App, AttrLink, BundleIds, BundleScope, ConfirmAction,
+    ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal, RelationCache, ACCENT, MUTED,
 };
 
 /// Classify an item attribute value as a clickable Browser
@@ -118,35 +118,32 @@ impl App {
                 self.item_source = source;
                 self.selected_item = None;
             }
-            let type_label = ui.label(self.t("ui_type"));
-            egui::ComboBox::from_id_salt("items_type")
-                .selected_text(match self.item_type_filter {
+            static ENTRIES: std::sync::OnceLock<Vec<&'static ItemEntry>> =
+                std::sync::OnceLock::new();
+            let entries = ENTRIES.get_or_init(|| {
+                let mut entries: Vec<&'static ItemEntry> = ItemEntry::all()
+                    .iter()
+                    .filter(|e| e.show_in_display)
+                    .collect();
+                entries.sort_by_key(|e| e.display_name());
+                entries.dedup_by_key(|e| e.class);
+                entries
+            });
+            combo_value(
+                ui,
+                "items_type",
+                &self.t("ui_type"),
+                match self.item_type_filter {
                     Some(entry) => std::borrow::Cow::Owned(entry.display_name()),
                     None => std::borrow::Cow::Borrowed("All Types"),
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.item_type_filter, None, "All Types");
-                    static ENTRIES: std::sync::OnceLock<Vec<&'static ItemEntry>> =
-                        std::sync::OnceLock::new();
-                    let entries = ENTRIES.get_or_init(|| {
-                        let mut entries: Vec<&'static ItemEntry> = ItemEntry::all()
-                            .iter()
-                            .filter(|e| e.show_in_display)
-                            .collect();
-                        entries.sort_by_key(|e| e.display_name());
-                        entries.dedup_by_key(|e| e.class);
-                        entries
-                    });
-                    for &entry in entries {
-                        ui.selectable_value(
-                            &mut self.item_type_filter,
-                            Some(entry),
-                            entry.display_name(),
-                        );
-                    }
-                })
-                .response
-                .labelled_by(type_label.id);
+                },
+                &mut self.item_type_filter,
+                std::iter::once((None, std::borrow::Cow::Borrowed("All Types"))).chain(
+                    entries
+                        .iter()
+                        .map(|&entry| (Some(entry), std::borrow::Cow::Owned(entry.display_name()))),
+                ),
+            );
             let hint = self.t("ui_search_all");
             search_field(ui, &mut self.item_search, &hint, 260.0, Some("item_search"));
         });

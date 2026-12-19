@@ -3,10 +3,10 @@
 use super::{
     card, cfg, cfg_badge, cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge,
     cfg_format_number, cfg_line_has_issue, cfg_line_matches, cfg_numeric_step, cfg_text_field,
-    copy_button, filled_frame, fnv_hash, mod_folder, muted_label, muted_small, page_header,
-    pick_file, primary_button, radio_pair, search_field, small_hover_button, vscroll, vscroll_min,
-    App, ConfigCache, ConfigCatalogEntry, ConfigDuplicateDecision, ConfigPresence, PathBuf, ACCENT,
-    CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
+    combo_value, copy_button, filled_frame, fnv_hash, mod_folder, muted_label, muted_small,
+    page_header, pick_file, primary_button, radio_pair, search_field, small_hover_button, vscroll,
+    vscroll_min, App, ConfigCache, ConfigCatalogEntry, ConfigDuplicateDecision, ConfigPresence,
+    PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -1551,27 +1551,14 @@ impl App {
                 320.0,
                 Some("config_catalog_search"),
             );
-            let category_label = ui.label("Category");
-            egui::ComboBox::from_id_salt("config_catalog_category")
-                .selected_text(catalog_category.unwrap_or("All"))
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(catalog_category.is_none(), "All")
-                        .clicked()
-                    {
-                        *catalog_category = None;
-                    }
-                    for category in categories {
-                        if ui
-                            .selectable_label(*catalog_category == Some(*category), *category)
-                            .clicked()
-                        {
-                            *catalog_category = Some(*category);
-                        }
-                    }
-                })
-                .response
-                .labelled_by(category_label.id);
+            combo_value(
+                ui,
+                "config_catalog_category",
+                "Category",
+                catalog_category.unwrap_or("All"),
+                catalog_category,
+                std::iter::once((None, "All")).chain(categories.iter().map(|c| (Some(*c), *c))),
+            );
             if !config_dump.is_empty() && ui.button("Clear dump").clicked() {
                 config_dump.clear();
                 *config_dump_path = None;

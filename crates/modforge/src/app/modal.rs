@@ -56,16 +56,14 @@ impl App {
     ) {
         let mods: &[modforge_core::model::ModData] =
             self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-        let label = ui.label(self.t("ui_mod"));
-        egui::ComboBox::from_id_salt(id_salt)
-            .selected_text(mods.get(*selected).map_or("", |m| m.name.as_str()))
-            .show_ui(ui, |ui| {
-                for (i, m) in mods.iter().enumerate() {
-                    ui.selectable_value(selected, i, &m.name);
-                }
-            })
-            .response
-            .labelled_by(label.id);
+        crate::pages::combo_value(
+            ui,
+            id_salt,
+            &self.t("ui_mod"),
+            mods.get(*selected).map_or("", |m| m.name.as_str()),
+            selected,
+            mods.iter().enumerate().map(|(i, m)| (i, m.name.as_str())),
+        );
     }
 
     pub(super) fn modal_ui(&mut self, ctx: &egui::Context) {

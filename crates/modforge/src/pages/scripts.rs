@@ -1,10 +1,10 @@
 //! scripts page.
 
 use super::{
-    ensure_filtered, entity_form, load_button, loading_label, mod_folder, muted_label, muted_small,
-    primary_button, search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf,
-    ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS,
-    TEXT, WARNING,
+    combo_value, ensure_filtered, entity_form, load_button, loading_label, mod_folder, muted_label,
+    muted_small, primary_button, search_field, truncate_ellipsis, vscroll_min, App, JobMsg,
+    PathBuf, ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED,
+    SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -50,22 +50,20 @@ impl App {
         let mut selector = self.scripts.source.mod_index();
         ui.horizontal(|ui| {
             self.mod_selector(ui, "scripts_mod", &mut selector, true, None);
-            let type_label = ui.label(self.t("ui_type"));
-            egui::ComboBox::from_id_salt("scripts_type")
-                .selected_text(match self.scripts.tab {
+            combo_value(
+                ui,
+                "scripts_type",
+                &self.t("ui_type"),
+                match self.scripts.tab {
                     ScriptsTab::Scripts => "Lua (.lua)",
                     ScriptsTab::Entities => "Entities (.ent)",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.scripts.tab, ScriptsTab::Scripts, "Lua (.lua)");
-                    ui.selectable_value(
-                        &mut self.scripts.tab,
-                        ScriptsTab::Entities,
-                        "Entities (.ent)",
-                    );
-                })
-                .response
-                .labelled_by(type_label.id);
+                },
+                &mut self.scripts.tab,
+                [
+                    (ScriptsTab::Scripts, "Lua (.lua)"),
+                    (ScriptsTab::Entities, "Entities (.ent)"),
+                ],
+            );
             let hint = match self.scripts.tab {
                 ScriptsTab::Scripts => "filter scripts",
                 ScriptsTab::Entities => "filter entities",

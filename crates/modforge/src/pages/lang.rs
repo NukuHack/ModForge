@@ -1,9 +1,9 @@
 //! lang page.
 
 use super::{
-    language_selector, load_button, loading_label, muted_label, related_row, related_section,
-    search_field, truncate_ellipsis, vscroll_min, App, BrowserKind, BrowserView, LangTypeFilter,
-    ModItem, Page, LANG_ATTR_HINTS,
+    combo_value, language_selector, load_button, loading_label, muted_label, related_row,
+    related_section, search_field, truncate_ellipsis, vscroll_min, App, BrowserKind, BrowserView,
+    LangTypeFilter, ModItem, Page, LANG_ATTR_HINTS,
 };
 
 impl App {
@@ -22,24 +22,17 @@ impl App {
             // Picker only picks; loading an unloaded language
             // is the Load button in the list area.
             language_selector(ui, "lang_choice", &self.t("ui_lang"), &mut self.lang_choice);
-            let type_label = ui.label(self.t("ui_type"));
-            egui::ComboBox::from_id_salt("lang_type")
-                .selected_text(self.lang_type_filter.label())
-                .show_ui(ui, |ui| {
-                    for filter in [LangTypeFilter::All, LangTypeFilter::OnlyWithItem]
-                        .into_iter()
-                        .chain(LANG_ATTR_HINTS.iter().copied().map(LangTypeFilter::Attr))
-                    {
-                        if ui
-                            .selectable_label(self.lang_type_filter == filter, filter.label())
-                            .clicked()
-                        {
-                            self.lang_type_filter = filter;
-                        }
-                    }
-                })
-                .response
-                .labelled_by(type_label.id);
+            combo_value(
+                ui,
+                "lang_type",
+                &self.t("ui_type"),
+                self.lang_type_filter.label(),
+                &mut self.lang_type_filter,
+                [LangTypeFilter::All, LangTypeFilter::OnlyWithItem]
+                    .into_iter()
+                    .chain(LANG_ATTR_HINTS.iter().copied().map(LangTypeFilter::Attr))
+                    .map(|filter| (filter, filter.label())),
+            );
             let hint = self.t("ui_search_keys_or_values");
             search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
         });
