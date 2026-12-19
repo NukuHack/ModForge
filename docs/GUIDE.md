@@ -574,7 +574,14 @@ source so uncertain guide data stays visible.
 
 *Technical:* the document is a list of typed lines (setting/bind/comment/blank),
 not a map — so round-tripping a hand-edited config doesn't destroy its comments.
-Writing normalizes settings to `cvar=value`, the form the game documents. The
+Writing normalizes settings to `cvar=value`, the form the game documents.
+A value starting with `--`/`//` (`key = --flag`) is a value regardless of
+spacing around `=`; only a marker after value content starts a comment, and
+only paired quotes protect markers inside a value (an apostrophe in `don't`
+does not swallow the trailing comment). A UTF-8 BOM is stripped and a
+non-UTF8 file decodes lossily on load instead of loading as empty (saving
+`mod.cfg` over a non-UTF8 file is still refused). `autoexec.cfg`/`user.cfg`
+merge case-insensitively, user winning. The
 English catalog is `assets/cfg/kcd2-cvars.en.tsv`; semantics follow CryEngine's
 console/config documentation, with per-row cleanup.cfg/community-guide sources.
 

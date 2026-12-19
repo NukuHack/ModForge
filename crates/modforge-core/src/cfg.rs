@@ -25,31 +25,52 @@ enum CommentMarker {
 /// value and comment (comment text without the marker, plus which marker
 /// it was). A `//` glued to the value (`http://…`, paths) is not a
 /// comment — it needs whitespace before it, like CryEngine's own parser.
-/// Markers inside quotes are part of the value.
+/// Markers inside quotes are part of the value, but a quote only opens
+/// a quoted span when it is paired: an apostrophe (`don't`) or an
+/// unmatched quote is literal text and must not swallow the comment.
 /// `leading_marker_is_comment`: false for the substring after
-/// `=` in `key=value`, where a value may itself start with
-/// `--`/`//` (`key=--x`); true elsewhere (`key -- note`).
+/// `=` in `key=value` (and after the key in `bind <key> …`), where a
+/// value/command may itself start with `--`/`//` — position decides,
+/// not spacing, so `key = --flag` and `key=--flag` agree; a marker
+/// after value content (`key = val -- note`) is still a comment.
+/// True elsewhere (`key -- note`, where the marker leads the rest).
 fn split_comment(
     s: &str,
     leading_marker_is_comment: bool,
 ) -> (&str, Option<(&str, CommentMarker)>) {
     let bytes = s.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
+    // First non-whitespace byte: a `--`/`//` there starts the
+    // value when the caller says a leading marker is content.
+    let value_start = bytes
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t'))
+        .unwrap_or(bytes.len());
+    let mut quote: Option<u8> = None;
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'\'' if !in_double => in_single = !in_single,
-            b'"' if !in_single => in_double = !in_double,
-            b';' if !in_single && !in_double => {
+            b'\'' | b'"' => {
+                if quote == Some(bytes[i]) {
+                    quote = None;
+                } else if quote.is_none() {
+                    // Open only a paired quote at a word boundary:
+                    // `don't` (letter before) and `'tis` (no closing
+                    // quote later) stay literal.
+                    let boundary =
+                        i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'=' | b'(' | b'[' | b',');
+                    if boundary && bytes[i + 1..].contains(&bytes[i]) {
+                        quote = Some(bytes[i]);
+                    }
+                }
+            }
+            b';' if quote.is_none() => {
                 return (&s[..i], Some((&s[i + 1..], CommentMarker::Semicolon)));
             }
             b'/' | b'-'
-                if !in_single
-                    && !in_double
+                if quote.is_none()
                     && bytes.get(i + 1) == Some(&bytes[i])
-                    && ((i == 0 && leading_marker_is_comment)
-                        || (i > 0 && matches!(bytes[i - 1], b' ' | b'\t'))) =>
+                    && ((i == value_start && leading_marker_is_comment)
+                        || (i > value_start && matches!(bytes[i - 1], b' ' | b'\t'))) =>
             {
                 let marker = if bytes[i] == b'/' {
                     CommentMarker::Slashes
@@ -65,8 +86,30 @@ fn split_comment(
     (s, None)
 }
 
-fn comment_text(s: &str) -> Option<String> {
-    split_comment(s, true).1.and_then(|(c, marker)| {
+/// Inline comment of a typed line (setting or bind), scanned from
+/// where its value/command starts so a leading `--flag` value is
+/// not mistaken for the comment (`key = --flag ; note`).
+fn comment_text(line: &str) -> Option<String> {
+    let s = line.trim();
+    let (rest, leading) = if let Some(after_bind) = s
+        .strip_prefix("bind")
+        .filter(|r| r.starts_with(char::is_whitespace))
+    {
+        // Skip the bound key: the command is the value position.
+        let after_key = after_bind
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, command)| command);
+        (after_key, false)
+    } else if let Some((_, value)) = s.split_once('=') {
+        (value, false)
+    } else if let Some((_, value)) = s.split_once(char::is_whitespace) {
+        // Space form `key value -- note`.
+        (value.trim(), true)
+    } else {
+        (s, true)
+    };
+    split_comment(rest, leading).1.and_then(|(c, marker)| {
         let c = c.trim();
         match (c.is_empty(), marker) {
             (true, _) => None,
@@ -136,9 +179,10 @@ fn parse_bind(line: &str) -> Option<(String, String)> {
     let rest = s
         .strip_prefix("bind")
         .filter(|r| r.starts_with(char::is_whitespace))?;
-    let rest = split_comment(rest.trim(), true).0.trim();
-    let (key, command) = rest.split_once(char::is_whitespace)?;
-    let command = command.trim();
+    let (key, command) = rest.trim().split_once(char::is_whitespace)?;
+    // The command starts a value position: `bind f1 --flag`
+    // keeps its command, `bind f1 cmd -- note` drops the note.
+    let command = split_comment(command, false).0.trim();
     if key.is_empty() || command.is_empty() {
         return None;
     }
@@ -184,6 +228,8 @@ fn block_comment_step(line: &str, in_block: &mut bool) -> bool {
 
 #[must_use]
 pub fn parse_config(text: &str) -> Config {
+    // A UTF-8 BOM (Windows editors) must not eat the first key.
+    let text = text.trim_start_matches('\u{feff}');
     let mut map = Config::new();
     let mut in_block = false;
     for line in text.lines() {
@@ -207,7 +253,14 @@ pub fn parse_config(text: &str) -> Config {
 
 #[must_use]
 pub fn load_config_file(path: &Path) -> Config {
-    std::fs::read_to_string(path).map_or_else(|_| Config::new(), |text| parse_config(&text))
+    // Lossy decode: a non-UTF8 cfg (legacy codepage comment)
+    // still yields its settings instead of silently none.
+    // Saving mod.cfg over such a file is still refused
+    // (see save_mod_config), so nothing is overwritten blind.
+    std::fs::read(path).map_or_else(
+        |_| Config::new(),
+        |bytes| parse_config(&String::from_utf8_lossy(&bytes)),
+    )
 }
 
 /// `<game>/autoexec.cfg` then `<game>/user.cfg` (user wins).
@@ -217,7 +270,17 @@ pub fn load_game_config(game_dir: &str) -> Config {
         return Config::new();
     }
     let mut map = load_config_file(&Path::new(game_dir).join("autoexec.cfg"));
-    map.extend(load_config_file(&Path::new(game_dir).join("user.cfg")));
+    // Case-insensitive merge: `Foo` in autoexec and `foo` in
+    // user.cfg are one cvar (user wins), not two entries.
+    for (k, v) in load_config_file(&Path::new(game_dir).join("user.cfg")) {
+        if let Some(old) = map
+            .keys()
+            .position(|existing| existing.eq_ignore_ascii_case(&k))
+        {
+            map.shift_remove_index(old);
+        }
+        map.insert(k, v);
+    }
     map
 }
 
@@ -309,6 +372,95 @@ mod tests {
         let doc = CfgDocument::parse("key=val;--note\n");
         let rendered = doc.to_string();
         assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
+    }
+
+    #[test]
+    fn leading_marker_value_is_spacing_independent() {
+        // `key = --flag` used to eat the value as a comment
+        // while `key=--flag` kept it: position (first token
+        // after `=`), not spacing, decides.
+        for text in [
+            "key = --flag\n",
+            "key=--flag\n",
+            "key =\t--flag ; note\n",
+            "key = //server/path\n",
+        ] {
+            let cfg = parse_config(text);
+            let value = cfg.get("key").map(String::as_str);
+            assert!(
+                value.is_some_and(|v| v.starts_with("--") || v.starts_with("//")),
+                "{text:?} -> {value:?}"
+            );
+            let doc = CfgDocument::parse(text);
+            let rendered = doc.to_string();
+            assert_eq!(
+                CfgDocument::parse(&rendered).to_string(),
+                rendered,
+                "fixpoint {text:?}"
+            );
+        }
+        assert_eq!(
+            parse_config("key = --flag ; note\n")
+                .get("key")
+                .map(String::as_str),
+            Some("--flag")
+        );
+        // A marker after value content is still a comment, and
+        // the document keeps it as the comment (not duplicated).
+        let doc = CfgDocument::parse("key = --flag ; note\n");
+        assert_eq!(doc.to_string(), "key=--flag ; note\n");
+        let doc = CfgDocument::parse("key = val -- note\n");
+        assert_eq!(doc.get("key"), Some("val"));
+        assert_eq!(doc.to_string(), "key=val -- note\n");
+        // Bind command is a value position too.
+        let doc = CfgDocument::parse("bind f1 --flag ; note\n");
+        assert_eq!(doc.to_string(), "bind f1 --flag ; note\n");
+        let doc = CfgDocument::parse("bind f1 cmd -- note\n");
+        assert_eq!(doc.to_string(), "bind f1 cmd -- note\n");
+    }
+
+    #[test]
+    fn apostrophe_does_not_swallow_comment() {
+        // Only paired quotes protect markers: `don't` and an
+        // unmatched quote are literal, `'a;b'` is quoted.
+        let cfg = parse_config("key = don't ; note\nother = 'a;b' ; note\nthird = \"open ; note\n");
+        assert_eq!(cfg.get("key").map(String::as_str), Some("don't"));
+        assert_eq!(cfg.get("other").map(String::as_str), Some("'a;b'"));
+        assert_eq!(cfg.get("third").map(String::as_str), Some("\"open"));
+        let doc = CfgDocument::parse("key = don't ; note\n");
+        assert_eq!(doc.to_string(), "key=don't ; note\n");
+        let doc = CfgDocument::parse("key = 'a;b' ; note\n");
+        assert_eq!(doc.to_string(), "key='a;b' ; note\n");
+    }
+
+    #[test]
+    fn bom_and_non_utf8_and_case_variant_merge() {
+        let cfg = parse_config("\u{feff}foo = 1\nbar = 2\n");
+        assert_eq!(cfg.get("foo").map(String::as_str), Some("1"));
+        let doc = CfgDocument::parse("\u{feff}foo = 1\n");
+        assert_eq!(doc.get("foo"), Some("1"));
+        assert_eq!(doc.to_string(), "foo=1\n");
+
+        let dir = crate::util::temp_dir("cfg-lossy");
+        // Legacy-codepage byte in a comment: settings survive.
+        std::fs::write(dir.join("mod.cfg"), b"; caf\xe9\nfoo = 1\n").unwrap();
+        assert_eq!(
+            load_config_file(&dir.join("mod.cfg"))
+                .get("foo")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            CfgDocument::load(&dir.join("mod.cfg")).get("foo"),
+            Some("1")
+        );
+        // autoexec/user case variants merge into one cvar.
+        std::fs::write(dir.join("autoexec.cfg"), "Foo = 1\nbar = 1\n").unwrap();
+        std::fs::write(dir.join("user.cfg"), "foo = 2\n").unwrap();
+        let game = load_game_config(dir.to_str().unwrap());
+        assert_eq!(game.len(), 2, "{game:?}");
+        assert_eq!(game.get("foo").map(String::as_str), Some("2"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -571,6 +723,9 @@ fn parse_typed_line(line: &str, setting_first: bool) -> Option<CfgLine> {
 impl CfgDocument {
     #[must_use]
     pub fn parse(text: &str) -> CfgDocument {
+        // Strip a UTF-8 BOM instead of parking it on line one
+        // (which made the first setting unparseable).
+        let text = text.trim_start_matches('\u{feff}');
         let mut lines = Vec::new();
         let mut in_block = false;
         for line in text.lines() {
@@ -590,8 +745,12 @@ impl CfgDocument {
     }
     #[must_use]
     pub fn load(path: &Path) -> CfgDocument {
-        std::fs::read_to_string(path)
-            .map_or_else(|_| CfgDocument::default(), |text| CfgDocument::parse(&text))
+        // Lossy decode, like load_config_file: an empty
+        // document here invited saving over the real file.
+        std::fs::read(path).map_or_else(
+            |_| CfgDocument::default(),
+            |bytes| CfgDocument::parse(&String::from_utf8_lossy(&bytes)),
+        )
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         crate::util::write_atomic(path, self.to_string().as_bytes())

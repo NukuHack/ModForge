@@ -392,7 +392,6 @@ the current path hurts, then a before/after number.
 | Multi-mod archive install partial + same-modid roots overwrite (see archive atomicity below) | S–M | Validate/dedupe before placing |
 | Corrupt manifest load resets to defaults (save now refuses to overwrite an unparseable manifest; unknown fields patch-preserve) | M | Surface parse failure on load instead of the folder-name fallback |
 | Bundle clone: id collisions across classes, rewrites unrelated text, 50-cap silent truncation | M | Remap per (class,id), reference attrs only, surface truncation |
-| cfg parser: `key = --flag` eaten (spacing-dependent), apostrophe swallows comment, case-variant merge, BOM/non-UTF8 | M | Position-based marker rule, paired-quote only, lossy decode |
 | Scan misreports (narrowed 2026-12-19: rootless command fragments parse, nonexistent root errors): lua/cfg only UTF-8-checked, no syntax check; mid-pak error discards partials | M | Lua/cfg syntax check in scan; keep partials on mid-pak error |
 | Simplification, big: page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic | M–L | Landed since measured 2026-12-17: PageSource + `Custom(PathBuf)` source resolution, `EntryState<T>` twin-state unification, Browser kind collectors in core; remaining toolbar/detail patterns per page |
 
@@ -465,7 +464,7 @@ Per-format gaps to close:
 | Prefab / `.cdf` / blend / commands | Same XML fidelity; rootless command fragments keep fragment form |
 | Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
 | Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
-| cfg | Byte-exact unedited lines (spacing, markers, BOM/non-UTF8); see cfg bug-debt row |
+| cfg | Byte-exact unedited lines (spacing, markers); BOM is stripped and non-UTF8 decodes lossily on load (2026-12-19), so those bytes do not round-trip |
 | Localization XML | Edited table still regenerates (row order, unused cells, comments lost in the generated table; other pak entries carry, unedited pak byte-preserved): only edited rows rewritten |
 | Manifest | Edited save loses comments/formatting (unknown fields/elements patch-preserved; unedited byte-identical) |
 | Table XML / STORM | Root/group attributes and non-row children, comments, row order normalization; verbatim ids/numbers, sparse enums (duplicate rows + unknown row children now preserved) |
