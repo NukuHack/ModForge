@@ -445,6 +445,105 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn perk_item(id: &str, pak: &str) -> ModItem {
+        let entry = ItemEntry::by_class("Perk").unwrap();
+        let mut item = ModItem::new(entry, id, format!("{pak}:Libs/Tables/perk.xml"));
+        item.attributes_mut()
+            .unwrap()
+            .push(Attribute::string("perk_id", id));
+        item
+    }
+
+    #[test]
+    fn export_staged_stem_case_collision_refused() {
+        // Mod id `tables`: vanilla-origin rows stage into
+        // Tables.pak while source-mod rows consolidate into
+        // tables.pak — one destination on Windows/macOS.
+        let (dir, game) = game_fixture("export-stem-collision");
+        let config = dir.join("config");
+        std::fs::create_dir_all(game.join("Mods/tables")).unwrap();
+        let mut m = ModData::new("tables", "Tables", "", "me", "1.0", "2026-01-01");
+        m.items.push(perk_item("p1", "Tables.pak"));
+        m.items.push(perk_item("p2", "some_mod.pak"));
+        let err = export_mod(&m, game.to_str().unwrap(), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("collision"), "{err}");
+        assert!(
+            !game.join("Mods/tables/Data").exists(),
+            "no pak/staging written on collision"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_staged_data_and_loose_merge_or_collide() {
+        let (dir, game) = game_fixture("export-data-merge");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Data/Scripts")).unwrap();
+        std::fs::write(mod_dir.join("Data/Scripts/extra.lua"), "print(1)").unwrap();
+        let mut m = my_mod();
+        // Origin stem `data`: staged into data.pak, merging
+        // deliberately with the loose script.
+        m.items.push(perk_item("p1", "data.pak"));
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        let entries = read_entries(&mod_dir.join("Data/data.pak")).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"Scripts/extra.lua"), "{names:?}");
+        assert!(
+            names.iter().any(|n| n.ends_with("perk__my_mod.xml")),
+            "{names:?}"
+        );
+        // A loose file claiming the staged entry's inner path
+        // with different content must error, not overwrite,
+        // and the existing pak + loose file stay untouched.
+        let loose = mod_dir.join("Data/Libs/Tables/perk__my_mod.xml");
+        std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+        std::fs::write(&loose, "<database/>").unwrap();
+        let before = std::fs::read(mod_dir.join("Data/data.pak")).unwrap();
+        let err = export_mod(&m, game.to_str().unwrap(), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("collision"), "{err}");
+        assert_eq!(
+            std::fs::read(mod_dir.join("Data/data.pak")).unwrap(),
+            before
+        );
+        assert_eq!(std::fs::read_to_string(&loose).unwrap(), "<database/>");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_voiceover_bare_and_english_merge_or_collide() {
+        let (dir, game) = game_fixture("export-voice-merge");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Localization/Dialog")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("Localization/English/Dialog")).unwrap();
+        std::fs::write(mod_dir.join("Localization/Dialog/a.ogg"), "aaa").unwrap();
+        std::fs::write(mod_dir.join("Localization/English/Dialog/b.ogg"), "bbb").unwrap();
+        let m = my_mod();
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        let entries = read_entries(&mod_dir.join("Localization/English.pak")).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"Dialog/a.ogg"), "{names:?}");
+        assert!(names.contains(&"Dialog/b.ogg"), "{names:?}");
+        // Same Dialog entry from both folders, different
+        // content: error before packing, pak untouched.
+        std::fs::write(mod_dir.join("Localization/English/Dialog/a.ogg"), "other").unwrap();
+        let before = std::fs::read(mod_dir.join("Localization/English.pak")).unwrap();
+        let err = export_mod(&m, game.to_str().unwrap(), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("collision"), "{err}");
+        assert_eq!(
+            std::fs::read(mod_dir.join("Localization/English.pak")).unwrap(),
+            before
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn starting_inventory_only_export_packs_and_survives_reexport() {
         // No items at all, only the starting-inventory

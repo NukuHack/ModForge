@@ -385,7 +385,6 @@ the current path hurts, then a before/after number.
 | Index remap after trash/rescan: scripts/modal/pending/icon-cache/saved-Browser-kind indices now remap by mod id (2026-12-19); remaining risk is any index field added without a remap entry, and actions verifying their target mod before the success toast | S–M | Audit index fields against `remap_after_rescan`; verify target before success toast |
 | Folder name ≠ manifest `modid` split-brain: export/delete act on manifest-id folder | M | Decide canonical identity; warn/fix on scan |
 | Incomplete mod load: export prune deletes previously-good pak (export prune) | M | Skipped-entry count now surfaces as load warning toast (2026-12-19, sequential/parallel parity); remaining: export refuses/confirms on incomplete load |
-| Export destination collisions overwrite earlier paks (`data.pak` staged vs loose, bare vs `English/` Dialog voiceovers, sanitized-stem collisions) | M | Detect duplicate destinations across phases, error or merge deliberately |
 | Multi-mod archive install partial + same-modid roots overwrite (see archive atomicity below) | S–M | Validate/dedupe before placing |
 | Bundle clone: id collisions across classes, rewrites unrelated text, 50-cap silent truncation | M | Remap per (class,id), reference attrs only, surface truncation |
 | Scan misreports (narrowed 2026-12-19: rootless command fragments parse, nonexistent root errors): lua/cfg only UTF-8-checked, no syntax check; mid-pak error discards partials | M | Lua/cfg syntax check in scan; keep partials on mid-pak error |

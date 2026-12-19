@@ -81,7 +81,13 @@ generated localisation (split DDS, audio, `.mtl`/`.adb`/`.ent`/`.lua`, unknown
 files, other localisation/voiceover entries) carry forward verbatim, an
 unedited localisation pak is preserved byte-for-byte, and a stale pak holding
 such entries is rewritten without the represented ones instead of being
-pruned whole. Written pak stems and known inner-path segments use canonical
+pruned whole. Export phases that deliberately share a pak (staged `data`
+rows/icons with loose `Data/` files, bare `Localization/Dialog/` with
+`Localization/English/Dialog/` voiceovers) merge entry by entry; a
+destination or inner path claimed by two sources with different content —
+including staged stems that only differ by case, like `Tables.pak` beside a
+mod id of `tables` — aborts the export before any pak is written, naming
+both sources. Written pak stems and known inner-path segments use canonical
 vanilla casing (`Tables.pak`, `Libs/Tables`, `Libs/UI/Textures/Icons`,
 `Scripts/Mods`, `Localization/<Language>/Dialog`); lookups stay
 case-insensitive and existing on-disk folder/file casing is kept.

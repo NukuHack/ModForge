@@ -10,7 +10,7 @@ use crate::paths::{
 };
 use crate::util::os_string;
 use crate::validate::is_patch_table_name;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::icons::write_mod_icons;
@@ -105,6 +105,7 @@ fn write_pak_carrying(
     entries: PakEntries,
     represented: &dyn Fn(&str, &[u8]) -> bool,
 ) -> Result<PathBuf> {
+    let entries = dedupe_entries(entries, dest)?;
     let overriding: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
     let (existing, mut combined) = carried_entries(dest, &overriding, represented)?;
     combined.extend(entries);
@@ -134,7 +135,271 @@ fn folder_entries(folder: &Path, filter: impl Fn(&str) -> bool) -> Result<PakEnt
             entries.push((canonical_inner_path(&rel), std::fs::read(&file)?));
         }
     }
-    Ok(entries)
+    dedupe_entries(entries, folder)
+}
+
+/// One entry per inner path (case-insensitive): identical
+/// duplicates merge into one, differing duplicates are an
+/// error — a pak holding both would load whichever the game
+/// picks, and the other copy would be silently lost.
+fn dedupe_entries(entries: PakEntries, dest: &Path) -> Result<PakEntries> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut out: PakEntries = Vec::with_capacity(entries.len());
+    for (name, data) in entries {
+        let key = name.to_lowercase();
+        match seen.get(&key) {
+            Some(&i) if out[i].1 == data => {}
+            Some(&i) => {
+                return Err(Error::msg(format!(
+                    "export destination collision in {}: entry {} and {} have different content — remove or rename one",
+                    dest.display(),
+                    out[i].0,
+                    name
+                )));
+            }
+            None => {
+                seen.insert(key, out.len());
+                out.push((name, data));
+            }
+        }
+    }
+    Ok(out)
+}
+
+// ── Export destination collisions ────────────────────────────────────────
+//
+// Phases deliberately merge into one pak in two places: staged
+// rows/icons whose origin stem is `data` merge with loose
+// `Data/` files into `data.pak`, and bare `Localization/Dialog/`
+// voiceovers merge with `Localization/English/Dialog/` into
+// `English.pak` (likewise case/display-name variants of one
+// language folder). Everything else that lands on a destination
+// another phase already claimed — or on an inner path another
+// source claimed with different content — is an error before
+// any pak is written, never a silent overwrite.
+
+/// `(len, fnv1a)` of a file, streamed: loose/voiceover sources
+/// can be gigabytes and must not be read whole just to compare.
+fn hash_file(path: &Path) -> Result<(u64, u64)> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = crate::util::fnv1a(&[]);
+    let mut len = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        len += n as u64;
+        hash = crate::util::fnv1a_update(hash, &buf[..n]);
+    }
+    Ok((len, hash))
+}
+
+/// `(inner path, source label, content identity)` for one
+/// destination pak, checked for differing duplicates.
+type EntryClaims = Vec<(String, String, (u64, u64))>;
+
+fn check_entry_claims(dest: &Path, claims: EntryClaims) -> Result<()> {
+    let mut seen: HashMap<String, (String, String, (u64, u64))> = HashMap::new();
+    for (name, source, identity) in claims {
+        let key = name.to_lowercase();
+        match seen.get(&key) {
+            Some((first_name, first_source, first_identity)) if *first_identity != identity => {
+                return Err(Error::msg(format!(
+                    "export destination collision in {}: {first_source} entry {first_name} and {source} entry {name} have different content — remove or rename one; export aborted before packing",
+                    dest.display()
+                )));
+            }
+            Some(_) => {}
+            None => {
+                seen.insert(key, (name, source, identity));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Files under `folder` as entry claims, filtered by relative
+/// path; `prefix` is prepended to the canonical inner path.
+fn folder_claims(
+    folder: &Path,
+    prefix: &str,
+    source: &str,
+    filter: impl Fn(&str) -> bool,
+) -> Result<EntryClaims> {
+    let mut files = Vec::new();
+    crate::pak::collect_files(folder, &mut files);
+    files.sort();
+    let mut claims = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(folder)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if filter(&rel) {
+            claims.push((
+                canonical_inner_path(&format!("{prefix}{rel}")),
+                source.to_owned(),
+                hash_file(&file)?,
+            ));
+        }
+    }
+    Ok(claims)
+}
+
+/// Staged stems that sanitize/case-fold to one destination pak
+/// (`Tables` rows plus a mod id of `tables` consolidating into
+/// `tables.pak`) merge into one staging folder on
+/// case-insensitive filesystems and two same-named paks on
+/// Linux. Checked from the model before staging is touched.
+fn check_staged_stem_collisions(mod_data: &ModData, folder: &Path) -> Result<()> {
+    let mut stems: Vec<String> = mod_data
+        .items
+        .iter()
+        .map(|i| export_stem(&i.path, &mod_data.id))
+        .chain(
+            mod_data
+                .icons
+                .iter()
+                .map(|i| export_stem(&i.path, &mod_data.id)),
+        )
+        .collect();
+    if !starting_inventory_read(folder).is_empty() {
+        stems.push(mod_data.id.clone());
+    }
+    let mut seen: HashMap<String, String> = HashMap::new();
+    for stem in stems {
+        let folded = stem
+            .chars()
+            .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+            .collect::<String>()
+            .to_lowercase();
+        match seen.get(&folded) {
+            Some(first) if *first != stem => {
+                return Err(Error::msg(format!(
+                    "export destination collision: staged paks {first}.pak and {stem}.pak are the same destination on case-insensitive filesystems — rename the mod id or move the rows; export aborted before packing"
+                )));
+            }
+            Some(_) => {}
+            None => {
+                seen.insert(folded, stem);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Cross-phase destination/entry collision check, run after
+/// staging + localization generation and before any pak is
+/// written, so an abort leaves every existing pak and loose
+/// source untouched.
+fn check_export_collisions(
+    mod_data: &ModData,
+    game_dir: &str,
+    preserved_loc: &[(Language, PathBuf)],
+) -> Result<()> {
+    let data = mod_data_dir(game_dir, &mod_data.id);
+    let local = mod_local_dir(game_dir, &mod_data.id);
+    // Destination pak (lowercased relative path) -> claiming phase.
+    let mut dests: HashMap<String, &'static str> = HashMap::new();
+    let mut claim_dest = |rel: String, phase: &'static str| -> Result<()> {
+        match dests.get(&rel) {
+            Some(first) if *first != phase => Err(Error::msg(format!(
+                "export destination collision: {first} and {phase} both write {rel} — export aborted before packing"
+            ))),
+            Some(_) => Ok(()),
+            None => {
+                dests.insert(rel, phase);
+                Ok(())
+            }
+        }
+    };
+
+    // Staged paks, with the staged `data` stem's entries kept
+    // for the deliberate loose merge check below.
+    let stage_root = mod_staging(game_dir, &mod_data.id);
+    let mut staged_data: EntryClaims = Vec::new();
+    for stage_dir in sorted_dir_entries(&stage_root)
+        .into_iter()
+        .filter(|p| is_plain_dir(p))
+    {
+        let stem = os_string(stage_dir.file_name());
+        let dest = data.join(format!("{stem}.pak"));
+        let claims = folder_claims(&stage_dir, "", "staged", |_| true)?;
+        check_entry_claims(&dest, claims.clone())?;
+        if stem.eq_ignore_ascii_case("data") {
+            staged_data = claims;
+        } else {
+            claim_dest(
+                format!("data/{}.pak", stem.to_lowercase()),
+                "staged rows/icons",
+            )?;
+        }
+    }
+
+    // Loose Data/ files merge deliberately with staged `data`
+    // entries; same inner path with different content errors.
+    if data.is_dir() {
+        let loose = folder_claims(&data, "", "loose Data file", |rel| {
+            loose_data_included(&data, rel)
+        })?;
+        if !loose.is_empty() || !staged_data.is_empty() {
+            claim_dest("data/data.pak".to_owned(), "loose Data files")?;
+            let mut claims = staged_data;
+            claims.extend(loose);
+            check_entry_claims(&data.join("data.pak"), claims)?;
+        }
+    }
+
+    // Localization text paks (preserved ones are not rewritten
+    // but still claim their destination).
+    for lang in mod_data
+        .localizations
+        .iter()
+        .filter(|(_, e)| !e.is_empty())
+        .map(|(l, _)| *l)
+    {
+        let dest = local.join(format!("{}_xml.pak", lang.pak_stem()));
+        claim_dest(
+            format!("localization/{}_xml.pak", lang.pak_stem().to_lowercase()),
+            "localization text",
+        )?;
+        if preserved_loc.iter().any(|(l, _)| *l == lang) {
+            continue;
+        }
+        let folder = existing_child_ci(&local, &format!("{}_xml", lang.pak_stem()));
+        if folder.is_dir() {
+            check_entry_claims(
+                &dest,
+                folder_claims(&folder, "", "localization folder", |_| true)?,
+            )?;
+        }
+    }
+
+    // Voiceovers: every source folder for one language merges
+    // deliberately into `<Language>.pak`; same Dialog entry
+    // with different content errors.
+    let mut voice: std::collections::BTreeMap<Language, EntryClaims> =
+        std::collections::BTreeMap::new();
+    for (lang, dialog) in voiceover_sources(&local) {
+        let claims = folder_claims(&dialog, "Dialog/", "voiceover folder", |rel| {
+            crate::util::ends_with_ignore_case(rel, ".ogg")
+        })?;
+        if !claims.is_empty() {
+            voice.entry(lang).or_default().extend(claims);
+        }
+    }
+    for (lang, claims) in voice {
+        claim_dest(
+            format!("localization/{}.pak", lang.pak_stem().to_lowercase()),
+            "voiceovers",
+        )?;
+        check_entry_claims(&local.join(format!("{}.pak", lang.pak_stem())), claims)?;
+    }
+    Ok(())
 }
 
 /// Inner paths (lowercased, canonical) the model loaded from
@@ -302,6 +567,7 @@ pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Resu
         return Err(Error::msg(format!("invalid mod id: {}", mod_data.id)));
     }
     let folder = mod_folder(game_dir, &mod_data.id);
+    check_staged_stem_collisions(mod_data, &folder)?;
     // fresh staging: leftovers from a crashed/older export must not be
     // re-packed (deleted items would resurrect). A cleanup failure
     // aborts: exporting over a wedged stage dir would silently
@@ -324,6 +590,9 @@ pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Resu
     // model are preserved byte-for-byte, not regenerated.
     let preserved_loc = preserved_localization(mod_data, game_dir);
     write_mod_localization(mod_data, game_dir, &preserved_loc)?;
+    // Destination/entry collisions abort before any pak is
+    // written (existing paks and loose sources stay untouched).
+    check_export_collisions(mod_data, game_dir, &preserved_loc)?;
     let mut exported = create_mod_paks(mod_data, game_dir)?;
     exported.extend(preserved_loc.iter().map(|(_, pak)| pak.clone()));
     // A mid-sequence failure must still record the paks already
@@ -808,6 +1077,7 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
             .filter(|tbl| !existing_names.contains(&tbl.to_lowercase()))
             .map(|tbl| (tbl, Vec::new())),
     );
+    let entries = dedupe_entries(entries, &dest)?;
     write_pak(&dest, &entries)?;
     if let Some(existing) = &existing
         && *existing != dest
