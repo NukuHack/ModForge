@@ -12,6 +12,22 @@ pub type FastSet<T> = std::collections::HashSet<T, rustc_hash::FxBuildHasher>;
 pub type FastIndexMap<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
 pub type FastIndexSet<T> = indexmap::IndexSet<T, rustc_hash::FxBuildHasher>;
 
+/// Join a scoped worker, propagating its panic. The
+/// `join().unwrap_or_default()` idiom silently dropped a
+/// panicked chunk's whole share of the work (items, index
+/// rows, relation entries) and reported a clean partial
+/// result; a worker panic is a bug and must surface — job
+/// runners already turn it into a failure message. Sites
+/// that can count the loss (collectors with a skipped
+/// count) keep counting instead.
+#[must_use]
+pub fn join_worker<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    match handle.join() {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 /// FNV-1a 64: one home for the pak fingerprint, entry hashes
 /// and GUI cache keys (was copied in pak.rs and widgets.rs).
 #[must_use]
@@ -593,5 +609,14 @@ mod tests {
         assert_eq!(human_bytes(23 * 1024 * 1024), "23.0 MiB");
         assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0 GiB");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn join_worker_propagates_panic() {
+        let ok = std::thread::scope(|scope| join_worker(scope.spawn(|| 41 + 1)));
+        assert_eq!(ok, 42);
+        let panicked = std::panic::catch_unwind(|| {
+            std::thread::scope(|scope| join_worker(scope.spawn(|| panic!("worker boom"))))
+        });
+        assert!(panicked.is_err(), "worker panic must not become a default");
     }
 }

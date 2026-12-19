@@ -378,7 +378,7 @@ impl App {
                 .collect();
             handles
                 .into_iter()
-                .flat_map(|h| h.join().unwrap_or_default())
+                .flat_map(modforge_core::util::join_worker)
                 .collect()
         });
         self.relation_pending = Some(key);

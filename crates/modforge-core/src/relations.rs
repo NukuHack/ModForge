@@ -215,10 +215,7 @@ impl RelationIndex {
                     })
                 })
                 .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_default())
-                .collect()
+            handles.into_iter().map(crate::util::join_worker).collect()
         });
         let mut out = RelationIndex::with_capacity(pool.len());
         for part in parts {

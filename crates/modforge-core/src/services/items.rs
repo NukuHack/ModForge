@@ -573,7 +573,7 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> Vec<Mo
                 .collect();
             handles
                 .into_iter()
-                .flat_map(|h| h.join().unwrap_or_default())
+                .flat_map(crate::util::join_worker)
                 .collect()
         });
         done.sort_by_key(|(slot, _)| *slot);
