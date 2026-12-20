@@ -735,7 +735,7 @@ impl App {
                 use std::fmt::Write as _;
                 let mut body = format!("Destination: {}\n", dest.display());
                 body.push_str(
-                    "Loose/non-loadable files are copied too; parsed items/localization/etc. win over loose files. Collisions are preserved, never silently overwritten.\n",
+                    "Same load+export pipeline, generated into the destination (not a tree copy); loose non-loadable files carry too, parsed items/localization/etc. win over loose files. Collisions are preserved, never silently overwritten.\n",
                 );
                 if m.skipped_pak_entries > 0 {
                     let _ = writeln!(

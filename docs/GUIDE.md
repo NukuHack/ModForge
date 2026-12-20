@@ -88,8 +88,8 @@ files under `Data/` into `data.pak`, removing the packed
 loose copies (re-export carries the pak), voiceover `.ogg` into the matching
 `<Language>.pak` (stored uncompressed, as the game expects for audio), and bumps
 the mod version automatically if the exported paks actually changed. Export is
-no-loss for content the model does not represent: entries already in a
-destination pak that are not regenerated table/storm XML, model icons or
+no-loss for content the model does not represent: entries in a source
+or destination pak that are not regenerated table/storm XML, model icons or
 generated localisation (split DDS, audio, `.mtl`/`.adb`/`.ent`/`.lua`, unknown
 files, other localisation/voiceover entries) carry forward verbatim, an
 unedited localisation pak is preserved byte-for-byte, and a stale pak holding
@@ -117,11 +117,15 @@ entries; `--export-plan` prints the same warning. The plan and the real
 export share one discovery pass (staged stems incl. duplicate-row
 `_dup<N>` paks, localization, voiceover folders, loose files, starting
 inventory), so the preview cannot drift from what export writes.
-**Export as…** (Mod Editor) exports into a chosen folder instead of the
-installed one, leaving the installed mod untouched. The source tree is
-copied first — loose and non-loadable files included — merging
-case-variant folders (`data/` beside `Data/`) into canonical casing,
-then the normal export runs there. Parsed/verified content (items,
+**Export as…** (Mod Editor) runs the same load+export pipeline into a
+chosen folder instead of the installed one, leaving the installed mod
+untouched — it is not a tree copy. Paks are generated from the loaded
+model plus carried unrepresented entries (a Lua/profile-XML-only mod
+exports its pak with those entries, from an imported source folder
+too), loose `Data/` files pack into `data.pak`, and only loose
+non-loadable files (readme, `mod.xml`, notes, nested paks) carry as
+files, merging case-variant folders (`data/` beside `Data/`) into
+canonical casing. Parsed/verified content (items,
 localization, icons, manifest, config) always wins over loose files:
 a loose file colliding with a generated entry moves to
 `modforge-loose-backups/` in the destination. Destination collisions

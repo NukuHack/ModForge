@@ -78,52 +78,166 @@ fn existing_pak(dest: &Path) -> Option<PathBuf> {
     found.is_file().then_some(found)
 }
 
-/// Entries of the existing destination pak that export does
-/// not represent and does not override, canonicalized and
-/// deduped case-insensitively (first wins).
-fn carried_entries(
-    dest: &Path,
+/// Folder the mod was loaded from (export's source of
+/// unrepresented pak entries and loose files), or the
+/// destination folder for a mod not loaded from disk.
+fn source_folder(mod_data: &ModData, game_dir: &str) -> PathBuf {
+    match &mod_data.source_folder {
+        Some(folder) if folder.is_dir() => folder.clone(),
+        _ => mod_data.folder_in(game_dir),
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || a.canonicalize()
+            .ok()
+            .zip(b.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+}
+
+/// Case-variant child folders (`Data` beside `data`), canonical
+/// spelling first. Empty when none exists.
+fn child_dirs_ci(folder: &Path, name: &str) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(folder)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.is_dir() && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.sort_by_key(|p| p.file_name().is_some_and(|n| n != name));
+    dirs
+}
+
+/// Top-level `.pak` files in `dir`, sorted.
+fn pak_files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut paks: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    paks.sort();
+    paks
+}
+
+/// Source paks with `stem` under the source folder's
+/// `Data/`/`Localization/` (case variants included): the
+/// unrepresented entries export regenerates into the
+/// destination pak, whether the destination is the
+/// installed folder, a fresh `Mods/<id>` (import source),
+/// or an Export-as folder. This is what makes export
+/// actually export Lua/profile XML instead of only
+/// writing paks for staged items.
+fn source_paks_for(mod_data: &ModData, game_dir: &str, rel_dir: &str, stem: &str) -> Vec<PathBuf> {
+    let source = source_folder(mod_data, game_dir);
+    let mut paks: Vec<PathBuf> = Vec::new();
+    for dir in child_dirs_ci(&source, rel_dir) {
+        for pak in pak_files_in(&dir) {
+            if pak
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(stem))
+                && !paks.iter().any(|p| same_path(p, &pak))
+            {
+                paks.push(pak);
+            }
+        }
+    }
+    paks
+}
+
+/// Entries of `paks` that export does not represent and
+/// does not override, canonicalized and deduped
+/// case-insensitively. Later paks win a differing entry
+/// (callers pass destination first, source last: the mod
+/// being exported wins over a pre-existing destination
+/// copy, destination-only entries survive).
+fn carried_entries_from(
+    paks: &[PathBuf],
     overriding: &[String],
     represented: &dyn Fn(&str, &[u8]) -> bool,
-) -> Result<(Option<PathBuf>, PakEntries)> {
-    let Some(existing) = existing_pak(dest) else {
-        return Ok((None, Vec::new()));
-    };
-    let entries = read_entries(&existing).map_err(|e| {
-        Error::msg(format!(
-            "refusing to overwrite unreadable pak {} (its entries would be lost): {e}",
-            existing.display()
-        ))
-    })?;
+) -> Result<PakEntries> {
     let overriding: HashSet<String> = overriding
         .iter()
         .map(|n| canonical_inner_path(n).to_lowercase())
         .collect();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut carried = Vec::new();
-    for entry in entries {
-        let name = canonical_inner_path(&entry.name);
-        let key = name.to_lowercase();
-        if overriding.contains(&key) || represented(&name, &entry.data) || !seen.insert(key) {
-            continue;
+    let mut carried: PakEntries = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for pak in paks {
+        let entries = read_entries(pak).map_err(|e| {
+            Error::msg(format!(
+                "refusing to overwrite unreadable pak {} (its entries would be lost): {e}",
+                pak.display()
+            ))
+        })?;
+        for entry in entries {
+            let name = canonical_inner_path(&entry.name);
+            let key = name.to_lowercase();
+            if overriding.contains(&key) || represented(&name, &entry.data) {
+                continue;
+            }
+            if let Some(&i) = index.get(&key) {
+                carried[i].1 = entry.data;
+            } else {
+                index.insert(key, carried.len());
+                carried.push((name, entry.data));
+            }
         }
-        carried.push((name, entry.data));
     }
-    Ok((Some(existing), carried))
+    Ok(carried)
 }
 
-/// Write `entries` to `dest`, carrying forward unrepresented
-/// entries of the pak already there. A differently-cased
-/// existing pak (`tables.pak`) is removed after the canonical
+/// Merge entry lists, later lists winning a differing
+/// duplicate (source loose folder vs destination staging
+/// folder for localization). Identical duplicates merge.
+fn merge_entries_later_wins(lists: Vec<PakEntries>) -> PakEntries {
+    let mut out: PakEntries = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for entries in lists {
+        for (name, data) in entries {
+            let key = name.to_lowercase();
+            if let Some(&i) = index.get(&key) {
+                out[i] = (name, data);
+            } else {
+                index.insert(key, out.len());
+                out.push((name, data));
+            }
+        }
+    }
+    out
+}
+
+/// Write `entries` to `dest`, generating the pak from the
+/// parsed entries plus unrepresented entries carried from
+/// the destination pak and the source pak(s). A
+/// differently-cased existing destination pak
+/// (`tables.pak`) is removed after the canonical
 /// `Tables.pak` lands, so the two never load side by side.
 fn write_pak_carrying(
     dest: &Path,
     entries: PakEntries,
     represented: &dyn Fn(&str, &[u8]) -> bool,
+    source_paks: &[PathBuf],
 ) -> Result<PathBuf> {
     let entries = dedupe_entries(entries, dest)?;
     let overriding: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
-    let (existing, mut combined) = carried_entries(dest, &overriding, represented)?;
+    let existing = existing_pak(dest);
+    let mut paks: Vec<PathBuf> = Vec::new();
+    if let Some(existing) = &existing {
+        paks.push(existing.clone());
+    }
+    for pak in source_paks {
+        if !paks.iter().any(|p| same_path(p, pak)) {
+            paks.push(pak.clone());
+        }
+    }
+    let mut combined = carried_entries_from(&paks, &overriding, represented)?;
     combined.extend(entries);
     write_pak(dest, &combined)?;
     if let Some(existing) = existing
@@ -353,17 +467,13 @@ fn check_export_collisions(
     {
         let mut loose = Vec::new();
         if let LooseData::Pack { files, .. } = &sources.loose {
-            for file in files {
-                let rel = file
-                    .strip_prefix(&data)
-                    .unwrap_or(file)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if loose_data_included(&data, &rel) {
+            for loose_file in files {
+                let rel = loose_file.rel();
+                if loose_data_included(&loose_file.root, &rel) {
                     loose.push((
                         canonical_inner_path(&rel),
                         "loose Data file".to_owned(),
-                        hash_file(file)?,
+                        hash_file(&loose_file.file)?,
                     ));
                 }
             }
@@ -415,6 +525,20 @@ fn check_export_collisions(
         )?;
         check_entry_claims(&voice.dest, claims)?;
     }
+
+    // Carried paks claim their destination like every
+    // other phase (discovery already excluded claimed
+    // stems; this keeps the check honest if that changes).
+    for carried in &sources.carried {
+        let rel_dir = match carried.kind {
+            CarriedKind::Data => "data",
+            CarriedKind::Localization => "localization",
+        };
+        claim_dest(
+            format!("{rel_dir}/{}.pak", carried.stem.to_lowercase()),
+            "carried pak entries",
+        )?;
+    }
     Ok(())
 }
 
@@ -446,6 +570,13 @@ fn represented_data_entry(name: &str, data: &[u8], origins: &HashSet<String>, st
         return true;
     }
     if !crate::util::ends_with_ignore_case(name, ".xml") {
+        return false;
+    }
+    // `data.pak` is the loose-packed pak: a table XML in it
+    // was packed from a loose file, not generated from the
+    // model (staged rows consolidate into `<modid>.pak` or
+    // vanilla stems), so it carries like any loose content.
+    if stem.eq_ignore_ascii_case("data") {
         return false;
     }
     let lower = name.to_lowercase();
@@ -604,13 +735,55 @@ pub(super) struct VoiceSource {
     pub dialogs: Vec<PathBuf>,
 }
 
+/// One loose `Data/` file taking part in the pack, with
+/// the `Data/` root it was found under (destination and
+/// source roots differ for import/Export-as). Only
+/// destination loose files are removed after packing;
+/// the source tree is never touched.
+pub(super) struct LooseFile {
+    pub file: PathBuf,
+    pub root: PathBuf,
+    pub remove_after: bool,
+}
+
+impl LooseFile {
+    fn rel(&self) -> String {
+        self.file
+            .strip_prefix(&self.root)
+            .unwrap_or(&self.file)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+}
+
 /// Loose `Data/` outcome: pack the listed files into
-/// `data.pak`, carry an existing data pak (loose sources
-/// already packed by an earlier export), or neither.
+/// `data.pak`, or no loose files (an existing `data.pak`
+/// is then a carried pak like any other).
 pub(super) enum LooseData {
-    Pack { dest: PathBuf, files: Vec<PathBuf> },
-    Carry(PathBuf),
+    Pack {
+        dest: PathBuf,
+        files: Vec<LooseFile>,
+    },
     None,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CarriedKind {
+    Data,
+    Localization,
+}
+
+/// A pak no staged/localization/voice phase regenerates
+/// (the fast-forward shape: only Lua + profile XML), whose
+/// unrepresented entries export generates into the
+/// destination pak. Without this, export wrote nothing
+/// for such a mod and a fresh destination lost the pak.
+pub(super) struct CarriedPak {
+    pub dest: PathBuf,
+    /// Destination pak first, source pak(s) last (source wins).
+    pub sources: Vec<PathBuf>,
+    pub kind: CarriedKind,
+    pub stem: String,
 }
 
 pub(super) struct ExportSources {
@@ -620,6 +793,18 @@ pub(super) struct ExportSources {
     pub localization: Vec<LocSource>,
     pub voiceovers: Vec<VoiceSource>,
     pub loose: LooseData,
+    pub carried: Vec<CarriedPak>,
+    /// Source loose files parsed content overrides (stale
+    /// loose patch beside the parsed rows): excluded from
+    /// packing, preserved in `modforge-loose-backups/` in
+    /// the destination with a warning. `(file, dest rel)`.
+    pub loose_conflicts: Vec<(PathBuf, PathBuf)>,
+    /// Discovery warnings (unreadable in-place pak left
+    /// untouched), surfaced in plan and outcome.
+    pub warnings: Vec<String>,
+    /// Folder the mod was loaded from (== destination for
+    /// an installed mod).
+    pub source_folder: PathBuf,
     /// Starting-inventory names from the sidecar (read once).
     pub starting_inventory: Vec<String>,
 }
@@ -634,11 +819,10 @@ impl ExportSources {
             .collect();
         writes.extend(self.localization.iter().map(|l| l.dest.clone()));
         writes.extend(self.voiceovers.iter().map(|v| v.dest.clone()));
-        match &self.loose {
-            LooseData::Pack { dest, .. } => writes.push(dest.clone()),
-            LooseData::Carry(pak) => writes.push(pak.clone()),
-            LooseData::None => {}
+        if let LooseData::Pack { dest, .. } = &self.loose {
+            writes.push(dest.clone());
         }
+        writes.extend(self.carried.iter().map(|c| c.dest.clone()));
         writes
     }
     fn preserved_loc(&self) -> Vec<(Language, PathBuf)> {
@@ -647,6 +831,84 @@ impl ExportSources {
             .filter_map(|l| l.preserved.clone().map(|pak| (l.lang, pak)))
             .collect()
     }
+}
+
+/// Whether `pak` holds any entry export does not
+/// represent. Name-only for most entries (central
+/// directory, nothing decompressed); ambiguous XML is
+/// read to decide. An unreadable pak counts as
+/// unrepresented so export surfaces the error instead of
+/// silently skipping/pruning it. A pak whose entries are
+/// all represented is not carried: its content is
+/// regenerated elsewhere, and removing the model content
+/// must still prune it.
+fn pak_has_unrepresented(
+    mod_data: &ModData,
+    kind: CarriedKind,
+    stem: &str,
+    pak: &Path,
+    in_place: bool,
+) -> bool {
+    let Ok(index) = crate::pak::entry_index(pak) else {
+        return true;
+    };
+    let origins = represented_origins(mod_data, stem);
+    for (name, _) in &index {
+        let name = canonical_inner_path(name);
+        let represented = match kind {
+            CarriedKind::Localization => {
+                if in_place
+                    && name.to_lowercase().starts_with("dialog/")
+                    && crate::util::ends_with_ignore_case(&name, ".ogg")
+                {
+                    // Voiceover pak already in place: generated
+                    // from loose Dialog sources; with those gone
+                    // it is stale and prunes, not carried. From
+                    // a source folder it carries (import /
+                    // Export As must not drop voiceovers).
+                    true
+                } else if generated_loc_name(mod_data, &name) {
+                    true
+                } else if !crate::util::ends_with_ignore_case(&name, ".xml") {
+                    false
+                } else {
+                    match crate::pak::read_entry(pak, &name) {
+                        Ok(Some(data)) => represented_loc_entry(mod_data, None, &name, &data),
+                        _ => false,
+                    }
+                }
+            }
+            CarriedKind::Data => {
+                if origins.contains(&name.to_lowercase()) {
+                    true
+                } else if !crate::util::ends_with_ignore_case(&name, ".xml") {
+                    false
+                } else {
+                    let lower = name.to_lowercase();
+                    if stem.eq_ignore_ascii_case("data") {
+                        false
+                    } else if lower.starts_with("libs/tables/") || lower.starts_with("libs/storm/")
+                    {
+                        true
+                    } else if ["animations", "sounds", "shaders"]
+                        .iter()
+                        .any(|ignored| stem.eq_ignore_ascii_case(ignored))
+                    {
+                        false
+                    } else {
+                        match crate::pak::read_entry(pak, &name) {
+                            Ok(Some(data)) => represented_data_entry(&name, &data, &origins, stem),
+                            _ => false,
+                        }
+                    }
+                }
+            }
+        };
+        if !represented {
+            return true;
+        }
+    }
+    false
 }
 
 /// Discover everything an export of `mod_data` will write,
@@ -687,13 +949,13 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
     for icon in &mod_data.icons {
         add_stem(export_stem(&icon.path, &mod_data.id), &mut staged_stems);
     }
-    let starting_inventory = starting_inventory_read(&folder);
+    let starting_inventory = starting_inventory_read(&source_folder(mod_data, game_dir));
     if !starting_inventory.is_empty() {
         add_stem(mod_data.id.clone(), &mut staged_stems);
     }
     let local = mod_data.local_dir_in(game_dir);
     let preserved = preserved_localization(mod_data, game_dir);
-    let localization = mod_data
+    let localization: Vec<LocSource> = mod_data
         .localizations
         .iter()
         .filter(|(_, e)| !e.is_empty())
@@ -712,49 +974,213 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
             }
         })
         .collect();
+    let source = source_folder(mod_data, game_dir);
+    let dest_is_source = same_path(&source, &folder);
+    // Voiceovers from destination and source folders alike
+    // (Export-as/import: the loose Dialog/ tree lives in
+    // the source, the pak is generated in the destination).
     let mut voiceovers: Vec<VoiceSource> = Vec::new();
-    for (lang, dialog) in voiceover_sources(&local) {
-        if !any_file(&dialog, |f| {
-            f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogg"))
-        }) {
-            continue;
-        }
-        match voiceovers.iter_mut().find(|v| v.lang == lang) {
-            Some(voice) => voice.dialogs.push(dialog),
-            None => voiceovers.push(VoiceSource {
-                lang,
-                dest: local.join(format!("{}.pak", lang.pak_stem())),
-                dialogs: vec![dialog],
-            }),
+    let mut dialog_roots: Vec<PathBuf> = child_dirs_ci(&folder, "Localization");
+    for dir in child_dirs_ci(&source, "Localization") {
+        if !dialog_roots.iter().any(|d| same_path(d, &dir)) {
+            dialog_roots.push(dir);
         }
     }
-    let data = mod_data.data_dir_in(game_dir);
-    let loose = if data.is_dir() {
-        let mut files = Vec::new();
-        crate::pak::collect_files(&data, &mut files);
-        files.sort();
-        let has_loose = files.iter().any(|f| {
-            f.strip_prefix(&data)
-                .is_ok_and(|r| loose_data_included(&data, &r.to_string_lossy().replace('\\', "/")))
-        });
-        if has_loose {
-            LooseData::Pack {
-                dest: data.join("data.pak"),
-                files,
+    for root in &dialog_roots {
+        for (lang, dialog) in voiceover_sources(root) {
+            if !any_file(&dialog, |f| {
+                f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogg"))
+            }) {
+                continue;
             }
-        } else if let Some(existing) = existing_pak(&data.join("data.pak")) {
-            LooseData::Carry(existing)
-        } else {
-            LooseData::None
+            match voiceovers.iter_mut().find(|v| v.lang == lang) {
+                Some(voice) => {
+                    if !voice.dialogs.iter().any(|d| same_path(d, &dialog)) {
+                        voice.dialogs.push(dialog);
+                    }
+                }
+                None => voiceovers.push(VoiceSource {
+                    lang,
+                    dest: local.join(format!("{}.pak", lang.pak_stem())),
+                    dialogs: vec![dialog],
+                }),
+            }
         }
-    } else {
+    }
+    // Loose Data files from destination (removed after
+    // packing) and source (packed, never touched).
+    let data = mod_data.data_dir_in(game_dir);
+    let generated = generated_inners(mod_data, game_dir);
+    let mut loose_files: Vec<LooseFile> = Vec::new();
+    let mut loose_conflicts: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut data_roots: Vec<(PathBuf, bool)> = child_dirs_ci(&folder, "Data")
+        .into_iter()
+        .map(|d| (d, true))
+        .collect();
+    for dir in child_dirs_ci(&source, "Data") {
+        if !data_roots.iter().any(|(d, _)| same_path(d, &dir)) {
+            data_roots.push((dir, false));
+        }
+    }
+    for (root, is_dest) in &data_roots {
+        let mut files = Vec::new();
+        crate::pak::collect_files(root, &mut files);
+        files.sort();
+        for file in files {
+            if loose_files.iter().any(|f| same_path(&f.file, &file)) {
+                continue;
+            }
+            let loose = LooseFile {
+                file,
+                root: root.clone(),
+                remove_after: *is_dest,
+            };
+            let rel = loose.rel();
+            if !loose_data_included(root, &rel) {
+                continue;
+            }
+            // A source loose file the parsed model
+            // regenerates (stale loose patch) must not pack
+            // beside the parsed version: parsed wins, the
+            // loose copy is preserved as a backup + warning.
+            if !is_dest && generated.contains(&canonical_inner_path(&rel).to_lowercase()) {
+                loose_conflicts.push((loose.file, PathBuf::from("Data").join(&rel)));
+                continue;
+            }
+            loose_files.push(loose);
+        }
+    }
+    // Source loose localization tables the model already
+    // represents: same parsed-wins backup treatment.
+    if !dest_is_source {
+        for root in child_dirs_ci(&source, "Localization") {
+            let mut files = Vec::new();
+            crate::pak::collect_files(&root, &mut files);
+            files.sort();
+            for file in files {
+                let Ok(rel) = file.strip_prefix(&root) else {
+                    continue;
+                };
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let in_lang_folder = rel_str.split('/').next().is_some_and(|first| {
+                    first
+                        .to_lowercase()
+                        .strip_suffix("_xml")
+                        .is_some_and(|stem| {
+                            Language::valid().any(|l| l.pak_stem().eq_ignore_ascii_case(stem))
+                        })
+                });
+                if in_lang_folder
+                    && crate::util::ends_with_ignore_case(&rel_str, ".xml")
+                    && std::fs::read(&file)
+                        .is_ok_and(|bytes| represented_loc_entry(mod_data, None, &rel_str, &bytes))
+                {
+                    let dest_rel = PathBuf::from("Localization").join(rel);
+                    loose_conflicts.push((file, dest_rel));
+                }
+            }
+        }
+    }
+    let loose = if loose_files.is_empty() {
         LooseData::None
+    } else {
+        LooseData::Pack {
+            dest: data.join("data.pak"),
+            files: loose_files,
+        }
     };
+    // Carried paks: every other top-level Data/Localization
+    // pak in destination or source holding unrepresented
+    // entries. Claimed destinations (staged, loose,
+    // localization, voice) already generate their pak and
+    // carry source entries through write_pak_carrying.
+    let mut claimed: HashSet<String> = HashSet::new();
+    for stem in &staged_stems {
+        claimed.insert(format!("data/{}.pak", sanitize_stem(stem).to_lowercase()));
+    }
+    if let LooseData::Pack { .. } = &loose {
+        claimed.insert("data/data.pak".to_owned());
+    }
+    for dest in localization
+        .iter()
+        .map(|l| &l.dest)
+        .chain(voiceovers.iter().map(|v| &v.dest))
+    {
+        if let Ok(rel) = dest.strip_prefix(&folder) {
+            claimed.insert(rel.to_string_lossy().replace('\\', "/").to_lowercase());
+        }
+    }
+    let mut carried: Vec<CarriedPak> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    for (root, is_source) in [(&folder, false), (&source, true)] {
+        if is_source && dest_is_source {
+            continue;
+        }
+        for (kind, rel_dir) in [
+            (CarriedKind::Data, "Data"),
+            (CarriedKind::Localization, "Localization"),
+        ] {
+            for dir in child_dirs_ci(root, rel_dir) {
+                for pak in pak_files_in(&dir) {
+                    let stem = pak
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let key = format!("{}/{}.pak", rel_dir.to_lowercase(), stem.to_lowercase());
+                    if claimed.contains(&key) {
+                        continue;
+                    }
+                    if !is_source && crate::pak::entry_index(&pak).is_err() {
+                        // Unreadable pak already in place:
+                        // leave its bytes untouched and warn,
+                        // instead of failing the whole export
+                        // trying to regenerate it. (An
+                        // unreadable source pak exporting to a
+                        // fresh destination still errors: its
+                        // entries cannot be carried.)
+                        warnings.push(format!("unreadable pak left untouched: {}", pak.display()));
+                        continue;
+                    }
+                    if let Some(existing) = carried
+                        .iter_mut()
+                        .find(|c| c.kind == kind && c.stem.eq_ignore_ascii_case(&stem))
+                    {
+                        if !existing.sources.iter().any(|p| same_path(p, &pak)) {
+                            existing.sources.push(pak);
+                            if is_source {
+                                // Source spelling wins for
+                                // the generated pak name
+                                // (canonical vanilla stems
+                                // still canonicalize).
+                                existing.stem = crate::paths::canonical_pak_stem(&stem)
+                                    .map_or(stem, str::to_owned);
+                                existing.dest =
+                                    folder.join(rel_dir).join(format!("{}.pak", existing.stem));
+                            }
+                        }
+                    } else if pak_has_unrepresented(mod_data, kind, &stem, &pak, !is_source) {
+                        let dest_stem = crate::paths::canonical_pak_stem(&stem)
+                            .map_or_else(|| stem.clone(), str::to_owned);
+                        carried.push(CarriedPak {
+                            dest: folder.join(rel_dir).join(format!("{dest_stem}.pak")),
+                            sources: vec![pak],
+                            kind,
+                            stem: dest_stem,
+                        });
+                    }
+                }
+            }
+        }
+    }
     ExportSources {
         staged_stems,
         localization,
         voiceovers,
         loose,
+        carried,
+        loose_conflicts,
+        warnings,
+        source_folder: source,
         starting_inventory,
     }
 }
@@ -809,7 +1235,7 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
         prunes,
         backup_dir: config_dir.join("Backups").join(&mod_data.id),
         lossy_warnings,
-        warnings: Vec::new(),
+        warnings: sources.warnings,
     }
 }
 
@@ -867,7 +1293,8 @@ pub fn export_mod_with_options(
     // (create_mod_paks/pack_* used to return their list only on
     // success, so a failure inside one lost its earlier paks.)
     let mut exported: Vec<PathBuf> = Vec::new();
-    let sequence = |exported: &mut Vec<PathBuf>| -> Result<()> {
+    let mut warnings: Vec<String> = sources.warnings.clone();
+    let sequence = |exported: &mut Vec<PathBuf>, warnings: &mut Vec<String>| -> Result<()> {
         write_mod_items(mod_data, game_dir)?;
         starting_inventory_write_table(
             &mod_data.staging_in(game_dir).join(&mod_data.id),
@@ -887,11 +1314,43 @@ pub fn export_mod_with_options(
         check_export_collisions(mod_data, game_dir, &sources)?;
         create_mod_paks(mod_data, game_dir, exported)?;
         pack_localization(mod_data, game_dir, &sources.localization, exported)?;
-        pack_voiceovers(&sources.voiceovers, exported)?;
+        pack_voiceovers(mod_data, game_dir, &sources.voiceovers, exported)?;
         pack_loose_data(mod_data, game_dir, &sources.loose, exported)?;
+        pack_carried_paks(mod_data, &sources, exported)?;
+        // Loose files parsed content overrode: preserved in
+        // the destination backups folder, named in warnings.
+        for (file, rel) in &sources.loose_conflicts {
+            let target = folder.join("modforge-loose-backups").join(rel);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let target = if target.exists() && hash_file(&target).ok() != hash_file(file).ok() {
+                unique_sibling(&target)
+            } else {
+                target
+            };
+            std::fs::copy(file, &target)?;
+            warnings.push(format!(
+                "loose file {} collides with parsed content; parsed version wins, loose copy preserved in {}",
+                rel.display(),
+                target.display()
+            ));
+        }
+        // Non-loadable loose files (readme, mod.xml,
+        // translator notes, excluded binaries) carry as
+        // files when the destination is not the source
+        // folder. Everything loadable above was generated
+        // into paks, never tree-copied.
+        if !same_path(&sources.source_folder, &folder) {
+            warnings.extend(carry_nonloadable_loose(
+                mod_data,
+                &sources.source_folder,
+                &folder,
+            )?);
+        }
         prune_stale_exported_paks(mod_data, game_dir, config_dir, exported)
     };
-    if let Err(e) = sequence(&mut exported) {
+    if let Err(e) = sequence(&mut exported, &mut warnings) {
         if !exported.is_empty() {
             let _ = record_exported_paks(mod_data, game_dir, config_dir, &exported);
         }
@@ -904,10 +1363,12 @@ pub fn export_mod_with_options(
     // Success only — a failed export must not tidy away the
     // evidence (e.g. a folder blocking a pak destination).
     prune_empty_export_dirs(&folder);
+    warnings.sort();
+    warnings.dedup();
     Ok(ExportOutcome {
         backup_warning,
         lossy_warnings,
-        warnings: Vec::new(),
+        warnings,
     })
 }
 
@@ -1144,9 +1605,13 @@ fn create_mod_paks(mod_data: &ModData, game_dir: &str, exported: &mut Vec<PathBu
         let stem = os_string(stage_dir.file_name());
         let dest = mod_data.data_dir_in(game_dir).join(format!("{stem}.pak"));
         let origins = represented_origins(mod_data, &stem);
-        let dest = write_pak_carrying(&dest, entries, &|name, data| {
-            represented_data_entry(name, data, &origins, &stem)
-        })?;
+        let source_paks = source_paks_for(mod_data, game_dir, "Data", &stem);
+        let dest = write_pak_carrying(
+            &dest,
+            entries,
+            &|name, data| represented_data_entry(name, data, &origins, &stem),
+            &source_paks,
+        )?;
         exported.push(dest);
     }
     // Best-effort staging cleanup; a leftover stage dir is cleared
@@ -1175,24 +1640,56 @@ fn pack_localization(
     for loc in localization.iter().filter(|l| l.preserved.is_none()) {
         let lang = loc.lang;
         let folder = existing_child_ci(&local, &format!("{}_xml", lang.pak_stem()));
+        // Source loose folder too (import/Export-as): its
+        // unrepresented entries pack, represented ones were
+        // sidelined as loose conflicts in discovery.
+        let source = source_folder(mod_data, game_dir);
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for root in child_dirs_ci(&source, "Localization") {
+            let candidate = existing_child_ci(&root, &format!("{}_xml", lang.pak_stem()));
+            if candidate.is_dir()
+                && !same_path(&candidate, &folder)
+                && !folders.iter().any(|f| same_path(f, &candidate))
+            {
+                folders.push(candidate);
+            }
+        }
         if folder.is_dir() {
+            folders.push(folder.clone());
+        }
+        if !folders.is_empty() {
             // Loose duplicates of the model (hand-named table
             // beside the generated one) stay loose, not packed
-            // as a second copy of every key.
+            // as a second copy of every key. Destination
+            // staging folder last: the generated table wins.
             let generated = format!("text__{}.xml", mod_data.id);
-            let entries: PakEntries = folder_entries(&folder, |_| true)?
-                .into_iter()
-                .filter(|(name, data)| {
-                    name.rsplit('/').next().unwrap_or(name) == generated
-                        || !represented_loc_entry(mod_data, Some(lang), name, data)
-                })
-                .collect();
+            let mut lists = Vec::new();
+            for folder in &folders {
+                lists.push(
+                    folder_entries(folder, |_| true)?
+                        .into_iter()
+                        .filter(|(name, data)| {
+                            name.rsplit('/').next().unwrap_or(name) == generated
+                                || !represented_loc_entry(mod_data, Some(lang), name, data)
+                        })
+                        .collect::<PakEntries>(),
+                );
+            }
+            let entries = merge_entries_later_wins(lists);
             let dest = loc.dest.clone();
-            // Other entries already in the pak carry forward;
-            // only the generated tables are regenerated.
-            let dest = write_pak_carrying(&dest, entries, &|name, data| {
-                represented_loc_entry(mod_data, Some(lang), name, data)
-            })?;
+            // Other entries in destination/source paks carry
+            // forward; only generated tables regenerate.
+            let stem = dest
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let source_paks = source_paks_for(mod_data, game_dir, "Localization", &stem);
+            let dest = write_pak_carrying(
+                &dest,
+                entries,
+                &|name, data| represented_loc_entry(mod_data, Some(lang), name, data),
+                &source_paks,
+            )?;
             exported.push(dest);
             // Remove only the generated tables; user files in the
             // folder (notes, extra XML) keep their loose copy.
@@ -1256,7 +1753,12 @@ fn voiceover_sources(local: &Path) -> Vec<(Language, PathBuf)> {
 /// `Localization/<Language>.pak` (text goes to `<Language>_xml.pak`).
 /// Packed entries with no loose counterpart (other voice
 /// lines, non-ogg files) carry forward instead of being lost.
-fn pack_voiceovers(voiceovers: &[VoiceSource], exported: &mut Vec<PathBuf>) -> Result<()> {
+fn pack_voiceovers(
+    mod_data: &ModData,
+    game_dir: &str,
+    voiceovers: &[VoiceSource],
+    exported: &mut Vec<PathBuf>,
+) -> Result<()> {
     for voice in voiceovers {
         // All folders for the language in one write (bare
         // Dialog/ + <Language>/Dialog/): identical duplicates
@@ -1274,7 +1776,14 @@ fn pack_voiceovers(voiceovers: &[VoiceSource], exported: &mut Vec<PathBuf>) -> R
         for (name, _) in &mut entries {
             *name = canonical_inner_path(&format!("Dialog/{name}"));
         }
-        exported.push(write_pak_carrying(&voice.dest, entries, &|_, _| false)?);
+        let source_paks =
+            source_paks_for(mod_data, game_dir, "Localization", voice.lang.pak_stem());
+        exported.push(write_pak_carrying(
+            &voice.dest,
+            entries,
+            &|_, _| false,
+            &source_paks,
+        )?);
     }
     Ok(())
 }
@@ -1316,14 +1825,6 @@ fn pack_loose_data(
     let data = mod_data.data_dir_in(game_dir);
     let (dest, files) = match loose {
         LooseData::None => return Ok(()),
-        // Already packed by an earlier export (loose sources are
-        // removed after packing): carry the existing data pak
-        // (any casing, unrenamed) so stale-prune does not
-        // delete the mod's only copy.
-        LooseData::Carry(pak) => {
-            exported.push(pak.clone());
-            return Ok(());
-        }
         LooseData::Pack { dest, files } => (dest.clone(), files),
     };
     // Collect entries ourselves so each loose patch-table XML
@@ -1337,27 +1838,29 @@ fn pack_loose_data(
     // overwrite (carried_entries).
     let loose_names: Vec<String> = files
         .iter()
-        .filter_map(|file| {
-            let rel = file
-                .strip_prefix(&data)
-                .ok()?
-                .to_string_lossy()
-                .replace('\\', "/");
-            loose_data_included(&data, &rel).then(|| canonical_inner_path(&rel))
+        .filter_map(|loose_file| {
+            let rel = loose_file.rel();
+            loose_data_included(&loose_file.root, &rel).then(|| canonical_inner_path(&rel))
         })
         .collect();
-    let (existing, mut entries) = carried_entries(&dest, &loose_names, &|_, _| false)?;
-    for file in files {
-        if existing.as_deref() == Some(file.as_path()) {
-            continue;
+    // Destination data.pak first, source data.pak last
+    // (source wins): entries packed by an earlier export
+    // carry into the generated pak.
+    let existing = existing_pak(&dest);
+    let mut paks: Vec<PathBuf> = Vec::new();
+    if let Some(existing) = &existing {
+        paks.push(existing.clone());
+    }
+    for pak in source_paks_for(mod_data, game_dir, "Data", "data") {
+        if !paks.iter().any(|p| same_path(p, &pak)) {
+            paks.push(pak);
         }
-        let rel = file
-            .strip_prefix(&data)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if loose_data_included(&data, &rel) {
-            entries.push((canonical_inner_path(&rel), std::fs::read(file)?));
+    }
+    let mut entries = carried_entries_from(&paks, &loose_names, &|_, _| false)?;
+    for loose_file in files {
+        let rel = loose_file.rel();
+        if loose_data_included(&loose_file.root, &rel) {
+            entries.push((canonical_inner_path(&rel), std::fs::read(&loose_file.file)?));
         }
     }
     // Set, not Vec: the .tbl probe below is one lookup per patch
@@ -1391,22 +1894,144 @@ fn pack_loose_data(
     // staging): the pak is the copy now, leaving both duplicates
     // every DDS/script in the folder. Only files that went into
     // the pak; excluded files (binary .tbl etc.) stay.
-    for file in files {
-        if existing.as_deref() == Some(file.as_path()) {
+    for loose_file in files {
+        if !loose_file.remove_after {
             continue;
         }
-        let rel = file
-            .strip_prefix(&data)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if loose_data_included(&data, &rel) {
-            let _ = std::fs::remove_file(file);
+        let rel = loose_file.rel();
+        if loose_data_included(&loose_file.root, &rel) {
+            let _ = std::fs::remove_file(&loose_file.file);
         }
     }
     prune_empty_dirs(&data);
     exported.push(dest);
     Ok(())
+}
+
+/// Generate carried paks: unrepresented entries from
+/// destination/source paks, represented entries dropped
+/// (regenerated by their own phase or deleted from the
+/// model). An in-place pak already holding exactly those
+/// entries stays byte-identical — export still records
+/// and plans it, so the Lua/XML are visibly exported —
+/// while a fresh destination gets a newly generated pak,
+/// never a tree copy of the source file.
+fn pack_carried_paks(
+    mod_data: &ModData,
+    sources: &ExportSources,
+    exported: &mut Vec<PathBuf>,
+) -> Result<()> {
+    for carried in &sources.carried {
+        let origins = represented_origins(mod_data, &carried.stem);
+        let represented = |name: &str, data: &[u8]| match carried.kind {
+            CarriedKind::Data => represented_data_entry(name, data, &origins, &carried.stem),
+            CarriedKind::Localization => represented_loc_entry(mod_data, None, name, data),
+        };
+        let entries = carried_entries_from(&carried.sources, &[], &represented)?;
+        if entries.is_empty() {
+            continue;
+        }
+        let in_place_unchanged = carried.sources.len() == 1
+            && same_path(&carried.sources[0], &carried.dest)
+            && read_entries(&carried.dest).is_ok_and(|existing| {
+                let mut existing: PakEntries = existing
+                    .into_iter()
+                    .map(|e| (canonical_inner_path(&e.name), e.data))
+                    .collect();
+                let mut generated = entries.clone();
+                existing.sort();
+                generated.sort();
+                existing == generated
+            });
+        if !in_place_unchanged {
+            write_pak(&carried.dest, &entries)?;
+            // Case-variant destination pak merged into the
+            // canonical one: remove the old spelling when it
+            // lives in the destination folder (source folder
+            // files are never touched).
+            let dest_folder = carried
+                .dest
+                .parent()
+                .and_then(|p| p.parent())
+                .map(Path::to_path_buf);
+            for source in &carried.sources {
+                if source != &carried.dest
+                    && dest_folder.as_ref().is_some_and(|folder| {
+                        source
+                            .parent()
+                            .and_then(|p| p.parent())
+                            .is_some_and(|parent| same_path(parent, folder))
+                    })
+                {
+                    let _ = std::fs::remove_file(source);
+                }
+            }
+        }
+        exported.push(carried.dest.clone());
+    }
+    Ok(())
+}
+
+/// Carry non-loadable loose files from the source folder
+/// into a different destination folder: readme/mod.xml
+/// and other root files, translator notes, excluded
+/// binaries (non-empty `.tbl`, nested paks). Loadable
+/// content is generated into paks by the export phases
+/// and never copied as a tree; manifest/config are
+/// generated from the model. Destination collisions are
+/// preserved under another name, never overwritten.
+fn carry_nonloadable_loose(mod_data: &ModData, source: &Path, dest: &Path) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    let (sources, walk_warnings) = export_as_sources(source);
+    warnings.extend(walk_warnings);
+    for (file, rel) in &sources {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let lower = rel_str.to_lowercase();
+        let carry = if is_metadata_file(rel) {
+            false // manifest/config generated; mod.xml below
+        } else if lower == "mod.xml" {
+            true
+        } else if let Some(inner) = rel_str.strip_prefix("Data/") {
+            // Packed by the loose phase when included;
+            // excluded files (binary .tbl, nested .pak)
+            // carry loose so nothing is lost.
+            let root = file
+                .ancestors()
+                .find(|a| {
+                    a.file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("Data"))
+                })
+                .unwrap_or(source);
+            // Top-level paks are generated by the export
+            // phases, never copied; only nested paks and
+            // other excluded files carry loose.
+            !loose_data_included(root, inner)
+                && inner.contains('/')
+                && !inner.to_lowercase().starts_with("_stage/")
+        } else if let Some(inner) = rel_str.strip_prefix("Localization/") {
+            let first = inner.split('/').next().unwrap_or_default();
+            let in_lang_folder = first
+                .to_lowercase()
+                .strip_suffix("_xml")
+                .is_some_and(|stem| {
+                    Language::valid().any(|l| l.pak_stem().eq_ignore_ascii_case(stem))
+                });
+            let in_dialog = inner.to_lowercase().split('/').any(|part| part == "dialog");
+            // Language-folder tables pack (or were sidelined
+            // as loose conflicts); Dialog oggs pack as
+            // voiceovers. Notes and the rest carry loose.
+            !(in_lang_folder
+                || (in_dialog && crate::util::ends_with_ignore_case(inner, ".ogg"))
+                || crate::util::ends_with_ignore_case(inner, ".pak"))
+        } else {
+            true
+        };
+        if carry {
+            warnings.extend(copy_export_as_file(file, rel, dest)?);
+        }
+    }
+    let _ = mod_data;
+    Ok(warnings)
 }
 
 /// Remove empty plain directories under `dir`, bottom-up.
@@ -1440,20 +2065,22 @@ fn prune_empty_export_dirs(folder: &Path) {
 // ── Export as ─────────────────────────────────────────────────────────────
 //
 // Export to a chosen folder instead of the installed one.
-// The source tree is copied first — loose files, paks,
-// mod.xml, readmes, anything non-loadable — merging
-// case-variant folders (`data/` beside `Data/`) into the
-// canonical spelling, then the normal export runs in the
-// destination. Parsed/verified content (items,
-// localization, icons, manifest, config) always wins over
-// loose files: a loose file colliding with a generated
-// entry is moved to `modforge-loose-backups/` in the
+// This is the normal load+export pipeline aimed at the
+// destination, not a tree copy: paks are generated from
+// parsed content plus unrepresented source entries
+// (Lua/profile XML/adb/…), loose Data files are packed,
+// localization is generated once, manifest/config come
+// from the model, and only non-loadable loose files
+// (readme, mod.xml, notes) carry as files. Parsed content
+// always wins over loose files: a colliding loose file is
+// preserved in `modforge-loose-backups/` in the
 // destination and named in the warnings, never silently
 // dropped or left to shadow the parsed version.
 // Destination collisions are likewise preserved (paks are
-// entry-merged, other files renamed), never overwritten
-// silently; metadata files are the exception, overwritten
-// with a warning because the model is their source.
+// entry-merged by generation, other files renamed), never
+// overwritten silently; manifest/config are the
+// exception, generated over the destination with a
+// warning because the model is their source.
 
 fn path_is_within(child: &Path, parent: &Path) -> bool {
     let canon = |p: &Path| {
@@ -1505,7 +2132,7 @@ fn export_as_rel(rel: &Path) -> PathBuf {
 fn is_metadata_file(rel: &Path) -> bool {
     rel.parent().is_none_or(|p| p.as_os_str().is_empty())
         && rel.file_name().is_some_and(|n| {
-            ["mod.manifest", "mod.cfg", "mod.xml"]
+            ["mod.manifest", "mod.cfg"]
                 .iter()
                 .any(|m| n.eq_ignore_ascii_case(m))
         })
@@ -1599,7 +2226,7 @@ pub fn export_as_plan(
     config_dir: &Path,
     dest: &Path,
 ) -> Result<ExportPlan> {
-    let source = mod_data.folder_in(game_dir);
+    let source = source_folder(mod_data, game_dir);
     validate_export_as_dest(mod_data, game_dir, &source, dest)?;
     let mut warnings = Vec::new();
     if dest.is_dir() {
@@ -1624,7 +2251,7 @@ pub fn export_as_plan(
     }
     if !source.is_dir() {
         warnings.push(format!(
-            "source folder {} does not exist; only parsed content is exported, no loose files to copy",
+            "source folder {} does not exist; only parsed content is exported, no loose files to carry",
             source.display()
         ));
     }
@@ -1668,7 +2295,7 @@ pub fn export_as_plan(
                 if is_metadata_file(rel) {
                     "parsed metadata wins and overwrites it"
                 } else if crate::util::ends_with_ignore_case(&rel.to_string_lossy(), ".pak") {
-                    "paks are entry-merged, parsed entries win"
+                    "pak is generated entry-merged with the destination copy, parsed/source entries win"
                 } else {
                     "the source copy is preserved under another name"
                 }
@@ -1680,7 +2307,7 @@ pub fn export_as_plan(
             && generated.contains(&canonical_inner_path(inner).to_lowercase())
         {
             warnings.push(format!(
-                "loose file {rel_str} collides with parsed content; parsed version wins, loose copy moved to modforge-loose-backups/"
+                "loose file {rel_str} collides with parsed content; parsed version wins, loose copy preserved in modforge-loose-backups/"
             ));
         }
     }
@@ -1906,12 +2533,12 @@ fn sideline_loose_conflicts(
     Ok(warnings)
 }
 
-/// Export `mod_data` into the chosen destination folder:
-/// copy the source tree (loose/non-loadable files
-/// included, case-variant folders merged), sideline loose
-/// files parsed content overrides, write manifest/config,
-/// then run the normal export there. The installed mod is
-/// untouched. Warnings name everything not carried as-is.
+/// Export `mod_data` into the chosen destination folder
+/// through the normal export pipeline (generated paks,
+/// packed loose files, generated localization/manifest/
+/// config; only non-loadable loose files carry as files).
+/// The installed/source mod is untouched. Warnings name
+/// everything not carried as-is.
 pub fn export_mod_as(
     mod_data: &ModData,
     game_dir: &str,
@@ -1919,16 +2546,10 @@ pub fn export_mod_as(
     dest: &Path,
     options: ExportOptions,
 ) -> Result<ExportOutcome> {
-    let source = mod_data.folder_in(game_dir);
+    let source = source_folder(mod_data, game_dir);
     validate_export_as_dest(mod_data, game_dir, &source, dest)?;
     let mut warnings = export_as_plan(mod_data, game_dir, config_dir, dest)?.warnings;
     std::fs::create_dir_all(dest)?;
-    if source.is_dir() {
-        let (sources, _) = export_as_sources(&source);
-        for (file, rel) in &sources {
-            warnings.extend(copy_export_as_file(file, rel, dest)?);
-        }
-    }
     let mut target = mod_data.clone();
     target.target_folder = Some(dest.to_path_buf());
     warnings.extend(sideline_loose_conflicts(&target, game_dir, dest)?);
@@ -1945,6 +2566,7 @@ pub fn export_mod_as(
     let scoped_config = config_dir.join("export-as").join(dest_key);
     let mut outcome = export_mod_with_options(&target, game_dir, &scoped_config, options)?;
     outcome.lossy_warnings.extend(lossy);
+    warnings.extend(outcome.warnings);
     warnings.sort();
     warnings.dedup();
     outcome.warnings = warnings;

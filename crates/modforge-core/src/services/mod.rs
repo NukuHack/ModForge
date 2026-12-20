@@ -1209,6 +1209,210 @@ mod tests {
         .unwrap_err();
     }
 
+    /// A mod loaded from outside `Mods/` (import source)
+    /// exports into `Mods/<id>`: the destination folder is
+    /// fresh, so unrepresented pak entries (startup Lua +
+    /// keybind profile XML — nothing the model represents)
+    /// must be generated into a pak there, not dropped
+    /// because no staged item forced a pak write. The
+    /// in-place plan must also name that pak: export
+    /// exports the XML/Lua, it does not silently skip it.
+    #[test]
+    fn export_from_import_source_generates_lua_and_profile_pak() {
+        let (dir, game) = game_fixture("export-import-source");
+        let config = dir.join("config");
+        let source = dir.join("import/zfast_forward_r3");
+        std::fs::create_dir_all(source.join("Data")).unwrap();
+        std::fs::create_dir_all(source.join("Localization")).unwrap();
+        std::fs::write(
+            source.join("mod.manifest"),
+            "<kcd_mod><info><name>zfast_forward_r3</name><modid>zfast_forward_r3</modid><version>1.1</version></info></kcd_mod>",
+        )
+        .unwrap();
+        std::fs::write(source.join("mod.xml"), "<url>example</url>").unwrap();
+        std::fs::write(source.join("README.txt"), "hello").unwrap();
+        let profile = br#"<profile version="0"><actionmap name="fast_forward"><action consoleCmd="1" name="FastForwardStart" keyboard="y"/></actionmap></profile>"#.to_vec();
+        let lua =
+            b"ActionMapManager.LoadFromXML(\"Data/Libs/Config/fastForwardProfile.xml\")\n".to_vec();
+        crate::pak::write_pak(
+            &source.join("Data/zfast_forward_r3.pak"),
+            &[
+                ("Scripts/Startup/fastforward.lua".into(), lua.clone()),
+                ("Libs/Config/fastForwardProfile.xml".into(), profile.clone()),
+            ],
+        )
+        .unwrap();
+        crate::pak::write_pak(
+            &source.join("Localization/English_xml.pak"),
+            &[(
+                "text_fastforward.xml".into(),
+                b"<Table><Row><Cell>ui_fast_forward_start</Cell><Cell>Fast</Cell><Cell>Fast</Cell></Row></Table>".to_vec(),
+            )],
+        )
+        .unwrap();
+        let source_pak_before = std::fs::read(source.join("Data/zfast_forward_r3.pak")).unwrap();
+
+        let m = load_mod(&source).unwrap();
+        assert!(m.items.is_empty());
+        let plan = export_plan(&m, game.to_str().unwrap(), &config);
+        let dest = game.join("Mods/zfast_forward_r3");
+        assert!(
+            plan.writes
+                .contains(&dest.join("Data/zfast_forward_r3.pak")),
+            "export plan does not export the Lua/profile pak: {:?}",
+            plan.writes
+        );
+        // GUI sequence: manifest, mod.cfg, export.
+        write_manifest(game.to_str().unwrap(), &m).unwrap();
+        crate::cfg::save_mod_config(&m.folder_in(game.to_str().unwrap()), &m.id, &m.config)
+            .unwrap();
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+
+        let entries = read_entries(&dest.join("Data/zfast_forward_r3.pak")).unwrap();
+        let by_name: std::collections::BTreeMap<&str, &[u8]> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.data.as_slice()))
+            .collect();
+        assert_eq!(by_name.len(), 2, "{by_name:?}");
+        assert_eq!(
+            by_name.get("Scripts/Startup/fastforward.lua"),
+            Some(&lua.as_slice())
+        );
+        assert_eq!(
+            by_name.get("Libs/Config/fastForwardProfile.xml"),
+            Some(&profile.as_slice())
+        );
+        let loc = read_entries(&dest.join("Localization/English_xml.pak")).unwrap();
+        assert_eq!(loc.len(), 1, "{loc:?}");
+        assert!(String::from_utf8_lossy(&loc[0].data).contains("fast_forward_start"));
+        assert!(dest.join("mod.xml").exists(), "non-loadable file carried");
+        assert!(dest.join("README.txt").exists(), "readme carried");
+        assert_eq!(
+            std::fs::read(source.join("Data/zfast_forward_r3.pak")).unwrap(),
+            source_pak_before,
+            "import source untouched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Export as is the load+export pipeline into a chosen
+    /// folder, not a tree copy: source paks are regenerated
+    /// (represented entries from the model, unrepresented
+    /// Lua/profile carried inside), loose Data files are
+    /// packed (not left loose), localization is generated
+    /// once, and only non-loadable loose files (readme,
+    /// mod.xml, translator notes) are carried as files.
+    #[test]
+    fn export_as_generates_paks_instead_of_copying_tree() {
+        let (dir, game) = game_fixture("export-as-generate");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/zfast_forward_r3");
+        std::fs::create_dir_all(mod_dir.join("Data/Scripts")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("Localization")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>zfast_forward_r3</name><modid>zfast_forward_r3</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("mod.xml"), "<url>example</url>").unwrap();
+        std::fs::write(mod_dir.join("README.txt"), "hello").unwrap();
+        std::fs::write(mod_dir.join("Data/Scripts/loose.lua"), "print('loose')").unwrap();
+        std::fs::write(mod_dir.join("Localization/notes.txt"), "translator").unwrap();
+        let profile = br#"<profile version="0"><actionmap name="fast_forward"><action consoleCmd="1" name="FastForwardStart" keyboard="y"/></actionmap></profile>"#.to_vec();
+        let lua = b"FastForwardStart()\n".to_vec();
+        crate::pak::write_pak(
+            &mod_dir.join("Data/zfast_forward_r3.pak"),
+            &[
+                ("Scripts/Startup/fastforward.lua".into(), lua.clone()),
+                ("Libs/Config/fastForwardProfile.xml".into(), profile.clone()),
+                (
+                    "Libs/Tables/rpg/perk.xml".into(),
+                    br#"<database><perks><perk perk_id="p1" perk_name="Parsed"/></perks></database>"#
+                        .to_vec(),
+                ),
+            ],
+        )
+        .unwrap();
+        crate::pak::write_pak(
+            &mod_dir.join("Localization/English_xml.pak"),
+            &[(
+                "text_fastforward.xml".into(),
+                b"<Table><Row><Cell>ui_fast_forward_start</Cell><Cell>Fast</Cell><Cell>Fast</Cell></Row></Table>".to_vec(),
+            )],
+        )
+        .unwrap();
+        let source_pak_before = std::fs::read(mod_dir.join("Data/zfast_forward_r3.pak")).unwrap();
+
+        let m = load_mod(&mod_dir).unwrap();
+        assert_eq!(m.items.len(), 1);
+        let dest = dir.join("elsewhere/zfast_forward_r3");
+        export_mod_as(
+            &m,
+            game.to_str().unwrap(),
+            &config,
+            &dest,
+            ExportOptions::default(),
+        )
+        .unwrap();
+
+        let dest_pak = dest.join("Data/zfast_forward_r3.pak");
+        assert_ne!(
+            std::fs::read(&dest_pak).unwrap(),
+            source_pak_before,
+            "export-as copied the source pak instead of generating it"
+        );
+        let entries = read_entries(&dest_pak).unwrap();
+        let by_name: std::collections::BTreeMap<&str, &[u8]> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.data.as_slice()))
+            .collect();
+        assert_eq!(
+            by_name.get("Scripts/Startup/fastforward.lua"),
+            Some(&lua.as_slice()),
+            "{by_name:?}"
+        );
+        assert_eq!(
+            by_name.get("Libs/Config/fastForwardProfile.xml"),
+            Some(&profile.as_slice())
+        );
+        let perk = by_name
+            .get("Libs/Tables/rpg/perk__zfast_forward_r3.xml")
+            .expect("parsed perk regenerated as patch");
+        assert!(String::from_utf8_lossy(perk).contains("Parsed"));
+        assert!(
+            !by_name.contains_key("Libs/Tables/rpg/perk.xml"),
+            "represented entry copied verbatim: {by_name:?}"
+        );
+        // Loose Data file packed, not copied loose.
+        assert!(!dest.join("Data/Scripts/loose.lua").exists());
+        let loose_pak = read_entries(&dest.join("Data/data.pak")).unwrap();
+        assert!(
+            loose_pak.iter().any(|e| e.name == "Scripts/loose.lua"),
+            "{loose_pak:?}"
+        );
+        // Localization generated once.
+        let loc = read_entries(&dest.join("Localization/English_xml.pak")).unwrap();
+        assert_eq!(loc.len(), 1, "{loc:?}");
+        assert_eq!(loc[0].name, "text__zfast_forward_r3.xml");
+        // Non-loadable loose files carried; source untouched.
+        assert_eq!(
+            std::fs::read_to_string(dest.join("README.txt")).unwrap(),
+            "hello"
+        );
+        assert!(dest.join("mod.xml").exists());
+        assert_eq!(
+            std::fs::read_to_string(dest.join("Localization/notes.txt")).unwrap(),
+            "translator"
+        );
+        assert!(dest.join("mod.manifest").exists());
+        assert_eq!(
+            std::fs::read(mod_dir.join("Data/zfast_forward_r3.pak")).unwrap(),
+            source_pak_before
+        );
+        assert!(mod_dir.join("Data/Scripts/loose.lua").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn localization_duplicates_dedupe_on_load_and_export() {
         let (dir, game) = game_fixture("loc-dedupe");
