@@ -106,6 +106,11 @@
 		<Cell>Esporta in PAK</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_mod_export_as</Cell>
+		<Cell/>
+		<Cell>Esporta come…</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_mod_id</Cell>
 		<Cell/>
 		<Cell>ID Mod</Cell>

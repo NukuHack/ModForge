@@ -16,7 +16,8 @@ pub use scan::parse_json_lenient;
 
 pub use checks::{check_mod_items, diff_table_rows, load_modified_tables, Finding};
 pub use export::{
-    export_mod, export_mod_with_options, export_plan, ExportOptions, ExportOutcome, ExportPlan,
+    export_as_plan, export_mod, export_mod_as, export_mod_with_options, export_plan, ExportOptions,
+    ExportOutcome, ExportPlan,
 };
 pub use forge::{Forge, GameData};
 pub use icons::{
@@ -1034,6 +1035,173 @@ mod tests {
     /// Localization duplicated across files in one pak
     /// (hand-named + both generated spellings) loads once
     /// (text__<mod> wins) and exports once.
+
+    #[test]
+    fn export_as_copies_loose_merges_case_dirs_parsed_wins() {
+        let (dir, game) = game_fixture("export-as");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        // Stupid-mod layout: lowercase data/ with a pak,
+        // canonical Data/ with loose files, loose table XML
+        // colliding with the parsed perk patch, readme.
+        std::fs::create_dir_all(mod_dir.join("data")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("Data/Libs/Tables/rpg")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("Data/Scripts")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("Localization")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("README.txt"), "hello").unwrap();
+        crate::pak::write_pak(
+            &mod_dir.join("data/my_mod.pak"),
+            &[
+                (
+                    "Libs/Tables/rpg/perk.xml".into(),
+                    br#"<database><perks><perk perk_id="p1" perk_name="Parsed"/></perks></database>"#
+                        .to_vec(),
+                ),
+                ("Animations/x.adb".into(), b"<AnimDB/>".to_vec()),
+            ],
+        )
+        .unwrap();
+        std::fs::write(
+            mod_dir.join("Data/Libs/Tables/rpg/perk__my_mod.xml"),
+            "<database><perks><perk perk_id=\"p1\" perk_name=\"LooseStale\"/></perks></database>",
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("Data/Scripts/loose.lua"), "print('loose')").unwrap();
+        std::fs::write(mod_dir.join("Localization/notes.txt"), "translator").unwrap();
+
+        let m = load_mod(&mod_dir).unwrap();
+        assert_eq!(m.items.len(), 1);
+        let dest = dir.join("elsewhere/my_mod_copy");
+        let plan = export_as_plan(&m, game.to_str().unwrap(), &config, &dest).unwrap();
+        assert!(
+            plan.warnings.iter().any(|w| w.contains("case-variant")),
+            "{:?}",
+            plan.warnings
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("parsed version wins")),
+            "{:?}",
+            plan.warnings
+        );
+        let outcome = export_mod_as(
+            &m,
+            game.to_str().unwrap(),
+            &config,
+            &dest,
+            ExportOptions::default(),
+        )
+        .unwrap();
+        assert!(!outcome.warnings.is_empty());
+        // One canonical Data/, loose lua packed, adb carried,
+        // parsed perk wins over the stale loose patch.
+        assert!(!dest.join("data").exists());
+        assert_eq!(
+            std::fs::read_to_string(dest.join("README.txt")).unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("Localization/notes.txt")).unwrap(),
+            "translator"
+        );
+        let entries = read_entries(&dest.join("Data/my_mod.pak")).unwrap();
+        let perk = entries
+            .iter()
+            .find(|e| {
+                e.name
+                    .eq_ignore_ascii_case("Libs/Tables/rpg/perk__my_mod.xml")
+            })
+            .expect("parsed patch packed");
+        assert!(String::from_utf8_lossy(&perk.data).contains("Parsed"));
+        assert!(!String::from_utf8_lossy(&perk.data).contains("LooseStale"));
+        assert!(entries.iter().any(|e| e.name == "Animations/x.adb"));
+        let loose_pak = read_entries(&dest.join("Data/data.pak")).unwrap();
+        assert!(
+            loose_pak
+                .iter()
+                .any(|e| e.name.eq_ignore_ascii_case("Scripts/loose.lua")),
+            "{loose_pak:?}"
+        );
+        // Sidelined loose copy preserved, source untouched.
+        assert!(dest
+            .join("modforge-loose-backups/Data/Libs/Tables/rpg/perk__my_mod.xml")
+            .exists());
+        assert!(mod_dir.join("data/my_mod.pak").exists());
+        assert!(mod_dir.join("Data/Scripts/loose.lua").exists());
+        assert!(dest.join("mod.manifest").exists());
+    }
+
+    #[test]
+    fn export_as_destination_collisions_preserved() {
+        let (dir, game) = game_fixture("export-as-collide");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("notes.txt"), "source notes").unwrap();
+        crate::pak::write_pak(
+            &mod_dir.join("Data/my_mod.pak"),
+            &[("Scripts/a.lua".into(), b"source".to_vec())],
+        )
+        .unwrap();
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(dest.join("Data")).unwrap();
+        std::fs::write(dest.join("notes.txt"), "dest notes").unwrap();
+        crate::pak::write_pak(
+            &dest.join("Data/my_mod.pak"),
+            &[
+                ("Scripts/a.lua".into(), b"dest".to_vec()),
+                ("Scripts/only_dest.lua".into(), b"keep me".to_vec()),
+            ],
+        )
+        .unwrap();
+        let m = load_mod(&mod_dir).unwrap();
+        let outcome = export_mod_as(
+            &m,
+            game.to_str().unwrap(),
+            &config,
+            &dest,
+            ExportOptions::default(),
+        )
+        .unwrap();
+        // Dest notes kept, source preserved renamed, pak
+        // entry-merged (dest-only entry survives).
+        assert_eq!(
+            std::fs::read_to_string(dest.join("notes.txt")).unwrap(),
+            "dest notes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("notes.txt.modforge-export-as")).unwrap(),
+            "source notes"
+        );
+        let entries = read_entries(&dest.join("Data/my_mod.pak")).unwrap();
+        assert!(entries.iter().any(|e| e.name == "Scripts/only_dest.lua"));
+        assert!(
+            outcome.warnings.iter().any(|w| w.contains("entry-merged")),
+            "{:?}",
+            outcome.warnings
+        );
+        // Destination inside source is refused.
+        export_mod_as(
+            &m,
+            game.to_str().unwrap(),
+            &config,
+            &mod_dir.join("copy"),
+            ExportOptions::default(),
+        )
+        .unwrap_err();
+    }
+
     #[test]
     fn localization_duplicates_dedupe_on_load_and_export() {
         let (dir, game) = game_fixture("loc-dedupe");

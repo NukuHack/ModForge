@@ -1012,6 +1012,11 @@ pub struct ModData {
     /// orphaning the real Data pak/loose files. `None` for
     /// new/merged mods not yet on disk.
     pub source_folder: Option<std::path::PathBuf>,
+    /// Explicit export destination ("Export as"): when set,
+    /// save/export write here instead of the installed
+    /// folder. Only set on the clone handed to export, never
+    /// on the loaded mod itself.
+    pub target_folder: Option<std::path::PathBuf>,
 }
 
 impl ModData {
@@ -1053,6 +1058,9 @@ impl ModData {
     /// `id` must not orphan it), else resolved by id.
     #[must_use]
     pub fn folder_in(&self, game_dir: &str) -> std::path::PathBuf {
+        if let Some(target) = &self.target_folder {
+            return target.clone();
+        }
         // Only an installed mod's folder is identity: a mod
         // imported from elsewhere exports into Mods/ as
         // before, not back into the import source.

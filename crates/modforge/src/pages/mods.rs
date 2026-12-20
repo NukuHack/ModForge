@@ -1,13 +1,13 @@
 //! mods page.
 
 use super::{
-    bump_version, card, cfg, check_mod_items, danger_button, dropped_files,
-    export_mod_with_options, filled_frame, form_row, generate_mod_id, is_user_mod, load_mod,
-    load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label,
-    muted_small, open_in_file_manager, page_header, pak_fingerprint, primary_button, search_field,
-    section_label, trash_list, trash_move, trash_restore, write_manifest, App, ConfirmAction,
-    ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal,
-    Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
+    bump_version, card, cfg, check_mod_items, danger_button, dropped_files, export_as_plan,
+    export_mod_as, export_mod_with_options, filled_frame, form_row, generate_mod_id, is_user_mod,
+    load_mod, load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir,
+    muted_label, muted_small, open_in_file_manager, page_header, pak_fingerprint, primary_button,
+    search_field, section_label, trash_list, trash_move, trash_restore, write_manifest, App,
+    ConfirmAction, ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm,
+    ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -417,6 +417,15 @@ impl App {
             if primary_button(ui, &crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_export")).clicked() {
                 self.export_clicked(index);
             }
+            if ui
+                .button(crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_export_as"))
+                .on_hover_text(
+                    "Export into a chosen folder, copying loose/non-loadable files too; parsed content wins over loose files, collisions are preserved and warned about",
+                )
+                .clicked()
+            {
+                self.export_as_clicked(index);
+            }
             if danger_button(ui, &crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_delete")).clicked() {
                 let title = self.t("ui_confirm_delete");
                 let body = self.tf("ui_delete_mod_confirm", &[&self.mod_form.name]);
@@ -699,6 +708,119 @@ impl App {
         }
     }
 
+    /// Export as: pick a destination folder, preview the
+    /// warnings (collisions, case-variant folders, loose
+    /// files parsed content overrides), then export there.
+    /// The installed mod is untouched.
+    pub(crate) fn export_as_clicked(&mut self, index: usize) {
+        if !self.validate_mod_form(index) {
+            return;
+        }
+        self.apply_mod_form(index);
+        self.mark_unexported(index);
+        let Some(dest) = rfd::FileDialog::new()
+            .set_title(self.t("ui_mod_export_as"))
+            .pick_folder()
+        else {
+            return;
+        };
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let Some(m) = forge.mods.get(index) else {
+            return;
+        };
+        match export_as_plan(m, &forge.user_config.game_dir, &forge.config_dir, &dest) {
+            Ok(plan) => {
+                use std::fmt::Write as _;
+                let mut body = format!("Destination: {}\n", dest.display());
+                body.push_str(
+                    "Loose/non-loadable files are copied too; parsed items/localization/etc. win over loose files. Collisions are preserved, never silently overwritten.\n",
+                );
+                if m.skipped_pak_entries > 0 {
+                    let _ = writeln!(
+                        body,
+                        "⚠ Incomplete load: {} pak entr{} could not be read and were skipped.",
+                        m.skipped_pak_entries,
+                        if m.skipped_pak_entries == 1 {
+                            "y"
+                        } else {
+                            "ies"
+                        }
+                    );
+                }
+                for warning in plan.warnings.iter().chain(plan.lossy_warnings.iter()) {
+                    let _ = writeln!(body, "⚠ {warning}");
+                }
+                for path in &plan.writes {
+                    let _ = writeln!(
+                        body,
+                        "{} {}",
+                        self.t("ui_export_preview_write"),
+                        path.display()
+                    );
+                }
+                self.modal = Some(Modal::ExportAsPreview {
+                    mod_index: index,
+                    dest,
+                    body,
+                });
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    pub fn start_export_as(
+        &mut self,
+        index: usize,
+        dest: PathBuf,
+        gate: GameRunningGate,
+        incomplete: IncompleteLoadGate,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        if !self.game_running_gate(
+            ConfirmAction::ExportAsAnyway {
+                index,
+                dest: dest.clone(),
+                incomplete,
+            },
+            gate,
+        ) {
+            return;
+        }
+        let forge = self.forge();
+        let Some(m) = forge.mods.get(index).cloned() else {
+            return;
+        };
+        if !mod_id_valid(&m.id) {
+            let msg = self.tf("ui_modid_invalid", &[&m.id]);
+            self.error(msg);
+            return;
+        }
+        let config_dir = forge.config_dir.clone();
+        let game_dir = forge.user_config.game_dir.clone();
+        self.spawn_job("ui_loading", move |tx| {
+            let outcome = export_mod_as(
+                &m,
+                &game_dir,
+                &config_dir,
+                &dest,
+                ExportOptions {
+                    allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
+                },
+            )
+            .map(|done| crate::app::ExportDone {
+                bumped_version: None,
+                backup_warning: done.backup_warning,
+                lossy_warnings: done.lossy_warnings,
+                warnings: done.warnings,
+            });
+            let _ = tx.send(JobMsg::ExportedAs(m.id, dest, outcome));
+        });
+    }
+
     pub fn start_export(
         &mut self,
         index: usize,
@@ -820,6 +942,7 @@ impl App {
                 bumped_version: bumped.flatten(),
                 backup_warning: bump_warning.or(done.backup_warning),
                 lossy_warnings: done.lossy_warnings.into_iter().chain(bump_lossy).collect(),
+                warnings: done.warnings,
             });
             let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome));
         });

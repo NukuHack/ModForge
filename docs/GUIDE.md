@@ -117,6 +117,16 @@ entries; `--export-plan` prints the same warning. The plan and the real
 export share one discovery pass (staged stems incl. duplicate-row
 `_dup<N>` paks, localization, voiceover folders, loose files, starting
 inventory), so the preview cannot drift from what export writes.
+**Export as…** (Mod Editor) exports into a chosen folder instead of the
+installed one, leaving the installed mod untouched. The source tree is
+copied first — loose and non-loadable files included — merging
+case-variant folders (`data/` beside `Data/`) into canonical casing,
+then the normal export runs there. Parsed/verified content (items,
+localization, icons, manifest, config) always wins over loose files:
+a loose file colliding with a generated entry moves to
+`modforge-loose-backups/` in the destination. Destination collisions
+are preserved (paks entry-merged, other files renamed), never silently
+overwritten; the preview lists every warning before anything is written.
 Supported versions accept the game's own forms: `1.*` means any
 version and `1.5*` means `1.5.*`; both save and export. A wildcard
 that claims every future game version (`*`, `1.*`) warns it might

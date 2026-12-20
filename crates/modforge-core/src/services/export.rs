@@ -28,6 +28,12 @@ pub struct ExportOutcome {
     /// or dropped instead of preserving. The export preview
     /// shows the same list before the user confirms.
     pub lossy_warnings: Vec<String>,
+    /// Non-fatal problems the user should see (Export as:
+    /// loose files sidelined because parsed content wins,
+    /// destination collisions preserved under another name,
+    /// case-variant folders merged, …). Never silent loss:
+    /// anything not carried as-is is named here.
+    pub warnings: Vec<String>,
 }
 
 /// What an export will write and prune, computed without
@@ -45,6 +51,10 @@ pub struct ExportPlan {
     /// Lossy shapes in existing entries the export will
     /// regenerate or drop (see [`ExportOutcome::lossy_warnings`]).
     pub lossy_warnings: Vec<String>,
+    /// Export-as warnings computed before anything is
+    /// written (destination collisions, case-variant
+    /// folders, loose files parsed content will override).
+    pub warnings: Vec<String>,
 }
 
 // ── No-loss pak rewriting ─────────────────────────────────────────────────
@@ -799,6 +809,7 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
         prunes,
         backup_dir: config_dir.join("Backups").join(&mod_data.id),
         lossy_warnings,
+        warnings: Vec::new(),
     }
 }
 
@@ -896,6 +907,7 @@ pub fn export_mod_with_options(
     Ok(ExportOutcome {
         backup_warning,
         lossy_warnings,
+        warnings: Vec::new(),
     })
 }
 
@@ -1423,4 +1435,518 @@ fn prune_empty_export_dirs(folder: &Path) {
             let _ = std::fs::remove_dir(&root);
         }
     }
+}
+
+// ── Export as ─────────────────────────────────────────────────────────────
+//
+// Export to a chosen folder instead of the installed one.
+// The source tree is copied first — loose files, paks,
+// mod.xml, readmes, anything non-loadable — merging
+// case-variant folders (`data/` beside `Data/`) into the
+// canonical spelling, then the normal export runs in the
+// destination. Parsed/verified content (items,
+// localization, icons, manifest, config) always wins over
+// loose files: a loose file colliding with a generated
+// entry is moved to `modforge-loose-backups/` in the
+// destination and named in the warnings, never silently
+// dropped or left to shadow the parsed version.
+// Destination collisions are likewise preserved (paks are
+// entry-merged, other files renamed), never overwritten
+// silently; metadata files are the exception, overwritten
+// with a warning because the model is their source.
+
+fn path_is_within(child: &Path, parent: &Path) -> bool {
+    let canon = |p: &Path| {
+        p.canonicalize().unwrap_or_else(|_| {
+            // Non-existent destination: canonicalize the
+            // nearest existing ancestor, keep the rest.
+            let mut anc = p.to_path_buf();
+            let mut rest = Vec::new();
+            while !anc.exists() {
+                match anc.file_name() {
+                    Some(name) => {
+                        rest.push(name.to_owned());
+                        anc.pop();
+                    }
+                    None => break,
+                }
+            }
+            let mut out = anc.canonicalize().unwrap_or(anc);
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            out
+        })
+    };
+    let (child, parent) = (canon(child), canon(parent));
+    child == parent || child.starts_with(&parent)
+}
+
+/// Destination-relative path for a source file: top-level
+/// `Data`/`Localization` (and known inner folders) take
+/// canonical casing, so `data/x.pak` and `Data/loose.lua`
+/// land in one `Data/`.
+fn export_as_rel(rel: &Path) -> PathBuf {
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    let mut parts: Vec<&str> = rel_str.split('/').collect();
+    if let Some(first) = parts.first_mut() {
+        if first.eq_ignore_ascii_case("data") {
+            *first = "Data";
+        } else if first.eq_ignore_ascii_case("localization") {
+            *first = "Localization";
+        }
+    }
+    let joined = parts.join("/");
+    // canonical_inner_path fixes known folder casing below
+    // the top level too (Data/libs/tables -> Data/Libs/Tables).
+    PathBuf::from(canonical_inner_path(&joined))
+}
+
+fn is_metadata_file(rel: &Path) -> bool {
+    rel.parent().is_none_or(|p| p.as_os_str().is_empty())
+        && rel.file_name().is_some_and(|n| {
+            ["mod.manifest", "mod.cfg", "mod.xml"]
+                .iter()
+                .any(|m| n.eq_ignore_ascii_case(m))
+        })
+}
+
+/// Every source file with its destination-relative path,
+/// canonical-cased folders first so they win collisions.
+/// Symlinks are reported, not followed.
+fn export_as_sources(source: &Path) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut warnings = Vec::new();
+    fn walk(dir: &Path, root: &Path, files: &mut Vec<PathBuf>, warnings: &mut Vec<String>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+            .unwrap_or_default();
+        entries.sort();
+        for path in entries {
+            let Ok(meta) = path.symlink_metadata() else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                warnings.push(format!(
+                    "symlink not copied (target could live outside the mod): {}",
+                    path.display()
+                ));
+            } else if meta.is_dir() {
+                if path.file_name().is_some_and(|n| n == "_stage") {
+                    continue; // export staging, regenerated
+                }
+                walk(&path, root, files, warnings);
+            } else if meta.is_file() {
+                files.push(path);
+            }
+        }
+        let _ = root;
+    }
+    if source.is_dir() {
+        walk(source, source, &mut files, &mut warnings);
+    }
+    let mut mapped: Vec<(PathBuf, PathBuf)> = files
+        .into_iter()
+        .filter_map(|file| {
+            let rel = export_as_rel(file.strip_prefix(source).ok()?);
+            Some((file, rel))
+        })
+        .collect();
+    // Canonical spelling first: `Data/x` before `data/x`.
+    mapped.sort_by(|a, b| {
+        let score = |rel: &PathBuf| {
+            rel.components().next().map_or(1, |c| {
+                usize::from(c.as_os_str() != "Data" && c.as_os_str() != "Localization")
+            })
+        };
+        (score(&a.1), &a.1).cmp(&(score(&b.1), &b.1))
+    });
+    (mapped, warnings)
+}
+
+/// Inner paths the parsed model regenerates: loose files
+/// at these paths lose to the parsed version.
+fn generated_inners(mod_data: &ModData, game_dir: &str) -> HashSet<String> {
+    let mut inners = HashSet::new();
+    let staging = mod_data.staging_in(game_dir);
+    for item in &mod_data.items {
+        inners.insert(canonical_inner_path(item.path.inner()).to_lowercase());
+        if !item.entry.is_file_handler() {
+            let out = table_output_file(game_dir, mod_data, item);
+            if let Ok(rel) = out.strip_prefix(&staging) {
+                // _stage/<stem>/<inner>
+                let inner: PathBuf = rel.components().skip(1).collect();
+                inners.insert(
+                    canonical_inner_path(&inner.to_string_lossy().replace('\\', "/"))
+                        .to_lowercase(),
+                );
+            }
+        }
+    }
+    for icon in &mod_data.icons {
+        inners.insert(canonical_inner_path(icon.path.inner()).to_lowercase());
+    }
+    inners
+}
+
+/// Warnings (and hard errors) for an export-as, computed
+/// without writing: destination state, case-variant
+/// folders, collisions, loose files parsed content wins
+/// over. The GUI preview shows these before confirming.
+pub fn export_as_plan(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    dest: &Path,
+) -> Result<ExportPlan> {
+    let source = mod_data.folder_in(game_dir);
+    validate_export_as_dest(mod_data, game_dir, &source, dest)?;
+    let mut warnings = Vec::new();
+    if dest.is_dir() {
+        let mut existing = Vec::new();
+        crate::pak::collect_files(dest, &mut existing);
+        if !existing.is_empty() {
+            warnings.push(format!(
+                "destination {} already contains {} file(s); collisions are preserved/merged and named below, nothing is silently overwritten",
+                dest.display(),
+                existing.len()
+            ));
+        }
+        if let Ok(bytes) = std::fs::read(existing_child_ci(dest, "mod.manifest"))
+            && let Some(other) = crate::services::parse_manifest(&bytes)
+            && other.id != mod_data.id
+        {
+            warnings.push(format!(
+                "destination already holds mod '{}'; exporting '{}' over it",
+                other.id, mod_data.id
+            ));
+        }
+    }
+    if !source.is_dir() {
+        warnings.push(format!(
+            "source folder {} does not exist; only parsed content is exported, no loose files to copy",
+            source.display()
+        ));
+    }
+    let (sources, walk_warnings) = export_as_sources(&source);
+    warnings.extend(walk_warnings);
+    // Case-variant top folders in the source.
+    for canonical in ["Data", "Localization"] {
+        let variants: Vec<String> = std::fs::read_dir(&source)
+            .map(|rd| {
+                rd.filter_map(std::result::Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.eq_ignore_ascii_case(canonical) && n != canonical)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for variant in variants {
+            warnings.push(format!(
+                "case-variant folder {variant}/ merged into {canonical}/"
+            ));
+        }
+    }
+    let generated = generated_inners(mod_data, game_dir);
+    let mut seen: HashMap<String, PathBuf> = HashMap::new();
+    for (file, rel) in &sources {
+        let key = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+        if let Some(first) = seen.get(&key) {
+            warnings.push(format!(
+                "collision: {} and {} both map to {}; the second is preserved under another name (paks are entry-merged)",
+                first.display(),
+                file.display(),
+                rel.display()
+            ));
+        } else {
+            seen.insert(key, file.clone());
+        }
+        let dest_file = dest.join(rel);
+        if dest_file.is_file() && hash_file(&dest_file).ok() != hash_file(file).ok() {
+            warnings.push(format!(
+                "destination file {} differs from the source; {}",
+                dest_file.display(),
+                if is_metadata_file(rel) {
+                    "parsed metadata wins and overwrites it"
+                } else if crate::util::ends_with_ignore_case(&rel.to_string_lossy(), ".pak") {
+                    "paks are entry-merged, parsed entries win"
+                } else {
+                    "the source copy is preserved under another name"
+                }
+            ));
+        }
+        // Loose file the parsed model regenerates.
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if let Some(inner) = rel_str.strip_prefix("Data/")
+            && generated.contains(&canonical_inner_path(inner).to_lowercase())
+        {
+            warnings.push(format!(
+                "loose file {rel_str} collides with parsed content; parsed version wins, loose copy moved to modforge-loose-backups/"
+            ));
+        }
+    }
+    let mut target = mod_data.clone();
+    target.target_folder = Some(dest.to_path_buf());
+    let mut plan = export_plan(&target, game_dir, config_dir);
+    plan.warnings = warnings;
+    Ok(plan)
+}
+
+fn validate_export_as_dest(
+    mod_data: &ModData,
+    game_dir: &str,
+    source: &Path,
+    dest: &Path,
+) -> Result<()> {
+    if dest.is_file() {
+        return Err(Error::msg(format!(
+            "export-as destination {} is a file, not a folder",
+            dest.display()
+        )));
+    }
+    if source.is_dir() && path_is_within(dest, source) {
+        return Err(Error::msg(
+            "export-as destination is the mod folder itself or inside it; use plain Export for that",
+        ));
+    }
+    if source.is_dir() && path_is_within(source, dest) && dest.is_dir() {
+        return Err(Error::msg(
+            "export-as destination contains the source mod folder; copying would recurse",
+        ));
+    }
+    let game = Path::new(game_dir);
+    if !game_dir.trim().is_empty()
+        && (path_is_within(dest, game) && dest == game || dest == crate::paths::mods_dir(game_dir))
+    {
+        return Err(Error::msg(
+            "export-as destination must be a mod folder, not the game folder or Mods/ itself",
+        ));
+    }
+    let _ = mod_data;
+    Ok(())
+}
+
+fn unique_sibling(path: &Path) -> PathBuf {
+    let mut candidate = path.with_extension(match path.extension() {
+        Some(ext) => format!("{}.modforge-export-as", ext.to_string_lossy()),
+        None => "modforge-export-as".to_owned(),
+    });
+    let mut n = 2;
+    while candidate.exists() {
+        candidate = path.with_extension(format!("modforge-export-as-{n}"));
+        n += 1;
+    }
+    candidate
+}
+
+/// Copy one source file to its destination, resolving
+/// collisions without silent loss. Returns warnings.
+fn copy_export_as_file(file: &Path, rel: &Path, dest: &Path) -> Result<Vec<String>> {
+    let target = dest.join(rel);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if !target.exists() {
+        std::fs::copy(file, &target)?;
+        return Ok(Vec::new());
+    }
+    if target.is_dir() {
+        let renamed = unique_sibling(&target);
+        std::fs::copy(file, &renamed)?;
+        return Ok(vec![format!(
+            "{} collides with a destination folder; preserved as {}",
+            rel.display(),
+            renamed.display()
+        )]);
+    }
+    if hash_file(&target).ok() == hash_file(file).ok() {
+        return Ok(Vec::new()); // identical, already there
+    }
+    if is_metadata_file(rel) {
+        std::fs::copy(file, &target)?;
+        return Ok(vec![format!(
+            "{} overwritten in destination (parsed metadata wins)",
+            rel.display()
+        )]);
+    }
+    if crate::util::ends_with_ignore_case(&rel.to_string_lossy(), ".pak") {
+        // Entry-merge: destination entries first, source
+        // wins the same inner path, parsed entries are
+        // regenerated over both by the export itself.
+        if let (Ok(dest_entries), Ok(source_entries)) = (read_entries(&target), read_entries(file))
+        {
+            let mut merged: PakEntries = dest_entries
+                .into_iter()
+                .map(|e| (canonical_inner_path(&e.name), e.data))
+                .collect();
+            let mut differing = 0usize;
+            for entry in source_entries {
+                let name = canonical_inner_path(&entry.name);
+                match merged
+                    .iter_mut()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+                {
+                    Some(slot) if slot.1 != entry.data => {
+                        differing += 1;
+                        slot.1 = entry.data;
+                    }
+                    Some(_) => {}
+                    None => merged.push((name, entry.data)),
+                }
+            }
+            write_pak(&target, &merged)?;
+            return Ok(vec![format!(
+                    "pak {} entry-merged with destination copy ({differing} differing entr{} taken from source, parsed entries win)",
+                    rel.display(),
+                    if differing == 1 { "y" } else { "ies" }
+                )]);
+        }
+        {
+            let renamed = target.with_extension("pak.modforge-backup");
+            let renamed = if renamed.exists() {
+                unique_sibling(&renamed)
+            } else {
+                renamed
+            };
+            std::fs::copy(file, &renamed)?;
+            return Ok(vec![format!(
+                "pak {} could not be entry-merged (unreadable); source preserved as {}",
+                rel.display(),
+                renamed.display()
+            )]);
+        }
+    }
+    let renamed = unique_sibling(&target);
+    std::fs::copy(file, &renamed)?;
+    Ok(vec![format!(
+        "{} differs in destination; source copy preserved as {}",
+        rel.display(),
+        renamed.display()
+    )])
+}
+
+/// Move loose files in the destination that parsed
+/// content regenerates into `modforge-loose-backups/`.
+fn sideline_loose_conflicts(
+    mod_data: &ModData,
+    game_dir: &str,
+    dest: &Path,
+) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    let generated = generated_inners(mod_data, game_dir);
+    let backup_root = dest.join("modforge-loose-backups");
+    let mut move_aside = |file: &Path, rel: &Path, why: &str| -> Result<()> {
+        let target = backup_root.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let target = if target.exists() {
+            unique_sibling(&target)
+        } else {
+            target
+        };
+        std::fs::rename(file, &target).or_else(|_| {
+            std::fs::copy(file, &target)?;
+            std::fs::remove_file(file)
+        })?;
+        warnings.push(format!(
+            "loose file {} sidelined to {} ({why}; parsed content wins)",
+            rel.display(),
+            target.display()
+        ));
+        Ok(())
+    };
+    let data = existing_child_ci(dest, "Data");
+    if data.is_dir() {
+        let mut files = Vec::new();
+        crate::pak::collect_files(&data, &mut files);
+        files.sort();
+        for file in files {
+            let Ok(rel) = file.strip_prefix(dest) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let Some(inner) = rel_str.strip_prefix("Data/") else {
+                continue;
+            };
+            if generated.contains(&canonical_inner_path(inner).to_lowercase())
+                && loose_data_included(&data, inner)
+            {
+                move_aside(&file, rel, "collides with a generated entry")?;
+            }
+        }
+    }
+    let local = existing_child_ci(dest, "Localization");
+    if local.is_dir() {
+        let mut files = Vec::new();
+        crate::pak::collect_files(&local, &mut files);
+        files.sort();
+        for file in files {
+            let Ok(rel) = file.strip_prefix(dest) else {
+                continue;
+            };
+            let name = rel.to_string_lossy().replace('\\', "/");
+            // Generated staging table inside <Language>_xml/
+            // is export's own; leave it.
+            if name
+                .rsplit('/')
+                .next()
+                .is_some_and(|f| f == format!("text__{}.xml", mod_data.id))
+                && name.contains("_xml/")
+            {
+                continue;
+            }
+            if crate::util::ends_with_ignore_case(&name, ".xml")
+                && std::fs::read(&file)
+                    .is_ok_and(|bytes| represented_loc_entry(mod_data, None, &name, &bytes))
+            {
+                move_aside(&file, rel, "localization keys already in the parsed model")?;
+            }
+        }
+    }
+    Ok(warnings)
+}
+
+/// Export `mod_data` into the chosen destination folder:
+/// copy the source tree (loose/non-loadable files
+/// included, case-variant folders merged), sideline loose
+/// files parsed content overrides, write manifest/config,
+/// then run the normal export there. The installed mod is
+/// untouched. Warnings name everything not carried as-is.
+pub fn export_mod_as(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    dest: &Path,
+    options: ExportOptions,
+) -> Result<ExportOutcome> {
+    let source = mod_data.folder_in(game_dir);
+    validate_export_as_dest(mod_data, game_dir, &source, dest)?;
+    let mut warnings = export_as_plan(mod_data, game_dir, config_dir, dest)?.warnings;
+    std::fs::create_dir_all(dest)?;
+    if source.is_dir() {
+        let (sources, _) = export_as_sources(&source);
+        for (file, rel) in &sources {
+            warnings.extend(copy_export_as_file(file, rel, dest)?);
+        }
+    }
+    let mut target = mod_data.clone();
+    target.target_folder = Some(dest.to_path_buf());
+    warnings.extend(sideline_loose_conflicts(&target, game_dir, dest)?);
+    // Parsed metadata wins in the destination.
+    let lossy = crate::services::write_manifest(game_dir, &target)?;
+    crate::cfg::save_mod_config(dest, &target.id, &target.config)?;
+    // Separate exported-paks record/backup root per
+    // destination: export-as must not corrupt the installed
+    // mod's stale-prune record.
+    let dest_key = format!(
+        "{:016x}",
+        crate::util::fnv1a(dest.to_string_lossy().as_bytes())
+    );
+    let scoped_config = config_dir.join("export-as").join(dest_key);
+    let mut outcome = export_mod_with_options(&target, game_dir, &scoped_config, options)?;
+    outcome.lossy_warnings.extend(lossy);
+    warnings.sort();
+    warnings.dedup();
+    outcome.warnings = warnings;
+    Ok(outcome)
 }

@@ -388,7 +388,45 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Opti
     let mut mod_data = load_mod_manifest(mod_path)?;
     mod_data.config = load_mod_config(mod_path);
     mod_data.localizations = load_game_localizations(&mod_path.to_string_lossy());
-    let (items, skipped) = load_items_counted(&mod_path.join("Data"));
+    // Case-variant Data folders (a stupid mod shipping
+    // `data/x.pak` beside loose files in `Data/`) all load:
+    // on case-sensitive filesystems picking one spelling
+    // silently hid the other folder's paks.
+    let data_dirs: Vec<std::path::PathBuf> = {
+        let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(mod_path)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| {
+                        p.is_dir()
+                            && p.file_name()
+                                .is_some_and(|n| n.eq_ignore_ascii_case("Data"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        dirs.sort_by_key(|p| p.file_name().is_some_and(|n| n != "Data"));
+        if dirs.is_empty() {
+            dirs.push(mod_path.join("Data"));
+        }
+        dirs
+    };
+    if data_dirs.len() > 1 {
+        mod_data.load_warnings.push(format!(
+            "case-variant Data folders merged on load: {}",
+            data_dirs
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let mut items = Vec::new();
+    let mut skipped = 0usize;
+    for dir in &data_dirs {
+        let (mut dir_items, dir_skipped) = load_items_counted(dir);
+        items.append(&mut dir_items);
+        skipped += dir_skipped;
+    }
     mod_data.items = items;
     mod_data.skipped_pak_entries = skipped;
     if skipped > 0 {
@@ -398,6 +436,9 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Opti
             mod_data.id
         ));
     }
-    mod_data.icons = load_mod_icons_mode(&mod_path.join("Data"), loading);
+    mod_data.icons = data_dirs
+        .iter()
+        .flat_map(|dir| load_mod_icons_mode(dir, loading))
+        .collect();
     Some(mod_data)
 }

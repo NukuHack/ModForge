@@ -16,8 +16,8 @@ use modforge_core::mods::{
 };
 use modforge_core::paths::{mod_folder, mods_dir};
 use modforge_core::services::{
-    check_mod_items, export_mod_with_options, icon_rgba_by_id, load_mod, manifest_lossy_warnings,
-    write_manifest, ExportOptions,
+    check_mod_items, export_as_plan, export_mod_as, export_mod_with_options, icon_rgba_by_id,
+    load_mod, manifest_lossy_warnings, write_manifest, ExportOptions,
 };
 use std::path::PathBuf;
 

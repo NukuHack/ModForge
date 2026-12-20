@@ -106,6 +106,11 @@
 		<Cell>匯出為 PAK</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_mod_export_as</Cell>
+		<Cell/>
+		<Cell>匯出到…</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_mod_id</Cell>
 		<Cell/>
 		<Cell>模組 ID</Cell>

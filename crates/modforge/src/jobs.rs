@@ -17,6 +17,9 @@ pub struct ExportDone {
     pub bumped_version: Option<String>,
     pub backup_warning: Option<String>,
     pub lossy_warnings: Vec<String>,
+    /// Export-as warnings (collisions preserved, loose
+    /// files sidelined, case-variant folders merged).
+    pub warnings: Vec<String>,
 }
 
 pub enum JobMsg {
@@ -36,6 +39,10 @@ pub enum JobMsg {
     /// start, outcome): completion clears the unexported
     /// flag only when no edit landed during the export.
     Exported(String, Option<u64>, Result<ExportDone, Error>),
+    /// Export as: (mod id, destination, outcome). Does not
+    /// clear the unexported flag — the installed mod was
+    /// not exported.
+    ExportedAs(String, PathBuf, Result<ExportDone, Error>),
     ConflictScan(Box<ScanResult>),
     /// Modal body text, Ok = done title, Err = error title.
     ArchiveDone(Result<String, Error>),

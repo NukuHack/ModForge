@@ -368,6 +368,7 @@ mod smoke_tests {
                     bumped_version: None,
                     backup_warning: None,
                     lossy_warnings: Vec::new(),
+                    warnings: Vec::new(),
                 }),
             ))
             .expect("send exported");
@@ -386,6 +387,7 @@ mod smoke_tests {
                     bumped_version: None,
                     backup_warning: None,
                     lossy_warnings: Vec::new(),
+                    warnings: Vec::new(),
                 }),
             ))
             .expect("send exported");

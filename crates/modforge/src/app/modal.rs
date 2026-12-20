@@ -209,6 +209,15 @@ impl App {
                         let ok = self.t("ui_export");
                         close = self.modal_action(ui, &ok, || confirmed = true);
                     }
+                    Modal::ExportAsPreview { body, .. } => {
+                        ui.heading(self.t("ui_mod_export_as"));
+                        ui.add_space(8.0);
+                        Self::modal_scroll(ui, "modal_export_as_preview", 340.0, |ui| {
+                            ui.label(body.as_str());
+                        });
+                        let ok = self.t("ui_mod_export_as");
+                        close = self.modal_action(ui, &ok, || confirmed = true);
+                    }
                 }
             });
 
@@ -255,6 +264,16 @@ impl App {
                 // warning; confirming it is the confirmation.
                 self.start_export(
                     mod_index,
+                    GameRunningGate::Ask,
+                    crate::app::IncompleteLoadGate::ConfirmedInPreview,
+                );
+            }
+            Modal::ExportAsPreview {
+                mod_index, dest, ..
+            } => {
+                self.start_export_as(
+                    mod_index,
+                    dest,
                     GameRunningGate::Ask,
                     crate::app::IncompleteLoadGate::ConfirmedInPreview,
                 );
@@ -425,6 +444,13 @@ impl App {
             }
             ConfirmAction::ExportAnyway { index, incomplete } => {
                 self.start_export(index, GameRunningGate::Confirmed, incomplete);
+            }
+            ConfirmAction::ExportAsAnyway {
+                index,
+                dest,
+                incomplete,
+            } => {
+                self.start_export_as(index, dest, GameRunningGate::Confirmed, incomplete);
             }
             ConfirmAction::InstallAnyway(files) => {
                 self.install_archives(files, GameRunningGate::Confirmed);

@@ -376,6 +376,13 @@ pub enum Modal {
         mod_index: usize,
         body: String,
     },
+    /// Export-as preview: destination + warnings computed
+    /// before anything is written.
+    ExportAsPreview {
+        mod_index: usize,
+        dest: PathBuf,
+        body: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -396,6 +403,11 @@ pub enum ConfirmAction {
     /// Export/install confirmed despite KCD2 running (file locks).
     ExportAnyway {
         index: usize,
+        incomplete: IncompleteLoadGate,
+    },
+    ExportAsAnyway {
+        index: usize,
+        dest: PathBuf,
         incomplete: IncompleteLoadGate,
     },
     InstallAnyway(Vec<PathBuf>),
@@ -1162,7 +1174,9 @@ impl App {
         }
         let title = self.t("ui_game_running_title");
         let body = self.t(match action {
-            ConfirmAction::ExportAnyway { .. } => "ui_game_running_export_confirm",
+            ConfirmAction::ExportAnyway { .. } | ConfirmAction::ExportAsAnyway { .. } => {
+                "ui_game_running_export_confirm"
+            }
             _ => "ui_game_running_install_confirm",
         });
         self.confirm(title, body, action);
@@ -1847,13 +1861,15 @@ impl App {
                     action:
                         ConfirmAction::DeleteMod(i)
                         | ConfirmAction::ExportAnyway { index: i, .. }
+                        | ConfirmAction::ExportAsAnyway { index: i, .. }
                         | ConfirmAction::DeleteItem { mod_index: i, .. },
                     ..
                 }
                 | Modal::AddToMod { selected: i, .. }
                 | Modal::AddBundleToMod { selected: i, .. }
                 | Modal::ExportCheck { mod_index: i, .. }
-                | Modal::ExportPreview { mod_index: i, .. },
+                | Modal::ExportPreview { mod_index: i, .. }
+                | Modal::ExportAsPreview { mod_index: i, .. },
             ) => Some(i),
             _ => None,
         };
@@ -2193,6 +2209,15 @@ impl App {
                             if let Some(warning) = done.backup_warning {
                                 self.warn(warning);
                             }
+                            for warning in done.warnings.iter().take(10) {
+                                self.warn(warning.clone());
+                            }
+                            if done.warnings.len() > 10 {
+                                self.warn(format!(
+                                    "…and {} more export warnings",
+                                    done.warnings.len() - 10
+                                ));
+                            }
                             for warning in done.lossy_warnings.iter().take(5) {
                                 self.warn(warning.clone());
                             }
@@ -2234,6 +2259,30 @@ impl App {
                         }
                     }
                 }
+                JobMsg::ExportedAs(name, dest, outcome) => match outcome {
+                    Ok(done) => {
+                        self.success(format!("{name} exported as {}", dest.display()));
+                        if let Some(warning) = done.backup_warning {
+                            self.warn(warning);
+                        }
+                        for warning in done
+                            .warnings
+                            .iter()
+                            .chain(done.lossy_warnings.iter())
+                            .take(10)
+                        {
+                            self.warn(warning.clone());
+                        }
+                        let total = done.warnings.len() + done.lossy_warnings.len();
+                        if total > 10 {
+                            self.warn(format!(
+                                "…and {} more export-as warnings (see preview)",
+                                total - 10
+                            ));
+                        }
+                    }
+                    Err(error) => self.error(error.to_string()),
+                },
                 JobMsg::ConflictScan(scan) => {
                     self.refresh_conflict_report(&scan);
                     if !scan.warnings.is_empty() {
