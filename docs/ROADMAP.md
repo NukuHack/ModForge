@@ -319,6 +319,39 @@ Why not now: Tier 1–3 data-mod work first; native support done
 half-way (installing DLLs ModForge cannot validate) is worse than
 linking out.
 
+### Merge at mod-limit scale
+
+Reference, reviewed 2026-12-20:
+[KCD2 Mods Merger with GUI](https://www.nexusmods.com/kingdomcomedeliverance2/mods/2894)
+by ffregad18 (v0.03, MIT; credit in README/notices if any of this
+lands). A Python/Tkinter tool that merges a folder of unzipped mods
+into one bundle, aimed at the enabled-mod cap and load-order pain.
+
+Already covered here, do not re-add: ModForge's Merge mods (GUIDE)
+is the stronger merge — semantic item/config/text/icon merge with
+per-key/attribute conflict picks, every file kind carried (textures,
+scripts, audio, smart `.adb`, split-DDS as one unit), loose files
+and pak entries alike, identical dedupe, manual/whatever/keep-all/
+sum-by strategies, manifest generation, provenance file, originals
+untouched, rollback on failure, deterministic folder order. The
+reference tool's limits are not gaps: append-only XML merging (both
+conflicting rows written, engine picks), textures/scripts
+unmergeable, binary conflicts left to pak naming, existing paks
+copied side-by-side with a folder-name prefix on collision.
+
+What's actually missing:
+
+| Item | Effort | Gate / done means |
+|---|---|---|
+| Explicit merge order: selected mods show their order number and can be reordered; presets for loadout/`mod_order.txt` order and alphabetical. Today order is implicit loaded/folder order (checkboxes only), yet *whatever* and conflict defaults depend on it. Verify `mod_order.txt` semantics before importing its order — a Nexus comment claims comments are `;;`, not `#`, unverified; disabled lines likewise | S–M | 🖥️ Reorder invalidates the plan; shown order is the order *whatever* resolves in |
+| Folder-source merge + exclusion masks: merge an arbitrary folder of unzipped mods (`Source/<mod>/Data\|Localization`) without installing into the game's `Mods/` first, with wildcard exclude masks (e.g. `_*` for backup/hidden folders) and select-all-except. Skipped folders listed with reasons, never silent; reuse install staging validation (duplicate modid, unsafe paths) | M | 🖥️ Real download folder merges; nothing outside the source is touched |
+| Merge output to a chosen folder: output-root picker creating `<modid>/` under it, warn/refuse a non-empty target, no forced install into the game + immediate export. Merge form gains the manifest fields it currently fixes silently (description/author/version — today auto-text/config/`1.0`, editable only after merging); check `created_on` format against the game spec before adopting the tool's ISO 8601 UTC timestamp over today's date-only value | S–M | 🖥️ Bundle produced outside the game folder reopens/imports cleanly |
+| Localization fallback fill (optional, off by default): fill keys missing in one language from a user-ordered fallback chain ending in English (the tool hard-codes Spanish→French→German→English), reporting filled keys per language, never overwriting a real translation. Today languages merge per-language with no cross-language fill; only the UI resolver falls back to English, exported paks don't | S–M | 🎮 First prove whether the game itself falls back for a missing key in the active language; if it does, this shrinks to non-English chains only |
+| Pak priority control: investigate alphabetical pak load order inside one mod plus `sys_pakPriority`, then an opt-in "loose overrides load last" naming (`zzz_merged_logic.pak` style) or explicit pak order. Today loose `Data/` packs to `data.pak` and source paks consolidate into `<modid>.pak`, with no priority knob | M | 🎮 Prove `zzz_` naming actually wins within a mod and against other mods/`mod_order.txt`, and patch tables still apply, before offering it |
+| Enabled-mod cap warning: Loadouts/Mods count enabled mods, warn near the cap, offer select-for-merge. Do not hard-code a number yet — the tool says ~150 (empirical, "other factors"), its posts report a crash at exactly 128 enabled (127 fine, second logo) from two users | S | 🎮 Cap reproduced/pinned per game version first; warning threshold follows the evidence |
+| Post-merge validation in the merge flow: run the shipped checker on the merged result and show the summary before export — missing localization keys referenced by merged rows (the tool reports `[MISSING KEY]` counts), PTF findings, conflicts with mods outside the selection. Consumer of the Tier 1 checker GUI surface, not a second checker | S–M | Findings shown in the merge page; export proceeds only with them visible |
+| Merge analyze/build in the background: both run synchronously in the page today, which is the wrong shape at 100+ mods. Worker job with progress/cancel, UI stays usable (standing preference) | M | 📊 Measure analyze/build on a synthetic ~128-mod set first (Tier 5 gate), 🖥️ progress/cancel on a real merge |
+
 ## Tier 4 — Distribution and UX
 
 | Item | Effort | Gate / done means |
