@@ -1014,6 +1014,469 @@ mod smoke_tests {
         assert!(app.scripts.dirty && app.materials.dirty);
     }
 
+    // ── Browser rework Phase 0: characterization ─────────────
+    // Pin the behavior the scaffold/state rework must preserve
+    // (plan: modforge-browser-rework-plan.md §8 Phase 0).
+    // Where current behavior is a known bug, the test asserts
+    // the target behavior and is ignored with the phase that
+    // un-ignores it, instead of pinning the bug as spec.
+
+    fn audio_entry(inner: &str) -> modforge_core::audio::CollectedAudio {
+        modforge_core::audio::CollectedAudio {
+            inner: inner.to_owned(),
+            source: "English.pak".to_owned(),
+            pak: Some(PathBuf::from("English.pak")),
+            loose: None,
+            size: 1,
+        }
+    }
+
+    #[test]
+    fn browser_kind_state_isolation_all_kinds() {
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        app.page = Page::Browser;
+        // Generic (Files-list) state per kind: visit, then set
+        // the user's own search/type/selection/source.
+        for kind in BrowserKind::ALL {
+            app.set_browser(kind, BrowserView::Generic);
+            let search = format!("generic-{kind:?}");
+            let filter = format!("type-{kind:?}");
+            if kind == BrowserKind::Textures {
+                app.textures.search = search;
+                app.textures.type_filter = filter;
+                app.textures.selected = Some(kind as usize);
+                app.textures.source = PageSource::Mod(kind as usize);
+            } else {
+                app.files.search = search;
+                app.files.type_filter = filter;
+                app.files.selected = Some(kind as usize);
+                app.files.source = PageSource::Mod(kind as usize);
+            }
+        }
+        for kind in BrowserKind::ALL {
+            app.set_browser(kind, BrowserView::Generic);
+            let (search, filter, selected, source) = if kind == BrowserKind::Textures {
+                (
+                    &app.textures.search,
+                    &app.textures.type_filter,
+                    app.textures.selected,
+                    &app.textures.source,
+                )
+            } else {
+                (
+                    &app.files.search,
+                    &app.files.type_filter,
+                    app.files.selected,
+                    &app.files.source,
+                )
+            };
+            assert_eq!(search, &format!("generic-{kind:?}"), "{kind:?} search");
+            assert_eq!(filter, &format!("type-{kind:?}"), "{kind:?} type filter");
+            assert_eq!(selected, Some(kind as usize), "{kind:?} selection");
+            assert_eq!(source, &PageSource::Mod(kind as usize), "{kind:?} source");
+        }
+        // Specific state per kind, set directly on its own
+        // state; switching through every kind/view must not
+        // rewrite any of it (Textures ≠ Files, Items ≠ Storm).
+        app.audio.search = "audio-q".to_owned();
+        app.audio.selected = Some(2);
+        app.audio.source = PageSource::Mod(1);
+        app.audio.loaded_source = Some(PageSource::BaseGame);
+        app.materials.search = "mat-q".to_owned();
+        app.materials.selected = Some(3);
+        app.materials.source = PageSource::Mod(1);
+        app.materials.loaded_source = Some(PageSource::BaseGame);
+        app.adb.search = "adb-q".to_owned();
+        app.adb.selected = Some(4);
+        app.adb.source = PageSource::Mod(1);
+        app.adb.loaded_source = Some(PageSource::BaseGame);
+        app.scripts.search = "lua-q".to_owned();
+        app.scripts.selected = Some(5);
+        app.scripts.source = crate::pages::ScriptsSource::Mod(1);
+        app.lang_search = "lang-q".to_owned();
+        app.lang_source = Some(1);
+        app.lang_selected = Some(("lang_key_x".to_owned(), "value".to_owned(), Vec::new()));
+        let perk = modforge_core::model::ItemEntry::by_class("Perk").expect("Perk entry");
+        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        app.item_search = "sword".to_owned();
+        app.item_source = Some(1);
+        app.selected_item = Some(ModItem::new(perk, "item_sel", "Tables.pak:x.xml"));
+        app.set_browser(BrowserKind::Storm, BrowserView::Specific);
+        app.item_search = "rain".to_owned();
+        app.item_source = Some(2);
+        app.selected_item = Some(ModItem::new(perk, "storm_sel", "Tables.pak:y.xml"));
+        for kind in BrowserKind::ALL {
+            for view in [BrowserView::Specific, BrowserView::Generic] {
+                app.set_browser(kind, view);
+            }
+        }
+        assert_eq!(app.audio.search, "audio-q");
+        assert_eq!(app.audio.selected, Some(2));
+        assert_eq!(app.audio.source, PageSource::Mod(1));
+        assert_eq!(app.audio.loaded_source, Some(PageSource::BaseGame));
+        assert_eq!(app.materials.search, "mat-q");
+        assert_eq!(app.materials.selected, Some(3));
+        assert_eq!(app.adb.search, "adb-q");
+        assert_eq!(app.adb.selected, Some(4));
+        assert_eq!(app.scripts.search, "lua-q");
+        assert_eq!(app.scripts.selected, Some(5));
+        assert!(app.scripts.source == crate::pages::ScriptsSource::Mod(1));
+        assert_eq!(app.lang_search, "lang-q");
+        assert_eq!(app.lang_source, Some(1));
+        assert_eq!(
+            app.lang_selected.as_ref().map(|(k, _, _)| k.as_str()),
+            Some("lang_key_x")
+        );
+        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        assert_eq!(app.item_search, "sword");
+        assert_eq!(app.item_source, Some(1));
+        assert_eq!(
+            app.selected_item.as_ref().map(|i| i.id.as_str()),
+            Some("item_sel")
+        );
+        app.set_browser(BrowserKind::Storm, BrowserView::Specific);
+        assert_eq!(app.item_search, "rain");
+        assert_eq!(app.item_source, Some(2));
+        assert_eq!(
+            app.selected_item.as_ref().map(|i| i.id.as_str()),
+            Some("storm_sel")
+        );
+    }
+
+    #[test]
+    fn browser_toggle_preserves_file_kind_list_state() {
+        // Specific/Generic changes only the detail side for
+        // file kinds: list search/selection/source stay put
+        // in both directions (deleted with the toggle in
+        // Phase 3, which must preserve the same guarantee).
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        app.page = Page::Browser;
+        app.audio.search = "song".to_owned();
+        app.audio.selected = Some(2);
+        app.audio.source = PageSource::Mod(1);
+        app.materials.search = "wood".to_owned();
+        app.materials.selected = Some(3);
+        app.adb.search = "idle".to_owned();
+        app.adb.selected = Some(4);
+        app.scripts.search = "quest".to_owned();
+        app.scripts.selected = Some(5);
+        app.textures.search = "icon".to_owned();
+        app.textures.selected = Some(6);
+        for kind in [
+            BrowserKind::Audio,
+            BrowserKind::Materials,
+            BrowserKind::Adb,
+            BrowserKind::Scripts,
+            BrowserKind::Textures,
+        ] {
+            app.set_browser(kind, BrowserView::Specific);
+            app.set_browser(kind, BrowserView::Generic);
+            // User text in the Generic list survives toggling.
+            if kind == BrowserKind::Textures {
+                app.textures.search = "icon-generic".to_owned();
+            } else {
+                app.files.search = format!("generic-{kind:?}");
+            }
+            app.set_browser(kind, BrowserView::Specific);
+            app.set_browser(kind, BrowserView::Generic);
+            if kind == BrowserKind::Textures {
+                assert_eq!(app.textures.search, "icon-generic");
+                assert_eq!(app.textures.selected, Some(6));
+            } else {
+                assert_eq!(app.files.search, format!("generic-{kind:?}"), "{kind:?}");
+            }
+            app.set_browser(kind, BrowserView::Specific);
+        }
+        assert_eq!(app.audio.search, "song");
+        assert_eq!(app.audio.selected, Some(2));
+        assert_eq!(app.audio.source, PageSource::Mod(1));
+        assert_eq!(app.materials.search, "wood");
+        assert_eq!(app.materials.selected, Some(3));
+        assert_eq!(app.adb.search, "idle");
+        assert_eq!(app.adb.selected, Some(4));
+        assert_eq!(app.scripts.search, "quest");
+        assert_eq!(app.scripts.selected, Some(5));
+    }
+
+    #[test]
+    #[ignore = "Phase 3: row kinds keep their list; raw section replaces the Generic Files list + xml preset"]
+    fn row_kind_generic_keeps_its_own_list() {
+        let mut app = test_app();
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        app.item_search = "sword".to_owned();
+        app.set_browser(BrowserKind::Items, BrowserView::Generic);
+        assert_eq!(app.item_search, "sword");
+        assert_ne!(
+            app.files.type_filter, "xml",
+            "Generic must not preset a Files list for row kinds"
+        );
+    }
+
+    #[test]
+    fn browser_switch_source_change_and_relation_load_nothing() {
+        use crate::pages::{AttrLink, PageSource};
+        let mut app = test_app();
+        app.page = Page::Browser;
+        let assert_unloaded = |app: &App| {
+            assert!(app.busy.is_none(), "no job spawned");
+            assert!(app.files.loaded_source.is_none());
+            assert!(app.textures.loaded_source.is_none());
+            assert!(app.audio.loaded_source.is_none());
+            assert!(app.materials.loaded_source.is_none());
+            assert!(app.adb.loaded_source.is_none());
+            assert!(!app.scripts.loaded);
+            assert!(!app.files.load_gate.is_loading());
+            assert!(!app.textures.load_gate.is_loading());
+            assert!(!app.audio.load_gate.is_loading());
+            assert!(!app.materials.load_gate.is_loading());
+            assert!(!app.adb.load_gate.is_loading());
+            assert!(!app.scripts.load_gate.is_loading());
+            assert!(
+                !app.forge.as_ref().expect("forge").game_data_loaded,
+                "game data not autoloaded"
+            );
+        };
+        for kind in BrowserKind::ALL {
+            for view in [BrowserView::Specific, BrowserView::Generic] {
+                app.set_browser(kind, view);
+            }
+        }
+        assert_unloaded(&app);
+        // Selector changes only point at a source.
+        app.files.source = PageSource::Mod(0);
+        app.textures.source = PageSource::Mod(0);
+        app.audio.source = PageSource::Mod(0);
+        app.materials.source = PageSource::Mod(0);
+        app.adb.source = PageSource::Mod(0);
+        app.scripts.source = crate::pages::ScriptsSource::Mod(0);
+        app.item_source = Some(0);
+        app.lang_source = Some(0);
+        for kind in BrowserKind::ALL {
+            app.set_browser(kind, BrowserView::Specific);
+        }
+        assert_unloaded(&app);
+        // Relation jumps preset search/selection only; the
+        // target kind's Load button is the next click.
+        app.item_source = Some(0);
+        for (link, kind) in [
+            (AttrLink::Item("perk_x".to_owned()), BrowserKind::Items),
+            (
+                AttrLink::Localization("lang_key_x".to_owned()),
+                BrowserKind::Localization,
+            ),
+            (
+                AttrLink::Texture("Icons/icon.dds".to_owned()),
+                BrowserKind::Textures,
+            ),
+            (
+                AttrLink::File("Objects/model.cgf".to_owned()),
+                BrowserKind::Files,
+            ),
+            (AttrLink::Audio("music.ogg".to_owned()), BrowserKind::Audio),
+            (
+                AttrLink::Script("quest.lua".to_owned()),
+                BrowserKind::Scripts,
+            ),
+            (
+                AttrLink::Material("wood.mtl".to_owned()),
+                BrowserKind::Materials,
+            ),
+            (AttrLink::Adb("idle.adb".to_owned()), BrowserKind::Adb),
+        ] {
+            app.open_relation(&link);
+            assert_eq!(app.browser.kind, kind, "{link:?}");
+            assert_eq!(app.page, Page::Browser);
+            assert_unloaded(&app);
+        }
+    }
+
+    #[test]
+    fn dirty_unload_refuses_and_kinds_unload_independently() {
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        app.materials.dirty = true;
+        app.materials.loaded_source = Some(PageSource::BaseGame);
+        app.unload_kind("materials");
+        assert!(app.materials.dirty, "dirty materials kept");
+        assert_eq!(app.materials.loaded_source, Some(PageSource::BaseGame));
+        app.adb.dirty = true;
+        app.adb.loaded_source = Some(PageSource::BaseGame);
+        app.unload_kind("adb");
+        assert!(app.adb.dirty && app.adb.loaded_source.is_some());
+        app.scripts.dirty = true;
+        app.scripts.loaded = true;
+        app.scripts.loaded_source = Some(crate::pages::ScriptsSource::BaseGame);
+        app.unload_kind("lua");
+        assert!(app.scripts.dirty && app.scripts.loaded);
+        let dirty_detail = || crate::pages::FileDetail {
+            preview: crate::pages::FilePreview::Note("x".to_owned()),
+            xml: modforge_core::files::GenericXml::parse_str("<root a=\"edited\"/>"),
+            novel: Vec::new(),
+            saved_text: Some("<root a=\"1\"/>".to_owned()),
+            dirty: true,
+            show_raw: false,
+        };
+        app.files.detail = Some(dirty_detail());
+        app.files.loaded_source = Some(PageSource::BaseGame);
+        app.unload_kind("files");
+        assert!(app.files.dirty(), "dirty files detail kept");
+        assert!(app.files.loaded_source.is_some());
+        app.textures.detail = Some(dirty_detail());
+        app.textures.loaded_source = Some(PageSource::BaseGame);
+        app.unload_kind("textures");
+        assert!(app.textures.dirty() && app.textures.loaded_source.is_some());
+        assert!(
+            app.toasts.iter().any(|t| t.text.contains("Unload refused")),
+            "refusal is reported, not silent"
+        );
+        // Clean unload frees only its own kind: Files and
+        // Textures indexes are independent both ways.
+        let mut app = test_app();
+        app.files.loaded_source = Some(PageSource::BaseGame);
+        app.textures.loaded_source = Some(PageSource::BaseGame);
+        app.materials.loaded_source = Some(PageSource::BaseGame);
+        app.unload_kind("files");
+        assert!(app.files.loaded_source.is_none());
+        assert!(app.textures.loaded_source.is_some(), "textures stay loaded");
+        app.unload_kind("textures");
+        assert!(app.textures.loaded_source.is_none());
+        assert!(
+            app.materials.loaded_source.is_some(),
+            "materials stay loaded"
+        );
+    }
+
+    #[test]
+    fn pending_jump_waits_for_load_then_lands() {
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        app.browser.pending_jump = Some((BrowserKind::Audio, "Music/b.ogg".to_owned()));
+        app.apply_pending_jump();
+        assert!(
+            app.browser.pending_jump.is_some(),
+            "not loaded yet: jump waits, selects nothing"
+        );
+        assert_eq!(app.audio.selected, None);
+        app.audio.entries = vec![audio_entry("Music/a.ogg"), audio_entry("Music/b.ogg")];
+        app.audio.loaded_source = Some(PageSource::BaseGame);
+        app.apply_pending_jump();
+        assert_eq!(app.audio.selected, Some(1), "lands on the named row");
+        assert!(app.browser.pending_jump.is_none());
+        // Loaded but absent: jump clears, selection untouched
+        // (never a namesake / different row).
+        app.browser.pending_jump = Some((BrowserKind::Audio, "Music/missing.ogg".to_owned()));
+        app.apply_pending_jump();
+        assert!(app.browser.pending_jump.is_none());
+        assert_eq!(app.audio.selected, Some(1));
+    }
+
+    #[test]
+    #[ignore = "Phase 2: pending jump must not select a namesake from a different loaded source"]
+    fn pending_jump_never_selects_wrong_source_namesake() {
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        // Entries are the base game's; the jump points at a
+        // mod source that has not loaded yet.
+        app.audio.entries = vec![audio_entry("Music/b.ogg")];
+        app.audio.loaded_source = Some(PageSource::BaseGame);
+        app.audio.source = PageSource::Mod(0);
+        app.browser.pending_jump = Some((BrowserKind::Audio, "Music/b.ogg".to_owned()));
+        app.apply_pending_jump();
+        assert!(app.browser.pending_jump.is_some(), "jump still waits");
+        assert_eq!(app.audio.selected, None, "no wrong-source namesake");
+    }
+
+    #[test]
+    #[ignore = "Phase 5: pending-jump not-found is reported (toast/status), not silently cleared"]
+    fn pending_jump_not_found_is_reported() {
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        app.audio.entries = vec![audio_entry("Music/a.ogg")];
+        app.audio.loaded_source = Some(PageSource::BaseGame);
+        app.browser.pending_jump = Some((BrowserKind::Audio, "Music/missing.ogg".to_owned()));
+        app.apply_pending_jump();
+        assert!(
+            app.toasts.iter().any(|t| t.text.contains("missing.ogg")),
+            "not-found jump must say so"
+        );
+    }
+
+    #[test]
+    #[ignore = "Phase 2: selection re-resolves by identity after reload; gone clears, never a different row"]
+    fn selection_identity_survives_reload_reorder() {
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        app.audio.entries = vec![audio_entry("Music/a.ogg"), audio_entry("Music/b.ogg")];
+        app.audio.selected = Some(1);
+        app.audio.loaded_source = Some(PageSource::BaseGame);
+        // Reload lands reordered with a new row first: the
+        // selected track is now at index 2.
+        let (token, _) = app.audio.load_gate.begin(PageSource::BaseGame);
+        app.tx
+            .send(JobMsg::AudioLoaded(
+                token,
+                "x".to_owned(),
+                vec![
+                    audio_entry("Music/a.ogg"),
+                    audio_entry("Music/c.ogg"),
+                    audio_entry("Music/b.ogg"),
+                ],
+                0,
+            ))
+            .expect("send audio");
+        app.poll_jobs(&ctx);
+        assert_eq!(app.audio.selected, Some(2), "selection follows b.ogg");
+        // Reload without it: selection clears.
+        let (token, _) = app.audio.load_gate.begin(PageSource::BaseGame);
+        app.tx
+            .send(JobMsg::AudioLoaded(
+                token,
+                "x".to_owned(),
+                vec![audio_entry("Music/a.ogg")],
+                0,
+            ))
+            .expect("send audio");
+        app.poll_jobs(&ctx);
+        assert_eq!(app.audio.selected, None, "gone selection clears");
+    }
+
+    #[test]
+    fn nav_history_restores_kind_view_and_item() {
+        let mut app = populated_app();
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        let item = app.forge.as_ref().expect("forge").game.items[0].clone();
+        app.selected_item = Some(item);
+        app.record_nav();
+        app.set_browser(BrowserKind::Audio, BrowserView::Generic);
+        app.set_browser(BrowserKind::Textures, BrowserView::Specific);
+        app.navigate_history(-1);
+        assert_eq!(
+            (app.browser.kind, app.browser.view),
+            (BrowserKind::Audio, BrowserView::Generic)
+        );
+        app.navigate_history(-1);
+        assert_eq!(
+            (app.browser.kind, app.browser.view),
+            (BrowserKind::Items, BrowserView::Specific)
+        );
+        assert_eq!(
+            app.selected_item.as_ref().map(|i| i.id.as_str()),
+            Some("base_perk"),
+            "history restores the row, not just the kind"
+        );
+        app.navigate_history(1);
+        assert_eq!(app.browser.kind, BrowserKind::Audio);
+        // Session-only: history lives in memory on App and is
+        // cleared when forge data (re)loads; nothing here
+        // writes it to disk.
+        assert!(!app.nav_history.is_empty());
+    }
+
     #[test]
     fn nav_history_covers_all_pages_in_memory() {
         let mut app = test_app();

@@ -379,7 +379,7 @@ impl App {
     /// page to the not-loaded state. Dirty/unexported work is
     /// never silently dropped: unload refuses with a warning
     /// until it is saved/exported.
-    pub(super) fn unload_kind(&mut self, kind: &str) {
+    pub(crate) fn unload_kind(&mut self, kind: &str) {
         match kind {
             "game" => {
                 // In-flight game/language loads are stale now:

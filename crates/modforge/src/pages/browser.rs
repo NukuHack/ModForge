@@ -19,7 +19,7 @@ impl App {
     /// not loaded, its Load button is the deliberate next
     /// click (no autoload). When loaded, the matching row is
     /// selected (detail loads on a worker where applicable).
-    pub(super) fn open_relation(&mut self, link: &super::AttrLink) {
+    pub(crate) fn open_relation(&mut self, link: &super::AttrLink) {
         use super::AttrLink;
         let basename = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_owned();
         // Relations originate from the item's source: the
@@ -241,7 +241,7 @@ impl App {
 
     /// Select the pending jump target once its kind has the
     /// data; called every Browser frame, no-op otherwise.
-    fn apply_pending_jump(&mut self) {
+    pub(crate) fn apply_pending_jump(&mut self) {
         let Some((kind, inner)) = self.browser.pending_jump.clone() else {
             return;
         };
