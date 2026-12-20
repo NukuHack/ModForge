@@ -109,7 +109,10 @@ unexported when it completes (dirty-generation snapshot), with a warning.
 A mod whose load skipped unreadable pak entries (incomplete load) exports
 only after the preview's warning is confirmed — unconfirmed export refuses,
 so pruning cannot delete the previously-good pak holding the skipped
-entries; `--export-plan` prints the same warning.
+entries; `--export-plan` prints the same warning. The plan and the real
+export share one discovery pass (staged stems incl. duplicate-row
+`_dup<N>` paks, localization, voiceover folders, loose files, starting
+inventory), so the preview cannot drift from what export writes.
 Supported versions accept the game's own forms: `1.*` means any
 version and `1.5*` means `1.5.*`; both save and export. A wildcard
 that claims every future game version (`*`, `1.*`) warns it might

@@ -821,7 +821,7 @@ fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -
 }
 
 /// Staging file a table row is written to.
-fn table_output_file(game_dir: &str, mod_data: &ModData, item: &ModItem) -> PathBuf {
+pub(super) fn table_output_file(game_dir: &str, mod_data: &ModData, item: &ModItem) -> PathBuf {
     let base = output_file(game_dir, &item.path, &mod_data.id);
     let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
     parent.join(mod_xml_file(

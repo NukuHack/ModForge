@@ -789,19 +789,51 @@ mod tests {
         std::fs::create_dir_all(game.join("Mods/my_mod")).unwrap();
         let mut m = my_mod();
         let entry = ItemEntry::by_class("MiscItem").unwrap();
-        m.items.push(ModItem::new(
-            entry,
-            "aaaaaaaa-1111-2222-3333-444444444444",
-            "Tables.pak:Libs/Tables/item/item.xml",
-        ));
+        // Duplicate class+id row: stages into my_mod_dup2.pak,
+        // which the old hand-derived plan missed entirely.
+        for _ in 0..2 {
+            m.items.push(ModItem::new(
+                entry,
+                "aaaaaaaa-1111-2222-3333-444444444444",
+                "Tables.pak:Libs/Tables/item/item.xml",
+            ));
+        }
+        // Icon in its own (vanilla) stem.
+        m.icons.push(crate::model::Icon {
+            data: b"ICON".to_vec(),
+            path: ItemPath::new(Some("Textures.pak"), "Libs/UI/Textures/Icons/apple.dds"),
+        });
         let mut lang = IndexMap::new();
         lang.insert("xx_my_apple".to_owned(), "My Apple".to_owned());
         m.localizations.insert(Language::ENGLISH, lang);
+        // Voiceovers: bare Dialog/ and English/Dialog/ merge
+        // into one English.pak.
+        let bare = game.join("Mods/my_mod/Localization/Dialog");
+        let english = game.join("Mods/my_mod/Localization/English/Dialog");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&english).unwrap();
+        std::fs::write(bare.join("bare.ogg"), b"BARE").unwrap();
+        std::fs::write(english.join("line.ogg"), b"LINE").unwrap();
+        // Loose Data file packs into data.pak.
+        let loose = game.join("Mods/my_mod/Data/Scripts/loose.lua");
+        std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+        std::fs::write(&loose, b"print(1)").unwrap();
+        // Starting inventory sidecar stages my_mod.pak.
+        std::fs::write(
+            game.join("Mods/my_mod/modforge-starting-items.txt"),
+            "apple\n",
+        )
+        .unwrap();
         let plan = export_plan(&m, game.to_str().unwrap(), &config);
         assert_eq!(
             plan.writes,
             vec![
                 game.join("Mods/my_mod/Data/Tables.pak"),
+                game.join("Mods/my_mod/Data/Textures.pak"),
+                game.join("Mods/my_mod/Data/data.pak"),
+                game.join("Mods/my_mod/Data/my_mod.pak"),
+                game.join("Mods/my_mod/Data/my_mod_dup2.pak"),
+                game.join("Mods/my_mod/Localization/English.pak"),
                 game.join("Mods/my_mod/Localization/English_xml.pak"),
             ]
         );
@@ -810,6 +842,44 @@ mod tests {
         for pak in &plan.writes {
             assert!(pak.exists(), "planned pak missing: {}", pak.display());
         }
+        // The recorded export set is exactly the planned set:
+        // no pak written that the plan did not name, none named
+        // that export did not record.
+        let recorded: std::collections::BTreeSet<String> =
+            std::fs::read_to_string(config.join("exported-paks/my_mod.txt"))
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+        let planned: std::collections::BTreeSet<String> = plan
+            .writes
+            .iter()
+            .map(|pak| {
+                pak.strip_prefix(game.join("Mods/my_mod"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(recorded, planned);
+        let names = |pak: &str| {
+            read_entries(&game.join(pak))
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect::<Vec<_>>()
+        };
+        assert!(names("Mods/my_mod/Data/Textures.pak")
+            .contains(&"Libs/UI/Textures/Icons/apple.dds".to_owned()));
+        let voice = names("Mods/my_mod/Localization/English.pak");
+        assert!(voice.contains(&"Dialog/bare.ogg".to_owned()), "{voice:?}");
+        assert!(voice.contains(&"Dialog/line.ogg".to_owned()), "{voice:?}");
+        assert!(names("Mods/my_mod/Data/data.pak").contains(&"Scripts/loose.lua".to_owned()));
+        assert!(!loose.exists(), "packed loose source removed");
+        assert!(names("Mods/my_mod/Data/my_mod.pak")
+            .iter()
+            .any(|n| n.contains("InventoryPreset__my_mod.xml")));
+        assert!(!names("Mods/my_mod/Data/my_mod_dup2.pak").is_empty());
         // Removing the localization makes its pak a planned prune.
         m.localizations.clear();
         let plan = export_plan(&m, game.to_str().unwrap(), &config);
