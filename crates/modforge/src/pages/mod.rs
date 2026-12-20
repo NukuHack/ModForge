@@ -43,10 +43,11 @@ mod widgets;
 pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, danger_button, ensure_filtered, entity_form, form_row,
     grid_row, header, kind_controls, kind_status_line, kind_warning_line, language_selector,
-    load_prompt, loading_placeholder, loading_prompt, muted_label, muted_small, page_header,
-    path_edit_row, path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized,
-    related_row, removable_list, search_field, section_label, truncate_ellipsis, undo_redo_buttons,
-    vscroll, vscroll_min, warning_line, wide_text, PathPick, CFG_RED,
+    list_column, list_width, load_prompt, loading_placeholder, loading_prompt, muted_label,
+    muted_small, page_header, path_edit_row, path_pick_button, pick_file, pick_folder,
+    primary_button, primary_button_sized, related_row, removable_list, search_field, section_label,
+    truncate_ellipsis, undo_redo_buttons, vscroll, vscroll_min, warning_line, wide_text, PathPick,
+    CFG_RED,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -720,6 +721,134 @@ impl PendingFileWrite {
             Err(e) => Err(e.to_string()),
         }
     }
+}
+
+/// Translated labels for the mod selector combo.
+pub struct ModSelectorLabels {
+    pub mod_label: String,
+    pub base_game: String,
+    pub not_found: String,
+}
+
+/// The mod selector combo itself, free-standing so the kind
+/// toolbar can borrow the mod list and a kind's state
+/// disjointly. Returns true when an entry was clicked
+/// (picking "Base game" over a Custom source changes
+/// nothing in `value`, so callers need the click itself).
+fn mod_selector_ui(
+    ui: &mut egui::Ui,
+    mods: &[ModData],
+    labels: &ModSelectorLabels,
+    id: &str,
+    value: &mut Option<usize>,
+    include_base: bool,
+    custom_label: Option<&str>,
+) -> bool {
+    const fn name_of(m: &ModData) -> &str {
+        if m.name.is_empty() {
+            m.id.as_str()
+        } else {
+            m.name.as_str()
+        }
+    }
+    let current = custom_label.unwrap_or_else(|| {
+        value
+            .and_then(|i| mods.get(i))
+            .map_or(labels.base_game.as_str(), name_of)
+    });
+    // Explicit label before the combo: egui renders a
+    // ComboBox's own label AFTER the button, so "Mod:" looked
+    // like it belonged to the next selector on the row.
+    let label = ui.label(&labels.mod_label);
+    let mut clicked = false;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            if include_base
+                && ui
+                    .selectable_value(value, None, labels.base_game.as_str())
+                    .clicked()
+            {
+                clicked = true;
+            }
+            if mods.is_empty() {
+                ui.label(&labels.not_found);
+            }
+            for (i, m) in mods.iter().enumerate() {
+                if ui.selectable_value(value, Some(i), name_of(m)).clicked() {
+                    clicked = true;
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    clicked
+}
+
+/// Per-kind labels/ids for [`kind_toolbar`].
+pub struct KindToolbar<'a> {
+    pub selector_id: &'a str,
+    pub search_hint: &'a str,
+    pub search_width: f32,
+    pub search_id: &'a str,
+    pub file_filter: (&'a str, &'a [&'a str]),
+}
+
+/// The shared kind toolbar prefix: source selector, Open
+/// folder…, Open pak/file…, search field — identical in
+/// Materials/Files/ADB/Audio apart from ids, hints,
+/// widths and the file filter. Kind-specific controls
+/// render after it in the same row; an opened folder/file
+/// is returned for the caller to load (pending source is
+/// already parked, exactly as the copies did). Selector
+/// only picks the source; loading is the Load button in
+/// the list area (or Settings). The click matters:
+/// picking Base game over a Custom source leaves the
+/// mod index at None.
+fn kind_toolbar(
+    ui: &mut egui::Ui,
+    mods: &[ModData],
+    labels: &ModSelectorLabels,
+    source: &mut PageSource,
+    pending_source: &mut Option<PageSource>,
+    search: &mut String,
+    spec: &KindToolbar<'_>,
+) -> Option<PathBuf> {
+    let mut mod_index = source.mod_index();
+    let custom = source.custom_label();
+    if mod_selector_ui(
+        ui,
+        mods,
+        labels,
+        spec.selector_id,
+        &mut mod_index,
+        true,
+        custom.as_deref(),
+    ) {
+        *source = PageSource::from_mod_index(mod_index);
+    }
+    let folder = ui
+        .button("Open folder…")
+        .clicked()
+        .then(pick_folder)
+        .flatten();
+    let file = ui
+        .button("Open pak/file…")
+        .clicked()
+        .then(|| pick_file(spec.file_filter.0, spec.file_filter.1))
+        .flatten();
+    let open = file.or(folder);
+    if let Some(path) = &open {
+        *pending_source = Some(PageSource::Custom(path.clone()));
+    }
+    search_field(
+        ui,
+        search,
+        spec.search_hint,
+        spec.search_width,
+        Some(spec.search_id),
+    );
+    open
 }
 
 impl App {

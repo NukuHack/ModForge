@@ -1,9 +1,10 @@
 //! lang page.
 
 use super::{
-    combo_value, kind_controls, kind_status_line, language_selector, load_prompt, loading_prompt,
-    muted_label, related_row, related_section, search_field, truncate_ellipsis, vscroll_min, App,
-    BrowserKind, BrowserView, LangTypeFilter, ModItem, Page, LANG_ATTR_HINTS, MUTED,
+    combo_value, kind_controls, kind_status_line, language_selector, list_column, list_width,
+    load_prompt, loading_prompt, muted_label, related_row, related_section, search_field,
+    truncate_ellipsis, vscroll_min, App, BrowserKind, BrowserView, LangTypeFilter, ModItem, Page,
+    LANG_ATTR_HINTS, MUTED,
 };
 
 impl App {
@@ -47,7 +48,7 @@ impl App {
             // Same layout as Items: Load button in the fixed
             // left list column (42%), detail side empty.
             ui.horizontal_top(|ui| {
-                let list_width = (ui.available_width() * 0.42).max(280.0);
+                let list_width = list_width(ui);
                 ui.vertical(|ui| {
                     ui.set_width(list_width);
                     ui.set_max_width(list_width);
@@ -94,7 +95,7 @@ impl App {
             .as_ref()
             .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
         ui.horizontal_top(|ui| {
-            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let (list_width, label_chars) = list_column(ui, 24.0, 16, 120);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);
@@ -124,7 +125,6 @@ impl App {
                                 .lang_selected
                                 .as_ref()
                                 .is_some_and(|(k, _, _)| k == key);
-                            let label_chars = (((list_width - 24.0) / 7.0) as usize).clamp(16, 120);
                             if ui
                                 .selectable_label(
                                     selected,

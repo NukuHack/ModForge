@@ -1,12 +1,12 @@
 //! items page.
 
 use super::{
-    combo_value, danger_button, icon_rgba_by_id, kind_controls, kind_status_line, load_prompt,
-    loading_placeholder, loading_prompt, mod_folder, muted_label, muted_small, related_row,
-    related_section, search_field, section_label, small_hover_button, starting_inventory_read,
-    starting_inventory_write, truncate_ellipsis, vscroll_min, App, AttrLink, BundleIds,
-    BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem, Modal, RelationCache,
-    ACCENT, MUTED, WARNING,
+    combo_value, danger_button, icon_rgba_by_id, kind_controls, kind_status_line, list_width,
+    load_prompt, loading_placeholder, loading_prompt, mod_folder, muted_label, muted_small,
+    related_row, related_section, search_field, section_label, small_hover_button,
+    starting_inventory_read, starting_inventory_write, truncate_ellipsis, vscroll_min, App,
+    AttrLink, BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem,
+    Modal, RelationCache, ACCENT, MUTED, WARNING,
 };
 
 /// Classify an item attribute value as a clickable Browser
@@ -140,7 +140,7 @@ impl App {
         kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
-            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let list_width = list_width(ui);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);

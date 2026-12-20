@@ -829,42 +829,19 @@ impl App {
     ) -> bool {
         // Borrow names instead of cloning every mod name per frame.
         let mods: &[ModData] = self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-        const fn name_of(m: &ModData) -> &str {
-            if m.name.is_empty() {
-                m.id.as_str()
-            } else {
-                m.name.as_str()
-            }
-        }
-        let base = self.t("ui_base_game");
-        let current = custom_label.unwrap_or_else(|| {
-            value
-                .and_then(|i| mods.get(i))
-                .map_or(base.as_str(), name_of)
-        });
-        // Explicit label before the combo: egui renders a
-        // ComboBox's own label AFTER the button, so "Mod:" looked
-        // like it belonged to the next selector on the row.
-        let label = ui.label(self.t("ui_mod"));
-        let mut clicked = false;
-        egui::ComboBox::from_id_salt(id)
-            .selected_text(current)
-            .show_ui(ui, |ui| {
-                if include_base && ui.selectable_value(value, None, base.as_str()).clicked() {
-                    clicked = true;
-                }
-                if mods.is_empty() {
-                    ui.label(self.t("ui_mods_not_Found"));
-                }
-                for (i, m) in mods.iter().enumerate() {
-                    if ui.selectable_value(value, Some(i), name_of(m)).clicked() {
-                        clicked = true;
-                    }
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        clicked
+        super::mod_selector_ui(
+            ui,
+            mods,
+            &super::ModSelectorLabels {
+                mod_label: self.t("ui_mod"),
+                base_game: self.t("ui_base_game"),
+                not_found: self.t("ui_mods_not_Found"),
+            },
+            id,
+            value,
+            include_base,
+            custom_label,
+        )
     }
 
     pub fn source_data(&self, source: Option<usize>) -> &ModData {

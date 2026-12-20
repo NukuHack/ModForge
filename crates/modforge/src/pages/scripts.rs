@@ -2,10 +2,10 @@
 
 use super::{
     combo_value, ensure_filtered, entity_form, kind_controls, kind_status_line, kind_warning_line,
-    load_prompt, loading_prompt, mod_folder, muted_label, muted_small, primary_button,
-    search_field, truncate_ellipsis, vscroll_min, warning_line, App, JobMsg, PathBuf,
-    ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS,
-    TEXT, WARNING,
+    list_column, list_width, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
+    primary_button, search_field, truncate_ellipsis, vscroll_min, warning_line, App, JobMsg,
+    PathBuf, ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED,
+    SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -172,8 +172,7 @@ impl App {
             // Left picker column with a bounded width, like the items
             // page: long .pak paths used to expand the scroll area
             // and push the editor off-screen (horizontal page scroll).
-            let list_width = (ui.available_width() * 0.42).max(280.0);
-            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
+            let (list_width, label_chars) = list_column(ui, 0.0, 24, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);
@@ -616,7 +615,7 @@ impl App {
             // Tab switch does not load either: explicit click.
             // Load button in the left list area, like the
             // Scripts tab and Materials/Files/ADB/Audio.
-            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let list_width = list_width(ui);
             let mut load_clicked = false;
             ui.vertical(|ui| {
                 ui.set_width(list_width);
@@ -690,8 +689,7 @@ impl App {
         ui.horizontal_top(|ui| {
             // Bounded left picker column, same as scripts/items:
             // long names must not push the detail column off-screen.
-            let list_width = (ui.available_width() * 0.42).max(280.0);
-            let label_chars = ((list_width / 7.0) as usize).clamp(24, 80);
+            let (list_width, label_chars) = list_column(ui, 0.0, 24, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);

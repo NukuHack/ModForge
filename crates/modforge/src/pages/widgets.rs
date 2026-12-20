@@ -156,6 +156,28 @@ pub fn kind_controls(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)
     });
 }
 
+/// The shared list column: ~42% of the page, at least 280px,
+/// detail fills the rest. Every kind used to spell the same
+/// width math out (a fixed 400px list + shrink-wrapped
+/// detail jumped around with label lengths).
+pub fn list_width(ui: &egui::Ui) -> f32 {
+    (ui.available_width() * 0.42).max(280.0)
+}
+
+/// List width + label character budget: `reserve` px are
+/// kept for row extras (play button, source/size label, …)
+/// so rows never exceed the fixed list width.
+pub fn list_column(
+    ui: &egui::Ui,
+    reserve: f32,
+    min_chars: usize,
+    max_chars: usize,
+) -> (f32, usize) {
+    let width = list_width(ui);
+    let chars = (((width - reserve) / 7.0) as usize).clamp(min_chars, max_chars);
+    (width, chars)
+}
+
 /// The status line under the controls row: exactly one
 /// 12px line, allocated whether or not there is text, so
 /// the list top never moves between kinds or load states.

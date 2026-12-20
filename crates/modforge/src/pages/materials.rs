@@ -4,9 +4,9 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    attr_rows, ensure_filtered, kind_controls, kind_status_line, load_prompt, muted_label,
-    muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min,
-    warning_line, App, EntryDoc as _, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
+    attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, load_prompt,
+    muted_label, muted_small, truncate_ellipsis, vscroll_min, warning_line, App, EntryDoc as _,
+    JobMsg, PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -22,37 +22,27 @@ impl App {
             "Browse and edit .mtl materials; pak entries save as a loose copy.",
         );
         kind_controls(ui, |ui| {
-            let mut source = self.materials.source.mod_index();
-            let custom = self.materials.source.custom_label();
-            let picked =
-                self.mod_selector(ui, "materials_mod", &mut source, true, custom.as_deref());
-            if picked {
-                // Selector only picks the source; loading is the
-                // Load button in the list area (or Settings).
-                // The click matters: picking Base game over a
-                // Custom source leaves `source` at None.
-                self.materials.source = super::MaterialsSource::from_mod_index(source);
-            }
-            if ui.button("Open folder…").clicked()
-                && let Some(dir) = pick_folder()
-            {
-                let label = dir.display().to_string();
-                self.materials.pending_source = Some(super::PageSource::Custom(dir.clone()));
-                self.load_materials_from(dir, label);
-            }
-            if ui.button("Open pak/file…").clicked()
-                && let Some(file) = pick_file("Materials", &["pak", "mtl", "zip"])
-            {
-                let label = file.display().to_string();
-                self.materials.pending_source = Some(super::PageSource::Custom(file.clone()));
-                self.load_materials_from(file, label);
-            }
-            search_field(
+            let mods: &[modforge_core::model::ModData] =
+                self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
+            let labels = super::ModSelectorLabels {
+                mod_label: self.t("ui_mod"),
+                base_game: self.t("ui_base_game"),
+                not_found: self.t("ui_mods_not_Found"),
+            };
+            let open = super::kind_toolbar(
                 ui,
+                mods,
+                &labels,
+                &mut self.materials.source,
+                &mut self.materials.pending_source,
                 &mut self.materials.search,
-                "filter path/shader/surface/texture",
-                260.0,
-                Some("materials_search"),
+                &super::KindToolbar {
+                    selector_id: "materials_mod",
+                    search_hint: "filter path/shader/surface/texture",
+                    search_width: 260.0,
+                    search_id: "materials_search",
+                    file_filter: ("Materials", &["pak", "mtl", "zip"]),
+                },
             );
             let selected = self.materials.selected;
             let can_save = selected
@@ -77,6 +67,10 @@ impl App {
             {
                 ui.ctx().copy_text(entry.collected.file.serialize());
                 self.success("Material XML copied.".to_owned());
+            }
+            if let Some(path) = open {
+                let label = path.display().to_string();
+                self.load_materials_from(path, label);
             }
         });
         let status = (!self.materials.source_label.is_empty()).then(|| {
@@ -108,8 +102,7 @@ impl App {
             // page, detail fills the rest. The old fixed 400px
             // list + shrink-wrapped detail jumped around with
             // label lengths and squeezed fields to a few chars.
-            let list_width = (ui.available_width() * 0.42).max(280.0);
-            let label_chars = (((list_width - 90.0) / 7.0) as usize).clamp(16, 80);
+            let (list_width, label_chars) = list_column(ui, 90.0, 16, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);

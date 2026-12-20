@@ -7,10 +7,10 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_rows, kind_controls, kind_status_line, load_prompt, loading_placeholder, mod_folder,
-    muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min,
-    warning_line, App, ConfirmAction, FileDetail, FilePreview, FilesSource, JobMsg, PathBuf,
-    PendingFileWrite, ACCENT, MUTED, WARNING,
+    attr_rows, kind_controls, kind_status_line, list_column, load_prompt, loading_placeholder,
+    mod_folder, muted_label, muted_small, pick_folder, search_field, truncate_ellipsis,
+    vscroll_min, warning_line, App, ConfirmAction, FileDetail, FilePreview, FilesSource, JobMsg,
+    PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -105,36 +105,27 @@ impl App {
             "Browse every file in the paks; preview, edit XML, clone into a mod.",
         );
         kind_controls(ui, |ui| {
-            let mut source = self.files.source.mod_index();
-            let custom = self.files.source.custom_label();
-            let picked = self.mod_selector(ui, "files_mod", &mut source, true, custom.as_deref());
-            if picked {
-                // Selector only picks the source; loading is the
-                // Load button in the list area (or Settings).
-                // The click matters: picking Base game over a
-                // Custom source leaves `source` at None.
-                self.files.source = FilesSource::from_mod_index(source);
-            }
-            if ui.button("Open folder…").clicked()
-                && let Some(dir) = pick_folder()
-            {
-                let label = dir.display().to_string();
-                self.files.pending_source = Some(super::PageSource::Custom(dir.clone()));
-                self.load_files_from(dir, label);
-            }
-            if ui.button("Open pak/file…").clicked()
-                && let Some(file) = pick_file("Files", &["pak", "zip"])
-            {
-                let label = file.display().to_string();
-                self.files.pending_source = Some(super::PageSource::Custom(file.clone()));
-                self.load_files_from(file, label);
-            }
-            search_field(
+            let mods: &[modforge_core::model::ModData] =
+                self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
+            let labels = super::ModSelectorLabels {
+                mod_label: self.t("ui_mod"),
+                base_game: self.t("ui_base_game"),
+                not_found: self.t("ui_mods_not_Found"),
+            };
+            let open = super::kind_toolbar(
                 ui,
+                mods,
+                &labels,
+                &mut self.files.source,
+                &mut self.files.pending_source,
                 &mut self.files.search,
-                "filter path",
-                240.0,
-                Some("files_search"),
+                &super::KindToolbar {
+                    selector_id: "files_mod",
+                    search_hint: "filter path",
+                    search_width: 240.0,
+                    search_id: "files_search",
+                    file_filter: ("Files", &["pak", "zip"]),
+                },
             );
             search_field(
                 ui,
@@ -143,6 +134,10 @@ impl App {
                 150.0,
                 None,
             );
+            if let Some(path) = open {
+                let label = path.display().to_string();
+                self.load_files_from(path, label);
+            }
         });
         let status = (!self.files.source_label.is_empty()).then(|| {
             format!(
@@ -220,11 +215,10 @@ impl App {
         let mut select: Option<usize> = None;
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
-            let list_width = (ui.available_width() * 0.42).max(280.0);
+            let (list_width, label_chars) = list_column(ui, 150.0, 16, 80);
             // Leave room for the trailing source/size label so
             // rows never exceed the fixed list width (the
             // scrollbar used to wander with name lengths).
-            let label_chars = (((list_width - 150.0) / 7.0) as usize).clamp(16, 80);
             ui.vertical(|ui| {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);
