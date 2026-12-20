@@ -6,8 +6,8 @@
 //! are indexed by name+size only; bytes read on play/clone.
 
 use super::{
-    ensure_filtered, kind_controls, kind_status_line, list_column, load_prompt, mod_folder,
-    muted_label, muted_small, pick_folder, truncate_ellipsis, vscroll_min, App, AudioSource,
+    ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui, list_selectable,
+    load_prompt, mod_folder, muted_label, muted_small, pick_folder, vscroll_min, App, AudioSource,
     JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
@@ -107,13 +107,11 @@ impl App {
         // Same two-column layout as Files/ADB: fixed 42% list,
         // detail fills the rest.
         ui.horizontal_top(|ui| {
-            let (list_width, label_chars) = list_column(ui, 190.0, 16, 80);
+            let (list_width, _) = list_column(ui, 190.0, 16, 80);
             // Leave room for the play button + trailing
             // source/size label so rows never exceed the fixed
             // list width (scrollbar stays put).
-            ui.vertical(|ui| {
-                ui.set_width(list_width);
-                ui.set_max_width(list_width);
+            list_column_ui(ui, list_width, |ui| {
                 let entries = &self.audio.entries;
                 let selected = self.audio.selected;
                 let playing = &self.audio.playing;
@@ -154,15 +152,12 @@ impl App {
                                 if ui.button(if is_playing { "♪" } else { "▶" }).clicked() {
                                     play = Some(idx);
                                 }
-                                if ui
-                                    .selectable_label(
-                                        selected == Some(idx),
-                                        &*truncate_ellipsis(
-                                            entry.inner.as_str().into(),
-                                            label_chars,
-                                            label_chars,
-                                        ),
-                                    )
+                                if list_selectable(
+                                    ui,
+                                    selected == Some(idx),
+                                    &entry.inner,
+                                    list_width - 190.0,
+                                )
                                     .on_hover_text(location)
                                     .clicked()
                                 {

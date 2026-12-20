@@ -4,9 +4,9 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, load_prompt,
-    muted_label, muted_small, truncate_ellipsis, vscroll_min, warning_line, App, EntryDoc as _,
-    JobMsg, PathBuf, ACCENT, MUTED, WARNING,
+    attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui,
+    list_selectable, load_prompt, muted_label, muted_small, vscroll_min, warning_line, App,
+    EntryDoc as _, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -102,10 +102,8 @@ impl App {
             // page, detail fills the rest. The old fixed 400px
             // list + shrink-wrapped detail jumped around with
             // label lengths and squeezed fields to a few chars.
-            let (list_width, label_chars) = list_column(ui, 90.0, 16, 80);
-            ui.vertical(|ui| {
-                ui.set_width(list_width);
-                ui.set_max_width(list_width);
+            let (list_width, _) = list_column(ui, 90.0, 16, 80);
+            list_column_ui(ui, list_width, |ui| {
                 let entries = &self.materials.entries;
                 let selected = self.materials.selected;
                 let indices: &[usize] = self
@@ -138,11 +136,12 @@ impl App {
                             let entry = &entries[idx];
                             ui.horizontal(|ui| {
                                 let full = &entry.collected.inner;
-                                if ui
-                                    .selectable_label(
-                                        selected == Some(idx),
-                                        &*truncate_ellipsis(full.into(), label_chars, label_chars),
-                                    )
+                                if list_selectable(
+                                    ui,
+                                    selected == Some(idx),
+                                    full,
+                                    list_width - 90.0,
+                                )
                                     .on_hover_text(full.as_str())
                                     .clicked()
                                 {

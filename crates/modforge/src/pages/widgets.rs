@@ -178,6 +178,100 @@ pub fn list_column(
     (width, chars)
 }
 
+/// Fixed-width list column: allocates exactly `width`
+/// (same `list_width` math on every page/kind) and clips
+/// content to it, so a long row name can never widen the
+/// column and push the detail pane around. Plain
+/// `ui.vertical` + `set_width` did not enforce this: a
+/// selectable label wider than the column expanded it.
+pub fn list_column_ui<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let height = ui.available_height();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_width(width);
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            let clip = ui.max_rect().intersect(ui.clip_rect());
+            ui.set_clip_rect(clip);
+            body(ui)
+        },
+    )
+    .inner
+}
+
+/// One list row label in exactly `width` px: text is
+/// truncated with an ellipsis by pixel width (character
+/// budgets misjudge proportional fonts and long names
+/// widened the list), full text stays on hover at the
+/// call site. Selected/hover painting matches
+/// `selectable_label`.
+pub fn list_selectable(
+    ui: &mut egui::Ui,
+    selected: bool,
+    text: &str,
+    width: f32,
+) -> egui::Response {
+    let font = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(14.0));
+    list_selectable_font(ui, selected, text, width, font, TEXT)
+}
+
+pub fn list_selectable_font(
+    ui: &mut egui::Ui,
+    selected: bool,
+    text: &str,
+    width: f32,
+    font: egui::FontId,
+    color: egui::Color32,
+) -> egui::Response {
+    let width = width.min(ui.available_width()).max(0.0);
+    let height = (font.size + 8.0).max(22.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, selected);
+        if selected || response.hovered() {
+            ui.painter()
+                .rect_filled(rect, visuals.corner_radius, visuals.bg_fill);
+        }
+        let mut job = egui::text::LayoutJob {
+            wrap: egui::text::TextWrapping {
+                max_width: (width - 8.0).max(0.0),
+                max_rows: 1,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            },
+            ..Default::default()
+        };
+        job.append(
+            text,
+            0.0,
+            egui::text::TextFormat {
+                font_id: font,
+                color: if selected {
+                    visuals.text_color()
+                } else {
+                    color
+                },
+                ..Default::default()
+            },
+        );
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let pos = egui::pos2(rect.min.x + 4.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, color);
+    }
+    response
+}
+
 /// The status line under the controls row: exactly one
 /// 12px line, allocated whether or not there is text, so
 /// the list top never moves between kinds or load states.

@@ -1,8 +1,9 @@
 //! loadouts page.
 
 use super::{
-    card, combo_value, invalid_mod_ids, mods_dir, muted_label, page_header, primary_button,
-    section_label, vscroll, write_mod_order, App, LoadoutSlot, ModData,
+    card, combo_value, invalid_mod_ids, list_column_ui, list_selectable, mods_dir, muted_label,
+    page_header, primary_button, section_label, vscroll, write_mod_order, App, LoadoutSlot,
+    ModData,
 };
 
 impl App {
@@ -20,13 +21,13 @@ impl App {
         selected: &mut Option<String>,
     ) -> Option<String> {
         let mut double_clicked = None;
-        ui.vertical(|ui| {
-            ui.set_width(width);
+        list_column_ui(ui, width, |ui| {
             section_label(ui, title);
             vscroll(id_salt, height).show(ui, |ui| {
                 for (id, name) in rows {
                     let is_selected = selected.as_deref() == Some(*id);
-                    let resp = ui.selectable_label(is_selected, format!("{name} ({id})"));
+                    let resp =
+                        list_selectable(ui, is_selected, &format!("{name} ({id})"), width - 16.0);
                     if resp.clicked() {
                         *selected = Some((*id).to_owned());
                     }

@@ -2,10 +2,10 @@
 
 use super::{
     combo_value, ensure_filtered, entity_form, kind_controls, kind_status_line, kind_warning_line,
-    list_column, list_width, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
-    primary_button, search_field, truncate_ellipsis, vscroll_min, warning_line, App, JobMsg,
-    PathBuf, ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED,
-    SUCCESS, TEXT, WARNING,
+    list_column, list_column_ui, list_selectable, list_width, load_prompt, loading_prompt,
+    mod_folder, muted_label, muted_small, primary_button, search_field, truncate_ellipsis,
+    vscroll_min, warning_line, App, JobMsg, PathBuf, ScriptsAfterLoad, ScriptsSource, ScriptsState,
+    ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -172,10 +172,8 @@ impl App {
             // Left picker column with a bounded width, like the items
             // page: long .pak paths used to expand the scroll area
             // and push the editor off-screen (horizontal page scroll).
-            let (list_width, label_chars) = list_column(ui, 0.0, 24, 80);
-            ui.vertical(|ui| {
-                ui.set_width(list_width);
-                ui.set_max_width(list_width);
+            let (list_width, _) = list_column(ui, 0.0, 24, 80);
+            list_column_ui(ui, list_width, |ui| {
                 // Load button in the list area, like
                 // Materials/Files/ADB/Audio — not spanning
                 // both columns.
@@ -208,11 +206,8 @@ impl App {
                             };
                             let selected = self.scripts.selected == Some(i);
                             let full = format!("{}{tag}", script.inner);
-                            let label =
-                                truncate_ellipsis(full.as_str().into(), label_chars, label_chars);
-                            if ui
-                                .selectable_label(selected, &*label)
-                                .on_hover_text(full)
+                            if list_selectable(ui, selected, &full, list_width)
+                                .on_hover_text(full.clone())
                                 .clicked()
                             {
                                 open = Some(i);
@@ -617,9 +612,7 @@ impl App {
             // Scripts tab and Materials/Files/ADB/Audio.
             let list_width = list_width(ui);
             let mut load_clicked = false;
-            ui.vertical(|ui| {
-                ui.set_width(list_width);
-                ui.set_max_width(list_width);
+            list_column_ui(ui, list_width, |ui| {
                 let note = "Nothing loads by itself — Load entities when ready.";
                 if self.scripts.entities_gate.is_loading()
                     || self.scripts.load_gate.is_loading()
@@ -689,10 +682,8 @@ impl App {
         ui.horizontal_top(|ui| {
             // Bounded left picker column, same as scripts/items:
             // long names must not push the detail column off-screen.
-            let (list_width, label_chars) = list_column(ui, 0.0, 24, 80);
-            ui.vertical(|ui| {
-                ui.set_width(list_width);
-                ui.set_max_width(list_width);
+            let (list_width, _) = list_column(ui, 0.0, 24, 80);
+            list_column_ui(ui, list_width, |ui| {
                 if entities.is_empty() {
                     muted_label(ui, "No .ent entities in this mod yet");
                 }
@@ -713,10 +704,7 @@ impl App {
                             };
                             let selected = *entity_selected == Some(i);
                             let full = format!("{}{tag}", ent.name);
-                            let label =
-                                truncate_ellipsis(full.as_str().into(), label_chars, label_chars);
-                            if ui
-                                .selectable_label(selected, &*label)
+                            if list_selectable(ui, selected, &full, list_width)
                                 .on_hover_text(format!("{}\n{}", ent.inner, full))
                                 .clicked()
                             {

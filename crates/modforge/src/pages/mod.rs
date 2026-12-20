@@ -43,11 +43,11 @@ mod widgets;
 pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, danger_button, ensure_filtered, entity_form, form_row,
     grid_row, header, kind_controls, kind_status_line, kind_warning_line, language_selector,
-    list_column, list_width, load_prompt, loading_placeholder, loading_prompt, muted_label,
-    muted_small, page_header, path_edit_row, path_pick_button, pick_file, pick_folder,
-    primary_button, primary_button_sized, related_row, removable_list, search_field, section_label,
-    truncate_ellipsis, undo_redo_buttons, vscroll, vscroll_min, warning_line, wide_text, PathPick,
-    CFG_RED,
+    list_column, list_column_ui, list_selectable, list_selectable_font, list_width, load_prompt,
+    loading_placeholder, loading_prompt, muted_label, muted_small, page_header, path_edit_row,
+    path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
+    removable_list, search_field, section_label, truncate_ellipsis, undo_redo_buttons, vscroll,
+    vscroll_min, warning_line, wide_text, PathPick, CFG_RED,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,

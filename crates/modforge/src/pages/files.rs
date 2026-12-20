@@ -7,10 +7,10 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_rows, kind_controls, kind_status_line, list_column, load_prompt, loading_placeholder,
-    mod_folder, muted_label, muted_small, pick_folder, search_field, truncate_ellipsis,
-    vscroll_min, warning_line, App, ConfirmAction, FileDetail, FilePreview, FilesSource, JobMsg,
-    PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
+    attr_rows, kind_controls, kind_status_line, list_column, list_column_ui, list_selectable,
+    load_prompt, loading_placeholder, mod_folder, muted_label, muted_small, pick_folder,
+    search_field, vscroll_min, warning_line, App, ConfirmAction, FileDetail, FilePreview,
+    FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -215,13 +215,11 @@ impl App {
         let mut select: Option<usize> = None;
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
-            let (list_width, label_chars) = list_column(ui, 150.0, 16, 80);
+            let (list_width, _) = list_column(ui, 150.0, 16, 80);
             // Leave room for the trailing source/size label so
             // rows never exceed the fixed list width (the
             // scrollbar used to wander with name lengths).
-            ui.vertical(|ui| {
-                ui.set_width(list_width);
-                ui.set_max_width(list_width);
+            list_column_ui(ui, list_width, |ui| {
                 let entries = &self.files.entries;
                 let selected = self.files.selected;
                 let indices: &[usize] = self
@@ -254,15 +252,12 @@ impl App {
                             let entry = &entries[idx];
                             ui.horizontal(|ui| {
                                 let full = entry.location();
-                                if ui
-                                    .selectable_label(
-                                        selected == Some(idx),
-                                        &*truncate_ellipsis(
-                                            entry.inner.as_str().into(),
-                                            label_chars,
-                                            label_chars,
-                                        ),
-                                    )
+                                if list_selectable(
+                                    ui,
+                                    selected == Some(idx),
+                                    &entry.inner,
+                                    list_width - 150.0,
+                                )
                                     .on_hover_text(full)
                                     .clicked()
                                 {

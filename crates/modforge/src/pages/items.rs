@@ -1,12 +1,12 @@
 //! items page.
 
 use super::{
-    combo_value, danger_button, icon_rgba_by_id, kind_controls, kind_status_line, list_width,
-    load_prompt, loading_placeholder, loading_prompt, mod_folder, muted_label, muted_small,
-    related_row, related_section, search_field, section_label, small_hover_button,
-    starting_inventory_read, starting_inventory_write, truncate_ellipsis, vscroll_min, App,
-    AttrLink, BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ModItem,
-    Modal, RelationCache, ACCENT, MUTED, WARNING,
+    combo_value, danger_button, icon_rgba_by_id, kind_controls, kind_status_line, list_column_ui,
+    list_selectable, list_width, load_prompt, loading_placeholder, loading_prompt, mod_folder,
+    muted_label, muted_small, related_row, related_section, search_field, section_label,
+    small_hover_button, starting_inventory_read, starting_inventory_write, truncate_ellipsis,
+    vscroll_min, App, AttrLink, BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry,
+    JobMsg, ModItem, Modal, RelationCache, ACCENT, MUTED, WARNING,
 };
 
 /// Classify an item attribute value as a clickable Browser
@@ -141,9 +141,7 @@ impl App {
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
             let list_width = list_width(ui);
-            ui.vertical(|ui| {
-                ui.set_width(list_width);
-                ui.set_max_width(list_width);
+            list_column_ui(ui, list_width, |ui| {
                 {
                     if !source_loaded {
                         let note = self.t("ui_items_not_loaded");
@@ -182,7 +180,7 @@ impl App {
                                         item.entry.class,
                                         item.display_label_ref()
                                     );
-                                    let label = truncate_ellipsis(text.into(), 52, 52).into_owned();
+                                    let label = text;
                                     (selected, label, item.icon_id_ref().map(str::to_owned))
                                 };
                                 ui.horizontal(|ui| {
@@ -194,7 +192,9 @@ impl App {
                                     } else {
                                         ui.add_space(24.0);
                                     }
-                                    if ui.selectable_label(selected, label).clicked() {
+                                    if list_selectable(ui, selected, &label, list_width - 28.0)
+                                        .clicked()
+                                    {
                                         clicked = Some(idx);
                                     }
                                 });
