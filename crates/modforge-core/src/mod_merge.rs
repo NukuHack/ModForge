@@ -141,6 +141,82 @@ pub struct AdbEntryDiff {
     pub sides: Vec<AdbSide>,
 }
 
+/// Why an entry/attribute is missing from one mod. Every
+/// deletion/absence in a smart `.adb` merge is recorded
+/// explicitly (merge view + provenance), never silently
+/// hidden — including absences in entries all present mods
+/// agreed on, which otherwise would not be listed at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdbDeletionKind {
+    /// Attribute present in vanilla, removed by this mod.
+    AttributeRemoved { vanilla_value: String },
+    /// Entry/attribute absent in this mod, present in
+    /// vanilla and/or other mods. Absence is not treated
+    /// as a deletion (older base), so the merged file
+    /// keeps it — but it is still listed with the reason.
+    Absent {
+        in_vanilla: bool,
+        present_in: Vec<usize>,
+    },
+}
+
+/// One explicit deletion/absence record for the merge view
+/// and `merge-provenance.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdbDeletion {
+    /// Entry title, e.g. `Group Door fragment guid:{1}` or
+    /// `Group Door @Tags` for an attribute.
+    pub title: String,
+    /// Mod the entry/attribute is missing from.
+    pub mod_index: usize,
+    pub kind: AdbDeletionKind,
+    /// True only when the merged result actually deletes it
+    /// (an attribute removal that won); absences are kept.
+    pub merged_deleted: bool,
+}
+
+impl AdbDeletion {
+    /// Human-readable reason + outcome, with mod indices
+    /// resolved through `label`.
+    pub fn describe(&self, label: impl Fn(usize) -> String) -> String {
+        let who = label(self.mod_index);
+        match &self.kind {
+            AdbDeletionKind::AttributeRemoved { vanilla_value } => format!(
+                "{}: attribute removed by {who} (vanilla value {vanilla_value:?}); merged: {}",
+                self.title,
+                if self.merged_deleted {
+                    "deleted"
+                } else {
+                    "kept (another side or your pick wins)"
+                }
+            ),
+            AdbDeletionKind::Absent {
+                in_vanilla,
+                present_in,
+            } => {
+                let present: Vec<String> = present_in.iter().map(|mi| label(*mi)).collect();
+                let present = if present.is_empty() {
+                    "no other mod".to_owned()
+                } else {
+                    present.join(", ")
+                };
+                if *in_vanilla {
+                    format!(
+                        "{}: absent in {who} but present in vanilla (and {present}); \
+                         absence is not treated as a deletion (older base?) — merged keeps it",
+                        self.title
+                    )
+                } else {
+                    format!(
+                        "{}: absent in {who}, present in {present} (not in vanilla); merged keeps it",
+                        self.title
+                    )
+                }
+            }
+        }
+    }
+}
+
 /// Per-file `.adb` 3-way diff: vanilla | mod A | mod B | …
 #[derive(Debug, Clone)]
 pub struct AdbFileDiff {
@@ -149,6 +225,8 @@ pub struct AdbFileDiff {
     /// A vanilla copy was found in the game Data folder/paks.
     pub vanilla_found: bool,
     pub entries: Vec<AdbEntryDiff>,
+    /// Every deletion/absence, each with its reason.
+    pub deletions: Vec<AdbDeletion>,
     /// Entries every mod agreed on (not listed).
     pub agreed: usize,
     /// Merged result equals vanilla: the merged mod would do
@@ -1271,6 +1349,7 @@ fn run<S: std::hash::BuildHasher>(
                             dest: dest_s.clone(),
                             vanilla_found: true,
                             entries: Vec::new(),
+                            deletions: Vec::new(),
                             agreed: db.fragment_count(),
                             identical_to_vanilla: true,
                         });
@@ -1340,9 +1419,18 @@ fn run<S: std::hash::BuildHasher>(
                                 "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
                             ));
                         }
+                        let n_deletions = diff.deletions.len();
+                        // Every deletion/absence in provenance,
+                        // each with its reason and outcome.
+                        for deletion in &diff.deletions {
+                            r.loose_notes.push(format!(
+                                "adb deletion: {dest_s} — {}",
+                                deletion.describe(|mi| mods[mi].id.clone())
+                            ));
+                        }
                         r.adb_diffs.push(diff);
                         r.loose_notes.push(format!(
-                            "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked)",
+                            "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked, {n_deletions} deletion(s)/absence(s) listed above)",
                             dbs.iter()
                                 .map(|(mi, _)| mods[*mi].id.as_str())
                                 .collect::<Vec<_>>()
@@ -1599,11 +1687,43 @@ struct AdbMerge<'a, S: std::hash::BuildHasher> {
     choices: &'a HashMap<ConflictKey, Choice, S>,
     conflicts: Vec<Conflict>,
     entries: Vec<AdbEntryDiff>,
+    deletions: Vec<AdbDeletion>,
+    /// Mods shipping this file (absence scope for whole
+    /// groups/blends/SubADBs).
+    file_mods: Vec<usize>,
+    /// Mods that have the current fragment container
+    /// (absence scope while `merge_fragments` picks).
+    absent_scope: Vec<usize>,
     agreed: usize,
     vanilla_found: bool,
 }
 
 impl<S: std::hash::BuildHasher> AdbMerge<'_, S> {
+    /// Record every mod in `scope` that lacks `title`
+    /// (present in `present`, vanilla included as
+    /// [`VANILLA`]) as an explicit absence with reason.
+    fn note_absent(&mut self, title: &str, present: &[usize], scope: &[usize]) {
+        let in_vanilla = present.contains(&VANILLA);
+        let present_in: Vec<usize> = present
+            .iter()
+            .copied()
+            .filter(|mi| *mi != VANILLA)
+            .collect();
+        for mi in scope {
+            if !present.contains(mi) {
+                self.deletions.push(AdbDeletion {
+                    title: title.to_owned(),
+                    mod_index: *mi,
+                    kind: AdbDeletionKind::Absent {
+                        in_vanilla,
+                        present_in: present_in.clone(),
+                    },
+                    merged_deleted: false,
+                });
+            }
+        }
+    }
+
     /// 3-way pick over `vals` (mod, value, summary), where a
     /// [`VANILLA`] side, when present, is the base: identical
     /// values pass, a recorded choice wins, one distinct
@@ -1620,6 +1740,13 @@ impl<S: std::hash::BuildHasher> AdbMerge<'_, S> {
         let mods: Vec<&(usize, T, String)> =
             vals.iter().filter(|(m, _, _)| *m != VANILLA).collect();
         let vanilla = vals.iter().find(|(m, _, _)| *m == VANILLA);
+        // Explicit absence records for container mods that
+        // lack this entry, even when present mods agree.
+        if !self.absent_scope.is_empty() {
+            let present: Vec<usize> = vals.iter().map(|(m, _, _)| *m).collect();
+            let scope = self.absent_scope.clone();
+            self.note_absent(title, &present, &scope);
+        }
         let first = mods
             .first()
             .map_or_else(|| vals[0].1.clone(), |v| v.1.clone());
@@ -1760,6 +1887,36 @@ impl<S: std::hash::BuildHasher> AdbMerge<'_, S> {
                 }
                 picked
             };
+            // Every attribute deletion/absence explicit:
+            // removed vs vanilla, or absent while another
+            // mod (or vanilla) carries it.
+            let vanilla_value = vals
+                .iter()
+                .find(|(m, _, _)| *m == VANILLA)
+                .and_then(|(_, v, _)| v.clone());
+            let present_in: Vec<usize> = present.iter().map(|(m, _, _)| *m).collect();
+            for (mi, v, _) in &vals {
+                if *mi == VANILLA || v.is_some() {
+                    continue;
+                }
+                let kind = match &vanilla_value {
+                    Some(vanilla_value) => AdbDeletionKind::AttributeRemoved {
+                        vanilla_value: vanilla_value.clone(),
+                    },
+                    None if !present_in.is_empty() => AdbDeletionKind::Absent {
+                        in_vanilla: false,
+                        present_in: present_in.clone(),
+                    },
+                    None => continue,
+                };
+                self.deletions.push(AdbDeletion {
+                    title: format!("{title} @{name}"),
+                    mod_index: *mi,
+                    merged_deleted: matches!(kind, AdbDeletionKind::AttributeRemoved { .. })
+                        && value.is_none(),
+                    kind,
+                });
+            }
             out.push((name, value));
         }
         out
@@ -1954,7 +2111,15 @@ fn merge_fragments<S: std::hash::BuildHasher>(
             ));
         }
     }
-    order
+    // Absence scope: mods that have this container at all.
+    // A mod lacking the whole group/blend is recorded once
+    // at that level instead of per fragment.
+    ctx.absent_scope = per_mod
+        .iter()
+        .map(|(mi, _)| *mi)
+        .filter(|mi| *mi != VANILLA)
+        .collect();
+    let out = order
         .into_iter()
         .map(|key| {
             let vals = by_key.remove(&key).expect("key from order");
@@ -1964,7 +2129,9 @@ fn merge_fragments<S: std::hash::BuildHasher>(
                 &vals,
             )
         })
-        .collect()
+        .collect();
+    ctx.absent_scope.clear();
+    out
 }
 
 fn union_unknown(
@@ -2127,10 +2294,17 @@ fn merge_blend<S: std::hash::BuildHasher>(
             }
         }
     }
+    let blend_scope: Vec<usize> = per_mod
+        .iter()
+        .map(|(mi, _)| *mi)
+        .filter(|mi| *mi != VANILLA)
+        .collect();
     let variants = order
         .into_iter()
         .map(|key| {
             let vals = by_key.remove(&key).expect("key from order");
+            let present: Vec<usize> = vals.iter().map(|(mi, _)| *mi).collect();
+            ctx.note_absent(&format!("{title} variant {key}"), &present, &blend_scope);
             merge_variant(
                 ctx,
                 &format!("{subkey}|variant:{key}"),
@@ -2231,6 +2405,13 @@ fn merge_adb<S: std::hash::BuildHasher>(
         choices,
         conflicts: Vec::new(),
         entries: Vec::new(),
+        deletions: Vec::new(),
+        file_mods: dbs
+            .iter()
+            .map(|(mi, _)| *mi)
+            .filter(|mi| *mi != VANILLA)
+            .collect(),
+        absent_scope: Vec::new(),
         agreed: 0,
         vanilla_found: vanilla.is_some(),
     };
@@ -2327,6 +2508,9 @@ fn merge_adb<S: std::hash::BuildHasher>(
                 split_attrs(merged_attrs, &mut [], &mut list.extra_attrs);
                 for id in order {
                     let vals = by_id.remove(&id).expect("id from order");
+                    let present: Vec<usize> = vals.iter().map(|(mi, _)| *mi).collect();
+                    let scope = ctx.file_mods.clone();
+                    ctx.note_absent(&format!("Group {id}"), &present, &scope);
                     let group = merge_group(&mut ctx, &id, &vals);
                     n_groups += 1;
                     n_fragments += group
@@ -2390,6 +2574,14 @@ fn merge_adb<S: std::hash::BuildHasher>(
                 split_attrs(merged_attrs, &mut [], &mut list.extra_attrs);
                 for key in order {
                     let vals = by_key.remove(&key).expect("key from order");
+                    let present: Vec<usize> = vals.iter().map(|(mi, _)| *mi).collect();
+                    let scope = ctx.file_mods.clone();
+                    let first = vals[0].1[0];
+                    ctx.note_absent(
+                        &format!("Blend {} \u{2192} {}", first.from, first.to),
+                        &present,
+                        &scope,
+                    );
                     let blend = merge_blend(&mut ctx, &vals);
                     n_blends += 1;
                     n_fragments += blend
@@ -2452,6 +2644,9 @@ fn merge_adb<S: std::hash::BuildHasher>(
                 split_attrs(merged_attrs, &mut [], &mut list.extra_attrs);
                 for key in order {
                     let vals = by_file.remove(&key).expect("key from order");
+                    let present: Vec<usize> = vals.iter().map(|(mi, _)| *mi).collect();
+                    let scope = ctx.file_mods.clone();
+                    ctx.note_absent(&format!("SubADB {key}"), &present, &scope);
                     list.sub_dbs.push(merge_sub_adb(&mut ctx, &vals));
                 }
                 list.extra_children = union_unknown(lists.iter().map(|(_, lists)| {
@@ -2466,10 +2661,20 @@ fn merge_adb<S: std::hash::BuildHasher>(
         }
     }
     conflicts.append(&mut ctx.conflicts);
+    // Duplicate parents (same group twice in one mod) can
+    // record the same absence twice; list each once.
+    let mut seen_deletions: HashSet<String> = HashSet::new();
+    ctx.deletions.retain(|d| {
+        seen_deletions.insert(format!(
+            "{}|{}|{}|{:?}",
+            d.title, d.mod_index, d.merged_deleted, d.kind
+        ))
+    });
     let diff = AdbFileDiff {
         dest: dest_s.to_owned(),
         vanilla_found: vanilla.is_some(),
         entries: ctx.entries,
+        deletions: ctx.deletions,
         agreed: ctx.agreed,
         identical_to_vanilla: vanilla.is_some_and(|v| *v == out),
     };

@@ -579,6 +579,15 @@ entry, bulk "accept all auto" / "take this file from …" too),
 and distinct changes from several mods are the conflicts you
 pick. A fragment one mod lacks is not a deletion (mods are
 often full copies from an older game version), so it stays.
+Deletions are explicit, never silently hidden: an attribute
+a mod removed vs vanilla and every entry/attribute absent
+in a mod (vs vanilla or another mod) is shown in its column
+("deleted — attribute removed by …" / "absent in …"), listed
+under the entries with its reason and merged outcome
+(deleted vs kept), and written to `merge-provenance.txt`.
+The entry list is flattened into the page scroll (no nested
+box): the page scrolls as a whole, shift+scroll moves the
+columns sideways.
 Without a vanilla copy the view degrades to mod-against-mod.
 If the merged file ends up identical to vanilla, a warning
 says it changes nothing in game.

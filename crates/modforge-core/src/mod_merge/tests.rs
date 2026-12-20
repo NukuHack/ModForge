@@ -923,3 +923,98 @@ fn adb_three_way_vanilla_base_auto_and_conflict() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn adb_deletions_and_absences_explicit_with_reason() {
+    // a removes the root TagDef attribute (vanilla has it,
+    // b keeps it: auto-removal); b lacks fragment {2}
+    // (older base; a and vanilla have it: absence, kept).
+    // Both must be listed with reason in the diff and in
+    // merge provenance, never silently hidden.
+    let dir = crate::util::temp_dir("merge-adb-deletions");
+    let game = dir.to_string_lossy().into_owned();
+    let frag = |guid: &str, anim: &str| {
+        format!(
+            r#"<Fragment GUID="{guid}"><AnimLayer><Animation name="{anim}"/></AnimLayer></Fragment>"#
+        )
+    };
+    let vanilla = format!(
+        "<AnimDB FragDef=\"f.xml\" TagDef=\"t.xml\"><FragmentList><Door>{}{}</Door></FragmentList></AnimDB>",
+        frag("{1}", "one"),
+        frag("{2}", "two")
+    );
+    std::fs::create_dir_all(dir.join("Data")).unwrap();
+    crate::pak::write_pak(
+        &dir.join("Data/Animations.pak"),
+        &[("Animations/db.adb".into(), vanilla.into_bytes())],
+    )
+    .unwrap();
+    let a_db = format!(
+        "<AnimDB FragDef=\"f.xml\"><FragmentList><Door>{}{}</Door></FragmentList></AnimDB>",
+        frag("{1}", "one"),
+        frag("{2}", "two")
+    );
+    let b_db = format!(
+        "<AnimDB FragDef=\"f.xml\" TagDef=\"t.xml\"><FragmentList><Door>{}</Door></FragmentList></AnimDB>",
+        frag("{1}", "one")
+    );
+    let (a, b, _) = loose_mods(
+        &dir,
+        &[
+            ("a", "Data/Animations/db.adb", a_db.as_bytes()),
+            ("b", "Data/Animations/db.adb", b_db.as_bytes()),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    let diff = &p.adb_diffs[0];
+    let removed = diff
+        .deletions
+        .iter()
+        .find(|d| matches!(d.kind, AdbDeletionKind::AttributeRemoved { .. }))
+        .expect("attribute removal recorded");
+    assert_eq!(removed.title, "AnimDB @TagDef");
+    assert_eq!(removed.mod_index, 0);
+    assert!(removed.merged_deleted, "auto-removal deletes: {removed:?}");
+    let absent = diff
+        .deletions
+        .iter()
+        .find(|d| d.title.contains("{2}"))
+        .expect("fragment absence recorded");
+    assert_eq!(absent.mod_index, 1);
+    assert!(!absent.merged_deleted);
+    assert!(
+        matches!(
+            &absent.kind,
+            AdbDeletionKind::Absent {
+                in_vanilla: true,
+                ..
+            }
+        ),
+        "{absent:?}"
+    );
+    let out = build(&mods, &game, &HashMap::new(), &meta()).unwrap();
+    for want in [
+        "adb deletion:",
+        "AnimDB @TagDef: attribute removed by a",
+        "merged: deleted",
+        "absent in b but present in vanilla",
+        "merged keeps it",
+        "deletion(s)/absence(s) listed above",
+    ] {
+        assert!(
+            out.provenance.contains(want),
+            "missing {want:?}:\n{}",
+            out.provenance
+        );
+    }
+    // Merged output: TagDef gone, fragment {2} kept.
+    let folder = dir.join("Mods/merged");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    let text = std::fs::read_to_string(folder.join("Data/Animations/db.adb")).unwrap();
+    assert!(!text.contains("TagDef"), "{text}");
+    assert!(text.contains("\"two\""), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

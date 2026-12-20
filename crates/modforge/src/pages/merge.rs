@@ -67,46 +67,115 @@ fn adb_columns(diff: &mm::AdbFileDiff, label_count: usize) -> Vec<AdbColumn> {
     columns
 }
 
-/// Wrapped lines a token summary needs in a column of
-/// `width` at 13px monospace (~7.9px per char), with slack
-/// for wrapping at token boundaries instead of mid-token.
-fn adb_token_lines(summary: &str, width: f32) -> usize {
-    let chars_per_line = ((width - 20.0) / 7.9).floor().max(12.0) as usize;
-    let chars = summary.chars().count();
-    chars.div_ceil(chars_per_line) + 1
+/// Wrapped lines `text` needs in `width` at roughly
+/// `char_w` px per char (proportional text estimate; token
+/// summaries use exact galley layout instead).
+fn adb_wrapped_lines(text: &str, width: f32, char_w: f32) -> usize {
+    let chars_per_line = ((width / char_w).floor().max(8.0)) as usize;
+    text.chars().count().max(1).div_ceil(chars_per_line)
 }
 
-/// Estimated row height for variable-height virtualization:
-/// title + tallest column cell + separator. Generous, so
-/// rendered content does not overflow into the next row.
-fn adb_entry_height(entry: &mm::AdbEntryDiff, columns: &[AdbColumn]) -> f32 {
-    const LINE: f32 = 19.0;
+/// Explicit absence note for a mod column with no side.
+fn adb_absent_note(label: &str) -> String {
+    format!(
+        "\u{2715} absent in {label} \u{2014} entry not in this mod (older base?); \
+         absence is not a deletion, merged keeps it"
+    )
+}
+
+/// Explicit deletion note for a removed attribute side.
+fn adb_removed_note(label: &str) -> String {
+    format!("\u{2715} deleted \u{2014} attribute removed by {label}")
+}
+
+/// Row height estimate for virtualization offsets: title +
+/// tallest column cell + separator. Token summaries use
+/// exact galley height via `token_height` (same layout job
+/// the cell renders); headers/notes are estimated with
+/// slack. Visible rows render at natural height, so an
+/// estimate error only shifts spacers, never clips.
+fn adb_entry_height(
+    entry: &mm::AdbEntryDiff,
+    columns: &[AdbColumn],
+    labels: &[String],
+    token_height: &mut impl FnMut(&str, f32) -> f32,
+) -> f32 {
+    const SPACING: f32 = 8.0; // style item_spacing.y
+    const HEADER_LINE: f32 = 22.0;
+    const NOTE_LINE: f32 = 19.0;
+    let total_width: f32 = columns.iter().map(|c| c.width).sum::<f32>()
+        + ADB_COL_GAP * columns.len().saturating_sub(1) as f32;
     let mut tallest = 0.0f32;
     for column in columns {
-        // Header line (name + change badge).
-        let mut cell = 26.0;
+        let inner = column.width - 16.0;
+        // Frame inner margin (6 top + 6 bottom).
+        let mut cell = 12.0;
         match column.mod_index {
             None => {
+                cell += HEADER_LINE + SPACING;
                 cell += match &entry.vanilla {
-                    Some(summary) => adb_token_lines(summary, column.width) as f32 * LINE,
-                    None => LINE,
+                    Some(summary) => token_height(summary, column.width),
+                    None => NOTE_LINE * 2.0,
                 };
             }
-            Some(mi) => match entry.sides.iter().find(|side| side.mod_index == mi) {
-                None => cell += LINE,
-                Some(side) if side.change == AdbChange::Unchanged => {
-                    // Keep radio + collapsed "= same as vanilla".
-                    cell += 24.0 + LINE;
+            Some(mi) => {
+                let label = labels.get(mi).map_or("?", String::as_str);
+                let side = entry.sides.iter().find(|side| side.mod_index == mi);
+                let badge = side.map_or("", |side| side.change.label());
+                let header_lines =
+                    adb_wrapped_lines(&format!("{label} {badge}"), inner, 7.5).max(1);
+                cell += header_lines as f32 * HEADER_LINE + SPACING;
+                match side {
+                    None => {
+                        cell += adb_wrapped_lines(&adb_absent_note(label), inner, 6.8) as f32
+                            * NOTE_LINE;
+                    }
+                    Some(side) => {
+                        // Keep radio.
+                        cell += 22.0 + SPACING;
+                        cell += match side.change {
+                            AdbChange::Unchanged => NOTE_LINE,
+                            AdbChange::Removed => {
+                                adb_wrapped_lines(&adb_removed_note(label), inner, 6.8) as f32
+                                    * NOTE_LINE
+                                    + SPACING
+                                    + token_height(&side.summary, column.width)
+                            }
+                            _ => token_height(&side.summary, column.width),
+                        };
+                    }
                 }
-                Some(side) => {
-                    cell += 24.0 + adb_token_lines(&side.summary, column.width) as f32 * LINE;
-                }
-            },
+            }
         }
         tallest = tallest.max(cell);
     }
-    // Title row + cell frame padding + separator.
-    (30.0 + tallest + 22.0).max(118.0)
+    let title_lines = adb_wrapped_lines(&entry.title, (total_width - 120.0).max(120.0), 8.4);
+    let title = title_lines as f32 * HEADER_LINE;
+    // Title + spacing + cells + separator + slack.
+    (title + SPACING + tallest + 17.0 + 6.0).max(118.0)
+}
+
+/// Rows intersecting `[view_min, view_max]` in content
+/// coordinates, given cumulative row `offsets`
+/// (`offsets.len() == rows + 1`). Flattened virtualization:
+/// the page scrolls as a whole, only rows near the page
+/// viewport render, spacers stand in for the rest.
+fn adb_visible_range(offsets: &[f32], view_min: f32, view_max: f32) -> (usize, usize) {
+    let rows = offsets.len().saturating_sub(1);
+    let first = offsets
+        .partition_point(|&y| y < view_min)
+        .saturating_sub(1)
+        .min(rows);
+    let last = offsets.partition_point(|&y| y < view_max).min(rows);
+    (first, last.max(first))
+}
+
+/// Height of one deletion/absence line of `chars` chars
+/// at `width` (reason text estimated, not formatted, so
+/// virtualization offsets stay cheap for 1k+ absences).
+fn adb_deletion_height(chars: usize, width: f32) -> f32 {
+    let chars_per_line = ((width / 6.8).floor().max(8.0)) as usize;
+    chars.max(1).div_ceil(chars_per_line) as f32 * 19.0 + 6.0
 }
 
 /// Token summary as one wrapping text job: tokens that
@@ -700,6 +769,13 @@ impl App {
                     );
                 }
                 cfg_badge(ui, &format!("{} agreed", diff.agreed), MUTED);
+                if !diff.deletions.is_empty() {
+                    cfg_badge(
+                        ui,
+                        &format!("{} deletion(s)/absence(s)", diff.deletions.len()),
+                        CFG_RED,
+                    );
+                }
                 if diff.identical_to_vanilla {
                     cfg_badge(ui, "identical to vanilla — changes nothing", WARNING);
                 }
@@ -709,16 +785,30 @@ impl App {
                 if diff.vanilla_found {
                     "Vanilla is the base: entries identical to it never conflict, a change \
                      only one mod made is auto-taken, distinct changes from several mods \
-                     need a pick. Green tokens differ from vanilla. \
-                     Shift+scroll (or the bottom scrollbar) moves sideways."
+                     need a pick. Green tokens differ from vanilla. The page scrolls \
+                     as a whole; shift+scroll moves the columns sideways. Every \
+                     deletion/absence is listed with its reason below the entries."
                 } else {
                     "No vanilla copy in the game Data folder/paks, so entries compare \
                      mod against mod only. Set the game folder to get the 3-way view. \
-                     Shift+scroll (or the bottom scrollbar) moves sideways."
+                     The page scrolls as a whole; shift+scroll moves the columns \
+                     sideways. Every deletion/absence is listed below the entries."
                 },
             );
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.merge.adb_show_auto, "Show auto-merged entries");
+                if !diff.deletions.is_empty() {
+                    let mut show = !self.merge.adb_hide_deletions;
+                    if ui
+                        .checkbox(
+                            &mut show,
+                            format!("Show deletions & absences ({})", diff.deletions.len()),
+                        )
+                        .changed()
+                    {
+                        self.merge.adb_hide_deletions = !show;
+                    }
+                }
                 if small_hover_button(
                     ui,
                     "Accept all auto",
@@ -768,6 +858,7 @@ impl App {
                     ui,
                     "Nothing to pick here — every differing entry auto-merged against vanilla.",
                 );
+                self.merge_adb_deletions_ui(ui, diff, labels);
                 return;
             }
             // Columns are fixed readable widths; a mod that
@@ -778,40 +869,91 @@ impl App {
             let columns = adb_columns(diff, labels.len());
             let total_width: f32 = columns.iter().map(|c| c.width).sum::<f32>()
                 + ADB_COL_GAP * columns.len().saturating_sub(1) as f32;
-            // Variable-height virtualization: a full database
-            // can differ in hundreds of entries; only rows in
-            // the viewport render, at their estimated height.
-            let heights: Vec<f32> = shown
-                .iter()
-                .map(|&i| adb_entry_height(&diff.entries[i], &columns))
-                .collect();
+            // Flattened virtualization: NO nested vertical
+            // scroll. The old ScrollArea::both box sat inside
+            // the page scroll, so its clip was the intersection
+            // with the page viewport — when the box started
+            // near the fold only its top lines were ever
+            // visible and the wheel scrolled the inner box
+            // instead of bringing the rest into view. Now the
+            // entry list is as tall as its content, the page
+            // scrolls as a whole, only rows near the page
+            // viewport render (spacers stand in for the rest),
+            // and a horizontal-only scroll area (full content
+            // height) handles sideways column overflow; its
+            // scrollbar sticks to the visible bottom.
+            let heights: Vec<f32> = {
+                use std::hash::{Hash as _, Hasher as _};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                diff.dest.hash(&mut hasher);
+                shown.hash(&mut hasher);
+                labels.hash(&mut hasher);
+                for column in &columns {
+                    column.width.to_bits().hash(&mut hasher);
+                    column.mod_index.hash(&mut hasher);
+                }
+                for &i in &shown {
+                    let entry = &diff.entries[i];
+                    entry.title.hash(&mut hasher);
+                    entry.vanilla.hash(&mut hasher);
+                    for side in &entry.sides {
+                        side.mod_index.hash(&mut hasher);
+                        side.summary.hash(&mut hasher);
+                        side.change.label().hash(&mut hasher);
+                    }
+                }
+                let key = format!("{}:{:x}", diff.dest, hasher.finish());
+                self.merge
+                    .adb_heights
+                    .entry(key)
+                    .or_insert_with(|| {
+                        shown
+                            .iter()
+                            .map(|&i| {
+                                adb_entry_height(
+                                    &diff.entries[i],
+                                    &columns,
+                                    labels,
+                                    &mut |summary: &str, width: f32| {
+                                        ui.fonts_mut(|fonts| {
+                                            fonts.layout_job(adb_token_job(
+                                                summary,
+                                                &[],
+                                                false,
+                                                width,
+                                            ))
+                                        })
+                                        .size()
+                                        .y
+                                    },
+                                )
+                            })
+                            .collect()
+                    })
+                    .clone()
+            };
             let mut offsets = Vec::with_capacity(heights.len() + 1);
             offsets.push(0.0f32);
             for h in &heights {
                 offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
             }
             let total_height = offsets.last().copied().unwrap_or(0.0);
-            // Force a usable viewport height: nested inside
-            // the page scroll, a plain max_height shrank to
-            // the remaining visible sliver (a 2-line box).
-            // Few entries shrink to fit; many get a tall box.
-            let viewport_height = total_height.min((self.page_height * 0.62).clamp(440.0, 680.0));
-            egui::ScrollArea::both()
+            egui::ScrollArea::horizontal()
                 .id_salt(format!("adb_diff_{}", diff.dest))
                 .auto_shrink([false, false])
-                .min_scrolled_height(viewport_height)
-                .max_height(viewport_height)
+                .min_scrolled_height(total_height)
+                .max_height(total_height)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                .show_viewport(ui, |ui, viewport| {
+                .show(ui, |ui| {
                     ui.set_width(total_width);
                     ui.set_height(total_height);
-                    let first = offsets
-                        .partition_point(|&y| y < viewport.min.y)
-                        .saturating_sub(1)
-                        .min(shown.len());
-                    let last = offsets
-                        .partition_point(|&y| y < viewport.max.y)
-                        .min(shown.len());
+                    let top = ui.cursor().top();
+                    let clip = ui.clip_rect();
+                    let (first, last) = adb_visible_range(
+                        &offsets,
+                        clip.min.y - top - 400.0,
+                        clip.max.y - top + 400.0,
+                    );
                     if first > 0 {
                         ui.allocate_space(egui::vec2(total_width, offsets[first]));
                     }
@@ -819,26 +961,88 @@ impl App {
                     // rendered window slides (like show_rows).
                     ui.skip_ahead_auto_ids(first);
                     for row in first..last {
+                        // Natural height: wrapped tokens are
+                        // never clipped to the estimate.
                         let entry = &diff.entries[shown[row]];
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(total_width, heights[row]),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                self.merge_adb_entry_row(
-                                    ui,
-                                    entry,
-                                    diff.vanilla_found,
-                                    labels,
-                                    &columns,
-                                );
-                            },
-                        );
+                        self.merge_adb_entry_row(ui, entry, diff.vanilla_found, labels, &columns);
                     }
                     if last < shown.len() {
                         ui.allocate_space(egui::vec2(total_width, total_height - offsets[last]));
                     }
                 });
+            self.merge_adb_deletions_ui(ui, diff, labels);
         });
+    }
+
+    /// Every deletion/absence for this file, each with its
+    /// reason and merged outcome — never silently hidden.
+    /// Flattened like the entry list: full content height,
+    /// page scrolls as a whole, only lines near the page
+    /// viewport render.
+    fn merge_adb_deletions_ui(&self, ui: &mut egui::Ui, diff: &mm::AdbFileDiff, labels: &[String]) {
+        if diff.deletions.is_empty() || self.merge.adb_hide_deletions {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "Deletions & absences ({}) \u{2014} every one, with its reason:",
+                diff.deletions.len()
+            ))
+            .strong()
+            .size(14.0)
+            .color(CFG_RED),
+        );
+        let width = ui.available_width();
+        let heights: Vec<f32> = diff
+            .deletions
+            .iter()
+            .map(|d| adb_deletion_height(d.title.chars().count() + 140, width))
+            .collect();
+        let mut offsets = Vec::with_capacity(heights.len() + 1);
+        offsets.push(0.0f32);
+        for h in &heights {
+            offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
+        }
+        let total_height = offsets.last().copied().unwrap_or(0.0);
+        let top = ui.cursor().top();
+        let clip = ui.clip_rect();
+        let (first, last) =
+            adb_visible_range(&offsets, clip.min.y - top - 400.0, clip.max.y - top + 400.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, total_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                if first > 0 {
+                    ui.allocate_space(egui::vec2(width, offsets[first]));
+                }
+                ui.skip_ahead_auto_ids(first);
+                for deletion in &diff.deletions[first..last] {
+                    let text = deletion.describe(|mi| {
+                        labels
+                            .get(mi)
+                            .cloned()
+                            .unwrap_or_else(|| format!("mod {mi}"))
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("\u{2715} {text}"))
+                                .size(13.0)
+                                .color(if deletion.merged_deleted {
+                                    CFG_RED
+                                } else {
+                                    WARNING
+                                }),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
+                }
+                if last < diff.deletions.len() {
+                    ui.allocate_space(egui::vec2(width, total_height - offsets[last]));
+                }
+            },
+        );
     }
 
     fn merge_adb_entry_row(
@@ -863,6 +1067,19 @@ impl App {
                         cfg_badge(ui, "pick one", CFG_RED);
                     }
                 }
+            }
+            if entry
+                .sides
+                .iter()
+                .any(|side| side.change == AdbChange::Removed)
+            {
+                cfg_badge(ui, "deletion", CFG_RED);
+            } else if columns.iter().any(|column| {
+                column
+                    .mod_index
+                    .is_some_and(|mi| !entry.sides.iter().any(|side| side.mod_index == mi))
+            }) {
+                cfg_badge(ui, "absent in a mod", WARNING);
             }
             ui.label(
                 egui::RichText::new(&entry.title)
@@ -903,17 +1120,25 @@ impl App {
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
-                        ui.set_width(column.width - 16.0);
-                        ui.set_max_width(column.width - 16.0);
-                        self.merge_adb_cell(
-                            ui,
-                            entry,
-                            vanilla_found,
-                            labels,
-                            column,
-                            &vanilla_tokens,
-                            choice.as_ref(),
-                        );
+                        // Frame content inherits the
+                        // horizontal_top layout: without a
+                        // vertical child, wrap mode is Extend
+                        // (token job max_width = infinity, one
+                        // clipped line) and header/radio/tokens
+                        // lay out in a single row.
+                        ui.vertical(|ui| {
+                            ui.set_width(column.width - 16.0);
+                            ui.set_max_width(column.width - 16.0);
+                            self.merge_adb_cell(
+                                ui,
+                                entry,
+                                vanilla_found,
+                                labels,
+                                column,
+                                &vanilla_tokens,
+                                choice.as_ref(),
+                            );
+                        });
                     });
             }
         });
@@ -953,12 +1178,15 @@ impl App {
                     // Every vanilla token is "shared", so the
                     // whole column renders muted.
                     let own: Vec<&str> = summary.split(" · ").collect();
-                    ui.label(adb_token_job(summary, &own, false, column.width));
+                    ui.add(
+                        egui::Label::new(adb_token_job(summary, &own, false, column.width))
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
                 }
                 None => muted_label(
                     ui,
                     if vanilla_found {
-                        "(not in vanilla)"
+                        "(not in vanilla \u{2014} added by mod(s))"
                     } else {
                         "(no vanilla copy)"
                     },
@@ -970,18 +1198,28 @@ impl App {
         let side = entry.sides.iter().find(|side| side.mod_index == mi);
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(label).strong().size(14.0).color(TEXT));
-            if let Some(side) = side {
-                let color = match side.change {
-                    AdbChange::Unchanged => MUTED,
-                    AdbChange::Changed | AdbChange::Added => SUCCESS,
-                    AdbChange::Removed => CFG_RED,
-                    AdbChange::Unknown => WARNING,
-                };
-                cfg_badge(ui, side.change.label(), color);
+            match side {
+                Some(side) => {
+                    let color = match side.change {
+                        AdbChange::Unchanged => MUTED,
+                        AdbChange::Changed | AdbChange::Added => SUCCESS,
+                        AdbChange::Removed => CFG_RED,
+                        AdbChange::Unknown => WARNING,
+                    };
+                    cfg_badge(ui, side.change.label(), color);
+                }
+                None => cfg_badge(ui, "absent", WARNING),
             }
         });
         let Some(side) = side else {
-            muted_label(ui, "— not in this mod (kept)");
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(adb_absent_note(label))
+                        .size(13.0)
+                        .color(WARNING),
+                )
+                .wrap_mode(egui::TextWrapMode::Wrap),
+            );
             return;
         };
         let selected = choice == Some(&Choice::Mod(mi))
@@ -1001,12 +1239,26 @@ impl App {
             muted_label(ui, "= same as vanilla");
             return;
         }
-        ui.label(adb_token_job(
-            &side.summary,
-            vanilla_tokens,
-            side.change == AdbChange::Removed,
-            column.width,
-        ));
+        if side.change == AdbChange::Removed {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(adb_removed_note(label))
+                        .size(13.0)
+                        .strong()
+                        .color(CFG_RED),
+                )
+                .wrap_mode(egui::TextWrapMode::Wrap),
+            );
+        }
+        ui.add(
+            egui::Label::new(adb_token_job(
+                &side.summary,
+                vanilla_tokens,
+                side.change == AdbChange::Removed,
+                column.width,
+            ))
+            .wrap_mode(egui::TextWrapMode::Wrap),
+        );
     }
 
     fn merge_conflict_hunk(&mut self, ui: &mut egui::Ui, c: &mm::Conflict, labels: &[String]) {
@@ -1326,6 +1578,7 @@ mod tests {
             dest: "Animations/Mannequin/ADB/test.adb".into(),
             vanilla_found: true,
             entries,
+            deletions: Vec::new(),
             agreed: 0,
             identical_to_vanilla: false,
         }
@@ -1350,10 +1603,47 @@ mod tests {
     #[test]
     fn adb_entry_height_grows_with_summary() {
         let short = entry(vec![(0, AdbChange::Changed, "speed=2")]);
-        let long_summary = "token=value · ".repeat(40);
+        let long_summary = "token=value \u{b7} ".repeat(40);
         let long = entry(vec![(0, AdbChange::Changed, &long_summary)]);
         let columns = adb_columns(&diff(vec![short.clone()]), 1);
-        assert!(adb_entry_height(&long, &columns) > adb_entry_height(&short, &columns));
-        assert!(adb_entry_height(&short, &columns) >= 118.0);
+        let labels = vec!["mod_a".to_owned()];
+        // Fake exact galley: 19px per wrapped token line.
+        let mut token_height =
+            |summary: &str, width: f32| adb_wrapped_lines(summary, width - 20.0, 7.9) as f32 * 19.0;
+        let short_h = adb_entry_height(&short, &columns, &labels, &mut token_height);
+        let long_h = adb_entry_height(&long, &columns, &labels, &mut token_height);
+        assert!(long_h > short_h + 100.0, "long {long_h} vs short {short_h}");
+        assert!(short_h >= 118.0);
+        // Removed side adds the explicit deletion note line.
+        let removed = entry(vec![(0, AdbChange::Removed, "(absent)")]);
+        let changed = entry(vec![(0, AdbChange::Changed, "(absent)")]);
+        assert!(
+            adb_entry_height(&removed, &columns, &labels, &mut token_height)
+                > adb_entry_height(&changed, &columns, &labels, &mut token_height)
+        );
+        // Absent side (column exists, no side) still gets
+        // height for its explicit absence note.
+        let absent = entry(vec![]);
+        assert!(adb_entry_height(&absent, &columns, &labels, &mut token_height) >= 118.0);
+    }
+
+    #[test]
+    fn adb_visible_range_flattened() {
+        // 10 rows of 100px.
+        let offsets: Vec<f32> = (0..=10).map(|i| i as f32 * 100.0).collect();
+        assert_eq!(adb_visible_range(&offsets, 0.0, 250.0), (0, 3));
+        assert_eq!(adb_visible_range(&offsets, 250.0, 550.0), (2, 6));
+        // Scrolled past the end / before the start.
+        assert_eq!(adb_visible_range(&offsets, 2000.0, 2400.0), (10, 10));
+        assert_eq!(adb_visible_range(&offsets, -800.0, -100.0), (0, 0));
+        // Empty list.
+        assert_eq!(adb_visible_range(&[0.0], 0.0, 100.0), (0, 0));
+    }
+
+    #[test]
+    fn adb_deletion_height_wraps() {
+        assert!(adb_deletion_height(200, 400.0) > adb_deletion_height(20, 400.0));
+        assert!(adb_deletion_height(200, 800.0) < adb_deletion_height(200, 400.0));
+        assert!(adb_deletion_height(0, 400.0) >= 25.0);
     }
 }
