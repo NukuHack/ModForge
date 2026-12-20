@@ -1418,7 +1418,21 @@ impl App {
                 return;
             }
             ui.add_space(12.0);
-            if sized_button(ui, btn, "▶ Launch game (Steam)") {
+            // Disabled while KCD2 is already running
+            // (detection cached, rechecked every 2s).
+            let game_running = self.game_running_cached(ui.ctx());
+            let launch = ui.add_enabled_ui(!game_running, |ui| {
+                sized_button(
+                    ui,
+                    btn,
+                    if game_running {
+                        "▶ Game running"
+                    } else {
+                        "▶ Launch game (Steam)"
+                    },
+                )
+            });
+            if launch.inner {
                 crate::app::open_in_browser(&format!(
                     "steam://rungameid/{}",
                     modforge_core::steam::KCD2_APP_ID

@@ -634,6 +634,10 @@ pub struct App {
     /// Last time the dirty-editor recovery snapshot was refreshed
     /// (throttled; see `refresh_recovery_snapshot`).
     pub recovery_refreshed: Option<Instant>,
+    /// Cached KCD2-running detection for the Launch button:
+    /// process scans are too expensive per frame, so the
+    /// home page rechecks at most every two seconds.
+    pub game_running_checked: Option<(Instant, bool)>,
     /// Whether a snapshot is currently registered in the shared
     /// recovery slot, so clearing happens once, not per frame.
     pub recovery_registered: bool,
@@ -859,6 +863,7 @@ impl App {
             ui: None,
             log,
             recovery_refreshed: None,
+            game_running_checked: None,
             recovery_registered: false,
             page: Page::Home,
             source_page: Page::Home,
@@ -1165,6 +1170,24 @@ impl App {
     /// said yes in the modal). On `false` a confirm modal is open
     /// whose action re-enters the entry point with `Confirmed`;
     /// cancelling it leaves nothing armed.
+    /// KCD2 running, cached for two seconds (process scan
+    /// is not per-frame work). Schedules the recheck repaint
+    /// so the Launch button state tracks the game.
+    pub fn game_running_cached(&mut self, ctx: &egui::Context) -> bool {
+        let stale = self
+            .game_running_checked
+            .is_none_or(|(at, _)| at.elapsed() >= std::time::Duration::from_secs(2));
+        if stale {
+            self.game_running_checked = Some((
+                Instant::now(),
+                modforge_core::game_process::is_kcd2_running(),
+            ));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        self.game_running_checked
+            .is_some_and(|(_, running)| running)
+    }
+
     pub fn game_running_gate(&mut self, action: ConfirmAction, gate: GameRunningGate) -> bool {
         if gate == GameRunningGate::Confirmed {
             return true;

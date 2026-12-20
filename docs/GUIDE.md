@@ -26,7 +26,7 @@ Every page goes through it, so install/export/loadouts/conflicts all agree.
 
 ### Home
 
-Shortcuts to Mods, Browser (Items kind) and Settings, recently opened mods, launch the game via Steam,
+Shortcuts to Mods, Browser (Items kind) and Settings, recently opened mods, launch the game via Steam (disabled while KCD2 is already running),
 open the game folder. Nothing else — it is a landing pad, not a dashboard.
 
 ### Mods
