@@ -1,4 +1,5 @@
 use super::items::{dedupe_items, read_items_from_root, GenericItems};
+use crate::error::Result as CoreResult;
 use crate::model::ItemPath;
 use crate::xml::parse;
 use std::path::{Path, PathBuf};
@@ -321,15 +322,37 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                 (ScanKind::Json, entries)
             })
             .map_err(|e| ScanFailureReason::Message(format!("JSON parse failed: {e}"))),
-        "lua" => decode_text(data)
-            .map(|_| (ScanKind::Lua, 0))
-            .ok_or(ScanFailureReason::NotValidText),
-        "cfg" | "ini" => decode_text(data)
-            .map(|text| {
-                let _ = crate::cfg::CfgDocument::parse(&text);
-                (ScanKind::Cfg, 0)
-            })
-            .ok_or(ScanFailureReason::NotValidText),
+        // Lua/cfg get a real syntax check, not just a decode:
+        // a broken script/config used to report as parsed.
+        "lua" => {
+            let text = decode_text(data).ok_or(ScanFailureReason::NotValidText)?;
+            let problems = crate::lua::syntax_problems(&text);
+            if problems.is_empty() {
+                Ok((ScanKind::Lua, 0))
+            } else {
+                Err(ScanFailureReason::Message(format!(
+                    "Lua syntax failed: {}",
+                    problems.join("; ")
+                )))
+            }
+        }
+        "cfg" | "ini" => {
+            let text = decode_text(data).ok_or(ScanFailureReason::NotValidText)?;
+            let problems = if ext == "ini" {
+                crate::cfg::ini_syntax_problems(&text)
+            } else {
+                crate::cfg::syntax_problems(&text)
+            };
+            if problems.is_empty() {
+                Ok((ScanKind::Cfg, 0))
+            } else {
+                Err(ScanFailureReason::Message(format!(
+                    "{} syntax failed: {}",
+                    ext.to_uppercase(),
+                    problems.join("; ")
+                )))
+            }
+        }
         // .dtd is a DTD, not an XML document; it is plain text
         "txt" | "md" | "csv" | "tsv" | "html" | "htm" | "css" | "js" | "properties" | "log"
         | "dtd" => decode_text(data)
@@ -411,11 +434,31 @@ fn scan_one_pak(pak: &Path, root: &Path) -> PakScanReport {
             Some(Ok(data)) => report.record(name, classify_entry(name, &data)),
         },
     );
+    finish_scan_report(report, opened, || crate::pak::entry_names(pak))
+}
+
+/// A mid-pak failure keeps the partial verdicts already
+/// recorded (plus one whole-pak failure naming the error)
+/// instead of discarding them and recounting every entry as
+/// failed. Only a pak that produced nothing (never opened /
+/// entry cap) reports every indexed entry, or the whole pak.
+fn finish_scan_report(
+    mut report: PakScanReport,
+    opened: CoreResult<()>,
+    entry_names: impl FnOnce() -> CoreResult<Vec<String>>,
+) -> PakScanReport {
     if let Err(e) = opened {
-        // The pak never opened (or blew the entry cap): every file
-        // in it counts as not parsed, named when the index reads.
+        if report.total() > 0 {
+            report.fail(
+                "(whole pak)",
+                ScanFailureReason::Message(format!(
+                    "pak failed mid-scan, partial results kept: {e}"
+                )),
+            );
+            return report;
+        }
         let reason = ScanFailureReason::Message(format!("could not open pak: {e}"));
-        let failed = match crate::pak::entry_names(pak) {
+        let failed = match entry_names() {
             Ok(names) if !names.is_empty() => names
                 .into_iter()
                 .map(|name| PakScanFailure {
@@ -1402,5 +1445,52 @@ mod snapshot_tests {
             scan_snapshot_new_failures("nope", &[report(vec![])]).len(),
             0
         );
+    }
+
+    #[test]
+    fn lua_and_cfg_syntax_failures_are_reported() {
+        // Broken Lua/cfg used to classify as parsed (decode only).
+        classify_entry("a.lua", b"function f()\n").unwrap_err();
+        classify_entry("a.lua", b"local s = \"unterminated\n").unwrap_err();
+        classify_entry(
+            "a.lua",
+            b"-- function end in comment
+local s = \"end\"
+function f() return 1 end
+",
+        )
+        .unwrap();
+        classify_entry("a.cfg", b"bind f1\n").unwrap_err();
+        classify_entry("a.cfg", b"r_VSync=1\nbind f1 cmd\n").unwrap();
+        classify_entry("a.ini", b"[video\n").unwrap_err();
+        classify_entry("a.ini", b"[video]\nwidth=1\n").unwrap();
+    }
+
+    #[test]
+    fn mid_pak_failure_keeps_partial_results() {
+        let mut report = PakScanReport {
+            source: "x.pak".to_owned(),
+            ..PakScanReport::default()
+        };
+        report.record("a.xml", Ok((ScanKind::Xml, 3)));
+        report.fail("b.xml", ScanFailureReason::XmlParseFailed);
+        let report = finish_scan_report(report, Err(crate::error::Error::msg("boom")), || {
+            panic!("partials exist: entry names must not be re-listed")
+        });
+        assert_eq!(report.parsed, 1);
+        assert_eq!(report.items, 3);
+        assert_eq!(report.failed.len(), 2);
+        assert_eq!(report.failed[1].name, "(whole pak)");
+        // Nothing recorded: every indexed entry fails, as before.
+        let report = finish_scan_report(
+            PakScanReport {
+                source: "x.pak".to_owned(),
+                ..PakScanReport::default()
+            },
+            Err(crate::error::Error::msg("boom")),
+            || Ok(vec!["a.xml".to_owned(), "b.xml".to_owned()]),
+        );
+        assert_eq!(report.failed.len(), 2);
+        assert_eq!(report.parsed, 0);
     }
 }

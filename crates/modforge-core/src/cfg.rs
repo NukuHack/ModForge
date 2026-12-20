@@ -226,6 +226,103 @@ fn block_comment_step(line: &str, in_block: &mut bool) -> bool {
     }
 }
 
+/// Conservative syntax check for scan/audit reporting: lines
+/// the forgiving parser would silently skip or misread.
+/// Deliberately narrow — console commands, binds, comments
+/// (incl. `/* */` parked blocks) and apostrophes are valid;
+/// only an unterminated block comment, an assignment with an
+/// invalid key, an incomplete `bind`, or an unmatched double
+/// quote is a problem. Empty = no problem found (not a proof
+/// the engine accepts every cvar).
+#[must_use]
+pub fn syntax_problems(text: &str) -> Vec<String> {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut problems = Vec::new();
+    let mut in_block = false;
+    for (index, line) in text.lines().enumerate() {
+        let at = index + 1;
+        if block_comment_step(line, &mut in_block) {
+            continue;
+        }
+        let s = line.trim();
+        if s.is_empty() || is_comment_line(s) {
+            continue;
+        }
+        let unmatched_quote =
+            |content: &str| content.bytes().filter(|b| *b == b'"').count() % 2 == 1;
+        if s == "bind" || (s.starts_with("bind ") && parse_bind(s).is_none()) {
+            problems.push(format!(
+                "line {at}: incomplete bind (needs key and command)"
+            ));
+            continue;
+        }
+        if let Some((_, value)) = parse_setting(s) {
+            if unmatched_quote(&value) {
+                problems.push(format!("line {at}: unmatched double quote"));
+            }
+            continue;
+        }
+        if let Some((_, command)) = parse_bind(s) {
+            if unmatched_quote(&command) {
+                problems.push(format!("line {at}: unmatched double quote"));
+            }
+            continue;
+        }
+        // Assignment-shaped but unparseable: `= 5`, `9lives=1`,
+        // `my-key=1`. A key part with whitespace is a console
+        // command whose arguments contain `=` — valid.
+        if let Some((key, value)) = s.split_once('=') {
+            let key = key.trim();
+            if !key.contains(char::is_whitespace) && !valid_key(key) {
+                problems.push(format!("line {at}: invalid setting key {key:?}"));
+                continue;
+            }
+            if unmatched_quote(split_comment(value, false).0) {
+                problems.push(format!("line {at}: unmatched double quote"));
+            }
+            continue;
+        }
+        if unmatched_quote(split_comment(s, true).0) {
+            problems.push(format!("line {at}: unmatched double quote"));
+        }
+    }
+    if in_block {
+        problems.push("unterminated /* block comment".to_owned());
+    }
+    problems
+}
+
+/// INI syntax check (separate grammar from cfg: `[section]`,
+/// keys may contain spaces/dots/hyphens). Only an unterminated
+/// section header, an empty key, or an unmatched double quote
+/// is a problem.
+#[must_use]
+pub fn ini_syntax_problems(text: &str) -> Vec<String> {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut problems = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let at = index + 1;
+        let s = line.trim();
+        if s.is_empty() || s.starts_with(';') || s.starts_with('#') {
+            continue;
+        }
+        if s.starts_with('[') {
+            if !s.contains(']') {
+                problems.push(format!("line {at}: unterminated [section] header"));
+            }
+            continue;
+        }
+        if let Some((key, value)) = s.split_once('=') {
+            if key.trim().is_empty() {
+                problems.push(format!("line {at}: empty key"));
+            } else if value.bytes().filter(|b| *b == b'"').count() % 2 == 1 {
+                problems.push(format!("line {at}: unmatched double quote"));
+            }
+        }
+    }
+    problems
+}
+
 #[must_use]
 pub fn parse_config(text: &str) -> Config {
     // A UTF-8 BOM (Windows editors) must not eat the first key.
@@ -359,6 +456,33 @@ pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn syntax_problems_are_conservative() {
+        // Valid: settings, binds, commands, comments, parked
+        // block, apostrophe, command with = in arguments.
+        let valid = "; note\nr_VSync=1 ; vsync\nbind f1 \"wh_cheat_money 100\"\n\
+                     echo don't\nwh_set a=b\n/* parked\nr_Old=1\n*/\nkey = --flag\n";
+        assert_eq!(syntax_problems(valid), Vec::<String>::new());
+        for (text, needle) in [
+            ("/* parked\nr_VSync=1\n", "unterminated"),
+            ("= 5\n", "invalid setting key"),
+            ("9lives=1\n", "invalid setting key"),
+            ("my-key=1\n", "invalid setting key"),
+            ("bind f1\n", "incomplete bind"),
+            ("bind\n", "incomplete bind"),
+            ("name = \"unterminated\n", "unmatched double quote"),
+        ] {
+            let problems = syntax_problems(text);
+            assert!(
+                problems.iter().any(|p| p.contains(needle)),
+                "{text:?}: {problems:?}"
+            );
+        }
+        assert!(ini_syntax_problems("[video]\nwidth = 1920\nmy key.x-1 = v\n").is_empty());
+        assert_eq!(ini_syntax_problems("[video\nwidth=1\n").len(), 1);
+        assert_eq!(ini_syntax_problems("= v\n").len(), 1);
+    }
 
     #[test]
     fn value_starting_with_dashes_survives_rerender() {

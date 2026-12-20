@@ -383,7 +383,6 @@ the current path hurts, then a before/after number.
 | Item | Effort | Notes |
 |---|---|---|
 | Index remap after trash/rescan: scripts/modal/pending/icon-cache/saved-Browser-kind indices now remap by mod id (2026-12-19); remaining risk is any index field added without a remap entry, and actions verifying their target mod before the success toast | S–M | Audit index fields against `remap_after_rescan`; verify target before success toast |
-| Scan misreports (narrowed 2026-12-19: rootless command fragments parse, nonexistent root errors): lua/cfg only UTF-8-checked, no syntax check; mid-pak error discards partials | M | Lua/cfg syntax check in scan; keep partials on mid-pak error |
 | Simplification, big: page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic | M–L | Landed since measured 2026-12-17: PageSource + `Custom(PathBuf)` source resolution, `EntryState<T>` twin-state unification, Browser kind collectors in core; remaining toolbar/detail patterns per page |
 
 | Item | Effort | Notes |
