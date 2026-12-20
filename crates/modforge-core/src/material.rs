@@ -1135,6 +1135,11 @@ pub struct CollectedMaterial {
     /// File size in bytes (entry size in a pak, file size loose).
     pub size: u64,
     pub file: MaterialFile,
+    /// What an edited save drops/moves vs the original bytes
+    /// (comments, CRLF, …); empty when semantically exact.
+    /// Computed on the collect worker, shown in the detail
+    /// pane and toasted after a reserializing save.
+    pub lossy: Vec<String>,
 }
 
 impl crate::pak::Collected for CollectedMaterial {
@@ -1202,6 +1207,7 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                 pak: None,
                 size: bytes.len() as u64,
                 file,
+                lossy: crate::xml::lossy_warnings(&bytes),
             })
         },
         &collect_from_pak,
@@ -1229,6 +1235,7 @@ fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> 
                 pak: Some(pak.to_path_buf()),
                 size: entry.data.len() as u64,
                 file,
+                lossy: crate::xml::lossy_warnings(&entry.data),
             }),
             None => skipped += 1,
         }

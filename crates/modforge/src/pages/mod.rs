@@ -46,7 +46,7 @@ pub use widgets::{
     load_prompt, loading_placeholder, loading_prompt, muted_label, muted_small, page_header,
     path_edit_row, path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized,
     related_row, removable_list, search_field, section_label, truncate_ellipsis, undo_redo_buttons,
-    vscroll, vscroll_min, wide_text, PathPick, CFG_RED,
+    vscroll, vscroll_min, warning_line, wide_text, PathPick, CFG_RED,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -282,6 +282,15 @@ pub trait EntryDoc {
     fn set_loose_path(&mut self, path: PathBuf);
     /// Original bytes, for unedited save-as/clone verbatim.
     fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>>;
+    /// What a reserializing save drops/moves vs the original
+    /// bytes; cleared once such a save lands (the new file
+    /// is canonical).
+    fn lossy_warnings(&self) -> &[String];
+    fn clear_lossy(&mut self);
+    /// Novel shapes vs the known-shape registry. Cached by
+    /// `EntryState` (detail panes used to re-walk the whole
+    /// tree every frame); refreshed on save.
+    fn novel_shapes(&self) -> Vec<String>;
     /// Alloc-free search match; runs only on search change
     /// (filtered indices are cached).
     fn matches_search(&self, needle: &str) -> bool;
@@ -303,6 +312,15 @@ impl EntryDoc for modforge_core::material::CollectedMaterial {
     }
     fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>> {
         modforge_core::material::read_collected_material(self)
+    }
+    fn lossy_warnings(&self) -> &[String] {
+        &self.lossy
+    }
+    fn clear_lossy(&mut self) {
+        self.lossy.clear();
+    }
+    fn novel_shapes(&self) -> Vec<String> {
+        self.file.novel_shapes()
     }
     fn matches_search(&self, needle: &str) -> bool {
         use modforge_core::util::contains_ignore_case;
@@ -342,6 +360,15 @@ impl EntryDoc for modforge_core::adb::CollectedAdb {
     fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>> {
         modforge_core::adb::read_collected_adb(self)
     }
+    fn lossy_warnings(&self) -> &[String] {
+        &self.lossy
+    }
+    fn clear_lossy(&mut self) {
+        self.lossy.clear();
+    }
+    fn novel_shapes(&self) -> Vec<String> {
+        self.db.novel_shapes()
+    }
     fn matches_search(&self, needle: &str) -> bool {
         use modforge_core::util::contains_ignore_case;
         needle.is_empty()
@@ -363,6 +390,8 @@ pub struct EntryState<T: EntryDoc> {
     pub collected: T,
     pub saved_text: Option<String>,
     pub cached_dirty: bool,
+    /// Novel shapes at load/last save (see `EntryDoc`).
+    pub novel: Vec<String>,
 }
 
 pub type MaterialEntryState = EntryState<modforge_core::material::CollectedMaterial>;
@@ -371,10 +400,12 @@ pub type AdbEntryState = EntryState<modforge_core::adb::CollectedAdb>;
 impl<T: EntryDoc> EntryState<T> {
     pub fn new(collected: T) -> Self {
         let saved_text = Some(collected.serialize_doc());
+        let novel = collected.novel_shapes();
         EntryState {
             collected,
             saved_text,
             cached_dirty: false,
+            novel,
         }
     }
     pub fn matches_search(&self, needle: &str) -> bool {
@@ -406,8 +437,28 @@ pub enum EntrySave {
     Idle,
     /// Inside a pak: caller warns with its own wording.
     PakOnly,
-    Saved(PathBuf),
+    /// Written; `lossy` names what the reserialize dropped/
+    /// moved (empty for an unedited raw-bytes save-as).
+    Saved {
+        path: PathBuf,
+        lossy: Vec<String>,
+    },
     Failed(PathBuf, String),
+}
+
+impl EntrySave {
+    /// Toast wording shared by the Materials/ADB save sites.
+    pub fn saved_message(path: &std::path::Path, lossy: &[String]) -> String {
+        if lossy.is_empty() {
+            format!("Saved {}", path.display())
+        } else {
+            format!(
+                "Saved {} — resave dropped/moved: {}",
+                path.display(),
+                lossy.join(", ")
+            )
+        }
+    }
 }
 
 impl<T: EntryDoc> EntryState<T> {
@@ -426,7 +477,10 @@ impl<T: EntryDoc> EntryState<T> {
             Ok(()) => {
                 self.saved_text = Some(text);
                 self.cached_dirty = false;
-                EntrySave::Saved(path)
+                let lossy = self.collected.lossy_warnings().to_vec();
+                self.collected.clear_lossy();
+                self.novel = self.collected.novel_shapes();
+                EntrySave::Saved { path, lossy }
             }
             Err(e) => EntrySave::Failed(path, e.to_string()),
         }
@@ -455,7 +509,18 @@ impl<T: EntryDoc> EntryState<T> {
                 self.collected.set_loose_path(path.clone());
                 self.saved_text = Some(text);
                 self.cached_dirty = false;
-                EntrySave::Saved(path)
+                // Raw-bytes save-as keeps the original shapes
+                // (and their warning for a later edited save);
+                // a reserializing one reports and clears them.
+                let lossy = if raw.is_some() {
+                    Vec::new()
+                } else {
+                    let lossy = self.collected.lossy_warnings().to_vec();
+                    self.collected.clear_lossy();
+                    lossy
+                };
+                self.novel = self.collected.novel_shapes();
+                EntrySave::Saved { path, lossy }
             }
             Err(e) => EntrySave::Failed(path, e.to_string()),
         }
@@ -1259,6 +1324,7 @@ mod tests {
                 "<Material Name=\"x\" Shader=\"Illum\"/>",
             )
             .unwrap(),
+            lossy: Vec::new(),
         };
         let mut entry = EntryState::new(collected);
         entry.cached_dirty = true;

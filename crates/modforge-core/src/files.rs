@@ -535,19 +535,27 @@ pub fn write_preserving_set(
 
 /// Generic XML document for the Files editor: any well-formed
 /// XML, verbatim attributes, unknown elements preserved.
-/// Round-trip is semantic (mixed text/comments can move or
-/// drop), same caveat as the typed parsers.
+/// Round-trip is semantic; `lossy` names what an edited save
+/// drops/moves (comments, mixed text, …) so it is never
+/// silent. An unedited save-as/clone writes raw bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GenericXml {
     pub has_declaration: bool,
     pub root: XmlNode,
+    /// Lossy shapes of the original bytes (see
+    /// [`crate::xml::lossy_shapes`]), as warning strings.
+    pub lossy: Vec<String>,
 }
 
 impl GenericXml {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let text = crate::xml::decode_bytes(bytes)?;
-        Self::parse_str(&text)
+        let mut doc = Self::parse_str(&text)?;
+        // From the original bytes, so BOM/UTF-16/CRLF count
+        // even though the decoded text no longer shows them.
+        doc.lossy = crate::xml::lossy_warnings(bytes);
+        Some(doc)
     }
 
     #[must_use]
@@ -559,6 +567,7 @@ impl GenericXml {
                 .trim_start()
                 .starts_with("<?xml"),
             root: crate::xml::clean_node(&root),
+            lossy: crate::xml::lossy_warnings(text.as_bytes()),
         })
     }
 

@@ -9,8 +9,8 @@
 use super::{
     attr_rows, kind_controls, kind_status_line, load_prompt, loading_placeholder, mod_folder,
     muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min,
-    App, ConfirmAction, FileDetail, FilePreview, FilesSource, JobMsg, PathBuf, PendingFileWrite,
-    ACCENT, MUTED, WARNING,
+    warning_line, App, ConfirmAction, FileDetail, FilePreview, FilesSource, JobMsg, PathBuf,
+    PendingFileWrite, ACCENT, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -416,14 +416,11 @@ impl App {
                 }
             ),
         );
-        if let Some(detail) = &self.files.detail
-            && !detail.novel.is_empty()
-        {
-            ui.label(
-                egui::RichText::new(format!("Novel shapes: {}", detail.novel.join(", ")))
-                    .color(WARNING)
-                    .size(12.0),
-            );
+        if let Some(detail) = &self.files.detail {
+            warning_line(ui, "Novel shapes", &detail.novel);
+            if let Some(xml) = &detail.xml {
+                warning_line(ui, "Edited save will drop/move", &xml.lossy);
+            }
         }
 
         // Browser Textures kind: decoded DDS preview (split
@@ -531,14 +528,17 @@ impl App {
                     .as_ref()
                     .is_some_and(|d| d.same_location(&entry));
                 if detail_is_entry
-                    && let Some(text) = self
-                        .files
-                        .detail
-                        .as_ref()
-                        .and_then(|d| d.xml.as_ref().map(GenericXml::serialize))
+                    && let Some(xml) = self.files.detail.as_ref().and_then(|d| d.xml.as_ref())
                 {
-                    ui.ctx().copy_text(text);
-                    self.success("XML copied.".to_owned());
+                    ui.ctx().copy_text(xml.serialize());
+                    if xml.lossy.is_empty() {
+                        self.success("XML copied.".to_owned());
+                    } else {
+                        self.success(format!(
+                            "XML copied — reserialize dropped/moved: {}",
+                            xml.lossy.join(", ")
+                        ));
+                    }
                 }
             }
             Some(FileAction::Clone) => self.clone_file_entry(&entry),
@@ -872,7 +872,12 @@ impl App {
             Ok(()) => {
                 detail.saved_text = Some(text);
                 detail.dirty = false;
-                self.success(format!("Saved {}", path.display()));
+                let lossy = detail
+                    .xml
+                    .as_mut()
+                    .map(|xml| std::mem::take(&mut xml.lossy))
+                    .unwrap_or_default();
+                self.success(super::EntrySave::saved_message(&path, &lossy));
             }
             Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
         }
@@ -917,9 +922,21 @@ impl App {
         };
         match written {
             Ok(()) => {
+                let was_dirty = detail.dirty;
                 detail.saved_text = Some(text);
                 detail.dirty = false;
-                self.success(format!("Saved {}", path.display()));
+                // Clean save-as wrote raw bytes (shapes kept,
+                // warning stays); dirty reserialized.
+                let lossy = if was_dirty {
+                    detail
+                        .xml
+                        .as_mut()
+                        .map(|xml| std::mem::take(&mut xml.lossy))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                self.success(super::EntrySave::saved_message(&path, &lossy));
             }
             Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
         }
@@ -942,7 +959,15 @@ impl App {
             && let Some(xml) = &detail.xml
         {
             if detail_is_entry {
-                return Some((entry, xml.serialize().into_bytes()));
+                let lossy = xml.lossy.clone();
+                let bytes = xml.serialize().into_bytes();
+                if !lossy.is_empty() {
+                    self.warn(format!(
+                        "Edited XML clone/extract reserializes — dropped/moved: {}",
+                        lossy.join(", ")
+                    ));
+                }
+                return Some((entry, bytes));
             }
             let other = self
                 .files

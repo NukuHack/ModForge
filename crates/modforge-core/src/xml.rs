@@ -298,6 +298,250 @@ pub fn parse_str(text: &str) -> Option<XmlNode> {
     stack.is_empty().then_some(root).flatten()
 }
 
+/// One shape of the original document that a parse ->
+/// serialize round-trip drops or moves. Stage 1 of perfect
+/// round-trip: editors surface these before/at save instead
+/// of losing them silently; preserving them in the model is
+/// the later stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LossyShape {
+    Comments(usize),
+    ProcessingInstructions(usize),
+    Doctype,
+    CDataSections(usize),
+    /// Non-whitespace text after a child element: the model
+    /// keeps one text slot per element, so it moves before
+    /// the children (count = elements affected).
+    MixedText(usize),
+    /// Text whose leading/trailing whitespace is trimmed.
+    TextWhitespace(usize),
+    /// Text outside the root element, dropped entirely.
+    OutsideRootText,
+    /// Attribute values with tab/newline, normalized to
+    /// spaces by XML attribute normalization.
+    AttributeWhitespace(usize),
+    /// `&nbsp;`, character references and unknown entities,
+    /// normalized to the character / kept literal.
+    EntityReferences(usize),
+    /// Declaration encoding other than the `us-ascii` the
+    /// serializers write.
+    DeclarationEncoding(String),
+    Bom,
+    Utf16,
+    Crlf,
+}
+
+impl LossyShape {
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            LossyShape::Comments(n) => format!("{n} XML comment(s) dropped"),
+            LossyShape::ProcessingInstructions(n) => {
+                format!("{n} processing instruction(s) dropped")
+            }
+            LossyShape::Doctype => "DOCTYPE dropped".to_owned(),
+            LossyShape::CDataSections(n) => {
+                format!("{n} CDATA section(s) rewritten as escaped text")
+            }
+            LossyShape::MixedText(n) => {
+                format!("text beside child elements in {n} element(s) moves before them")
+            }
+            LossyShape::TextWhitespace(n) => {
+                format!("leading/trailing text whitespace trimmed in {n} place(s)")
+            }
+            LossyShape::OutsideRootText => "text outside the root element dropped".to_owned(),
+            LossyShape::AttributeWhitespace(n) => {
+                format!("tab/newline in {n} attribute value(s) normalized to spaces")
+            }
+            LossyShape::EntityReferences(n) => {
+                format!("{n} entity/character reference(s) normalized")
+            }
+            LossyShape::DeclarationEncoding(enc) => {
+                format!("declaration encoding {enc:?} rewritten as \"us-ascii\"")
+            }
+            LossyShape::Bom => "byte-order mark dropped".to_owned(),
+            LossyShape::Utf16 => "UTF-16 rewritten as UTF-8".to_owned(),
+            LossyShape::Crlf => "CRLF line endings rewritten as LF".to_owned(),
+        }
+    }
+}
+
+/// Detect every [`LossyShape`] in a document, in a stable
+/// order. Event-based (quick-xml), so comment-like text
+/// inside CDATA or attribute values never false-positives.
+/// Empty for a document the serializers reproduce
+/// semantically intact (layout/indentation still normalize).
+#[must_use]
+pub fn lossy_shapes(bytes: &[u8]) -> Vec<LossyShape> {
+    use quick_xml::events::Event;
+    let mut out = Vec::new();
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        out.push(LossyShape::Bom);
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        out.push(LossyShape::Bom);
+        out.push(LossyShape::Utf16);
+    }
+    let Some(text) = decode_bytes(bytes) else {
+        return out;
+    };
+    if text.contains("\r\n") {
+        out.push(LossyShape::Crlf);
+    }
+    let (mut comments, mut pis, mut doctype, mut cdata) = (0usize, 0usize, false, 0usize);
+    let (mut mixed, mut text_ws, mut attr_ws, mut entities) = (0usize, 0usize, 0usize, 0usize);
+    let mut outside_root = false;
+    let mut declaration_encoding: Option<String> = None;
+    // Per open element: child count + whether mixed text was
+    // already counted for it.
+    let mut stack: Vec<(usize, bool)> = Vec::new();
+    let mut reader = quick_xml::Reader::from_str(&text);
+    reader.config_mut().trim_text(false);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                count_attr_shapes(&e, &mut attr_ws, &mut entities);
+                if let Some(top) = stack.last_mut() {
+                    top.0 += 1;
+                }
+                stack.push((0, false));
+            }
+            Ok(Event::Empty(e)) => {
+                count_attr_shapes(&e, &mut attr_ws, &mut entities);
+                if let Some(top) = stack.last_mut() {
+                    top.0 += 1;
+                }
+            }
+            Ok(Event::End(_)) => {
+                stack.pop();
+            }
+            Ok(Event::Text(e)) => {
+                let content = e.xml_content(quick_xml::XmlVersion::Implicit1_0);
+                count_text_shape(
+                    &content,
+                    &mut stack,
+                    &mut mixed,
+                    &mut text_ws,
+                    &mut outside_root,
+                );
+            }
+            Ok(Event::CData(e)) => {
+                cdata += 1;
+                count_text_shape(
+                    e.as_ref(),
+                    &mut stack,
+                    &mut mixed,
+                    &mut text_ws,
+                    &mut outside_root,
+                );
+            }
+            Ok(Event::GeneralRef(e)) => {
+                let name: &str = &e;
+                if !matches!(name, "lt" | "gt" | "amp" | "quot" | "apos") {
+                    entities += 1;
+                }
+                if stack.is_empty() {
+                    outside_root = true;
+                } else if let Some(top) = stack.last_mut()
+                    && top.0 > 0
+                    && !top.1
+                {
+                    top.1 = true;
+                    mixed += 1;
+                }
+            }
+            Ok(Event::Comment(_)) => comments += 1,
+            Ok(Event::PI(_)) => pis += 1,
+            Ok(Event::DocType(_)) => doctype = true,
+            Ok(Event::Decl(e)) => {
+                if let Some(Ok(encoding)) = e.encoding() {
+                    let encoding = encoding.into_owned();
+                    if !encoding.eq_ignore_ascii_case("us-ascii") {
+                        declaration_encoding = Some(encoding);
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+        }
+    }
+    if comments > 0 {
+        out.push(LossyShape::Comments(comments));
+    }
+    if pis > 0 {
+        out.push(LossyShape::ProcessingInstructions(pis));
+    }
+    if doctype {
+        out.push(LossyShape::Doctype);
+    }
+    if cdata > 0 {
+        out.push(LossyShape::CDataSections(cdata));
+    }
+    if mixed > 0 {
+        out.push(LossyShape::MixedText(mixed));
+    }
+    if text_ws > 0 {
+        out.push(LossyShape::TextWhitespace(text_ws));
+    }
+    if outside_root {
+        out.push(LossyShape::OutsideRootText);
+    }
+    if attr_ws > 0 {
+        out.push(LossyShape::AttributeWhitespace(attr_ws));
+    }
+    if entities > 0 {
+        out.push(LossyShape::EntityReferences(entities));
+    }
+    if let Some(encoding) = declaration_encoding {
+        out.push(LossyShape::DeclarationEncoding(encoding));
+    }
+    out
+}
+
+fn count_text_shape(
+    content: &str,
+    stack: &mut [(usize, bool)],
+    mixed: &mut usize,
+    text_ws: &mut usize,
+    outside_root: &mut bool,
+) {
+    if content.trim().is_empty() {
+        return; // indentation: not content
+    }
+    if content != content.trim() {
+        *text_ws += 1;
+    }
+    match stack.last_mut() {
+        None => *outside_root = true,
+        Some(top) if top.0 > 0 && !top.1 => {
+            top.1 = true;
+            *mixed += 1;
+        }
+        Some(_) => {}
+    }
+}
+
+fn count_attr_shapes(e: &quick_xml::events::BytesStart, attr_ws: &mut usize, entities: &mut usize) {
+    // Duplicate attributes fail the parse outright, so they
+    // are not a lossy shape.
+    for attr in e.attributes().flatten() {
+        if attr.value.contains(['\t', '\n', '\r']) {
+            *attr_ws += 1;
+        }
+        if attr.value.contains("&#") || attr.value.contains("&nbsp;") {
+            *entities += 1;
+        }
+    }
+}
+
+/// [`lossy_shapes`] as editor warning strings.
+#[must_use]
+pub fn lossy_warnings(bytes: &[u8]) -> Vec<String> {
+    lossy_shapes(bytes)
+        .iter()
+        .map(LossyShape::describe)
+        .collect()
+}
+
 /// Unknown subtrees keep structure/attrs/text; whitespace-only
 /// text is indentation, dropping it makes round-trip an identity.
 pub(crate) fn clean_node(node: &XmlNode) -> XmlNode {
@@ -493,6 +737,47 @@ mod tests {
             "second root dropped silently"
         );
         assert!(parse_str("<a></a><b></b>").is_none());
+    }
+
+    #[test]
+    fn lossy_shapes_detects_what_reserialize_drops() {
+        // Clean canonical document: nothing lossy.
+        assert!(lossy_shapes(
+            b"<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<a x=\"1\">\n\t<b>hi</b>\n</a>\n"
+        )
+        .is_empty());
+        // Comment-like text inside CDATA/attributes is not a
+        // comment (event-based, no substring false positives),
+        // but the CDATA itself is a shape.
+        let shapes = lossy_shapes(b"<a x=\"<!--\"><![CDATA[<!-- not a comment -->]]></a>");
+        assert_eq!(shapes, [LossyShape::CDataSections(1)]);
+        let doc = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<!DOCTYPE a>\r\n<!-- c --><?pi x?>\r\n<a x=\"1\tx\">lead<b/>tail &nbsp; &#65;</a>";
+        let shapes = lossy_shapes(doc.as_bytes());
+        for expected in [
+            LossyShape::Crlf,
+            LossyShape::Comments(1),
+            LossyShape::ProcessingInstructions(1),
+            LossyShape::Doctype,
+            LossyShape::MixedText(1),
+            LossyShape::AttributeWhitespace(1),
+            LossyShape::EntityReferences(2),
+            LossyShape::DeclarationEncoding("utf-8".to_owned()),
+        ] {
+            assert!(shapes.contains(&expected), "{expected:?} in {shapes:?}");
+        }
+        // BOM + UTF-16.
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in "<a/>".encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(lossy_shapes(&bytes), [LossyShape::Bom, LossyShape::Utf16]);
+        // Whitespace-trimmed text and outside-root text.
+        let shapes = lossy_shapes(b"junk<a> hi </a>");
+        assert!(shapes.contains(&LossyShape::OutsideRootText), "{shapes:?}");
+        assert!(
+            shapes.contains(&LossyShape::TextWhitespace(1)),
+            "{shapes:?}"
+        );
     }
 
     #[test]

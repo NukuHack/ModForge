@@ -36,7 +36,7 @@ pub(crate) fn serialize_parts(
     if declaration {
         out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
     }
-    crate::xml::XmlWriter::tab(&mut out, false).element(
+    crate::xml::XmlWriter::tab(&mut out, true).element(
         0,
         tag,
         attrs.iter().map(|(n, v)| (n.as_str(), v.as_str())),
@@ -991,7 +991,7 @@ impl SkaldDatabase {
         if self.has_declaration {
             out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
         }
-        crate::xml::XmlWriter::tab(&mut out, false).element(
+        crate::xml::XmlWriter::tab(&mut out, true).element(
             0,
             "Database",
             self.attrs.iter().map(|(n, v)| (n.as_str(), v.as_str())),

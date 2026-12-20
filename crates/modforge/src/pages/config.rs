@@ -5,7 +5,7 @@ use super::{
     cfg_format_number, cfg_line_has_issue, cfg_line_matches, cfg_numeric_step, cfg_text_field,
     combo_value, copy_button, filled_frame, fnv_hash, mod_folder, muted_label, muted_small,
     page_header, pick_file, primary_button, radio_pair, search_field, small_hover_button,
-    undo_redo_buttons, vscroll, vscroll_min, App, ConfigCache, ConfigCatalogEntry,
+    undo_redo_buttons, vscroll, vscroll_min, warning_line, App, ConfigCache, ConfigCatalogEntry,
     ConfigDuplicateDecision, ConfigPresence, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT,
     TITLEBAR, WARNING,
 };
@@ -373,7 +373,9 @@ impl App {
             .color(if self.config_dirty { WARNING } else { MUTED })
             .size(12.0),
         );
-        if self.config_doc.is_none() {
+        if let Some(doc) = &self.config_doc {
+            warning_line(ui, "Edited save", &doc.lossy_warnings());
+        } else {
             return;
         }
         self.config_snapshot();
@@ -1748,10 +1750,15 @@ impl App {
         let (Some(doc), Some(path)) = (&self.config_doc, &self.config_path) else {
             return;
         };
+        let lossy = if doc.is_unedited() {
+            Vec::new()
+        } else {
+            doc.lossy_warnings()
+        };
         match doc.save(path) {
             Ok(()) => {
                 self.config_dirty = false;
-                self.success(format!("Saved {}", path.display()));
+                self.success(super::EntrySave::saved_message(path, &lossy));
             }
             Err(e) => self.error(format!("Save failed: {e}")),
         }

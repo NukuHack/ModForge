@@ -416,16 +416,32 @@ STORM). Two bars, in order:
    that, not `0.0000001192093`), entity spelling. Edited regions may
    normalize; untouched regions must not.
 
-Current state: typed parsers (`.adb`, `.mtl`, `formats.rs`) and the
-generic XML editor round-trip *semantically* on known shapes —
-unknown elements/attributes are preserved, but comments, mixed
-text, and interleaved unknown children can move or vanish, and
-serialization emits canonical layout (tab indent, self-closing
-leaves, `us-ascii` declaration). cfg preserves comments and line
-shape but normalizes spacing/markers; `save_mod_config` patches
-settings into the existing document (binds/raw/comments survive,
-unedited file byte-identical, non-UTF8 refused). Lua is plain
-text: pak reads are strict UTF-8 (no lossy mangling on save).
+Current state (stage 1 landed 2026-12-20): typed parsers (`.adb`,
+`.mtl`, `formats.rs`) and the generic XML editor round-trip
+*semantically* on known shapes — unknown elements/attributes are
+preserved, but comments, mixed text, and interleaved unknown
+children can move or vanish, and serialization emits canonical
+layout (tab indent, self-closing leaves, `us-ascii` declaration).
+That loss is no longer silent: `xml::lossy_shapes` detects it
+event-based at collect/parse time, detail panes list it under
+"Edited save will drop/move", and every reserializing
+save/save-as/clone/extract/copy repeats it in its message;
+unedited save-as/clone/extract writes raw bytes verbatim. The
+generic/formats serializer also stopped dropping mixed text
+entirely (it now moves before the children, like `.mtl`/`.adb`).
+cfg: unedited save is byte-exact (BOM/CRLF/spacing/no trailing
+newline, even non-UTF8 bytes) via an original-bytes snapshot;
+edited save normalizes spacing/markers and is refused over a
+non-UTF8 original instead of mangling it; `save_mod_config`
+patches settings into the existing document (binds/raw/comments
+survive, unedited file byte-identical, non-UTF8 refused). Lua:
+strict UTF-8 reads (loose and pak) and byte-exact unedited
+save (BOM/CRLF preserved; the editor notes editing may
+normalize line endings). `.ent`: unedited render/save is the
+original byte-for-byte (comments/children/CRLF included);
+edited render is canonical with the dropped shapes named.
+Manifest/table/localization/item-editor regeneration is not yet
+covered by lossy warnings (later stage).
 Manifest save patch-preserves unknown fields/elements and leaves
 an unedited manifest byte-identical. Export carries unrepresented
 pak entries forward (see GUIDE) and preserves an unedited
@@ -438,12 +454,12 @@ Per-format gaps to close:
 
 | Format | Gap |
 |---|---|
-| Lua / `.ent` | Guarantee byte-exact save (encoding, CRLF, trailing newline); `.ent` structural edits patch in place, not re-serialize whole tree |
+| Lua / `.ent` | Byte-exact unedited save done (stage 1); `.ent` structural edits still re-render canonically (lossy shapes named, not preserved) — patch in place |
 | `.mtl` / `.adb` | Comments/PIs, mixed text, interleaved unknown children in position; declaration/encoding preserved, not forced `us-ascii` |
 | Prefab / `.cdf` / blend / commands | Same XML fidelity; rootless command fragments keep fragment form |
 | Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
 | Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
-| cfg | Byte-exact unedited lines (spacing, markers); BOM is stripped and non-UTF8 decodes lossily on load (2026-12-19), so those bytes do not round-trip |
+| cfg | Byte-exact unedited save done (stage 1, incl. BOM/non-UTF8 bytes; edited non-UTF8 save refused); edited lines still normalize spacing/markers file-wide |
 | Localization XML | Edited table still regenerates (row order, unused cells, comments lost in the generated table; other pak entries carry, unedited pak byte-preserved): only edited rows rewritten |
 | Manifest | Edited save loses comments/formatting (unknown fields/elements patch-preserved; unedited byte-identical) |
 | Table XML / STORM | Root/group attributes and non-row children, comments, row order normalization; verbatim ids/numbers, sparse enums (duplicate rows + unknown row children now preserved) |

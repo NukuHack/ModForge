@@ -8,7 +8,7 @@
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, load_prompt, mod_folder,
     muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min,
-    App, EntryDoc as _, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
+    warning_line, App, EntryDoc as _, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
@@ -650,14 +650,12 @@ impl App {
                 db.tag_def.as_deref().unwrap_or("(none)"),
             ),
         );
-        let novel = db.novel_shapes();
-        if !novel.is_empty() {
-            ui.label(
-                egui::RichText::new(format!("Novel shapes: {}", novel.join(", ")))
-                    .color(WARNING)
-                    .size(12.0),
-            );
-        }
+        warning_line(ui, "Novel shapes", &entry.novel);
+        warning_line(
+            ui,
+            "Edited save will drop/move",
+            entry.collected.lossy_warnings(),
+        );
 
         egui::ScrollArea::vertical()
             .id_salt("adb_detail")
@@ -896,10 +894,10 @@ impl App {
             super::EntrySave::PakOnly => {
                 self.warn("This .adb is inside a pak — use Save as… or Clone into mod.".to_owned());
             }
-            super::EntrySave::Saved(path) => {
+            super::EntrySave::Saved { path, lossy } => {
                 self.adb.refresh_dirty();
                 self.invalidate_previews();
-                self.success(format!("Saved {}", path.display()));
+                self.success(super::EntrySave::saved_message(&path, &lossy));
             }
             super::EntrySave::Failed(path, e) => {
                 self.error(format!("Cannot save {}: {e}", path.display()));
@@ -930,10 +928,10 @@ impl App {
         };
         // Unedited: raw bytes verbatim (EntryState::save_as).
         match entry.save_as(path) {
-            super::EntrySave::Saved(path) => {
+            super::EntrySave::Saved { path, lossy } => {
                 self.adb.refresh_dirty();
                 self.invalidate_previews();
-                self.success(format!("Saved {}", path.display()));
+                self.success(super::EntrySave::saved_message(&path, &lossy));
             }
             super::EntrySave::Failed(path, e) => {
                 self.error(format!("Cannot save {}: {e}", path.display()));

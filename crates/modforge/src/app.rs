@@ -3746,6 +3746,7 @@ mod smoke_tests {
                 pak: None,
                 size: 128,
                 db,
+                lossy: Vec::new(),
             },
         ));
         app.adb.selected = Some(0);

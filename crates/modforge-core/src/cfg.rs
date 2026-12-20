@@ -588,6 +588,51 @@ mod tests {
     }
 
     #[test]
+    fn unedited_save_is_byte_exact_edited_non_utf8_refused() {
+        let dir = crate::util::temp_dir("cfg-byte-exact");
+        // BOM + CRLF + spacing + no trailing newline.
+        let original = "\u{feff}foo = 1 ; note\r\nbind  f1   cmd\r\n; tail";
+        std::fs::write(dir.join("a.cfg"), original).unwrap();
+        let mut doc = CfgDocument::load(&dir.join("a.cfg"));
+        assert!(doc.is_unedited());
+        assert!(!doc.lossy_warnings().is_empty());
+        doc.save(&dir.join("a.cfg")).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("a.cfg")).unwrap(),
+            original.as_bytes()
+        );
+        // Edited: normalized rendering, BOM/CRLF gone.
+        doc.set("foo", "2", None);
+        assert!(!doc.is_unedited());
+        doc.save(&dir.join("a.cfg")).unwrap();
+        let saved = std::fs::read_to_string(dir.join("a.cfg")).unwrap();
+        assert!(saved.contains("foo=2"), "{saved:?}");
+        assert!(
+            !saved.contains('\r') && !saved.starts_with('\u{feff}'),
+            "{saved:?}"
+        );
+        // Non-UTF8: unedited byte-exact, edited refused and
+        // the file untouched (was: lossy decode saved back
+        // over it, mangling the legacy bytes silently).
+        std::fs::write(dir.join("b.cfg"), b"; caf\xe9\nfoo = 1\n").unwrap();
+        let mut doc = CfgDocument::load(&dir.join("b.cfg"));
+        doc.save(&dir.join("b.cfg")).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("b.cfg")).unwrap(),
+            b"; caf\xe9\nfoo = 1\n"
+        );
+        doc.set("foo", "2", None);
+        let err = doc.save(&dir.join("b.cfg")).unwrap_err().to_string();
+        assert!(err.contains("non-UTF8"), "{err}");
+        assert_eq!(
+            std::fs::read(dir.join("b.cfg")).unwrap(),
+            b"; caf\xe9\nfoo = 1\n",
+            "refused save must not touch the file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn parse_and_save() {
         let cfg = parse_config(
             "; comment\n# hash\n// slashes\nfoo = bar ; inline\nbad-line = 1\n123 = x\nfoo = baz // trailing\nurl = http://example.com\n",
@@ -811,11 +856,37 @@ pub enum CfgDuplicateOthers {
 }
 
 /// A cfg file as an editable document: comments, blank lines and order
-/// survive a load/edit/save round-trip.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// survive a load/edit/save round-trip. When the parsed
+/// lines still match the original snapshot, [`Self::save`]
+/// writes the original bytes byte-for-byte (BOM, CRLF,
+/// spacing, no trailing newline — even non-UTF8 bytes);
+/// [`std::fmt::Display`] stays the normalized rendering.
+/// An edited save over a non-UTF8 original is refused
+/// instead of mangling it through the lossy decode.
+#[derive(Debug, Clone, Default)]
 pub struct CfgDocument {
     pub lines: Vec<CfgLine>,
+    /// Original bytes + line snapshot; `None` when the
+    /// normalized rendering already is the original (the
+    /// common case costs no copy) or for a new document.
+    original: Option<Box<CfgOriginal>>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CfgOriginal {
+    bytes: Vec<u8>,
+    lines: Vec<CfgLine>,
+}
+
+/// Document equality is line equality: the original-bytes
+/// snapshot is provenance for byte-exact save, not content
+/// (a saved-then-reloaded document equals the saved one).
+impl PartialEq for CfgDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.lines == other.lines
+    }
+}
+impl Eq for CfgDocument {}
 
 /// A line as a typed setting/bind, inline comment attached.
 /// `setting_first` preserves each caller's historic precedence
@@ -865,18 +936,82 @@ impl CfgDocument {
                 parse_typed_line(line, false).unwrap_or_else(|| CfgLine::Raw(line.to_owned())),
             );
         }
-        CfgDocument { lines }
+        let mut doc = CfgDocument {
+            lines,
+            original: None,
+        };
+        doc.attach_original(text.as_bytes());
+        doc
     }
     #[must_use]
     pub fn load(path: &Path) -> CfgDocument {
-        // Lossy decode, like load_config_file: an empty
-        // document here invited saving over the real file.
-        std::fs::read(path).map_or_else(
-            |_| CfgDocument::default(),
-            |bytes| CfgDocument::parse(&String::from_utf8_lossy(&bytes)),
-        )
+        // Lossy decode for the editable lines, like
+        // load_config_file: an empty document here invited
+        // saving over the real file. The exact bytes ride
+        // along as the snapshot, so an unedited save is
+        // byte-exact and an edited save over non-UTF8 is
+        // refused (see `save`).
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let mut doc = CfgDocument::parse(&String::from_utf8_lossy(&bytes));
+                doc.attach_original(&bytes);
+                doc
+            }
+            Err(_) => CfgDocument::default(),
+        }
+    }
+    fn attach_original(&mut self, bytes: &[u8]) {
+        // Keep the snapshot only when the normalized
+        // rendering differs from the original bytes.
+        self.original = (self.to_string().as_bytes() != bytes).then(|| {
+            Box::new(CfgOriginal {
+                bytes: bytes.to_vec(),
+                lines: self.lines.clone(),
+            })
+        });
+    }
+    /// True when the lines still match the parsed snapshot:
+    /// [`Self::save`] is then byte-exact.
+    #[must_use]
+    pub fn is_unedited(&self) -> bool {
+        self.original.as_ref().is_none_or(|o| o.lines == self.lines)
+    }
+    /// What an edited save changes beyond the edit itself
+    /// (BOM/CRLF dropped, spacing/markers normalized, or a
+    /// non-UTF8 original that refuses edited saves); empty
+    /// when the rendering already matches the original.
+    #[must_use]
+    pub fn lossy_warnings(&self) -> Vec<String> {
+        let Some(original) = &self.original else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if std::str::from_utf8(&original.bytes).is_err() {
+            out.push(
+                "file is not UTF-8: unedited save is byte-exact, edited save is refused".to_owned(),
+            );
+        }
+        if original.bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            out.push("byte-order mark dropped on edited save".to_owned());
+        }
+        if original.bytes.windows(2).any(|w| w == b"\r\n") {
+            out.push("CRLF line endings rewritten as LF on edited save".to_owned());
+        }
+        out.push("spacing/comment markers normalized on edited save".to_owned());
+        out
     }
     pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(original) = &self.original {
+            if original.lines == self.lines {
+                return crate::util::write_atomic(path, &original.bytes);
+            }
+            if std::str::from_utf8(&original.bytes).is_err() {
+                return Err(Error::msg(format!(
+                    "refusing to overwrite non-UTF8 cfg {} (edited save would mangle it)",
+                    path.display()
+                )));
+            }
+        }
         crate::util::write_atomic(path, self.to_string().as_bytes())
     }
     /// Effective value: cvar names are case-insensitive and the last

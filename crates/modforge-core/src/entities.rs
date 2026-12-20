@@ -11,7 +11,9 @@
 use std::path::{Path, PathBuf};
 
 /// One `.ent` file belonging to a mod, loose or inside a pak.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Equality ignores the original snapshot (provenance for
+/// byte-exact render, not content).
+#[derive(Debug, Clone)]
 pub struct EntityDef {
     /// Path inside the mod's Data mirror, e.g. `Entities/MyThing.ent`.
     pub inner: String,
@@ -29,7 +31,39 @@ pub struct EntityDef {
     /// Any other attributes, preserved verbatim on save
     /// (e.g. `NoEntityTableInGame`, `BBoxSelection`).
     pub extra_attrs: Vec<(String, String)>,
+    /// Original text + parsed-field snapshot, when parsed
+    /// from a file: an unedited [`Self::render`] returns the
+    /// original byte-for-byte (CRLF, comments, children and
+    /// all); an edited render is canonical and `lossy`
+    /// names what it drops. `None` for a newly created ent.
+    pub original: Option<Box<OriginalEnt>>,
 }
+
+/// Snapshot of a parsed `.ent` (see [`EntityDef::original`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginalEnt {
+    pub text: String,
+    pub name: String,
+    pub script: Option<String>,
+    pub invisible: bool,
+    pub extra_attrs: Vec<(String, String)>,
+    /// What an edited save drops/moves (comments, child
+    /// elements, CRLF, …), as warning strings.
+    pub lossy: Vec<String>,
+}
+
+impl PartialEq for EntityDef {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+            && self.loose == other.loose
+            && self.pak == other.pak
+            && self.name == other.name
+            && self.script == other.script
+            && self.invisible == other.invisible
+            && self.extra_attrs == other.extra_attrs
+    }
+}
+impl Eq for EntityDef {}
 
 impl EntityDef {
     /// Parse `.ent` contents. `None` when it is not an `<Entity>` with a
@@ -57,20 +91,58 @@ impl EntityDef {
                 _ => extra_attrs.push((attr, value)),
             }
         }
+        let name = name?;
+        let mut lossy = crate::xml::lossy_warnings(text.as_bytes());
+        if !node.children.is_empty() || !node.text.trim().is_empty() {
+            lossy.push("child elements/text inside <Entity> dropped".to_owned());
+        }
         Some(EntityDef {
             inner,
             loose,
             pak,
-            name: name?,
+            original: Some(Box::new(OriginalEnt {
+                text: text.to_owned(),
+                name: name.clone(),
+                script: script.clone(),
+                invisible,
+                extra_attrs: extra_attrs.clone(),
+                lossy,
+            })),
+            name,
             script,
             invisible,
             extra_attrs,
         })
     }
 
-    /// Render in the vanilla layout: one attribute per line.
+    /// True when the fields still match the parsed snapshot:
+    /// [`Self::render`] is then the original byte-for-byte.
+    #[must_use]
+    pub fn is_unedited(&self) -> bool {
+        self.original.as_ref().is_some_and(|o| {
+            o.name == self.name
+                && o.script == self.script
+                && o.invisible == self.invisible
+                && o.extra_attrs == self.extra_attrs
+        })
+    }
+
+    /// What an edited save drops/moves vs the original;
+    /// empty for a new ent or a canonically-shaped original.
+    #[must_use]
+    pub fn lossy_warnings(&self) -> &[String] {
+        self.original.as_ref().map_or(&[], |o| o.lossy.as_slice())
+    }
+
+    /// Render: the original byte-for-byte when unedited,
+    /// else the vanilla layout (one attribute per line).
     #[must_use]
     pub fn render(&self) -> String {
+        if self.is_unedited()
+            && let Some(original) = &self.original
+        {
+            return original.text.clone();
+        }
         use std::fmt::Write as _;
         let mut out = String::from("<Entity\n");
         let attrs = [
@@ -257,6 +329,30 @@ mod tests {
             EntityDef::parse("<Entity Script=\"a.lua\"/>", "x.ent".into(), None, None).is_none()
         );
         assert!(EntityDef::parse("not xml", "x.ent".into(), None, None).is_none());
+    }
+
+    #[test]
+    fn unedited_render_is_byte_exact_edited_render_warns() {
+        // CRLF, no trailing newline, comment, child element,
+        // Invisible="true": all survive an unedited render;
+        // an edited render is canonical and lossy names the
+        // drops instead of losing them silently.
+        let text = "<!-- helper -->\r\n<Entity Name=\"Area\" Invisible=\"true\">\r\n\t<Child X=\"1\"/>\r\n</Entity>";
+        let mut def = EntityDef::parse(text, "Entities/Area.ent".into(), None, None).unwrap();
+        assert!(def.is_unedited());
+        assert_eq!(def.render(), text);
+        let lossy = def.lossy_warnings().join("; ");
+        assert!(lossy.contains("comment"), "{lossy}");
+        assert!(lossy.contains("CRLF"), "{lossy}");
+        assert!(lossy.contains("child elements"), "{lossy}");
+        def.invisible = false;
+        assert!(!def.is_unedited());
+        let rendered = def.render();
+        assert!(rendered.starts_with("<Entity\n"), "{rendered}");
+        assert!(!rendered.contains("Child"), "{rendered}");
+        // Reverting the edit restores byte-exactness.
+        def.invisible = true;
+        assert_eq!(def.render(), text);
     }
 
     #[test]

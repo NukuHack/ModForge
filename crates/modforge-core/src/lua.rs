@@ -840,6 +840,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unedited_read_write_is_byte_exact() {
+        // BOM + CRLF + no trailing newline: the editor holds
+        // the exact String and save writes its bytes, so an
+        // unedited save reproduces the file byte-for-byte.
+        let dir = crate::util::temp_dir("lua-byte-exact");
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = "\u{feff}print('hi')\r\nprint('bye')";
+        std::fs::write(dir.join("x.lua"), original).unwrap();
+        let script = LuaScript {
+            inner: "Scripts/x.lua".into(),
+            loose: Some(dir.join("x.lua")),
+            pak: None,
+        };
+        let text = script.read().unwrap();
+        assert_eq!(text, original);
+        crate::util::write_atomic(&dir.join("x.lua"), text.as_bytes()).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("x.lua")).unwrap(),
+            original.as_bytes()
+        );
+        // Non-UTF8 loose script: read refuses instead of
+        // lossy-mangling it into the editor.
+        std::fs::write(dir.join("bad.lua"), [0xE9, b'\n']).unwrap();
+        let bad = LuaScript {
+            inner: "Scripts/bad.lua".into(),
+            loose: Some(dir.join("bad.lua")),
+            pak: None,
+        };
+        bad.read().unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn pak_script_read_is_strict_utf8() {
         let dir = crate::util::temp_dir("lua-utf8");
         std::fs::create_dir_all(&dir).unwrap();

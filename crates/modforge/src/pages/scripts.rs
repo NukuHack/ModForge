@@ -3,8 +3,9 @@
 use super::{
     combo_value, ensure_filtered, entity_form, kind_controls, kind_status_line, kind_warning_line,
     load_prompt, loading_prompt, mod_folder, muted_label, muted_small, primary_button,
-    search_field, truncate_ellipsis, vscroll_min, App, JobMsg, PathBuf, ScriptsAfterLoad,
-    ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
+    search_field, truncate_ellipsis, vscroll_min, warning_line, App, JobMsg, PathBuf,
+    ScriptsAfterLoad, ScriptsSource, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS,
+    TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -344,6 +345,15 @@ impl App {
                     self.scripts_editor(ui);
                     for problem in self.scripts_syntax_problems() {
                         ui.colored_label(DANGER, problem);
+                    }
+                    if self.scripts.saved_text.contains("\r\n")
+                        || self.scripts.saved_text.starts_with('\u{feff}')
+                    {
+                        muted_small(
+                            ui,
+                            "BOM/CRLF preserved byte-exact while unedited; \
+                             editing may normalize line endings.",
+                        );
                     }
                     ui.horizontal(|ui| {
                         if is_base {
@@ -747,6 +757,7 @@ impl App {
                     for (attr, value) in &ent.extra_attrs {
                         muted_small(ui, format!("{attr}=\"{value}\" (preserved)"));
                     }
+                    warning_line(ui, "Edited save will drop/move", ent.lossy_warnings());
                     let script = normalize_script_path(entity_script);
                     match &script {
                         None => {
@@ -919,7 +930,15 @@ impl App {
                 .join(&ent.inner);
             &fallback
         };
-        if self.write_file_toast(dest, ent.render(), format!("Saved {}", dest.display())) {
+        // Unedited render is the original byte-for-byte; an
+        // edited one reports what it dropped/moved.
+        let lossy = if ent.is_unedited() {
+            Vec::new()
+        } else {
+            ent.lossy_warnings().to_vec()
+        };
+        let message = super::EntrySave::saved_message(dest, &lossy);
+        if self.write_file_toast(dest, ent.render(), message) {
             let inner = ent.inner;
             self.scripts_reload_with(Some(ScriptsAfterLoad::ReselectEntity(inner)), true);
         }
@@ -975,6 +994,7 @@ impl App {
             script: Some(script),
             invisible: false,
             extra_attrs: Vec::new(),
+            original: None,
         };
         if self.write_file_toast(&dest, ent.render(), msg) {
             self.scripts.new_entity_name.clear();

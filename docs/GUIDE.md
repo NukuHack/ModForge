@@ -405,7 +405,16 @@ the dump (the KB amount is remembered; the button disappears at EOF). XML files 
 any other well-formed XML — get a structured tree editor: expand elements,
 edit attributes and text, add/remove attributes and elements; shapes
 outside the known registry are flagged, never rejected. Round-trip is
-semantic (comments and mixed text may move), like the other typed parsers.
+semantic, like the other typed parsers — but never silent: when the
+original has shapes a reserialize drops or moves (comments, processing
+instructions, DOCTYPE, CDATA, mixed text, BOM/UTF-16/CRLF, a non-`us-ascii`
+declaration, …) the detail pane lists them under **Edited save will
+drop/move**, and a save/clone/copy that reserializes repeats them in its
+message. An unedited Save as…/Clone/Extract writes the raw bytes
+verbatim, shapes and all. The same warning shows in the Materials, ADB,
+`.ent` and cfg editors; unedited Lua, `.ent` and cfg saves are
+byte-exact (BOM/CRLF/no trailing newline preserved), and an edited cfg
+save over a non-UTF8 file is refused instead of mangling it.
 Loose files save in place (Ctrl+S); pak entries **Save as…** or **Clone
 into mod**, which copies to `<mod>/Data/<inner path>` (edited XML clones
 the edited text — only for the file the edits belong to; cloning a

@@ -431,6 +431,18 @@ pub fn muted_small(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.label(egui::RichText::new(text).color(MUTED).size(12.0));
 }
 
+/// One warning line for a list of findings (novel shapes,
+/// lossy round-trip shapes); nothing when the list is empty.
+pub fn warning_line(ui: &mut egui::Ui, prefix: &str, items: &[String]) {
+    if !items.is_empty() {
+        ui.label(
+            egui::RichText::new(format!("{prefix}: {}", items.join(", ")))
+                .color(WARNING)
+                .size(12.0),
+        );
+    }
+}
+
 pub const CFG_RED: egui::Color32 = egui::Color32::from_rgb(255, 70, 70);
 
 pub fn cfg_badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {

@@ -5,8 +5,8 @@
 
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, load_prompt, muted_label,
-    muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min, App,
-    EntryDoc as _, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
+    muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min,
+    warning_line, App, EntryDoc as _, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -239,14 +239,12 @@ impl App {
                 "inside a pak — Save as… writes a loose copy"
             },
         );
-        let novel = entry.collected.file.novel_shapes();
-        if !novel.is_empty() {
-            ui.label(
-                egui::RichText::new(format!("Novel shapes: {}", novel.join(", ")))
-                    .color(WARNING)
-                    .size(12.0),
-            );
-        }
+        warning_line(ui, "Novel shapes", &entry.novel);
+        warning_line(
+            ui,
+            "Edited save will drop/move",
+            entry.collected.lossy_warnings(),
+        );
         // Sub-material selector.
         let sub_names: Vec<String> = entry
             .collected
@@ -479,10 +477,10 @@ impl App {
                     "This material is inside a pak — use Save as… for a loose copy.".to_owned(),
                 );
             }
-            super::EntrySave::Saved(path) => {
+            super::EntrySave::Saved { path, lossy } => {
                 self.materials.refresh_dirty();
                 self.invalidate_previews();
-                self.success(format!("Saved {}", path.display()));
+                self.success(super::EntrySave::saved_message(&path, &lossy));
             }
             super::EntrySave::Failed(path, e) => {
                 self.error(format!("Cannot save {}: {e}", path.display()));
@@ -512,10 +510,10 @@ impl App {
             return;
         };
         match entry.save_as(path) {
-            super::EntrySave::Saved(path) => {
+            super::EntrySave::Saved { path, lossy } => {
                 self.materials.refresh_dirty();
                 self.invalidate_previews();
-                self.success(format!("Saved {}", path.display()));
+                self.success(super::EntrySave::saved_message(&path, &lossy));
             }
             super::EntrySave::Failed(path, e) => {
                 self.error(format!("Cannot save {}: {e}", path.display()));
