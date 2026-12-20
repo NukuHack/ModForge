@@ -12,7 +12,8 @@
 //! here is browse/preview/clone/convert-to-PNG.
 
 use super::{
-    page_header_with_action, App, BrowserKind, BrowserView, ACCENT, SURFACE, TEXT, TITLEBAR,
+    page_header_with_action, App, BrowserKind, BrowserView, FilesTarget, ListSlot, ACCENT, SURFACE,
+    TEXT, TITLEBAR,
 };
 
 impl App {
@@ -24,35 +25,35 @@ impl App {
     pub(crate) fn open_relation(&mut self, link: &super::AttrLink) {
         use super::AttrLink;
         let basename = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_owned();
-        // Relations originate from the item's source: the
-        // target kind's selector moves there too, and rows
-        // auto-select only when that source is the loaded
-        // one (never a base-game namesake for a mod item).
-        let origin = super::PageSource::from_mod_index(self.item_source);
+        let origin = super::PageSource::from_mod_index(self.item_source());
         match link {
             AttrLink::Item(id) => {
                 self.set_browser(BrowserKind::Items, BrowserView::Specific);
-                id.clone_into(&mut self.item_search);
+                id.clone_into(&mut self.browser.kinds[BrowserKind::Items].list.search);
                 self.filter_cache = None;
                 if let Some((source, item)) = self.item_by_id(id) {
                     self.select_item_from(source, item);
                 }
             }
             AttrLink::Localization(key) => {
-                self.lang_source = self.item_source;
-                key.clone_into(&mut self.lang_search);
-                self.lang_selected = None;
+                let source = self.item_source();
+                self.set_lang_source(source);
+                key.clone_into(&mut self.browser.kinds[BrowserKind::Localization].list.search);
+                self.set_lang_selected(None);
                 self.lang_filtered = None;
                 self.set_browser(BrowserKind::Localization, BrowserView::Specific);
             }
             AttrLink::Texture(icon) => {
-                let source = origin;
                 self.set_browser(BrowserKind::Textures, BrowserView::Specific);
-                self.textures.source = source.clone();
-                self.textures.search = basename(icon);
-                "dds,dds.*".clone_into(&mut self.textures.type_filter);
+                {
+                    let list = &mut self.browser.kinds[BrowserKind::Textures].list;
+                    list.pointed = origin;
+                    list.search = basename(icon);
+                    "dds,dds.*".clone_into(&mut list.type_filter);
+                };
                 self.textures.filter_cache = None;
-                if self.textures.loaded_source.as_ref() == Some(&source) {
+                self.textures.type_cache = None;
+                if self.kind_load_state(BrowserKind::Textures).is_loaded() {
                     let needle = basename(icon);
                     let stem = needle
                         .strip_suffix(".dds")
@@ -63,17 +64,26 @@ impl App {
                             modforge_core::util::contains_ignore_case(&e.inner, stem)
                         });
                     if let Some(idx) = found {
-                        self.with_textures_state(|app| app.open_file(idx));
+                        self.open_file(
+                            FilesTarget::Textures,
+                            BrowserKind::Textures,
+                            ListSlot::List,
+                            idx,
+                        );
                     }
                 }
             }
             AttrLink::File(path) => {
                 self.set_browser(BrowserKind::Files, BrowserView::Generic);
-                self.files.source = origin.clone();
-                self.files.search = basename(path);
-                self.files.type_filter.clear();
+                {
+                    let list = &mut self.browser.kinds[BrowserKind::Files].list;
+                    list.pointed = origin;
+                    list.search = basename(path);
+                    list.type_filter.clear();
+                };
                 self.files.filter_cache = None;
-                if self.files.loaded_source.as_ref() == Some(&origin) {
+                self.files.type_cache = None;
+                if self.kind_load_state(BrowserKind::Files).is_loaded() {
                     let needle = path.replace('\\', "/");
                     let found = self.files.entries.iter().position(|e| {
                         modforge_core::util::ends_with_ignore_case(
@@ -82,51 +92,73 @@ impl App {
                         )
                     });
                     if let Some(idx) = found {
-                        self.open_file(idx);
+                        self.open_file(
+                            FilesTarget::Shared,
+                            BrowserKind::Files,
+                            ListSlot::List,
+                            idx,
+                        );
                     }
                 }
             }
             AttrLink::Audio(name) => {
-                self.audio.search = basename(name);
-                self.audio.filter_cache = None;
                 self.set_browser(BrowserKind::Audio, BrowserView::Specific);
-                self.audio.source = origin.clone();
-                if self.audio.loaded_source.as_ref() == Some(&origin) {
+                {
+                    let list = &mut self.browser.kinds[BrowserKind::Audio].list;
+                    list.pointed = origin;
+                    list.search = basename(name);
+                };
+                self.audio.filter_cache = None;
+                if self.kind_load_state(BrowserKind::Audio).is_loaded() {
                     let needle = basename(name);
-                    self.audio.selected =
+                    if let Some(idx) =
                         self.audio.entries.iter().position(|e| {
                             modforge_core::util::contains_ignore_case(&e.inner, &needle)
-                        });
+                        })
+                    {
+                        self.select_kind_entry(BrowserKind::Audio, idx);
+                    }
                 }
             }
             AttrLink::Script(name) => {
-                self.scripts.search = basename(name);
                 self.set_browser(BrowserKind::Scripts, BrowserView::Specific);
-                self.scripts.source = super::ScriptsSource::from_mod_index(self.item_source);
-                self.scripts.loaded = self.scripts.loaded_source == Some(self.scripts.source);
+                basename(name)
+                    .clone_into(&mut self.browser.kinds[BrowserKind::Scripts].list.search);
+                self.set_scripts_pointed(origin);
             }
             AttrLink::Material(path) => {
-                self.materials.search = basename(path);
-                self.materials.filter_cache = None;
                 self.set_browser(BrowserKind::Materials, BrowserView::Specific);
-                self.materials.source = origin.clone();
-                if self.materials.loaded_source.as_ref() == Some(&origin) {
+                {
+                    let list = &mut self.browser.kinds[BrowserKind::Materials].list;
+                    list.pointed = origin;
+                    list.search = basename(path);
+                };
+                self.materials.filter_cache = None;
+                if self.kind_load_state(BrowserKind::Materials).is_loaded() {
                     let needle = basename(path);
-                    self.materials.selected = self.materials.entries.iter().position(|e| {
+                    if let Some(idx) = self.materials.entries.iter().position(|e| {
                         modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)
-                    });
+                    }) {
+                        self.select_kind_entry(BrowserKind::Materials, idx);
+                        self.materials.material_index = 0;
+                    }
                 }
             }
             AttrLink::Adb(name) => {
-                self.adb.search = basename(name);
-                self.adb.filter_cache = None;
                 self.set_browser(BrowserKind::Adb, BrowserView::Specific);
-                self.adb.source = origin.clone();
-                if self.adb.loaded_source.as_ref() == Some(&origin) {
+                {
+                    let list = &mut self.browser.kinds[BrowserKind::Adb].list;
+                    list.pointed = origin;
+                    list.search = basename(name);
+                };
+                self.adb.filter_cache = None;
+                if self.kind_load_state(BrowserKind::Adb).is_loaded() {
                     let needle = basename(name);
-                    self.adb.selected = self.adb.entries.iter().position(|e| {
+                    if let Some(idx) = self.adb.entries.iter().position(|e| {
                         modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)
-                    });
+                    }) {
+                        self.select_kind_entry(BrowserKind::Adb, idx);
+                    }
                 }
             }
             AttrLink::Unresolved => {}
@@ -138,20 +170,7 @@ impl App {
     /// Source the current kind is pointed at (selector value,
     /// loaded or not): the anchor for Load-all and jumps.
     fn current_source(&self) -> super::PageSource {
-        match self.browser.kind {
-            BrowserKind::Files => self.files.source.clone(),
-            BrowserKind::Textures => self.textures.source.clone(),
-            BrowserKind::Audio => self.audio.source.clone(),
-            BrowserKind::Materials => self.materials.source.clone(),
-            BrowserKind::Adb => self.adb.source.clone(),
-            BrowserKind::Items | BrowserKind::Storm => {
-                super::PageSource::from_mod_index(self.item_source)
-            }
-            BrowserKind::Localization => super::PageSource::from_mod_index(self.lang_source),
-            BrowserKind::Scripts => {
-                super::PageSource::from_mod_index(self.scripts.source.mod_index())
-            }
-        }
+        self.browser.current().list.pointed.clone()
     }
 
     /// Jump from a Files row to its Specific editor: same
@@ -170,49 +189,49 @@ impl App {
         self.page = crate::app::Page::Browser;
         // Selectors/search after the switch: set_browser
         // restores the kind's saved state, presets must win.
+        {
+            let list = &mut self.browser.kinds[kind].list;
+            list.pointed = match kind {
+                BrowserKind::Items
+                | BrowserKind::Storm
+                | BrowserKind::Localization
+                | BrowserKind::Scripts => super::PageSource::from_mod_index(source.mod_index()),
+                _ => source.clone(),
+            };
+            match kind {
+                BrowserKind::Textures => {
+                    list.search = basename;
+                    "dds,dds.*".clone_into(&mut list.type_filter);
+                }
+                BrowserKind::Localization => list.search.clear(),
+                BrowserKind::Files => {}
+                _ => list.search = basename,
+            }
+        }
         match kind {
             BrowserKind::Textures => {
-                self.textures.source = source.clone();
-                self.textures.search = basename;
-                "dds,dds.*".clone_into(&mut self.textures.type_filter);
                 self.textures.filter_cache = None;
                 self.textures.type_cache = None;
             }
-            BrowserKind::Audio => {
-                self.audio.source = source.clone();
-                self.audio.search = basename;
-                self.audio.filter_cache = None;
-            }
-            BrowserKind::Materials => {
-                self.materials.source = source.clone();
-                self.materials.search = basename;
-                self.materials.filter_cache = None;
-            }
-            BrowserKind::Adb => {
-                self.adb.source = source.clone();
-                self.adb.search = basename;
-                self.adb.filter_cache = None;
-            }
+            BrowserKind::Audio => self.audio.filter_cache = None,
+            BrowserKind::Materials => self.materials.filter_cache = None,
+            BrowserKind::Adb => self.adb.filter_cache = None,
             BrowserKind::Scripts => {
-                self.scripts.source = super::ScriptsSource::from_mod_index(source.mod_index());
-                self.scripts.search = basename;
                 self.scripts.filtered_cache = None;
-                self.scripts.tab = if modforge_core::util::ends_with_ignore_case(&inner, ".ent") {
+                let tab = if modforge_core::util::ends_with_ignore_case(&inner, ".ent") {
                     super::ScriptsTab::Entities
                 } else {
                     super::ScriptsTab::Scripts
                 };
+                self.set_scripts_tab(tab);
+                if let crate::app::KindExtra::Scripts { source_chosen, .. } =
+                    &mut self.browser.kinds[BrowserKind::Scripts].extra
+                {
+                    *source_chosen = true;
+                }
             }
-            BrowserKind::Items | BrowserKind::Storm => {
-                self.item_source = source.mod_index();
-                self.item_search = basename;
-                self.filter_cache = None;
-            }
-            BrowserKind::Localization => {
-                self.lang_source = source.mod_index();
-                self.lang_search.clear();
-                self.lang_filtered = None;
-            }
+            BrowserKind::Items | BrowserKind::Storm => self.filter_cache = None,
+            BrowserKind::Localization => self.lang_filtered = None,
             BrowserKind::Files => {}
         }
         self.browser.pending_jump = Some((kind, inner));
@@ -221,8 +240,12 @@ impl App {
         if self.browser.pending_jump.is_some() {
             match kind {
                 BrowserKind::Textures => {
-                    let s = source.clone();
-                    self.with_textures_state(|app| app.load_files_source(&s));
+                    self.load_files_source(
+                        FilesTarget::Textures,
+                        BrowserKind::Textures,
+                        ListSlot::List,
+                        &source,
+                    );
                 }
                 BrowserKind::Audio => self.load_audio_source(&source),
                 BrowserKind::Materials => self.load_materials_source(&source),
@@ -247,106 +270,103 @@ impl App {
         let Some((kind, inner)) = self.browser.pending_jump.clone() else {
             return;
         };
-        // No per-entry to_lowercase(): this runs every frame
-        // while a jump waits for its kind to load, over lists
-        // that can hold tens of thousands of entries.
+        // Never select a namesake from another source: the
+        // pointed source must be the loaded one first.
+        let loaded = self.kind_load_state(kind).is_loaded();
         let found = match kind {
             BrowserKind::Textures => {
-                if self.textures.loaded_source.as_ref() == Some(&self.textures.source) {
-                    match self
+                if loaded {
+                    if let Some(idx) = self
                         .textures
                         .entries
                         .iter()
                         .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
                     {
-                        Some(idx) => {
-                            self.with_textures_state(|app| app.open_file(idx));
-                            true
-                        }
-                        None => true,
+                        self.open_file(
+                            FilesTarget::Textures,
+                            BrowserKind::Textures,
+                            ListSlot::List,
+                            idx,
+                        );
                     }
+                    true
                 } else {
                     false
                 }
             }
-            BrowserKind::Audio => match self
-                .audio
-                .entries
-                .iter()
-                .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
-            {
-                Some(idx) => {
-                    self.audio.selected = Some(idx);
-                    true
-                }
-                None => self.audio.loaded_source.as_ref() == Some(&self.audio.source),
-            },
-            BrowserKind::Materials => match self
-                .materials
-                .entries
-                .iter()
-                .position(|e| modforge_core::util::eq_ignore_case(&e.collected.inner, &inner))
-            {
-                Some(idx) => {
-                    self.materials.selected = Some(idx);
-                    self.materials.material_index = 0;
-                    true
-                }
-                None => self.materials.loaded_source.as_ref() == Some(&self.materials.source),
-            },
-            BrowserKind::Adb => match self
-                .adb
-                .entries
-                .iter()
-                .position(|e| modforge_core::util::eq_ignore_case(&e.collected.inner, &inner))
-            {
-                Some(idx) => {
-                    self.adb.selected = Some(idx);
-                    true
-                }
-                None => self.adb.loaded_source.as_ref() == Some(&self.adb.source),
-            },
-            BrowserKind::Scripts => {
-                if modforge_core::util::ends_with_ignore_case(&inner, ".ent") {
-                    match self
-                        .scripts
-                        .entities
+            BrowserKind::Audio => {
+                if loaded {
+                    if let Some(idx) = self
+                        .audio
+                        .entries
                         .iter()
                         .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
                     {
-                        Some(idx) => {
-                            self.scripts.entity_selected = Some(idx);
-                            true
+                        self.select_kind_entry(BrowserKind::Audio, idx);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            BrowserKind::Materials => {
+                if loaded {
+                    if let Some(idx) = self.materials.entries.iter().position(|e| {
+                        modforge_core::util::eq_ignore_case(&e.collected.inner, &inner)
+                    }) {
+                        self.select_kind_entry(BrowserKind::Materials, idx);
+                        self.materials.material_index = 0;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            BrowserKind::Adb => {
+                if loaded {
+                    if let Some(idx) = self.adb.entries.iter().position(|e| {
+                        modforge_core::util::eq_ignore_case(&e.collected.inner, &inner)
+                    }) {
+                        self.select_kind_entry(BrowserKind::Adb, idx);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            BrowserKind::Scripts => {
+                if !loaded {
+                    false
+                } else if modforge_core::util::ends_with_ignore_case(&inner, ".ent") {
+                    if self.scripts.entities_loaded {
+                        if let Some(idx) = self
+                            .scripts
+                            .entities
+                            .iter()
+                            .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
+                        {
+                            self.set_entity_selection(Some(idx));
                         }
-                        None => {
-                            self.scripts.entities_loaded
-                                && self.scripts.loaded_source == Some(self.scripts.source)
-                        }
+                        true
+                    } else {
+                        false
                     }
                 } else {
-                    match self
+                    if let Some(idx) = self
                         .scripts
                         .scripts
                         .iter()
                         .position(|s| modforge_core::util::eq_ignore_case(&s.inner, &inner))
                     {
-                        Some(idx) => {
-                            if self.scripts.dirty {
-                                self.scripts.selected = Some(idx);
-                            } else {
-                                self.scripts_open(idx);
-                            }
-                            true
-                        }
-                        None => {
-                            self.scripts.loaded
-                                && self.scripts.loaded_source == Some(self.scripts.source)
+                        if self.scripts.dirty {
+                            self.select_kind_entry(BrowserKind::Scripts, idx);
+                        } else {
+                            self.scripts_open(idx);
                         }
                     }
+                    true
                 }
             }
-            // Table/lang files: the kind is the destination,
-            // search preset already narrows to the file.
             BrowserKind::Items
             | BrowserKind::Storm
             | BrowserKind::Localization
@@ -389,48 +409,68 @@ impl App {
             super::PageSource::BaseGame => Some(std::path::PathBuf::from(&game_dir)),
             super::PageSource::Mod(_) => Some(root.clone()),
         };
-        // Selectors to current source, filters cleared.
-        self.item_source = mod_index;
-        self.lang_source = mod_index;
-        self.item_search.clear();
-        self.item_type_filter = None;
+        // Selectors to current source, searches/selections/
+        // type filters cleared in every kind state. Current
+        // kind stays visited (its cleared filters are on
+        // screen); others reapply first-visit presets.
+        let current = self.browser.kind;
+        for (kind, state) in self.browser.kinds.iter_mut() {
+            let pointed = if kind.spec().sources.custom {
+                source.clone()
+            } else {
+                super::PageSource::from_mod_index(mod_index)
+            };
+            for list in [&mut state.list, &mut state.generic] {
+                list.pointed = pointed.clone();
+                list.pending_source = None;
+                list.search.clear();
+                list.type_filter.clear();
+                list.clear_selection();
+            }
+            if kind == BrowserKind::Textures {
+                "dds,dds.*".clone_into(&mut state.list.type_filter);
+            }
+            state.visited = kind == current;
+            match &mut state.extra {
+                crate::app::KindExtra::Item {
+                    type_filter,
+                    selected,
+                } => {
+                    *type_filter = None;
+                    *selected = None;
+                }
+                crate::app::KindExtra::Lang { selected, .. } => *selected = None,
+                crate::app::KindExtra::Scripts {
+                    source_chosen,
+                    entity_selection,
+                    entity_index,
+                    ..
+                } => {
+                    *source_chosen = true;
+                    *entity_selection = None;
+                    *entity_index = None;
+                }
+                crate::app::KindExtra::None => {}
+            }
+        }
         self.filter_cache = None;
         self.detail_cache = None;
-        self.selected_item = None;
-        self.lang_search.clear();
         self.lang_filtered = None;
-        self.lang_selected = None;
         for state in [&mut self.files, &mut self.textures] {
-            state.source = source.clone();
-            state.search.clear();
-            state.selected = None;
             state.filter_cache = None;
             state.type_cache = None;
         }
-        self.files.type_filter.clear();
-        "dds,dds.*".clone_into(&mut self.textures.type_filter);
-        self.audio.source = source.clone();
-        self.audio.search.clear();
-        self.audio.selected = None;
         self.audio.filter_cache = None;
-        self.materials.source = source.clone();
-        self.materials.search.clear();
-        self.materials.selected = None;
         self.materials.filter_cache = None;
-        self.adb.source = source.clone();
-        self.adb.search.clear();
-        self.adb.selected = None;
         self.adb.filter_cache = None;
-        self.scripts.source = super::ScriptsSource::from_mod_index(mod_index);
-        self.scripts.search.clear();
         self.scripts.filtered_cache = None;
-        self.scripts.selected = None;
-        self.browser.file_states = Default::default();
-        self.browser.item_states = Default::default();
         self.browser.pending_jump = None;
         self.invalidate_previews();
 
-        let scripts_source = self.scripts.source;
+        let scripts_source = self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .pointed
+            .clone();
         let load_game = mod_index.is_none()
             && !matches!(source, super::PageSource::Custom(_))
             && !self.forge.as_ref().is_some_and(|f| f.game_data_loaded);
@@ -455,7 +495,7 @@ impl App {
             }
             let (entries, skipped) = modforge_core::files::collect_file_index(&root);
             let _ = tx.send(JobMsg::FilesLoaded(
-                false,
+                FilesTarget::Shared,
                 files_token,
                 label.clone(),
                 entries.clone(),
@@ -463,7 +503,7 @@ impl App {
                 None,
             ));
             let _ = tx.send(JobMsg::FilesLoaded(
-                true,
+                FilesTarget::Textures,
                 textures_token,
                 label.clone(),
                 entries,
@@ -526,27 +566,12 @@ impl App {
             self.t("ui_browser"),
             self.t(self.browser.kind.title_key())
         );
-        let note = match (self.browser.kind, self.browser.view) {
-            (_, BrowserView::Generic) => {
-                "Generic file view: XML tree editor, text, hex paging, clone/extract."
-            }
-            (BrowserKind::Files, _) => {
-                "Every file in the paks; preview, edit XML, clone into a mod."
-            }
-            (BrowserKind::Items, _) => {
-                "Items, perks, buffs and table rows; references are clickable."
-            }
-            (BrowserKind::Storm, _) => "STORM documents; opening a row reaches the STORM editor.",
-            (BrowserKind::Localization, _) => {
-                "Localization keys; related rows jump to their items."
-            }
-            (BrowserKind::Textures, _) => {
-                "DDS textures with split-set preview; clone carries the whole set."
-            }
-            (BrowserKind::Audio, _) => "Browse and play audio; waveform seek, Space pauses.",
-            (BrowserKind::Materials, _) => "Browse and edit .mtl materials.",
-            (BrowserKind::Adb, _) => "Browse and edit .adb Mannequin animation databases.",
-            (BrowserKind::Scripts, _) => "Browse and edit Lua scripts and .ent entities.",
+        let note = if self.browser.view == BrowserView::Generic
+            && !self.browser.kind.spec().has_raw_section
+        {
+            "Generic file view: XML tree editor, text, hex paging, clone/extract."
+        } else {
+            self.browser.kind.spec().note
         };
         // Scaffold header owned here: title + note + Load-all
         // on the header row; kind bodies render only their
@@ -609,11 +634,10 @@ impl App {
         // Generic view is the Files list preset to table/lang
         // XML (containing file), documented in GUIDE.
         let generic = self.browser.view == BrowserView::Generic;
-        match self.browser.kind {
+        let kind = self.browser.kind;
+        match kind {
             BrowserKind::Textures => {
-                // Own index/state, independent of Files: swap
-                // it into the Files body for this render.
-                self.with_textures_state(|app| app.files_page(ui, !generic));
+                self.files_page(ui, FilesTarget::Textures, kind, ListSlot::List, !generic);
             }
             BrowserKind::Audio => self.audio_page(ui, generic),
             BrowserKind::Materials => self.materials_page(ui, generic),
@@ -621,11 +645,10 @@ impl App {
             BrowserKind::Scripts => self.scripts_page(ui, generic),
             BrowserKind::Items | BrowserKind::Storm if !generic => self.items_page(ui),
             BrowserKind::Localization if !generic => self.lang_page(ui),
-            // Files kind and row kinds' Generic view: the
-            // Files list body.
-            _ => {
-                self.files_page(ui, false);
+            BrowserKind::Files => {
+                self.files_page(ui, FilesTarget::Shared, kind, ListSlot::List, false);
             }
+            _ => self.files_page(ui, FilesTarget::Shared, kind, ListSlot::Generic, false),
         }
     }
 }

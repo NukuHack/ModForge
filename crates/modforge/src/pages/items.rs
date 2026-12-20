@@ -81,11 +81,12 @@ pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Opti
 impl App {
     pub(super) fn items_page(&mut self, ui: &mut egui::Ui) {
         kind_controls(ui, |ui| {
-            let mut source = self.item_source;
+            let kind = self.item_kind();
+            let mut source = self.item_source();
             self.mod_selector(ui, "items_mod", &mut source, true, None);
-            if source != self.item_source {
-                self.item_source = source;
-                self.selected_item = None;
+            if source != self.item_source() {
+                self.set_item_source(source);
+                self.set_selected_item(None);
             }
             static ENTRIES: std::sync::OnceLock<Vec<&'static ItemEntry>> =
                 std::sync::OnceLock::new();
@@ -102,11 +103,11 @@ impl App {
                 ui,
                 "items_type",
                 &self.t("ui_type"),
-                match self.item_type_filter {
+                match self.item_type_filter() {
                     Some(entry) => std::borrow::Cow::Owned(entry.display_name()),
                     None => std::borrow::Cow::Borrowed("All Types"),
                 },
-                &mut self.item_type_filter,
+                self.item_type_filter_mut(),
                 std::iter::once((None, std::borrow::Cow::Borrowed("All Types"))).chain(
                     entries
                         .iter()
@@ -114,7 +115,13 @@ impl App {
                 ),
             );
             let hint = self.t("ui_search_all");
-            search_field(ui, &mut self.item_search, &hint, 260.0, Some("item_search"));
+            search_field(
+                ui,
+                &mut self.browser.kinds[kind].list.search,
+                &hint,
+                260.0,
+                Some("item_search"),
+            );
         });
         // Arc-clone the cached indices for the frame: the list
         // and detail closures need &mut self, so a plain
@@ -134,7 +141,7 @@ impl App {
         // game-data load. Selector changes load nothing — the
         // empty-state Load button below is the deliberate trigger,
         // same as Materials/Files.
-        let source_loaded = self.item_source.is_some() || self.forge().game_data_loaded;
+        let source_loaded = self.item_source().is_some() || self.forge().game_data_loaded;
         let status = source_loaded.then(|| format!("{} item(s)", items.len()));
         kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
         let mut load_clicked = false;
@@ -165,11 +172,11 @@ impl App {
                                 // for every visible row on every frame
                                 // was the scroll lag.
                                 let (selected, label, icon_id) = {
-                                    let item = &self.source_items(self.item_source)[idx];
+                                    let item = &self.source_items(self.item_source())[idx];
                                     // Identity compare, not deep
                                     // ModItem equality over every
                                     // attribute of every visible row.
-                                    let selected = self.selected_item.as_ref().is_some_and(|s| {
+                                    let selected = self.selected_item().is_some_and(|s| {
                                         s.entry.class == item.entry.class
                                             && s.id == item.id
                                             && s.path == item.path
@@ -201,7 +208,7 @@ impl App {
                         },
                     );
                     if let Some(idx) = clicked {
-                        let item = self.source_items(self.item_source)[idx].clone();
+                        let item = self.source_items(self.item_source())[idx].clone();
                         self.select_item(item);
                     }
                 }
@@ -229,9 +236,9 @@ impl App {
 
     pub(super) fn filter_key_matches(&self, key: &crate::app::FilterKey) -> bool {
         key.generation == self.items_generation
-            && key.source == self.item_source
-            && key.search == self.item_search
-            && match (key.entry, self.item_type_filter) {
+            && key.source == self.item_source()
+            && key.search == self.browser.kinds[self.item_kind()].list.search
+            && match (key.entry, self.item_type_filter()) {
                 (Some(a), Some(b)) => std::ptr::eq(a, b),
                 (None, None) => true,
                 _ => false,
@@ -251,17 +258,18 @@ impl App {
         }
         let key = crate::app::FilterKey {
             generation: self.items_generation,
-            source: self.item_source,
-            entry: self.item_type_filter,
-            search: self.item_search.clone(),
+            source: self.item_source(),
+            entry: self.item_type_filter(),
+            search: self.browser.kinds[self.item_kind()].list.search.clone(),
         };
-        let source = self.source_items(self.item_source);
-        let needle = self.item_search.trim();
+        let source = self.source_items(self.item_source());
+        let needle_owned = self.browser.kinds[self.item_kind()].list.search.clone();
+        let needle = needle_owned.trim();
         let mut indices: Vec<usize> = source
             .iter()
             .enumerate()
             .filter(|(_, i)| {
-                self.item_type_filter
+                self.item_type_filter()
                     .is_none_or(|entry| std::ptr::eq(entry, i.entry))
                     && (needle.is_empty()
                         || modforge_core::util::contains_ignore_case(&i.id, needle)
@@ -275,7 +283,7 @@ impl App {
 
     pub(super) fn relation_cache_fresh(&self) -> bool {
         self.relation_cache.as_ref().is_some_and(|cache| {
-            cache.generation == self.items_generation && cache.source == self.item_source
+            cache.generation == self.items_generation && cache.source == self.item_source()
         })
     }
 
@@ -288,7 +296,7 @@ impl App {
         if self.relation_cache_fresh() {
             return;
         }
-        let key = (self.items_generation, self.item_source);
+        let key = (self.items_generation, self.item_source());
         if self.relation_pending == Some(key) {
             return;
         }
@@ -296,7 +304,7 @@ impl App {
         let mut pool: Vec<(Option<usize>, usize)> = Vec::new();
         let mut refs: Vec<&ModItem> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let sources: Vec<(Option<usize>, &Vec<ModItem>)> = match self.item_source {
+        let sources: Vec<(Option<usize>, &Vec<ModItem>)> = match self.item_source() {
             Some(i) => vec![
                 (Some(i), &forge.mods.get(i).unwrap_or(&forge.game).items),
                 (None, &forge.game.items),
@@ -419,14 +427,16 @@ impl App {
         crate::app::BundleKey,
         modforge_core::relations::BundlePositions,
     ) {
+        let generation = self.items_generation;
+        let source = self.item_source();
         let cache_slot = if scope == BundleScope::Direct {
             &mut self.direct_bundle_cache
         } else {
             &mut self.bundle_cache
         };
         if cache_slot.as_ref().is_some_and(|(key, _)| {
-            key.generation == self.items_generation
-                && key.source == self.item_source
+            key.generation == generation
+                && key.source == source
                 && key.class == item.entry.class
                 && key.id == item.id
         }) && let Some(hit) = cache_slot.take()
@@ -435,7 +445,7 @@ impl App {
         }
         let key = crate::app::BundleKey {
             generation: self.items_generation,
-            source: self.item_source,
+            source: self.item_source(),
             class: item.entry.class,
             id: item.id.clone(),
         };
@@ -455,7 +465,7 @@ impl App {
         // Take the selection snapshot out for the frame (detail
         // actions need &mut self); restored below unless a jump
         // replaced it.
-        let Some(item) = self.selected_item.take() else {
+        let Some(item) = self.take_selected_item() else {
             ui.strong(self.t("ui_select_item"));
             muted_label(ui, self.t("ui_details_appear_here"));
             return;
@@ -478,14 +488,14 @@ impl App {
         // or item data changes — not on every frame while scrolling.
         let detail_fresh = self.detail_cache.as_ref().is_some_and(|cache| {
             cache.key.generation == self.items_generation
-                && cache.key.source == self.item_source
+                && cache.key.source == self.item_source()
                 && cache.key.class == item.entry.class
                 && cache.key.id == item.id
         });
         if !detail_fresh {
             let detail_key = crate::app::BundleKey {
                 generation: self.items_generation,
-                source: self.item_source,
+                source: self.item_source(),
                 class: item.entry.class,
                 id: item.id.clone(),
             };
@@ -553,7 +563,7 @@ impl App {
         let Some(detail) = self.detail_cache.take() else {
             // Cache was just built above; if it vanished anyway,
             // restore the selection and render nothing this frame.
-            self.selected_item = Some(item);
+            self.set_selected_item(Some(item));
             return;
         };
         ui.horizontal(|ui| {
@@ -602,7 +612,7 @@ impl App {
                         self.success_key("ui_copied_console_command", &[command]);
                     }
                     if ui.button(self.tr("ui_edit_item")).clicked() {
-                        self.open_item_editor(item.clone(), self.item_source);
+                        self.open_item_editor(item.clone(), self.item_source());
                     }
                     if ui.button(self.tr("ui_add_to_mod")).clicked() {
                         self.modal = Some(Modal::AddToMod {
@@ -620,13 +630,13 @@ impl App {
                     if ui.button(self.tr("ui_starting_inventory_toggle")).clicked() {
                         self.toggle_starting_inventory(&item);
                     }
-                    if self.item_source.is_some()
+                    if self.item_source().is_some()
                         && detail.has_icon
                         && ui.button(self.tr("ui_replace_icon")).clicked()
                     {
                         self.replace_icon(&item);
                     }
-                    if let Some(mod_index) = self.item_source
+                    if let Some(mod_index) = self.item_source()
                         && danger_button(ui, "✕").clicked()
                     {
                         let title = self.t("ui_delete_item_title");
@@ -713,10 +723,10 @@ impl App {
                                     // into the modal after the scroll
                                     // closure, only on this click.
                                     pending_bundle_modal =
-                                        Some((*scope, self.item_source.unwrap_or(0)));
+                                        Some((*scope, self.item_source().unwrap_or(0)));
                                 }
                             }
-                            if let Some(mod_index) = self.item_source {
+                            if let Some(mod_index) = self.item_source() {
                                 let duplicates: [(&str, BundleScope); 2] = if same {
                                     [
                                         ("Duplicate bundle here (new ids)", BundleScope::Whole),
@@ -853,8 +863,8 @@ impl App {
         }
         if let Some((source, target)) = jump {
             self.select_item_from(source, target);
-        } else if self.selected_item.is_none() {
-            self.selected_item = Some(item);
+        } else if self.selected_item().is_none() {
+            self.set_selected_item(Some(item));
         }
     }
 
@@ -875,17 +885,17 @@ impl App {
         // nested maps so a hit needs no key allocation
         if let Some(cached) = self
             .icon_cache
-            .get(&self.item_source)
+            .get(&self.item_source())
             .and_then(|by_id| by_id.get(icon_id))
         {
             // hits and misses alike: a missing icon must not rescan
             // every icon in the game on every frame
             return cached.clone();
         }
-        let key = (self.item_source, icon_id.to_owned());
+        let key = (self.item_source(), icon_id.to_owned());
         let texture = (|| {
             let forge = self.forge.as_ref()?;
-            let mod_data = match self.item_source {
+            let mod_data = match self.item_source() {
                 Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
                 None => &forge.game,
             };
@@ -908,7 +918,7 @@ impl App {
     }
 
     pub(super) fn replace_icon(&mut self, item: &ModItem) {
-        let Some(mod_index) = self.item_source else {
+        let Some(mod_index) = self.item_source() else {
             return;
         };
         let Some(mod_id) = self
@@ -961,7 +971,7 @@ impl App {
     }
 
     pub(super) fn toggle_starting_inventory(&mut self, item: &ModItem) {
-        let Some(mod_index) = self.item_source else {
+        let Some(mod_index) = self.item_source() else {
             self.warn_key("ui_starting_inventory_not_in_mod", &[]);
             return;
         };

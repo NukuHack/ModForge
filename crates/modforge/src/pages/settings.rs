@@ -2,8 +2,8 @@
 
 use super::{
     author_name_problem, card, game_dir_problems, grid_row, language_selector, muted_label,
-    page_header, path_pick_button, pick_folder, primary_button, wide_text, App, ConfirmAction,
-    JobMsg, PathPick, MUTED,
+    page_header, path_pick_button, pick_folder, primary_button, wide_text, App, BrowserKind,
+    ConfirmAction, FilesTarget, JobMsg, ListSlot, PageSource, PathPick, UnloadTarget, MUTED,
 };
 
 /// Browser-kind autoload toggles (JSON keys): settings save
@@ -54,7 +54,7 @@ impl App {
             LoadNow::GameData => app.forge.as_ref().is_some_and(|f| f.game_data_loaded),
             LoadNow::Mods => app.forge.as_ref().is_some_and(|f| f.mods_loaded),
             LoadNow::Materials => app.materials.loaded_source.is_some(),
-            LoadNow::Lua => app.scripts.loaded,
+            LoadNow::Lua => app.scripts_loaded(),
             LoadNow::Audio => app.audio.loaded_source.is_some(),
             LoadNow::Files => app.files.loaded_source.is_some(),
             LoadNow::Adb => app.adb.loaded_source.is_some(),
@@ -233,47 +233,63 @@ impl App {
                 self.rescan_mods_announcing(true);
             }
             Some(LoadAction::Load(LoadNow::Materials)) => {
-                let source = self.materials.source.clone();
+                let source = self.browser.kinds[BrowserKind::Materials]
+                    .list
+                    .pointed
+                    .clone();
                 self.load_materials_source(&source);
             }
             Some(LoadAction::Load(LoadNow::Files)) => {
-                let source = self.files.source.clone();
-                self.load_files_source(&source);
+                let source = self.browser.kinds[BrowserKind::Files].list.pointed.clone();
+                self.load_files_source(
+                    FilesTarget::Shared,
+                    BrowserKind::Files,
+                    ListSlot::List,
+                    &source,
+                );
             }
             Some(LoadAction::Load(LoadNow::Adb)) => {
-                let source = self.adb.source.clone();
+                let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
                 self.load_adb_source(&source);
             }
             Some(LoadAction::Load(LoadNow::Lua)) => {
                 if self.scripts.dirty {
                     self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
                 } else {
-                    if self.scripts.source == super::ScriptsSource::Unchosen {
-                        self.scripts.source = super::ScriptsSource::BaseGame;
+                    if !self.scripts_source_chosen() {
+                        self.set_scripts_pointed(PageSource::BaseGame);
                     }
                     self.scripts_reload();
                 }
             }
             Some(LoadAction::Load(LoadNow::Audio)) => {
-                let source = self.audio.source.clone();
+                let source = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
                 self.load_audio_source(&source);
             }
             Some(LoadAction::Load(LoadNow::Textures)) => {
                 // Textures' own index/state, independent of
                 // Files; its type filter is its saved state,
                 // not something Settings rewrites.
-                let source = self.textures.source.clone();
-                self.with_textures_state(|app| app.load_files_source(&source));
+                let source = self.browser.kinds[BrowserKind::Textures]
+                    .list
+                    .pointed
+                    .clone();
+                self.load_files_source(
+                    FilesTarget::Textures,
+                    BrowserKind::Textures,
+                    ListSlot::List,
+                    &source,
+                );
             }
             Some(LoadAction::Unload(kind)) => self.unload_kind(match kind {
-                LoadNow::GameData => "game",
-                LoadNow::Mods => "mods",
-                LoadNow::Materials => "materials",
-                LoadNow::Lua => "lua",
-                LoadNow::Audio => "audio",
-                LoadNow::Files => "files",
-                LoadNow::Adb => "adb",
-                LoadNow::Textures => "textures",
+                LoadNow::GameData => UnloadTarget::Game,
+                LoadNow::Mods => UnloadTarget::Mods,
+                LoadNow::Materials => UnloadTarget::Kind(BrowserKind::Materials),
+                LoadNow::Lua => UnloadTarget::Kind(BrowserKind::Scripts),
+                LoadNow::Audio => UnloadTarget::Kind(BrowserKind::Audio),
+                LoadNow::Files => UnloadTarget::Kind(BrowserKind::Files),
+                LoadNow::Adb => UnloadTarget::Kind(BrowserKind::Adb),
+                LoadNow::Textures => UnloadTarget::Kind(BrowserKind::Textures),
             }),
             None => {}
         }
@@ -379,19 +395,30 @@ impl App {
     /// page to the not-loaded state. Dirty/unexported work is
     /// never silently dropped: unload refuses with a warning
     /// until it is saved/exported.
-    pub(crate) fn unload_kind(&mut self, kind: &str) {
-        match kind {
-            "game" => {
-                // In-flight game/language loads are stale now:
-                // their landings must not resurrect the data.
+    pub(crate) fn unload_kind(&mut self, target: UnloadTarget) {
+        let label = match target {
+            UnloadTarget::Game => "game",
+            UnloadTarget::Mods => "mods",
+            UnloadTarget::Kind(BrowserKind::Materials) => "materials",
+            UnloadTarget::Kind(BrowserKind::Scripts) => "lua",
+            UnloadTarget::Kind(BrowserKind::Audio) => "audio",
+            UnloadTarget::Kind(BrowserKind::Files) => "files",
+            UnloadTarget::Kind(BrowserKind::Adb) => "adb",
+            UnloadTarget::Kind(BrowserKind::Textures) => "textures",
+            UnloadTarget::Kind(_) => return,
+        };
+        match target {
+            UnloadTarget::Game => {
                 self.game_gate.invalidate();
                 self.lang_gate.invalidate();
                 if let Some(forge) = &mut self.forge {
                     forge.game = modforge_core::model::ModData::game();
                     forge.game_data_loaded = false;
                 }
-                if self.item_source.is_none() {
-                    self.selected_item = None;
+                for kind in [BrowserKind::Items, BrowserKind::Storm] {
+                    if self.browser.kinds[kind].list.pointed == PageSource::BaseGame {
+                        self.set_selected_item_for(kind, None);
+                    }
                 }
                 self.detail_cache = None;
                 self.relation_cache = None;
@@ -400,34 +427,55 @@ impl App {
                 self.direct_bundle_cache = None;
                 self.icon_cache.clear();
                 self.items_generation += 1;
-                if self.lang_source.is_none() {
-                    self.lang_selected = None;
+                if self.lang_source().is_none() {
+                    self.set_lang_selected(None);
                 }
                 self.lang_cache = None;
                 self.lang_filtered = None;
             }
-            "mods" => {
-                self.mods_gate.invalidate();
-                let unexported = !self.unexported.is_empty();
-                if unexported {
+            UnloadTarget::Mods => {
+                if !self.unexported.is_empty() {
                     self.warn(
                         "Unload refused: a mod has unexported changes — export or discard them first"
                             .to_owned(),
                     );
                     return;
                 }
+                self.mods_gate.invalidate();
                 if let Some(forge) = &mut self.forge {
                     forge.mods.clear();
                     forge.mods_loaded = false;
                 }
                 self.edit_mod = None;
-                if self.item_source.is_some() {
-                    self.item_source = None;
-                    self.selected_item = None;
+                let scripts_was_mod = self.browser.kinds[BrowserKind::Scripts]
+                    .list
+                    .pointed
+                    .mod_index()
+                    .is_some();
+                for (kind, state) in self.browser.kinds.iter_mut() {
+                    for list in [&mut state.list, &mut state.generic] {
+                        if list.pointed.mod_index().is_some() {
+                            list.pointed = PageSource::BaseGame;
+                            list.clear_selection();
+                        }
+                    }
+                    let _ = kind;
                 }
-                if self.lang_source.is_some() {
-                    self.lang_source = None;
-                    self.lang_selected = None;
+                // Snapshots whose selection was cleared above.
+                for kind in [BrowserKind::Items, BrowserKind::Storm] {
+                    if self.browser.kinds[kind].list.selection.is_none() {
+                        self.set_selected_item_for(kind, None);
+                    }
+                }
+                if self.browser.kinds[BrowserKind::Localization]
+                    .list
+                    .selection
+                    .is_none()
+                {
+                    self.set_lang_selected(None);
+                }
+                if scripts_was_mod {
+                    self.set_entity_selection(None);
                 }
                 self.detail_cache = None;
                 self.relation_cache = None;
@@ -439,55 +487,53 @@ impl App {
                 self.lang_cache = None;
                 self.lang_filtered = None;
             }
-            "materials" => {
-                self.materials.load_gate.invalidate();
+            UnloadTarget::Kind(BrowserKind::Materials) => {
                 if self.materials.dirty {
                     self.warn("Unload refused: unsaved material edits".to_owned());
                     return;
                 }
+                self.materials.load_gate.invalidate();
                 self.materials.entries.clear();
-                self.materials.selected = None;
+                self.clear_kind_selection(BrowserKind::Materials, ListSlot::List);
                 self.materials.loaded_source = None;
                 self.materials.filter_cache = None;
                 self.materials.source_label.clear();
             }
-            "adb" => {
-                self.adb.load_gate.invalidate();
+            UnloadTarget::Kind(BrowserKind::Adb) => {
                 if self.adb.dirty {
                     self.warn("Unload refused: unsaved ADB edits".to_owned());
                     return;
                 }
+                self.adb.load_gate.invalidate();
                 self.adb.entries.clear();
-                self.adb.selected = None;
+                self.clear_kind_selection(BrowserKind::Adb, ListSlot::List);
                 self.adb.loaded_source = None;
                 self.adb.filter_cache = None;
                 self.adb.source_label.clear();
             }
-            "audio" => {
+            UnloadTarget::Kind(BrowserKind::Audio) => {
                 self.audio.load_gate.invalidate();
                 self.stop_audio();
                 self.audio.entries.clear();
-                self.audio.selected = None;
+                self.clear_kind_selection(BrowserKind::Audio, ListSlot::List);
                 self.audio.loaded_source = None;
                 self.audio.filter_cache = None;
                 self.audio.source_label.clear();
                 self.audio.waveform = None;
             }
-            "files" | "textures" => {
-                // Independent indexes: unloading one kind
-                // leaves the other loaded.
-                let state = if kind == "textures" {
-                    &mut self.textures
+            UnloadTarget::Kind(kind @ (BrowserKind::Files | BrowserKind::Textures)) => {
+                let target = if kind == BrowserKind::Textures {
+                    FilesTarget::Textures
                 } else {
-                    &mut self.files
+                    FilesTarget::Shared
                 };
-                state.load_gate.invalidate();
-                if state.dirty() {
+                if self.files_state(target).dirty() {
                     self.warn("Unload refused: unsaved file edits".to_owned());
                     return;
                 }
+                let state = self.files_state_mut(target);
+                state.load_gate.invalidate();
                 state.entries.clear();
-                state.selected = None;
                 state.detail = None;
                 state.detail_pending = None;
                 state.detail_entry = None;
@@ -495,35 +541,36 @@ impl App {
                 state.filter_cache = None;
                 state.type_cache = None;
                 state.source_label.clear();
-                if kind == "textures" {
+                self.clear_kind_selection(kind, ListSlot::List);
+                if kind == BrowserKind::Textures {
                     self.browser.texture_preview = None;
                     self.browser.texture_pending = None;
                 }
             }
-            "lua" => {
-                self.scripts.load_gate.invalidate();
-                self.scripts.entities_gate.invalidate();
-                self.scripts.pending_after_load = None;
-                self.scripts.loading_discard_text = None;
+            UnloadTarget::Kind(BrowserKind::Scripts) => {
                 if self.scripts.dirty {
                     self.warn("Unload refused: unsaved script edits".to_owned());
                     return;
                 }
+                self.scripts.load_gate.invalidate();
+                self.scripts.entities_gate.invalidate();
+                self.scripts.pending_after_load = None;
+                self.scripts.loading_discard_text = None;
                 self.scripts.scripts.clear();
                 self.scripts.entities.clear();
                 self.scripts.entities_loaded = false;
-                self.scripts.entity_selected = None;
+                self.set_entity_selection(None);
                 self.scripts.filtered_cache = None;
-                self.scripts.selected = None;
+                self.clear_kind_selection(BrowserKind::Scripts, ListSlot::List);
                 self.scripts.text.clear();
-                self.scripts.loaded = false;
+                self.scripts.saved_text.clear();
                 self.scripts.loaded_source = None;
                 self.scripts.missing_refs.clear();
                 self.scripts.missing_refs_joined.clear();
             }
-            _ => return,
+            UnloadTarget::Kind(_) => return,
         }
-        self.success(format!("Unloaded {kind}"));
+        self.success(format!("Unloaded {label}"));
     }
 
     pub(crate) fn save_settings(&mut self) {
@@ -571,7 +618,7 @@ impl App {
         forge.user_config = self.settings.clone();
         let save_result = forge.save_user_config();
         self.ensure_ui_language(self.settings.language);
-        self.lang_choice = self.settings.language;
+        self.set_lang_choice(self.settings.language);
         match save_result {
             Ok(()) => self.success_key("ui_settings_saved", &[]),
             Err(e) => self.error_core(&e),
@@ -619,7 +666,7 @@ impl App {
             // Base-game scripts, ready before the page is opened.
             // Collected inside the combined job below (was a
             // synchronous main-thread collect at startup).
-            self.scripts.source = super::ScriptsSource::BaseGame;
+            self.set_scripts_pointed(PageSource::BaseGame);
         }
         if !load_materials && !load_audio && !load_files && !load_textures && !load_adb && !load_lua
         {
@@ -629,21 +676,18 @@ impl App {
         let label = format!("{game_dir}/Data");
         // One token per enabled kind; refused spawn restores all.
         let materials_gate =
-            load_materials.then(|| self.materials.load_gate.begin(super::PageSource::BaseGame));
+            load_materials.then(|| self.materials.load_gate.begin(PageSource::BaseGame));
         let materials_token = materials_gate.as_ref().map(|(t, _)| t.clone());
-        let files_gate =
-            load_files.then(|| self.files.load_gate.begin(super::PageSource::BaseGame));
+        let files_gate = load_files.then(|| self.files.load_gate.begin(PageSource::BaseGame));
         let files_token = files_gate.as_ref().map(|(t, _)| t.clone());
         let textures_gate =
-            load_textures.then(|| self.textures.load_gate.begin(super::PageSource::BaseGame));
+            load_textures.then(|| self.textures.load_gate.begin(PageSource::BaseGame));
         let textures_token = textures_gate.as_ref().map(|(t, _)| t.clone());
-        let adb_gate = load_adb.then(|| self.adb.load_gate.begin(super::PageSource::BaseGame));
+        let adb_gate = load_adb.then(|| self.adb.load_gate.begin(PageSource::BaseGame));
         let adb_token = adb_gate.as_ref().map(|(t, _)| t.clone());
-        let audio_gate =
-            load_audio.then(|| self.audio.load_gate.begin(super::PageSource::BaseGame));
+        let audio_gate = load_audio.then(|| self.audio.load_gate.begin(PageSource::BaseGame));
         let audio_token = audio_gate.as_ref().map(|(t, _)| t.clone());
-        let scripts_gate =
-            load_lua.then(|| self.scripts.load_gate.begin(super::ScriptsSource::BaseGame));
+        let scripts_gate = load_lua.then(|| self.scripts.load_gate.begin(PageSource::BaseGame));
         let scripts_token = scripts_gate.as_ref().map(|(t, _)| t.clone());
         let spawned = self.spawn_job("ui_loading", move |tx| {
             if let Some(token) = materials_token {
@@ -667,7 +711,7 @@ impl App {
                 let (entries, skipped) = modforge_core::files::collect_file_index(&data);
                 if let Some(token) = files_token {
                     let _ = tx.send(JobMsg::FilesLoaded(
-                        false,
+                        FilesTarget::Shared,
                         token,
                         label.clone(),
                         entries.clone(),
@@ -677,7 +721,7 @@ impl App {
                 }
                 if let Some(token) = textures_token {
                     let _ = tx.send(JobMsg::FilesLoaded(
-                        true,
+                        FilesTarget::Textures,
                         token,
                         label.clone(),
                         entries,

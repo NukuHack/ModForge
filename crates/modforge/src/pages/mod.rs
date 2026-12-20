@@ -2,9 +2,9 @@
 //! Image Convert, KCD Converter, Loadouts, Conflicts, Settings.
 
 use crate::app::{
-    open_in_file_manager, App, BrowserKind, BrowserView, BundleIds, ConfirmAction, GameRunningGate,
-    IncompleteLoadGate, JobMsg, LangTypeFilter, Modal, Page, ACCENT, DANGER, MUTED, SUCCESS,
-    SURFACE, TEXT, TITLEBAR, WARNING,
+    open_in_file_manager, App, BrowserKind, BrowserView, BundleIds, ConfirmAction, FilesTarget,
+    GameRunningGate, IncompleteLoadGate, JobMsg, LangTypeFilter, ListSlot, Modal, Page,
+    UnloadTarget, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;
@@ -197,6 +197,12 @@ impl<S: Clone + PartialEq> LoadGate<S> {
         self.loading.is_some()
     }
 
+    /// Source of the in-flight load, if any (for derived
+    /// `LoadState`).
+    pub fn loading_source(&self) -> Option<&S> {
+        self.loading.as_ref().map(|token| &token.source)
+    }
+
     /// Remap the in-flight token's source after a mod rescan,
     /// like `loaded_source`: indices must not point at a
     /// different mod when the result lands.
@@ -227,19 +233,15 @@ pub fn take_pending_source(
 
 #[derive(Default)]
 pub struct AudioState {
-    pub source: AudioSource,
-    /// Source the current entries were loaded from; selector
-    /// changes only move `source`, loading is a button click.
-    pub loaded_source: Option<AudioSource>,
-    pub pending_source: Option<AudioSource>,
+    /// Source entries loaded from; pointed/pending/search/
+    /// selection live in `browser.kinds[Audio].list`.
+    pub loaded_source: Option<PageSource>,
     pub load_gate: LoadGate<PageSource>,
     pub entries: Vec<modforge_core::audio::CollectedAudio>,
     /// Filtered row indices, keyed by search text; cleared when
     /// the entry list is replaced.
     pub filter_cache: Option<(String, IndexRows)>,
     pub source_label: String,
-    pub selected: Option<usize>,
-    pub search: String,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
     pub pending_write: Option<PendingFileWrite>,
@@ -600,27 +602,13 @@ pub fn page_source_path(
     }
 }
 
-pub type MaterialsSource = PageSource;
-pub type FilesSource = PageSource;
-pub type AdbSource = PageSource;
-pub type AudioSource = PageSource;
-
 #[derive(Default)]
 pub struct MaterialsState {
-    pub source: MaterialsSource,
-    /// Source the current entries were loaded from; selector
-    /// changes only move `source`, loading is a button click.
-    pub loaded_source: Option<MaterialsSource>,
-    /// Selector value waiting on a dirty-discard confirm; applied
-    /// when the load actually starts so cancelling keeps the
-    /// selector on the loaded source.
-    pub pending_source: Option<MaterialsSource>,
+    pub loaded_source: Option<PageSource>,
     pub load_gate: LoadGate<PageSource>,
     pub entries: Vec<MaterialEntryState>,
-    pub selected: Option<usize>,
     /// 0 = root material, 1.. = sub-materials.
     pub material_index: usize,
-    pub search: String,
     pub filter_cache: Option<(String, IndexRows)>,
     pub source_label: String,
     pub new_attr_name: String,
@@ -886,17 +874,11 @@ pub type IndexRows = std::sync::Arc<[usize]>;
 
 #[derive(Default)]
 pub struct FilesState {
-    pub source: FilesSource,
-    /// Source the current index was loaded from (see
-    /// MaterialsState::loaded_source).
-    pub loaded_source: Option<FilesSource>,
-    pub pending_source: Option<FilesSource>,
+    /// Source index loaded from; pointed/pending/search/
+    /// type filter/selection live in kind `ListState`s.
+    pub loaded_source: Option<PageSource>,
     pub load_gate: LoadGate<PageSource>,
     pub entries: Vec<modforge_core::files::IndexedFile>,
-    pub selected: Option<usize>,
-    pub search: String,
-    /// Extension/kind filter text (`xml`, `dds`, `XML`, …).
-    pub type_filter: String,
     pub filter_cache: Option<((String, String), IndexRows)>,
     pub source_label: String,
     pub detail: Option<FileDetail>,
@@ -943,13 +925,9 @@ impl FilesState {
 
 #[derive(Default)]
 pub struct AdbState {
-    pub source: AdbSource,
-    pub loaded_source: Option<AdbSource>,
-    pub pending_source: Option<AdbSource>,
+    pub loaded_source: Option<PageSource>,
     pub load_gate: LoadGate<PageSource>,
     pub entries: Vec<AdbEntryState>,
-    pub selected: Option<usize>,
-    pub search: String,
     pub filter_cache: Option<(String, IndexRows)>,
     pub source_label: String,
     pub new_attr_name: String,
@@ -1029,41 +1007,6 @@ pub struct PendingMergeCopies {
     pub provenance: String,
 }
 
-/// Scripts page source: not yet picked (first visit inherits the
-/// mod being edited), the base game, or a mod. Was
-/// `source_chosen: bool` + `mod_index: Option<usize>`, where
-/// (false, Some(_)) was meaningless.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub enum ScriptsSource {
-    #[default]
-    Unchosen,
-    BaseGame,
-    Mod(usize),
-}
-
-impl ScriptsSource {
-    pub fn remapped(self, remap: impl Fn(Option<usize>) -> Option<usize>) -> Self {
-        match self {
-            ScriptsSource::Mod(index) => {
-                remap(Some(index)).map_or(ScriptsSource::BaseGame, ScriptsSource::Mod)
-            }
-            other => other,
-        }
-    }
-    pub const fn mod_index(self) -> Option<usize> {
-        match self {
-            ScriptsSource::Mod(index) => Some(index),
-            ScriptsSource::Unchosen | ScriptsSource::BaseGame => None,
-        }
-    }
-    pub const fn from_mod_index(index: Option<usize>) -> Self {
-        match index {
-            Some(index) => ScriptsSource::Mod(index),
-            None => ScriptsSource::BaseGame,
-        }
-    }
-}
-
 /// Scripts page tab (was `show_entities: bool`).
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptsTab {
@@ -1085,21 +1028,17 @@ pub enum ScriptsAfterLoad {
 
 #[derive(Default)]
 pub struct ScriptsState {
-    pub source: ScriptsSource,
-    /// Scripts for `source` were deliberately loaded (startup
-    /// toggle, Settings Load now, or selector change). Opening
-    /// the page alone never loads.
-    pub loaded: bool,
-    /// Source `scripts` were loaded from; switching the
-    /// selector back to it reuses them without a reload.
-    pub loaded_source: Option<ScriptsSource>,
+    /// Source scripts loaded from; pointed/search/selection/
+    /// tab live in `browser.kinds[Scripts]` (loaded is
+    /// derived: loaded_source == pointed).
+    pub loaded_source: Option<PageSource>,
     /// Collect job in flight (source+generation token; see
     /// [`LoadGate`]). `loaded`/`loaded_source` only change when
     /// it lands, so a refused (busy) or panicked job never
     /// strands the page in a loaded-but-empty state.
-    pub load_gate: LoadGate<ScriptsSource>,
+    pub load_gate: LoadGate<PageSource>,
     /// Entities collect in flight, gated the same way.
-    pub entities_gate: LoadGate<ScriptsSource>,
+    pub entities_gate: LoadGate<PageSource>,
     /// Editor text at collect spawn when it was dirty (discard
     /// already confirmed): the result applies only if the text
     /// is unchanged since, so edits made while loading are
@@ -1135,7 +1074,6 @@ pub struct ScriptsState {
     /// entities tab's known-script checks.
     pub known_scripts: std::collections::HashSet<String>,
     pub scripts: Vec<modforge_core::lua::LuaScript>,
-    pub selected: Option<usize>,
     /// LoadScript refs of the open script, cached by
     /// (selected, text hash) for clickable relation links.
     pub refs_cache: Option<(usize, u64, Vec<String>)>,
@@ -1144,7 +1082,6 @@ pub struct ScriptsState {
     /// undoing back to the saved text clears the unsaved state.
     pub saved_text: String,
     pub dirty: bool,
-    pub search: String,
     /// Autocomplete popup state for the script editor.
     pub completion_selected: usize,
     pub completion_prefix: String,
@@ -1154,14 +1091,11 @@ pub struct ScriptsState {
     /// (cursor, prefix) the user dismissed with Esc; the popup stays
     /// hidden until either changes.
     pub completion_dismissed: Option<(usize, String)>,
-    /// Entities (.ent) tab of the Scripts page.
-    pub tab: ScriptsTab,
     pub entities: Vec<modforge_core::entities::EntityDef>,
     /// Entities load lazily on first Entities-tab show (collecting
     /// them on every reload taxed the Scripts tab too); reload
     /// clears this.
     pub entities_loaded: bool,
-    pub entity_selected: Option<usize>,
     pub entity_name: String,
     pub entity_script: String,
     pub entity_invisible: bool,

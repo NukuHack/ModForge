@@ -12,32 +12,43 @@ impl App {
 
     pub(super) fn lang_page(&mut self, ui: &mut egui::Ui) {
         kind_controls(ui, |ui| {
-            let mut source = self.lang_source;
+            let mut source = self.lang_source();
             self.mod_selector(ui, "lang_mod", &mut source, true, None);
-            self.lang_source = source;
+            self.set_lang_source(source);
             // Picker only picks; loading an unloaded language
             // is the Load button in the list area.
-            language_selector(ui, "lang_choice", &self.t("ui_lang"), &mut self.lang_choice);
+            language_selector(
+                ui,
+                "lang_choice",
+                &self.t("ui_lang"),
+                self.lang_choice_mut(),
+            );
             combo_value(
                 ui,
                 "lang_type",
                 &self.t("ui_type"),
-                self.lang_type_filter.label(),
-                &mut self.lang_type_filter,
+                self.lang_type_filter().label(),
+                self.lang_type_filter_mut(),
                 [LangTypeFilter::All, LangTypeFilter::OnlyWithItem]
                     .into_iter()
                     .chain(LANG_ATTR_HINTS.iter().copied().map(LangTypeFilter::Attr))
                     .map(|filter| (filter, filter.label())),
             );
             let hint = self.t("ui_search_keys_or_values");
-            search_field(ui, &mut self.lang_search, &hint, 240.0, Some("lang_search"));
+            search_field(
+                ui,
+                &mut self.browser.kinds[BrowserKind::Localization].list.search,
+                &hint,
+                240.0,
+                Some("lang_search"),
+            );
         });
         let language_loaded = self
-            .source_data(self.lang_source)
+            .source_data(self.lang_source())
             .localizations
-            .contains_key(&self.lang_choice);
+            .contains_key(&self.lang_choice());
         let status =
-            language_loaded.then(|| format!("{} localization", self.lang_choice.display_name()));
+            language_loaded.then(|| format!("{} localization", self.lang_choice().display_name()));
         kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
         if !language_loaded {
             // Same layout as Items: Load button in the fixed
@@ -45,16 +56,16 @@ impl App {
             ui.horizontal_top(|ui| {
                 let list_width = list_width(ui);
                 list_column_ui(ui, list_width, |ui| {
-                    if self.lang_source.is_none() {
+                    if self.lang_source().is_none() {
                         let note = self.tf(
                             "ui_no_localization_data",
-                            &[self.lang_choice.display_name()],
+                            &[self.lang_choice().display_name()],
                         );
                         if self.busy.is_some() {
                             loading_prompt(ui, &self.t("ui_loading"), &note);
                         } else if load_prompt(
                             ui,
-                            &format!("Load {}", self.lang_choice.display_name()),
+                            &format!("Load {}", self.lang_choice().display_name()),
                             &note,
                         ) {
                             self.load_language_async();
@@ -64,7 +75,7 @@ impl App {
                             ui,
                             self.tf(
                                 "ui_no_localization_data",
-                                &[self.lang_choice.display_name()],
+                                &[self.lang_choice().display_name()],
                             ),
                         );
                     }
@@ -95,7 +106,7 @@ impl App {
                         ui,
                         self.tf(
                             "ui_no_localization_data",
-                            &[self.lang_choice.display_name()],
+                            &[self.lang_choice().display_name()],
                         ),
                     );
                 }
@@ -112,10 +123,7 @@ impl App {
                         for pos in range {
                             let idx = filtered[pos];
                             let (key, _value, _related) = &entries[idx];
-                            let selected = self
-                                .lang_selected
-                                .as_ref()
-                                .is_some_and(|(k, _, _)| k == key);
+                            let selected = self.lang_selected().is_some_and(|(k, _, _)| k == key);
                             if list_selectable_font(
                                 ui,
                                 selected,
@@ -133,14 +141,14 @@ impl App {
                     },
                 );
                 if let Some(idx) = clicked {
-                    self.lang_selected = Some(entries[idx].clone());
+                    self.set_lang_selected(Some(entries[idx].clone()));
                 }
             });
             ui.separator();
             ui.vertical(|ui| {
                 // take instead of cloning the row (related list and
                 // all) every frame; restored below
-                let selected = self.lang_selected.take();
+                let selected = self.take_lang_selected();
                 if let Some((key, value, related)) = &selected {
                     ui.label(egui::RichText::new(key.as_str()).strong().monospace());
                     ui.add_space(6.0);
@@ -181,15 +189,15 @@ impl App {
                 } else {
                     muted_label(ui, self.t("ui_select_entry"));
                 }
-                if self.lang_selected.is_none() {
-                    self.lang_selected = selected;
+                if self.lang_selected().is_none() {
+                    self.set_lang_selected(selected);
                 }
             });
         });
         if self.lang_cache.is_none()
             && lang_key.0 == self.items_generation
-            && lang_key.1 == self.lang_source
-            && lang_key.2 == self.lang_choice
+            && lang_key.1 == self.lang_source()
+            && lang_key.2 == self.lang_choice()
         {
             self.lang_cache = Some((lang_key, entries));
         }
@@ -206,7 +214,7 @@ impl App {
             self.warn_key("ui_loadout_no_gamedir", &[]);
             return;
         }
-        let lang = self.lang_choice;
+        let lang = self.lang_choice();
         crate::jobs::spawn_gated!(self, self.lang_gate, lang, |token, tx| {
             let map = modforge_core::localization::load_one_language(&game_dir, lang);
             let _ = tx.send(super::JobMsg::LanguageLoaded(token, map));
@@ -218,7 +226,7 @@ impl App {
     /// row was actually found in, not assume the lang source.
     pub(super) fn find_item(&self, class: &str, id: &str) -> Option<(Option<usize>, ModItem)> {
         let forge = self.forge.as_ref()?;
-        let sources: Vec<(Option<usize>, &Vec<ModItem>)> = match self.lang_source {
+        let sources: Vec<(Option<usize>, &Vec<ModItem>)> = match self.lang_source() {
             Some(i) => vec![
                 (Some(i), &forge.mods.get(i).unwrap_or(&forge.game).items),
                 (None, &forge.game.items),
@@ -235,11 +243,17 @@ impl App {
 
     pub(super) fn ensure_lang_entries(&mut self) {
         if self.lang_cache.as_ref().is_some_and(|(key, _)| {
-            key.0 == self.items_generation && key.1 == self.lang_source && key.2 == self.lang_choice
+            key.0 == self.items_generation
+                && key.1 == self.lang_source()
+                && key.2 == self.lang_choice()
         }) {
             return;
         }
-        let key = (self.items_generation, self.lang_source, self.lang_choice);
+        let key = (
+            self.items_generation,
+            self.lang_source(),
+            self.lang_choice(),
+        );
         let entries = self.build_lang_entries();
         self.lang_cache = Some((key, entries));
         self.lang_filtered = None;
@@ -249,15 +263,17 @@ impl App {
     /// case-insensitive match; base rows stay sorted, so the
     /// filtered order is the display order).
     pub(super) fn ensure_lang_filtered(&mut self) {
-        if self
-            .lang_filtered
-            .as_ref()
-            .is_some_and(|(key, _)| key.0 == self.lang_search && key.1 == self.lang_type_filter)
-        {
+        if self.lang_filtered.as_ref().is_some_and(|(key, _)| {
+            key.0 == self.browser.kinds[BrowserKind::Localization].list.search
+                && key.1 == self.lang_type_filter()
+        }) {
             return;
         }
-        let needle = self.lang_search.clone();
-        let type_filter = self.lang_type_filter;
+        let needle = self.browser.kinds[BrowserKind::Localization]
+            .list
+            .search
+            .clone();
+        let type_filter = self.lang_type_filter();
         let indices: Vec<usize> = self
             .lang_cache
             .as_ref()
@@ -284,8 +300,8 @@ impl App {
     }
 
     pub(super) fn build_lang_entries(&self) -> Vec<crate::app::LangRow> {
-        let data = self.source_data(self.lang_source);
-        let Some(map) = data.localizations.get(&self.lang_choice) else {
+        let data = self.source_data(self.lang_source());
+        let Some(map) = data.localizations.get(&self.lang_choice()) else {
             return Vec::new();
         };
         // every row referencing each key, for the Related section

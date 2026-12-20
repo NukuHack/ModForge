@@ -4,8 +4,8 @@ use super::{
     combo_value, ensure_filtered, entity_form, kind_controls, kind_status_line, kind_warning_line,
     list_column, list_column_ui, list_selectable, list_width, load_prompt, loading_prompt,
     mod_folder, muted_label, muted_small, primary_button, search_field, truncate_ellipsis,
-    vscroll_min, warning_line, App, JobMsg, PathBuf, ScriptsAfterLoad, ScriptsSource, ScriptsState,
-    ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
+    vscroll_min, warning_line, App, BrowserKind, JobMsg, ListSlot, PageSource, PathBuf,
+    ScriptsAfterLoad, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -14,7 +14,7 @@ use crate::app::ScriptsPayload;
 /// synchronously in `scripts_reload` freezing the UI.
 pub(super) fn collect_scripts_payload(
     folder: &std::path::Path,
-    token: super::LoadToken<ScriptsSource>,
+    token: super::LoadToken<PageSource>,
     mod_id: &str,
     include_entities: bool,
 ) -> ScriptsPayload {
@@ -37,36 +37,36 @@ pub(super) fn collect_scripts_payload(
 
 impl App {
     pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui, generic: bool) {
-        if self.scripts.source == ScriptsSource::Unchosen {
-            // Pick a default source but do not load: opening the
-            // page and changing the selector are not load
-            // requests. Load button / Settings load.
-            self.scripts.source = ScriptsSource::from_mod_index(self.edit_mod);
+        if !self.scripts_source_chosen() {
+            self.set_scripts_pointed(PageSource::from_mod_index(self.edit_mod));
         }
-        let mut selector = self.scripts.source.mod_index();
+        let mut selector = self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .pointed
+            .mod_index();
         kind_controls(ui, |ui| {
             self.mod_selector(ui, "scripts_mod", &mut selector, true, None);
             combo_value(
                 ui,
                 "scripts_type",
                 &self.t("ui_type"),
-                match self.scripts.tab {
+                match self.scripts_tab() {
                     ScriptsTab::Scripts => "Lua (.lua)",
                     ScriptsTab::Entities => "Entities (.ent)",
                 },
-                &mut self.scripts.tab,
+                self.scripts_tab_mut(),
                 [
                     (ScriptsTab::Scripts, "Lua (.lua)"),
                     (ScriptsTab::Entities, "Entities (.ent)"),
                 ],
             );
-            let hint = match self.scripts.tab {
+            let hint = match self.scripts_tab() {
                 ScriptsTab::Scripts => "filter scripts",
                 ScriptsTab::Entities => "filter entities",
             };
             search_field(
                 ui,
-                &mut self.scripts.search,
+                &mut self.browser.kinds[BrowserKind::Scripts].list.search,
                 hint,
                 260.0,
                 Some("scripts_search"),
@@ -76,7 +76,7 @@ impl App {
             // so the controls row never changes shape.
             if ui
                 .add_enabled(
-                    self.scripts.tab == ScriptsTab::Scripts && selector.is_some(),
+                    self.scripts_tab() == ScriptsTab::Scripts && selector.is_some(),
                     egui::Button::new("New entry point"),
                 )
                 .clicked()
@@ -84,21 +84,22 @@ impl App {
                 self.scripts_new_entry();
             }
         });
-        if selector != self.scripts.source.mod_index() {
-            // Selector only picks the source. Unsaved edits stay
-            // put; loading the new source is the Load button
-            // (which confirms discarding them).
-            self.scripts.source = ScriptsSource::from_mod_index(selector);
-            self.scripts.loaded = self.scripts.loaded_source == Some(self.scripts.source);
+        if selector
+            != self.browser.kinds[BrowserKind::Scripts]
+                .list
+                .pointed
+                .mod_index()
+        {
+            self.set_scripts_pointed(PageSource::from_mod_index(selector));
         }
-        let is_base = self.scripts.source == ScriptsSource::BaseGame;
+        let is_base = self.browser.kinds[BrowserKind::Scripts].list.pointed == PageSource::BaseGame;
         {
             let Some(forge) = self.forge.as_ref() else {
                 return;
             };
-            match self
-                .scripts
-                .source
+            match self.browser.kinds[BrowserKind::Scripts]
+                .list
+                .pointed
                 .mod_index()
                 .and_then(|i| forge.mods.get(i))
             {
@@ -112,7 +113,7 @@ impl App {
             }
         }
         let mod_id = std::mem::take(&mut self.scripts.mod_id);
-        if self.scripts.tab == ScriptsTab::Entities {
+        if self.scripts_tab() == ScriptsTab::Entities {
             let status = if generic {
                 "Generic .ent XML view lives in the Files kind for now; this tab keeps the entity form."
             } else {
@@ -127,7 +128,7 @@ impl App {
         // full text on hover) instead of wrapping labels
         // that pushed this kind's list down.
         let mut warnings: Vec<String> = Vec::new();
-        if self.scripts.loaded && !is_base && self.scripts.entry_index.is_none() {
+        if self.scripts_loaded() && !is_base && self.scripts.entry_index.is_none() {
             warnings.push(format!(
                 "No entry point Scripts/Mods/{mod_id}.lua — Lua code will not run"
             ));
@@ -141,8 +142,7 @@ impl App {
         }
         if warnings.is_empty() {
             let status = self
-                .scripts
-                .loaded
+                .scripts_loaded()
                 .then(|| format!("{} script(s)", self.scripts.scripts.len()));
             kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
         } else {
@@ -172,7 +172,7 @@ impl App {
                 // Load button in the list area, like
                 // Materials/Files/ADB/Audio — not spanning
                 // both columns.
-                if !self.scripts.loaded {
+                if !self.scripts_loaded() {
                     let note =
                         "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.";
                     if self.scripts.load_gate.is_loading() || self.busy.is_some() {
@@ -201,7 +201,7 @@ impl App {
                             } else {
                                 ""
                             };
-                            let selected = self.scripts.selected == Some(i);
+                            let selected = self.selected_index(BrowserKind::Scripts, ListSlot::List) == Some(i);
                             let full = format!("{}{tag}", script.inner);
                             if list_selectable(ui, selected, &full, list_width)
                                 .on_hover_text(full.clone())
@@ -216,7 +216,7 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if let Some(selected) = self.scripts.selected
+                if let Some(selected) = self.selected_index(BrowserKind::Scripts, ListSlot::List)
                     && let Some(script) = self.scripts.scripts.get(selected)
                 {
                     let full = format!(
@@ -245,7 +245,7 @@ impl App {
                 // Clickable LoadScript relations: present
                 // targets open that script; missing ones are
                 // muted with the reason (also listed above).
-                if let Some(selected) = self.scripts.selected {
+                if let Some(selected) = self.selected_index(BrowserKind::Scripts, ListSlot::List) {
                     use std::hash::{Hash as _, Hasher as _};
                     let mut hasher = std::collections::hash_map::DefaultHasher::new();
                     self.scripts.text.hash(&mut hasher);
@@ -302,10 +302,7 @@ impl App {
                 if generic {
                     // Same list/selection; only the right side
                     // is the generic file view of this script.
-                    match self
-                        .scripts
-                        .selected
-                        .and_then(|i| self.scripts.scripts.get(i))
+                    match self.selected_index(BrowserKind::Scripts, ListSlot::List).and_then(|i| self.scripts.scripts.get(i))
                     {
                         Some(script) => {
                             let size = script
@@ -464,8 +461,7 @@ impl App {
         let editor_id = (
             "script_editor",
             self.scripts.mod_id.clone(),
-            self.scripts
-                .selected
+            self.selected_index(BrowserKind::Scripts, ListSlot::List)
                 .and_then(|i| self.scripts.scripts.get(i))
                 .map(|s| s.inner.clone())
                 .unwrap_or_default(),
@@ -602,8 +598,7 @@ impl App {
         // Entities belong to loaded_source: after a selector
         // switch the previous mod's entities must not render
         // (or save) under the new source.
-        if !self.scripts.entities_loaded || self.scripts.loaded_source != Some(self.scripts.source)
-        {
+        if !self.scripts.entities_loaded || !self.scripts_loaded() {
             // Tab switch does not load either: explicit click.
             // Load button in the left list area, like the
             // Scripts tab and Materials/Files/ADB/Audio.
@@ -621,7 +616,7 @@ impl App {
                 }
             });
             if load_clicked {
-                if self.scripts.loaded {
+                if self.scripts_loaded() {
                     self.ensure_entities_loaded();
                 } else if self.scripts.dirty {
                     self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
@@ -641,15 +636,15 @@ impl App {
         // borrowed plainly via disjoint field borrows below.
         let entities = std::mem::take(&mut self.scripts.entities);
         let list_height = self.browser_list_height();
+        let entity_selected = self.entity_index();
+        let search = self.browser.kinds[BrowserKind::Scripts].list.search.clone();
         let ScriptsState {
             known_scripts: known,
-            entity_selected,
             entity_name,
             entity_script,
             entity_invisible,
             new_entity_name,
             new_entity_script,
-            search,
             ..
         } = &mut self.scripts;
         // Search filters entities by name/inner path, like scripts.
@@ -662,8 +657,8 @@ impl App {
                 .iter()
                 .enumerate()
                 .filter(|(_, ent)| {
-                    modforge_core::util::contains_ignore_case(&ent.name, search)
-                        || modforge_core::util::contains_ignore_case(&ent.inner, search)
+                    modforge_core::util::contains_ignore_case(&ent.name, &search)
+                        || modforge_core::util::contains_ignore_case(&ent.inner, &search)
                 })
                 .map(|(i, _)| i)
                 .collect()
@@ -701,7 +696,7 @@ impl App {
                                 Some(_) if ent.loose.is_none() => " (pak)",
                                 Some(_) => "",
                             };
-                            let selected = *entity_selected == Some(i);
+                            let selected = entity_selected == Some(i);
                             let full = format!("{}{tag}", ent.name);
                             if list_selectable(ui, selected, &full, list_width)
                                 .on_hover_text(format!("{}\n{}", ent.inner, full))
@@ -809,7 +804,7 @@ impl App {
         });
         self.scripts.entities = entities;
         if let Some(i) = select {
-            self.scripts.entity_selected = Some(i);
+            self.set_entity_selection(Some(i));
             if let Some(ent) = self.scripts.entities.get(i) {
                 self.scripts.entity_name.clone_from(&ent.name);
                 match &ent.script {
@@ -870,7 +865,7 @@ impl App {
     }
 
     pub(super) fn entity_save(&mut self, mod_id: &str) {
-        if self.scripts.loaded_source != Some(self.scripts.source) {
+        if !self.scripts_loaded() {
             self.warn("Load this source before saving".to_owned());
             return;
         }
@@ -882,7 +877,7 @@ impl App {
             return;
         }
         use modforge_core::entities::{entity_name_valid, normalize_script_path};
-        let Some(selected) = self.scripts.entity_selected else {
+        let Some(selected) = self.entity_index() else {
             return;
         };
         let Some(mut ent) = self.scripts.entities.get(selected).cloned() else {
@@ -930,7 +925,7 @@ impl App {
     }
 
     pub(super) fn entity_create(&mut self, mod_id: &str) {
-        if self.scripts.loaded_source != Some(self.scripts.source) {
+        if !self.scripts_loaded() {
             self.warn("Load this source before creating".to_owned());
             return;
         }
@@ -985,7 +980,7 @@ impl App {
             self.scripts.new_entity_name.clear();
             self.scripts.new_entity_script.clear();
             let inner = ent.inner;
-            self.scripts.tab = ScriptsTab::Entities;
+            self.set_scripts_tab(ScriptsTab::Entities);
             self.scripts_reload_with(Some(ScriptsAfterLoad::ReselectEntity(inner)), true);
         }
     }
@@ -993,7 +988,7 @@ impl App {
     /// Create the selected entity's Lua from the entity template and
     /// open it in the script editor immediately.
     pub(super) fn entity_create_script(&mut self, mod_id: &str) {
-        if self.scripts.loaded_source != Some(self.scripts.source) {
+        if !self.scripts_loaded() {
             self.warn("Load this source before creating".to_owned());
             return;
         }
@@ -1021,8 +1016,7 @@ impl App {
             // reload scripts but stay able to open the new file;
             // scripts_reload clears selections, so reopen by path
             let entity_inner = self
-                .scripts
-                .entity_selected
+                .entity_index()
                 .and_then(|i| self.scripts.entities.get(i))
                 .map(|e| e.inner.clone());
             self.scripts_reload_with(
@@ -1036,14 +1030,14 @@ impl App {
     }
 
     pub(super) fn entity_reselect(&mut self, inner: &str) {
-        self.scripts.entity_selected = self
+        let found = self
             .scripts
             .entities
             .iter()
             .position(|e| e.inner.eq_ignore_ascii_case(inner));
+        self.set_entity_selection(found);
         if let Some(ent) = self
-            .scripts
-            .entity_selected
+            .entity_index()
             .and_then(|i| self.scripts.entities.get(i))
         {
             self.scripts.entity_name.clone_from(&ent.name);
@@ -1059,7 +1053,11 @@ impl App {
     /// or the game dir for base game — same shape, `Data/` inside).
     pub(super) fn scripts_folder(&self) -> Option<PathBuf> {
         let forge = self.forge.as_ref()?;
-        match self.scripts.source.mod_index() {
+        match self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .pointed
+            .mod_index()
+        {
             Some(index) => {
                 let m = forge.mods.get(index)?;
                 Some(mod_folder(&forge.user_config.game_dir, &m.id))
@@ -1084,7 +1082,10 @@ impl App {
         let Some(folder) = self.scripts_folder() else {
             return false;
         };
-        let source = self.scripts.source;
+        let source = self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .pointed
+            .clone();
         let mod_id = self.scripts.mod_id.clone();
         let spawned =
             crate::jobs::spawn_gated!(self, self.scripts.load_gate, source, |token, tx| {
@@ -1121,13 +1122,21 @@ impl App {
             return;
         }
         self.scripts.loaded_source = Some(source);
-        self.scripts.loaded = source == self.scripts.source;
+        let prior_script = self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .selection
+            .clone();
+        let prior_entity = match &self.browser.kinds[BrowserKind::Scripts].extra {
+            crate::app::KindExtra::Scripts {
+                entity_selection, ..
+            } => entity_selection.clone(),
+            _ => None,
+        };
         self.scripts.scripts = payload.scripts;
         self.scripts.entry_index = payload.entry_index;
         self.scripts.missing_refs_joined = payload.missing_refs.join(", ");
         self.scripts.missing_refs = payload.missing_refs;
         self.scripts.known_scripts = payload.known_scripts;
-        self.scripts.selected = None;
         self.scripts.text.clear();
         self.scripts.saved_text.clear();
         self.scripts.dirty = false;
@@ -1146,7 +1155,47 @@ impl App {
             self.scripts.entities_loaded = false;
         }
         self.scripts.entities_gate.invalidate();
-        self.scripts.entity_selected = None;
+        // Selection identity survives reload; gone clears.
+        {
+            let scripts = &self.scripts.scripts;
+            self.browser.kinds[BrowserKind::Scripts]
+                .list
+                .reresolve(scripts, |sel, script| {
+                    matches!(sel, crate::app::SelectionId::Script { inner } if inner == &script.inner)
+                })
+        };
+        if after.is_none()
+            && prior_script.is_some()
+            && let Some(index) = self.selected_index(BrowserKind::Scripts, ListSlot::List)
+        {
+            // Reopen so editor text matches preserved selection.
+            self.scripts.dirty = false;
+            self.scripts_open(index);
+        }
+        if self.scripts.entities_loaded {
+            let entities = &self.scripts.entities;
+            let found = prior_entity.as_ref().and_then(|sel| {
+                entities.iter().position(|e| {
+                    matches!(sel, crate::app::SelectionId::Entity { inner } if inner == &e.inner)
+                })
+            });
+            self.set_entity_selection(found);
+            if found.is_some()
+                && let Some(ent) = self
+                    .entity_index()
+                    .and_then(|i| self.scripts.entities.get(i))
+                    .cloned()
+            {
+                self.scripts.entity_name.clone_from(&ent.name);
+                match &ent.script {
+                    Some(script) => self.scripts.entity_script.clone_from(script),
+                    None => self.scripts.entity_script.clear(),
+                }
+                self.scripts.entity_invisible = ent.invisible;
+            }
+        } else {
+            self.set_entity_selection(None);
+        }
         match after {
             Some(ScriptsAfterLoad::ReselectEntity(inner)) => self.entity_reselect(&inner),
             Some(ScriptsAfterLoad::ReselectEntityAndOpenScript { entity, script }) => {
@@ -1166,14 +1215,17 @@ impl App {
     pub(super) fn ensure_entities_loaded(&mut self) {
         if self.scripts.entities_loaded
             || self.scripts.entities_gate.is_loading()
-            || !self.scripts.loaded
+            || !self.scripts_loaded()
         {
             return;
         }
         let Some(folder) = self.scripts_folder() else {
             return;
         };
-        let source = self.scripts.source;
+        let source = self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .pointed
+            .clone();
         let spawned =
             crate::jobs::spawn_gated!(self, self.scripts.entities_gate, source, |token, tx| {
                 let entities = modforge_core::entities::collect_entities(&folder);
@@ -1188,7 +1240,7 @@ impl App {
     /// (filtering 26k paths per frame was the other half of the
     /// list lag; the rows themselves are virtualized).
     pub(crate) fn ensure_scripts_filtered(&mut self) {
-        if !self.scripts.loaded {
+        if !self.scripts_loaded() {
             // Stale indices into a cleared/unloaded list
             // panicked the row render; not-loaded = no rows.
             self.scripts.filtered_cache = None;
@@ -1196,7 +1248,7 @@ impl App {
         }
         ensure_filtered(
             &mut self.scripts.filtered_cache,
-            &self.scripts.search,
+            &self.browser.kinds[BrowserKind::Scripts].list.search,
             &self.scripts.scripts,
             |script, needle| {
                 needle.is_empty()
@@ -1244,10 +1296,10 @@ impl App {
         else {
             return;
         };
-        self.scripts.tab = ScriptsTab::Scripts;
+        self.set_scripts_tab(ScriptsTab::Scripts);
         match result {
             Ok(text) => {
-                self.scripts.selected = Some(index);
+                self.select_kind_entry(BrowserKind::Scripts, index);
                 self.scripts.saved_text.clone_from(&text);
                 self.scripts.text = text;
                 self.scripts.dirty = false;
@@ -1257,7 +1309,7 @@ impl App {
             Err(e) => {
                 // Keep no stale text under a new selection: Save
                 // would write the previous script over this file.
-                self.scripts.selected = None;
+                self.clear_kind_selection(BrowserKind::Scripts, ListSlot::List);
                 self.scripts.text.clear();
                 self.scripts.saved_text.clear();
                 self.scripts.dirty = false;
@@ -1290,7 +1342,11 @@ impl App {
             );
             return;
         }
-        let Some(index) = self.scripts.source.mod_index() else {
+        let Some(index) = self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .pointed
+            .mod_index()
+        else {
             return;
         };
         let forge = self.forge();
@@ -1316,11 +1372,11 @@ impl App {
     pub(crate) fn scripts_save(&mut self, mod_id: &str) {
         // The list/editor belong to loaded_source; after a
         // selector switch they must not save into the new mod.
-        if self.scripts.loaded_source != Some(self.scripts.source) {
+        if !self.scripts_loaded() {
             self.warn("Load this source before saving".to_owned());
             return;
         }
-        let Some(selected) = self.scripts.selected else {
+        let Some(selected) = self.selected_index(BrowserKind::Scripts, ListSlot::List) else {
             return;
         };
         let Some(script) = self.scripts.scripts.get(selected) else {

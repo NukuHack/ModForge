@@ -195,7 +195,7 @@ impl App {
             }
             Page::Config => self.save_config(),
             Page::Materials => self.save_material(),
-            Page::Files => self.save_file_xml(),
+            Page::Files => self.save_file_xml(crate::app::FilesTarget::Shared),
             Page::Adb => self.save_adb(),
             // Browser: save by active kind/view. Generic is
             // always the Files body; Specific delegates to the
@@ -203,10 +203,10 @@ impl App {
             // save through their editors/actions, not Ctrl+S).
             Page::Browser => match (self.browser.kind, self.browser.view) {
                 (BrowserKind::Textures, _) => {
-                    self.with_textures_state(Self::save_file_xml);
+                    self.save_file_xml(crate::app::FilesTarget::Textures);
                 }
                 (_, BrowserView::Generic) | (BrowserKind::Files, BrowserView::Specific) => {
-                    self.save_file_xml();
+                    self.save_file_xml(crate::app::FilesTarget::Shared);
                 }
                 (BrowserKind::Scripts, BrowserView::Specific) => {
                     let mod_id = self.scripts.mod_id.clone();
@@ -265,7 +265,7 @@ impl App {
             self.confirm_discard(crate::app::PendingDiscard::OpenLangEditorItem(item.clone()));
             return;
         }
-        let language = self.lang_choice;
+        let language = self.lang_choice();
         let entries: Vec<LangEntry> = item
             .lang_attributes()
             .iter()
@@ -282,7 +282,7 @@ impl App {
             history: History::new(entries.clone()),
             entries,
             language,
-            target_mod: self.lang_source.or(self.item_source),
+            target_mod: self.lang_source().or_else(|| self.item_source()),
             dirty: false,
         });
         self.navigate(Page::LangEdit);
@@ -303,8 +303,8 @@ impl App {
         self.lang_editor = Some(LangEditor {
             history: History::new(entries.clone()),
             entries,
-            language: self.lang_choice,
-            target_mod: self.lang_source,
+            language: self.lang_choice(),
+            target_mod: self.lang_source(),
             dirty: false,
         });
         self.navigate(Page::LangEdit);
@@ -711,7 +711,7 @@ impl App {
                             entry.value = value;
                         }
                     }
-                    self.lang_choice = chosen;
+                    self.set_lang_choice(chosen);
                 }
             }
             let label = self.t("ui_add_to_mod");

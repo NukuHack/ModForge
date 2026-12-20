@@ -478,7 +478,7 @@ the current path hurts, then a before/after number.
 
 | Item | Effort | Notes |
 |---|---|---|
-| Simplification, big: page list/detail scaffold; CLI/GUI shared conflict/export logic | M–L | Landed since measured 2026-12-17: PageSource + `Custom(PathBuf)` source resolution, `EntryState<T>` twin-state unification, Browser kind collectors in core, shared kind toolbar + list-column scaffold (2026-12-20); Browser detail allocs trimmed same day (single-buffer `XmlNode::summary`, reused XML-tree path buffer, `location_eq` pending checks). Remaining: CLI/GUI shared conflict/export logic; per-kind detail bodies deliberately not forced into one abstraction |
+| Simplification, big: page list/detail scaffold; CLI/GUI shared conflict/export logic | M–L | Landed since measured 2026-12-17: PageSource + `Custom(PathBuf)` source resolution, `EntryState<T>` twin-state unification, Browser kind collectors in core, shared kind toolbar + list-column scaffold (2026-12-20); Browser detail allocs trimmed same day (single-buffer `XmlNode::summary`, reused XML-tree path buffer, `location_eq` pending checks). Browser rework Phases 0–2 landed 2026-12-21: characterization tests, scaffold extraction, `KindState`/`LoadState`/`SelectionId` unification (no state swapping, one `PageSource`, kind spec table). Remaining: Browser rework Phases 3–7 (eliminate Specific/Generic into typed + raw sections, row-kind raw anchor, navigation funnel incl. Show in Files and not-found reporting, polish, deletion audit) — plan outside repo until then; CLI/GUI shared conflict/export logic; per-kind detail bodies deliberately not forced into one abstraction |
 
 | Item | Effort | Notes |
 |---|---|---|

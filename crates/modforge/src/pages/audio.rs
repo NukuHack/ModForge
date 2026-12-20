@@ -8,7 +8,8 @@
 use super::{
     ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui, list_selectable,
     load_prompt, loading_prompt, mod_folder, muted_label, muted_small, pick_folder, vscroll_min,
-    App, AudioSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
+    App, BrowserKind, JobMsg, ListSlot, PageSource, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE,
+    MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 
@@ -50,13 +51,14 @@ impl App {
                 base_game: self.t("ui_base_game"),
                 not_found: self.t("ui_mods_not_Found"),
             };
+            let list = &mut self.browser.kinds[BrowserKind::Audio].list;
             let open = super::kind_toolbar(
                 ui,
                 mods,
                 &labels,
-                &mut self.audio.source,
-                &mut self.audio.pending_source,
-                &mut self.audio.search,
+                &mut list.pointed,
+                &mut list.pending_source,
+                &mut list.search,
                 &super::KindToolbar {
                     selector_id: "audio_mod",
                     search_hint: "filter path",
@@ -90,7 +92,7 @@ impl App {
 
         ensure_filtered(
             &mut self.audio.filter_cache,
-            &self.audio.search,
+            &self.browser.kinds[BrowserKind::Audio].list.search,
             &self.audio.entries,
             CollectedAudio::matches_search,
         );
@@ -108,14 +110,14 @@ impl App {
             // list width (scrollbar stays put).
             list_column_ui(ui, list_width, |ui| {
                 let entries = &self.audio.entries;
-                let selected = self.audio.selected;
+                let selected = self.selected_index(BrowserKind::Audio, ListSlot::List);
                 let playing = &self.audio.playing;
                 let indices: &[usize] = self
                     .audio
                     .filter_cache
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
-                if self.audio.loaded_source.as_ref() != Some(&self.audio.source) {
+                if !self.kind_load_state(BrowserKind::Audio).is_loaded() {
                     if self.audio.load_gate.is_loading() || self.busy.is_some() {
                         loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
                     } else if load_prompt(ui, "Load audio", LOAD_NOTE) {
@@ -124,7 +126,7 @@ impl App {
                 } else if indices.is_empty() {
                     muted_label(ui, "No audio files match.");
                 }
-                let row_count = if self.audio.loaded_source.as_ref() == Some(&self.audio.source) {
+                let row_count = if self.kind_load_state(BrowserKind::Audio).is_loaded() {
                     indices.len()
                 } else {
                     0
@@ -173,9 +175,12 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if self.audio.loaded_source.as_ref() == Some(&self.audio.source) {
+                if self.kind_load_state(BrowserKind::Audio).is_loaded() {
                     if generic {
-                        match self.audio.selected.and_then(|i| self.audio.entries.get(i)) {
+                        match self
+                            .selected_index(BrowserKind::Audio, ListSlot::List)
+                            .and_then(|i| self.audio.entries.get(i))
+                        {
                             Some(entry) => {
                                 let file = modforge_core::files::IndexedFile::from_parts(
                                     entry.pak.clone(),
@@ -198,14 +203,14 @@ impl App {
             });
         });
         if load_clicked {
-            let source = self.audio.source.clone();
+            let source = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
             self.load_audio_source(&source);
         }
         if let Some(idx) = select {
-            self.audio.selected = Some(idx);
+            self.select_kind_entry(BrowserKind::Audio, idx);
         }
         if let Some(idx) = play {
-            self.audio.selected = Some(idx);
+            self.select_kind_entry(BrowserKind::Audio, idx);
             if let Some(entry) = self.audio.entries.get(idx).cloned() {
                 if self.audio.playing.as_deref() == Some(entry.location().as_str()) {
                     self.toggle_pause();
@@ -217,7 +222,7 @@ impl App {
     }
 
     fn audio_detail(&mut self, ui: &mut egui::Ui) {
-        let Some(selected) = self.audio.selected else {
+        let Some(selected) = self.selected_index(BrowserKind::Audio, ListSlot::List) else {
             muted_label(ui, "Select an audio file to inspect it.");
             return;
         };
@@ -464,8 +469,7 @@ impl App {
     /// toggles whatever is playing.
     fn space_toggle_audio(&mut self) {
         let selected = self
-            .audio
-            .selected
+            .selected_index(BrowserKind::Audio, ListSlot::List)
             .and_then(|i| self.audio.entries.get(i).cloned());
         match selected {
             Some(entry) if self.audio.playing.as_deref() != Some(entry.location().as_str()) => {
@@ -531,24 +535,20 @@ impl App {
 
     /// Load audio for the selector source: base game Data, or
     /// the selected mod's folder (loose + its paks).
-    pub fn load_audio_source(&mut self, source: &AudioSource) {
-        self.audio.pending_source = Some(source.clone());
+    pub fn load_audio_source(&mut self, source: &PageSource) {
+        self.browser.kinds[BrowserKind::Audio].list.pending_source = Some(source.clone());
         if let Some((path, label)) = self.resolve_load_source(source) {
             self.load_audio_from(path, label);
         }
     }
 
     pub fn load_audio_from(&mut self, path: PathBuf, label: String) {
-        super::take_pending_source(
-            &mut self.audio.pending_source,
-            &mut self.audio.source,
-            false,
-            true,
-        );
+        let list = &mut self.browser.kinds[BrowserKind::Audio].list;
+        super::take_pending_source(&mut list.pending_source, &mut list.pointed, false, true);
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
-        let source = self.audio.source.clone();
+        let source = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
         crate::jobs::spawn_gated!(self, self.audio.load_gate, source, |token, tx| {
             let (entries, skipped) = collect_audio(&path);
             let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
@@ -560,8 +560,7 @@ impl App {
             return;
         };
         let Some(entry) = self
-            .audio
-            .selected
+            .selected_index(BrowserKind::Audio, ListSlot::List)
             .and_then(|i| self.audio.entries.get(i).cloned())
         else {
             return;
@@ -590,8 +589,7 @@ impl App {
 
     fn extract_selected_audio(&mut self) {
         let Some(entry) = self
-            .audio
-            .selected
+            .selected_index(BrowserKind::Audio, ListSlot::List)
             .and_then(|i| self.audio.entries.get(i).cloned())
         else {
             return;

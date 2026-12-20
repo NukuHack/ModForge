@@ -159,44 +159,26 @@ impl BrowserKind {
         BrowserKind::Scripts,
     ];
 
+    /// This kind's row in the spec table.
+    pub const fn spec(self) -> &'static KindSpec {
+        &KIND_SPECS[self as usize]
+    }
+
     pub const fn title_key(self) -> &'static str {
-        match self {
-            BrowserKind::Files => "ui_files",
-            BrowserKind::Items => "ui_items",
-            BrowserKind::Storm => "ui_storm",
-            BrowserKind::Localization => "ui_localization",
-            BrowserKind::Textures => "ui_textures",
-            BrowserKind::Audio => "ui_audio",
-            BrowserKind::Materials => "ui_materials",
-            BrowserKind::Adb => "ui_adb",
-            BrowserKind::Scripts => "ui_scripts",
-        }
+        self.spec().title_key
     }
 
-    /// Files-page type filter for the Generic view. `xml` matches
-    /// the whole XML kind (mtl/adb/ent included), so Materials
-    /// and Adb narrow to their own extension; `audio` is the
-    /// kind name (ogg/wav/bank/fsb/mp3).
+    /// Files-page type filter preset for the Generic view
+    /// (first visit only). `xml` matches the whole XML kind
+    /// (mtl/adb/ent included), so Materials and Adb narrow
+    /// to their own extension; `audio` is the kind name
+    /// (ogg/wav/bank/fsb/mp3).
     pub const fn generic_type_filter(self) -> &'static str {
-        match self {
-            BrowserKind::Files => "",
-            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => "xml",
-            BrowserKind::Textures => "dds,dds.*",
-            BrowserKind::Audio => "audio",
-            BrowserKind::Materials => "mtl",
-            BrowserKind::Adb => "adb",
-            BrowserKind::Scripts => "lua,ent",
-        }
+        self.spec().default_type_filter
     }
 
-    /// Slot in `BrowserState::item_states` for kinds sharing
-    /// the Items body.
-    pub const fn item_slot(self) -> Option<usize> {
-        match self {
-            BrowserKind::Items => Some(0),
-            BrowserKind::Storm => Some(1),
-            _ => None,
-        }
+    pub const fn is_item_kind(self) -> bool {
+        matches!(self, BrowserKind::Items | BrowserKind::Storm)
     }
 
     /// Ctrl+F target: the search field of the list actually
@@ -206,17 +188,11 @@ impl BrowserKind {
     /// Files list, with the Files search field.
     pub const fn search_id(self, view: BrowserView) -> &'static str {
         match (self, view) {
-            (BrowserKind::Files | BrowserKind::Textures, _)
-            | (
+            (
                 BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization,
                 BrowserView::Generic,
             ) => "files_search",
-            (BrowserKind::Items | BrowserKind::Storm, BrowserView::Specific) => "item_search",
-            (BrowserKind::Localization, BrowserView::Specific) => "lang_search",
-            (BrowserKind::Audio, _) => "audio_search",
-            (BrowserKind::Materials, _) => "materials_search",
-            (BrowserKind::Adb, _) => "adb_search",
-            (BrowserKind::Scripts, _) => "scripts_search",
+            _ => self.spec().search_id,
         }
     }
 }
@@ -231,41 +207,434 @@ pub enum BrowserView {
     Generic,
 }
 
-/// Per-kind Files-list state. Files/Textures and every
-/// kind's Generic view share one Files page body and one
-/// loaded index, but each kind keeps its own search, type
-/// filter, selection and source: opening Textures must not
-/// rewrite the Files type filter (and vice versa), and the
-/// Specific/Generic toggle must not touch any of it.
+/// Which file index/detail slot a Files-body render or
+/// action targets: the shared Files index (Files kind and
+/// every kind's Generic detail) or the Textures kind's own
+/// independent index. Threaded explicitly everywhere the
+/// old code swapped the Textures state into `files`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesTarget {
+    Shared,
+    Textures,
+}
+
+impl FilesTarget {
+    pub const fn is_textures(self) -> bool {
+        matches!(self, FilesTarget::Textures)
+    }
+}
+
+/// Which of a kind's two lists a state/action belongs to
+/// while the Specific/Generic toggle exists: the kind's own
+/// list, or its Generic Files list. Phase 3 deletes the
+/// Generic slot with the toggle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListSlot {
+    List,
+    Generic,
+}
+
+/// Stable identity of a selected row, per kind — never a
+/// bare index. The index into the current entry list is a
+/// derived cache (`ListState::selected_index`), re-resolved
+/// by identity after reload/re-filter; a row that is gone
+/// clears the selection instead of silently selecting
+/// whatever now sits at the old index. Duplicate rows with
+/// identical identity (same inner path + origin) remain
+/// indistinguishable — the cached index keeps the instance
+/// while it still matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectionId {
+    /// File-backed row: inner path + origin (pak name /
+    /// "loose"), so the same inner path in two paks differs.
+    File { inner: String, origin: String },
+    /// Table/STORM row: class + id + containing path.
+    Item {
+        class: String,
+        id: String,
+        path: String,
+    },
+    /// Localization key.
+    Lang { key: String },
+    /// Lua script inner path.
+    Script { inner: String },
+    /// .ent entity inner path.
+    Entity { inner: String },
+}
+
+impl SelectionId {
+    pub fn file(inner: &str, origin: &str) -> Self {
+        SelectionId::File {
+            inner: inner.to_owned(),
+            origin: origin.to_owned(),
+        }
+    }
+    pub fn matches_file(&self, inner: &str, origin: &str) -> bool {
+        matches!(self, SelectionId::File { inner: i, origin: o } if i == inner && o == origin)
+    }
+}
+
+/// One list's UI state, same shape for every kind: where
+/// the selector points (changing it loads nothing), search
+/// and type filter text, and the selection by identity.
 #[derive(Default, Clone)]
-pub struct KindFileState {
+pub struct ListState {
+    /// Selector value; loading it is a deliberate click.
+    pub pointed: crate::pages::PageSource,
+    /// Selector value parked behind a dirty-discard
+    /// confirm; applied when the load actually starts so
+    /// cancelling keeps the selector on the loaded source.
+    pub pending_source: Option<crate::pages::PageSource>,
     pub search: String,
     pub type_filter: String,
-    pub selected: Option<usize>,
-    pub source: crate::pages::PageSource,
-    /// Preset applied once, on first visit; afterwards the
-    /// user's own filter text is what gets restored.
-    pub visited: bool,
+    pub selection: Option<SelectionId>,
+    /// Derived index of `selection` in the current entry
+    /// list; validated/re-resolved by identity, never the
+    /// stored truth on its own.
+    pub selected_index: Option<usize>,
 }
 
-/// Per-kind Items-list state (Items vs Storm share the body).
-#[derive(Default, Clone)]
-pub struct KindItemState {
-    pub search: String,
-    pub type_filter: Option<&'static modforge_core::model::ItemEntry>,
-    pub selected: Option<ModItem>,
-    pub source: Option<usize>,
-    pub visited: bool,
+impl ListState {
+    pub fn set_selection(&mut self, selection: SelectionId, index: usize) {
+        self.selection = Some(selection);
+        self.selected_index = Some(index);
+    }
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selected_index = None;
+    }
+    /// Re-resolve the selection against a replaced entry
+    /// list. Returns true when the row still exists (index
+    /// updated); a gone row clears the selection. No prior
+    /// selection stays no selection — first-load defaults
+    /// are the caller's existing behavior.
+    pub fn reresolve<T>(
+        &mut self,
+        entries: &[T],
+        matches: impl Fn(&SelectionId, &T) -> bool,
+    ) -> bool {
+        let Some(selection) = &self.selection else {
+            self.selected_index = None;
+            return false;
+        };
+        if let Some(index) = self.selected_index
+            && entries
+                .get(index)
+                .is_some_and(|entry| matches(selection, entry))
+        {
+            return true;
+        }
+        if let Some(index) = entries.iter().position(|entry| matches(selection, entry)) {
+            self.selected_index = Some(index);
+            true
+        } else {
+            self.clear_selection();
+            false
+        }
+    }
 }
 
-#[derive(Default)]
+/// Kind-only list extras: the bits that genuinely differ
+/// per kind, in one enum instead of loose App fields.
+pub enum KindExtra {
+    None,
+    Item {
+        type_filter: Option<&'static modforge_core::model::ItemEntry>,
+        /// Owned snapshot of the selected row (detail takes
+        /// it out for the frame and puts it back).
+        selected: Option<ModItem>,
+    },
+    Lang {
+        choice: Language,
+        type_filter: LangTypeFilter,
+        /// Owned snapshot of the selected row + related.
+        selected: Option<LangRow>,
+    },
+    Scripts {
+        tab: crate::pages::ScriptsTab,
+        /// Source picked yet (first visit inherits the mod
+        /// being edited); `pointed` alone cannot say this.
+        source_chosen: bool,
+        entity_selection: Option<SelectionId>,
+        entity_index: Option<usize>,
+    },
+}
+
+/// Per-kind Browser state: the kind's own list, its Generic
+/// Files list (until Phase 3), raw-section expansion
+/// (remembered per kind, collapsed by default), and extras.
+/// Stored in an array indexed by kind and rendered in
+/// place — switching kinds changes only which state is
+/// shown, nothing is saved/restored or swapped.
+pub struct KindState {
+    pub list: ListState,
+    pub generic: ListState,
+    #[allow(
+        dead_code,
+        reason = "Phase 3 raw section expansion, remembered per kind"
+    )]
+    pub raw_expanded: bool,
+    /// First-visit presets applied (Generic type filter,
+    /// Textures DDS filter, Storm type filter); afterwards
+    /// the user's own text wins.
+    pub visited: bool,
+    pub extra: KindExtra,
+}
+
+impl KindState {
+    fn new(kind: BrowserKind) -> Self {
+        KindState {
+            list: ListState::default(),
+            generic: ListState::default(),
+            raw_expanded: false,
+            visited: false,
+            extra: match kind {
+                BrowserKind::Items | BrowserKind::Storm => KindExtra::Item {
+                    type_filter: None,
+                    selected: None,
+                },
+                BrowserKind::Localization => KindExtra::Lang {
+                    choice: Language::ENGLISH,
+                    type_filter: LangTypeFilter::All,
+                    selected: None,
+                },
+                BrowserKind::Scripts => KindExtra::Scripts {
+                    tab: crate::pages::ScriptsTab::Scripts,
+                    source_chosen: false,
+                    entity_selection: None,
+                    entity_index: None,
+                },
+                _ => KindExtra::None,
+            },
+        }
+    }
+    pub const fn slot(&self, slot: ListSlot) -> &ListState {
+        match slot {
+            ListSlot::List => &self.list,
+            ListSlot::Generic => &self.generic,
+        }
+    }
+    pub const fn slot_mut(&mut self, slot: ListSlot) -> &mut ListState {
+        match slot {
+            ListSlot::List => &mut self.list,
+            ListSlot::Generic => &mut self.generic,
+        }
+    }
+}
+
+/// All nine kind states, indexed by kind.
+pub struct KindStates([KindState; 9]);
+
+impl Default for KindStates {
+    fn default() -> Self {
+        KindStates(std::array::from_fn(|i| KindState::new(BrowserKind::ALL[i])))
+    }
+}
+
+impl std::ops::Index<BrowserKind> for KindStates {
+    type Output = KindState;
+    fn index(&self, kind: BrowserKind) -> &KindState {
+        &self.0[kind as usize]
+    }
+}
+
+impl std::ops::IndexMut<BrowserKind> for KindStates {
+    fn index_mut(&mut self, kind: BrowserKind) -> &mut KindState {
+        &mut self.0[kind as usize]
+    }
+}
+
+impl KindStates {
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (BrowserKind, &mut KindState)> {
+        BrowserKind::ALL.into_iter().zip(self.0.iter_mut())
+    }
+}
+
+/// Derived load state for one kind/list, computed in one
+/// place from pointed vs loaded vs in-flight source
+/// instead of open-coded `loaded_source == Some(source)`
+/// checks. There is no stored Failed state today: a failed
+/// collect toasts and leaves the previous loaded state, so
+/// inventing a variant would be decoration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadState {
+    NotLoaded,
+    Loading {
+        source: crate::pages::PageSource,
+    },
+    Loaded {
+        source: crate::pages::PageSource,
+    },
+    /// Data for another source is loaded; the selector
+    /// points elsewhere and Load would switch.
+    PointedElsewhere {
+        loaded: crate::pages::PageSource,
+        pointed: crate::pages::PageSource,
+    },
+}
+
+impl LoadState {
+    pub fn derive(
+        pointed: &crate::pages::PageSource,
+        loaded: Option<&crate::pages::PageSource>,
+        loading: Option<&crate::pages::PageSource>,
+    ) -> LoadState {
+        if let Some(source) = loading {
+            return LoadState::Loading {
+                source: source.clone(),
+            };
+        }
+        match loaded {
+            None => LoadState::NotLoaded,
+            Some(source) if source == pointed => LoadState::Loaded {
+                source: source.clone(),
+            },
+            Some(source) => LoadState::PointedElsewhere {
+                loaded: source.clone(),
+                pointed: pointed.clone(),
+            },
+        }
+    }
+    /// The pointed source's data is what the list shows.
+    pub const fn is_loaded(&self) -> bool {
+        matches!(self, LoadState::Loaded { .. })
+    }
+}
+
+/// What sources a kind's selector accepts. Items/Storm/
+/// Localization/Scripts take base game or a mod only (their
+/// data lives in the forge pool / mod folder); file-backed
+/// kinds also open a folder/pak/file directly (`Custom`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceCapabilities {
+    pub base_game: bool,
+    pub mod_: bool,
+    pub custom: bool,
+}
+
+/// One row of the kind spec table: everything that answers
+/// "what is this kind" without a match smeared across
+/// navigation, state and scaffold code. Dispatch that
+/// genuinely differs (load/collect, row render, detail)
+/// stays as match arms in one place each.
+pub struct KindSpec {
+    pub title_key: &'static str,
+    /// One-line scaffold note (Specific view).
+    pub note: &'static str,
+    /// First-visit Generic type-filter preset.
+    pub default_type_filter: &'static str,
+    pub sources: SourceCapabilities,
+    /// Ctrl+F search field id for the kind's own list.
+    pub search_id: &'static str,
+    /// Raw-file section in the detail pane (Phase 3);
+    /// false everywhere while the Generic view provides it.
+    pub has_raw_section: bool,
+}
+
+const FILE_SOURCES: SourceCapabilities = SourceCapabilities {
+    base_game: true,
+    mod_: true,
+    custom: true,
+};
+const POOL_SOURCES: SourceCapabilities = SourceCapabilities {
+    base_game: true,
+    mod_: true,
+    custom: false,
+};
+
+pub const KIND_SPECS: [KindSpec; 9] = [
+    KindSpec {
+        title_key: "ui_files",
+        note: "Every file in the paks; preview, edit XML, clone into a mod.",
+        default_type_filter: "",
+        sources: FILE_SOURCES,
+        search_id: "files_search",
+        has_raw_section: false,
+    },
+    KindSpec {
+        title_key: "ui_items",
+        note: "Items, perks, buffs and table rows; references are clickable.",
+        default_type_filter: "xml",
+        sources: POOL_SOURCES,
+        search_id: "item_search",
+        has_raw_section: false,
+    },
+    KindSpec {
+        title_key: "ui_storm",
+        note: "STORM documents; opening a row reaches the STORM editor.",
+        default_type_filter: "xml",
+        sources: POOL_SOURCES,
+        search_id: "item_search",
+        has_raw_section: false,
+    },
+    KindSpec {
+        title_key: "ui_localization",
+        note: "Localization keys; related rows jump to their items.",
+        default_type_filter: "xml",
+        sources: POOL_SOURCES,
+        search_id: "lang_search",
+        has_raw_section: false,
+    },
+    KindSpec {
+        title_key: "ui_textures",
+        note: "DDS textures with split-set preview; clone carries the whole set.",
+        default_type_filter: "dds,dds.*",
+        sources: FILE_SOURCES,
+        search_id: "files_search",
+        has_raw_section: false,
+    },
+    KindSpec {
+        title_key: "ui_audio",
+        note: "Browse and play audio; waveform seek, Space pauses.",
+        default_type_filter: "audio",
+        sources: FILE_SOURCES,
+        search_id: "audio_search",
+        has_raw_section: false,
+    },
+    KindSpec {
+        title_key: "ui_materials",
+        note: "Browse and edit .mtl materials.",
+        default_type_filter: "mtl",
+        sources: FILE_SOURCES,
+        search_id: "materials_search",
+        has_raw_section: false,
+    },
+    KindSpec {
+        title_key: "ui_adb",
+        note: "Browse and edit .adb Mannequin animation databases.",
+        default_type_filter: "adb",
+        sources: FILE_SOURCES,
+        search_id: "adb_search",
+        has_raw_section: false,
+    },
+    KindSpec {
+        title_key: "ui_scripts",
+        note: "Browse and edit Lua scripts and .ent entities.",
+        default_type_filter: "lua,ent",
+        sources: POOL_SOURCES,
+        search_id: "scripts_search",
+        has_raw_section: false,
+    },
+];
+
+/// Settings unload target (was stringly kind names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnloadTarget {
+    Game,
+    Mods,
+    Kind(BrowserKind),
+}
+
 pub struct BrowserState {
     pub kind: BrowserKind,
     pub view: BrowserView,
-    /// Saved Files-list state per kind, indexed by kind.
-    pub file_states: [KindFileState; 9],
-    /// Saved Items-list state: [Items, Storm].
-    pub item_states: [KindItemState; 2],
+    /// Per-kind list state, indexed by kind. No swapping:
+    /// switching kinds renders a different entry.
+    pub kinds: KindStates,
+    /// Last Items/Storm kind shown: relation jumps, editors
+    /// and history act on that kind's source/selection even
+    /// while another kind is on screen (existing behavior).
+    pub last_item_kind: BrowserKind,
     /// Decoded DDS preview for the Textures kind, cached by
     /// file location (failures cached too, so a broken texture
     /// is not re-decoded every frame).
@@ -277,6 +646,26 @@ pub struct BrowserState {
     /// (kind, inner path). Applied by the Browser page as
     /// soon as the target kind's data lands, then cleared.
     pub pending_jump: Option<(BrowserKind, String)>,
+}
+
+impl BrowserState {
+    pub fn current(&self) -> &KindState {
+        &self.kinds[self.kind]
+    }
+}
+
+impl Default for BrowserState {
+    fn default() -> Self {
+        BrowserState {
+            kind: BrowserKind::Files,
+            view: BrowserView::Specific,
+            kinds: KindStates::default(),
+            last_item_kind: BrowserKind::Items,
+            texture_preview: None,
+            texture_pending: None,
+            pending_jump: None,
+        }
+    }
 }
 
 /// One decoded texture preview: `handle` is `None` when the
@@ -440,12 +829,12 @@ pub enum PendingDiscard {
     OpenSettings,
     NewMod,
     LoadMaterials(PathBuf, String),
-    /// (path, label, textures-state target)
-    LoadFiles(PathBuf, String, bool),
+    /// (path, label, index target, kind, list slot)
+    LoadFiles(PathBuf, String, FilesTarget, BrowserKind, ListSlot),
     LoadAdb(PathBuf, String),
-    /// (index, textures-state target, expected source,
-    /// expected inner path — verified on confirm, as above)
-    OpenFile(usize, bool, String, String),
+    /// (index, index target, kind, list slot, expected
+    /// source, expected inner path — verified on confirm)
+    OpenFile(usize, FilesTarget, BrowserKind, ListSlot, String, String),
 }
 
 /// Window-close lifecycle: unsaved-changes guard, then confirmed close.
@@ -716,14 +1105,8 @@ pub struct App {
     pub recent: modforge_core::mods::RecentMods,
     pub mod_search: String,
     pub mod_form: crate::pages::ModForm,
-    // items
-    pub item_source: Option<usize>, // None = base game
-    pub item_type_filter: Option<&'static modforge_core::model::ItemEntry>,
-    pub item_search: String,
-    // Owned snapshot (detail takes it out for the frame and puts it
-    // back); a pool index/handle would change what survives edits,
-    // deletes and rescans.
-    pub selected_item: Option<ModItem>,
+    // Items/Storm/Localization list state (source, search,
+    // type filter, selection) lives in `browser.kinds`.
     /// Unified session-only navigation history (all pages):
     /// cleared on app close, never persisted.
     pub nav_history: Vec<NavEntry>,
@@ -762,12 +1145,8 @@ pub struct App {
     pub item_editor: Option<crate::editors::ItemEditor>,
     pub lang_editor: Option<crate::editors::LangEditor>,
     pub storm_editor: Option<crate::editors::StormEditor>,
-    // lang browser
-    pub lang_source: Option<usize>,
-    pub lang_choice: Language,
-    pub lang_type_filter: LangTypeFilter,
-    pub lang_search: String,
-    pub lang_selected: Option<LangRow>,
+    // Localization list state lives in `browser.kinds`;
+    // only its row caches stay here.
     /// Cached localization rows; rebuilding them scans every item and
     /// clones every string, which at base-game scale ran per frame and
     /// made the page crawl. Key: (generation, source, language, type
@@ -791,16 +1170,13 @@ pub struct App {
     pub settings_usage: Option<((u64, usize), (u64, usize))>,
     pub audio: crate::pages::AudioState,
     pub materials: crate::pages::MaterialsState,
+    /// Shared file index/detail (Files kind + Generic views).
     pub files: crate::pages::FilesState,
-    /// Textures kind's own index/state, independent of Files:
-    /// loading/unloading one never affects the other. The
-    /// Files body renders it by swapping it into `files`
-    /// (see `with_textures_state`).
+    /// Textures kind's own index/detail, independent of
+    /// Files: loading/unloading one never affects the
+    /// other. Bodies take a `FilesTarget` instead of
+    /// swapping this into `files`.
     pub textures: crate::pages::FilesState,
-    /// True while the Textures state is swapped into `files`
-    /// (render/load/save), so jobs and discards land in the
-    /// right state.
-    pub files_target_textures: bool,
     pub adb: crate::pages::AdbState,
     pub skin: crate::pages::SkinState,
     pub merge: crate::pages::MergeState,
@@ -920,10 +1296,6 @@ impl App {
             recent: Default::default(),
             mod_search: String::new(),
             mod_form: Default::default(),
-            item_source: None,
-            item_type_filter: None,
-            item_search: String::new(),
-            selected_item: None,
             nav_history: Vec::new(),
             nav_history_pos: None,
             nav_suppress: false,
@@ -940,11 +1312,6 @@ impl App {
             item_editor: None,
             lang_editor: None,
             storm_editor: None,
-            lang_source: None,
-            lang_choice: Language::ENGLISH,
-            lang_type_filter: LangTypeFilter::All,
-            lang_search: String::new(),
-            lang_selected: None,
             lang_cache: None,
             lang_filtered: None,
             settings: Default::default(),
@@ -955,7 +1322,6 @@ impl App {
             materials: crate::pages::MaterialsState::default(),
             files: crate::pages::FilesState::default(),
             textures: crate::pages::FilesState::default(),
-            files_target_textures: false,
             adb: crate::pages::AdbState::default(),
             skin: crate::pages::SkinState::default(),
             merge: crate::pages::MergeState::default(),
@@ -1272,13 +1638,482 @@ impl App {
         self.info_key("ui_navigate_page", &[&title]);
     }
 
-    /// Switch Browser kind/view, applying the view's filter
-    /// preset. Only filters move: every kind's loaded data and
-    /// dirty edits live in their own state and persist across
-    /// switches (dirty confirms on load still guard reloads).
-    /// Nothing loads here — presets filter what is already
-    /// loaded, the Load buttons stay the deliberate trigger.
+    // ── Browser kind state accessors ─────────────────────────
+    // Canonical per-kind list state lives in
+    // `browser.kinds[kind]`; these helpers are the one place
+    // that knows which extra variant / index slot a kind
+    // uses, so bodies never swap state in and out.
+
+    pub fn kind_state(&self, kind: BrowserKind) -> &KindState {
+        &self.browser.kinds[kind]
+    }
+
+    pub fn kind_state_mut(&mut self, kind: BrowserKind) -> &mut KindState {
+        &mut self.browser.kinds[kind]
+    }
+
+    pub fn list_state(&self, kind: BrowserKind, slot: ListSlot) -> &ListState {
+        self.kind_state(kind).slot(slot)
+    }
+
+    pub fn list_state_mut(&mut self, kind: BrowserKind, slot: ListSlot) -> &mut ListState {
+        self.kind_state_mut(kind).slot_mut(slot)
+    }
+
+    /// File index/detail slot for a target (shared Files
+    /// index vs Textures' own), without swapping.
+    pub const fn files_state(&self, target: FilesTarget) -> &crate::pages::FilesState {
+        match target {
+            FilesTarget::Shared => &self.files,
+            FilesTarget::Textures => &self.textures,
+        }
+    }
+
+    pub const fn files_state_mut(&mut self, target: FilesTarget) -> &mut crate::pages::FilesState {
+        match target {
+            FilesTarget::Shared => &mut self.files,
+            FilesTarget::Textures => &mut self.textures,
+        }
+    }
+
+    /// Items/Storm kind whose source/selection relation
+    /// jumps, editors and history act on: the current kind
+    /// when it is one, else the last one shown.
+    pub const fn item_kind(&self) -> BrowserKind {
+        if self.browser.kind.is_item_kind() {
+            self.browser.kind
+        } else {
+            self.browser.last_item_kind
+        }
+    }
+
+    /// Item source as a mod index (None = base game). The
+    /// stored pointed source is a `PageSource`; item kinds
+    /// accept base/mod only (spec capabilities), so Custom
+    /// cannot occur and `mod_index` is the pool key.
+    pub fn item_source(&self) -> Option<usize> {
+        self.browser.kinds[self.item_kind()]
+            .list
+            .pointed
+            .mod_index()
+    }
+
+    pub fn set_item_source_for(&mut self, kind: BrowserKind, source: Option<usize>) {
+        self.browser.kinds[kind].list.pointed = crate::pages::PageSource::from_mod_index(source);
+    }
+
+    pub fn set_item_source(&mut self, source: Option<usize>) {
+        let kind = self.item_kind();
+        self.set_item_source_for(kind, source);
+    }
+
+    pub fn item_type_filter(&self) -> Option<&'static modforge_core::model::ItemEntry> {
+        match &self.browser.kinds[self.item_kind()].extra {
+            KindExtra::Item { type_filter, .. } => *type_filter,
+            _ => None,
+        }
+    }
+
+    pub fn set_item_type_filter(
+        &mut self,
+        filter: Option<&'static modforge_core::model::ItemEntry>,
+    ) {
+        let kind = self.item_kind();
+        if let KindExtra::Item { type_filter, .. } = &mut self.browser.kinds[kind].extra {
+            *type_filter = filter;
+        }
+    }
+
+    pub fn item_type_filter_mut(
+        &mut self,
+    ) -> &mut Option<&'static modforge_core::model::ItemEntry> {
+        let kind = self.item_kind();
+        let state = match kind {
+            BrowserKind::Storm => &mut self.browser.kinds[BrowserKind::Storm],
+            _ => &mut self.browser.kinds[BrowserKind::Items],
+        };
+        match &mut state.extra {
+            KindExtra::Item { type_filter, .. } => Some(type_filter),
+            _ => None,
+        }
+        .expect("item kind extra is Item")
+    }
+
+    pub fn selected_item(&self) -> Option<&ModItem> {
+        match &self.browser.kinds[self.item_kind()].extra {
+            KindExtra::Item { selected, .. } => selected.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn take_selected_item(&mut self) -> Option<ModItem> {
+        let kind = self.item_kind();
+        match &mut self.browser.kinds[kind].extra {
+            KindExtra::Item { selected, .. } => selected.take(),
+            _ => None,
+        }
+    }
+
+    pub fn set_selected_item_for(&mut self, kind: BrowserKind, item: Option<ModItem>) {
+        let state = &mut self.browser.kinds[kind];
+        match &item {
+            Some(item) => {
+                state.list.selection = Some(SelectionId::Item {
+                    class: item.entry.class.to_owned(),
+                    id: item.id.clone(),
+                    path: item.path.to_string(),
+                });
+            }
+            None => state.list.clear_selection(),
+        }
+        state.list.selected_index = None;
+        if let KindExtra::Item { selected, .. } = &mut state.extra {
+            *selected = item;
+        }
+    }
+
+    pub fn set_selected_item(&mut self, item: Option<ModItem>) {
+        let kind = self.item_kind();
+        self.set_selected_item_for(kind, item);
+    }
+
+    /// Clear a deleted item's selection wherever it is held
+    /// (Items and Storm keep separate selections).
+    pub fn clear_item_selection_matching(&mut self, item: &ModItem) {
+        for kind in [BrowserKind::Items, BrowserKind::Storm] {
+            let state = &mut self.browser.kinds[kind];
+            if let KindExtra::Item { selected, .. } = &mut state.extra
+                && selected
+                    .as_ref()
+                    .is_some_and(|s| s.entry.class == item.entry.class && s.id == item.id)
+            {
+                *selected = None;
+                state.list.clear_selection();
+            }
+        }
+    }
+
+    pub fn lang_source(&self) -> Option<usize> {
+        self.browser.kinds[BrowserKind::Localization]
+            .list
+            .pointed
+            .mod_index()
+    }
+
+    pub fn set_lang_source(&mut self, source: Option<usize>) {
+        self.browser.kinds[BrowserKind::Localization].list.pointed =
+            crate::pages::PageSource::from_mod_index(source);
+    }
+
+    pub fn lang_choice(&self) -> Language {
+        match &self.browser.kinds[BrowserKind::Localization].extra {
+            KindExtra::Lang { choice, .. } => *choice,
+            _ => Language::ENGLISH,
+        }
+    }
+
+    pub fn set_lang_choice(&mut self, choice: Language) {
+        if let KindExtra::Lang { choice: slot, .. } =
+            &mut self.browser.kinds[BrowserKind::Localization].extra
+        {
+            *slot = choice;
+        }
+    }
+
+    pub fn lang_choice_mut(&mut self) -> &mut Language {
+        match &mut self.browser.kinds[BrowserKind::Localization].extra {
+            KindExtra::Lang { choice, .. } => Some(choice),
+            _ => None,
+        }
+        .expect("Localization extra is Lang")
+    }
+
+    pub fn lang_type_filter_mut(&mut self) -> &mut LangTypeFilter {
+        match &mut self.browser.kinds[BrowserKind::Localization].extra {
+            KindExtra::Lang { type_filter, .. } => Some(type_filter),
+            _ => None,
+        }
+        .expect("Localization extra is Lang")
+    }
+
+    pub fn lang_type_filter(&self) -> LangTypeFilter {
+        match &self.browser.kinds[BrowserKind::Localization].extra {
+            KindExtra::Lang { type_filter, .. } => *type_filter,
+            _ => LangTypeFilter::All,
+        }
+    }
+
+    pub fn lang_selected(&self) -> Option<&LangRow> {
+        match &self.browser.kinds[BrowserKind::Localization].extra {
+            KindExtra::Lang { selected, .. } => selected.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn take_lang_selected(&mut self) -> Option<LangRow> {
+        match &mut self.browser.kinds[BrowserKind::Localization].extra {
+            KindExtra::Lang { selected, .. } => selected.take(),
+            _ => None,
+        }
+    }
+
+    pub fn set_lang_selected(&mut self, row: Option<LangRow>) {
+        let state = &mut self.browser.kinds[BrowserKind::Localization];
+        match &row {
+            Some((key, _, _)) => {
+                state.list.selection = Some(SelectionId::Lang { key: key.clone() });
+            }
+            None => state.list.clear_selection(),
+        }
+        state.list.selected_index = None;
+        if let KindExtra::Lang { selected, .. } = &mut state.extra {
+            *selected = row;
+        }
+    }
+
+    pub fn scripts_tab(&self) -> crate::pages::ScriptsTab {
+        match &self.browser.kinds[BrowserKind::Scripts].extra {
+            KindExtra::Scripts { tab, .. } => *tab,
+            _ => crate::pages::ScriptsTab::Scripts,
+        }
+    }
+
+    pub fn set_scripts_tab(&mut self, tab: crate::pages::ScriptsTab) {
+        if let KindExtra::Scripts { tab: slot, .. } =
+            &mut self.browser.kinds[BrowserKind::Scripts].extra
+        {
+            *slot = tab;
+        }
+    }
+
+    pub fn scripts_tab_mut(&mut self) -> &mut crate::pages::ScriptsTab {
+        match &mut self.browser.kinds[BrowserKind::Scripts].extra {
+            KindExtra::Scripts { tab, .. } => Some(tab),
+            _ => None,
+        }
+        .expect("Scripts extra is Scripts")
+    }
+
+    pub fn scripts_source_chosen(&self) -> bool {
+        match &self.browser.kinds[BrowserKind::Scripts].extra {
+            KindExtra::Scripts { source_chosen, .. } => *source_chosen,
+            _ => false,
+        }
+    }
+
+    pub fn set_scripts_pointed(&mut self, source: crate::pages::PageSource) {
+        let state = &mut self.browser.kinds[BrowserKind::Scripts];
+        state.list.pointed = source;
+        if let KindExtra::Scripts { source_chosen, .. } = &mut state.extra {
+            *source_chosen = true;
+        }
+    }
+
+    /// Scripts for the pointed source are loaded (derived:
+    /// loaded source == pointed, no separate bool to drift).
+    pub fn scripts_loaded(&self) -> bool {
+        self.scripts.loaded_source.as_ref()
+            == Some(&self.browser.kinds[BrowserKind::Scripts].list.pointed)
+    }
+
+    pub fn entity_index(&self) -> Option<usize> {
+        match &self.browser.kinds[BrowserKind::Scripts].extra {
+            KindExtra::Scripts { entity_index, .. } => *entity_index,
+            _ => None,
+        }
+    }
+
+    pub fn set_entity_selection(&mut self, index: Option<usize>) {
+        let identity = index.and_then(|i| {
+            self.scripts.entities.get(i).map(|e| SelectionId::Entity {
+                inner: e.inner.clone(),
+            })
+        });
+        if let KindExtra::Scripts {
+            entity_selection,
+            entity_index,
+            ..
+        } = &mut self.browser.kinds[BrowserKind::Scripts].extra
+        {
+            *entity_selection = identity;
+            *entity_index = if entity_selection.is_some() {
+                index
+            } else {
+                None
+            };
+        }
+    }
+
+    pub fn selected_index(&self, kind: BrowserKind, slot: ListSlot) -> Option<usize> {
+        self.browser.kinds[kind].slot(slot).selected_index
+    }
+
+    /// Select entry `index` of a file-backed kind's own
+    /// list, storing its identity (not just the index).
+    pub fn select_kind_entry(&mut self, kind: BrowserKind, index: usize) {
+        let identity = match kind {
+            BrowserKind::Audio => self
+                .audio
+                .entries
+                .get(index)
+                .map(|e| SelectionId::file(&e.inner, &e.source)),
+            BrowserKind::Materials => self
+                .materials
+                .entries
+                .get(index)
+                .map(|e| SelectionId::file(&e.collected.inner, &e.collected.source)),
+            BrowserKind::Adb => self
+                .adb
+                .entries
+                .get(index)
+                .map(|e| SelectionId::file(&e.collected.inner, &e.collected.source)),
+            BrowserKind::Scripts => self
+                .scripts
+                .scripts
+                .get(index)
+                .map(|s| SelectionId::Script {
+                    inner: s.inner.clone(),
+                }),
+            BrowserKind::Files => self
+                .files
+                .entries
+                .get(index)
+                .map(|e| SelectionId::file(&e.inner, &e.source)),
+            BrowserKind::Textures => self
+                .textures
+                .entries
+                .get(index)
+                .map(|e| SelectionId::file(&e.inner, &e.source)),
+            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => None,
+        };
+        if let Some(identity) = identity {
+            self.browser.kinds[kind].list.set_selection(identity, index);
+        }
+    }
+
+    pub fn clear_kind_selection(&mut self, kind: BrowserKind, slot: ListSlot) {
+        self.browser.kinds[kind].slot_mut(slot).clear_selection();
+    }
+
+    /// Derived load state of a file index for a pointed
+    /// source (Files/Textures bodies, Generic lists).
+    pub fn index_load_state(
+        &self,
+        target: FilesTarget,
+        pointed: &crate::pages::PageSource,
+    ) -> LoadState {
+        let state = self.files_state(target);
+        LoadState::derive(
+            pointed,
+            state.loaded_source.as_ref(),
+            state.load_gate.loading_source(),
+        )
+    }
+
+    /// Derived load state of a kind's own list.
+    pub fn kind_load_state(&self, kind: BrowserKind) -> LoadState {
+        let pointed = &self.browser.kinds[kind].list.pointed;
+        match kind {
+            BrowserKind::Files => self.index_load_state(FilesTarget::Shared, pointed),
+            BrowserKind::Textures => self.index_load_state(FilesTarget::Textures, pointed),
+            BrowserKind::Audio => LoadState::derive(
+                pointed,
+                self.audio.loaded_source.as_ref(),
+                self.audio.load_gate.loading_source(),
+            ),
+            BrowserKind::Materials => LoadState::derive(
+                pointed,
+                self.materials.loaded_source.as_ref(),
+                self.materials.load_gate.loading_source(),
+            ),
+            BrowserKind::Adb => LoadState::derive(
+                pointed,
+                self.adb.loaded_source.as_ref(),
+                self.adb.load_gate.loading_source(),
+            ),
+            BrowserKind::Scripts => LoadState::derive(
+                pointed,
+                self.scripts.loaded_source.as_ref(),
+                self.scripts.load_gate.loading_source(),
+            ),
+            BrowserKind::Items | BrowserKind::Storm => {
+                // A selectable mod's items arrive with the mod
+                // scan; base-game items need the game-data load.
+                let loaded = if pointed.mod_index().is_some() {
+                    Some(pointed.clone())
+                } else if self.forge.as_ref().is_some_and(|f| f.game_data_loaded) {
+                    Some(crate::pages::PageSource::BaseGame)
+                } else {
+                    None
+                };
+                let loading = (self.game_gate.is_loading() && pointed.mod_index().is_none())
+                    .then(|| pointed.clone());
+                LoadState::derive(pointed, loaded.as_ref(), loading.as_ref())
+            }
+            BrowserKind::Localization => {
+                let choice = self.lang_choice();
+                let loaded = self.forge.as_ref().and_then(|forge| {
+                    let data = match pointed.mod_index() {
+                        Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
+                        None => &forge.game,
+                    };
+                    data.localizations
+                        .contains_key(&choice)
+                        .then(|| pointed.clone())
+                });
+                let loading = self
+                    .lang_gate
+                    .loading_source()
+                    .filter(|lang| **lang == choice)
+                    .map(|_| pointed.clone());
+                LoadState::derive(pointed, loaded.as_ref(), loading.as_ref())
+            }
+        }
+    }
+
+    /// After a file index lands: re-resolve every list
+    /// selection that reads from it by identity. Shared
+    /// index = Files list + every Generic list; Textures
+    /// index = Textures list only (independent indexes).
+    pub fn reresolve_file_selections(&mut self, target: FilesTarget) {
+        // Disjoint field borrows: the entry list and the
+        // kind states are separate App fields, so resolving
+        // in place clones nothing at base-game scale.
+        let entries = match target {
+            FilesTarget::Shared => &self.files.entries,
+            FilesTarget::Textures => &self.textures.entries,
+        };
+        let lists: Vec<(BrowserKind, ListSlot)> = match target {
+            FilesTarget::Textures => vec![(BrowserKind::Textures, ListSlot::List)],
+            FilesTarget::Shared => BrowserKind::ALL
+                .into_iter()
+                .flat_map(|kind| match kind {
+                    BrowserKind::Files => vec![(kind, ListSlot::List)],
+                    BrowserKind::Textures => vec![],
+                    _ => vec![(kind, ListSlot::Generic)],
+                })
+                .collect(),
+        };
+        for (kind, slot) in lists {
+            self.browser.kinds[kind]
+                .slot_mut(slot)
+                .reresolve(entries, |selection, entry| {
+                    selection.matches_file(&entry.inner, &entry.source)
+                });
+        }
+    }
+
+    /// Switch Browser kind/view. Each kind's state lives in
+    /// `browser.kinds[kind]` and is rendered in place:
+    /// switching changes only which state is shown (plus
+    /// first-visit filter presets), never saves/restores or
+    /// swaps anything, and loads nothing — Load buttons stay
+    /// the deliberate trigger. Loaded data and dirty edits
+    /// persist across switches.
     pub fn set_browser(&mut self, kind: BrowserKind, view: BrowserView) {
+        if kind.is_item_kind() {
+            self.browser.last_item_kind = kind;
+        }
         if self.browser.kind == kind {
             // Specific/Generic toggle: only the right-side view
             // changes. List, search, type filter, selection and
@@ -1289,67 +2124,24 @@ impl App {
             }
             return;
         }
-        // Save the outgoing kind's shared-body state, restore
-        // the incoming kind's own. Each kind is independent:
-        // Textures never rewrites the Files type filter,
-        // Storm never rewrites the Items search.
-        let old = self.browser.kind;
-        // Textures has its own FilesState (independent index);
-        // other kinds share the Files body state slots.
-        if old != BrowserKind::Textures {
-            self.browser.file_states[old as usize] = KindFileState {
-                search: std::mem::take(&mut self.files.search),
-                type_filter: std::mem::take(&mut self.files.type_filter),
-                selected: self.files.selected,
-                source: self.files.source.clone(),
-                visited: true,
-            };
-        }
-        if let Some(slot) = old.item_slot() {
-            self.browser.item_states[slot] = KindItemState {
-                search: std::mem::take(&mut self.item_search),
-                type_filter: self.item_type_filter,
-                selected: self.selected_item.clone(),
-                source: self.item_source,
-                visited: true,
-            };
-        }
         self.browser.kind = kind;
         self.browser.view = view;
-        if kind == BrowserKind::Textures {
-            // First visit only: preset to DDS types. The rest
-            // of the state (index, selection, source) is the
-            // textures state's own and stays put.
-            if !self.browser.file_states[kind as usize].visited {
-                self.browser.file_states[kind as usize].visited = true;
+        if !self.browser.kinds[kind].visited {
+            self.browser.kinds[kind].visited = true;
+            // First visit only: preset the Generic type
+            // filter to the kind's types; afterwards the
+            // user's own filter text is what stays.
+            kind.generic_type_filter()
+                .clone_into(&mut self.browser.kinds[kind].generic.type_filter);
+            if kind == BrowserKind::Textures {
                 kind.generic_type_filter()
-                    .clone_into(&mut self.textures.type_filter);
+                    .clone_into(&mut self.browser.kinds[kind].list.type_filter);
             }
-        } else {
-            let saved = self.browser.file_states[kind as usize].clone();
-            self.files.search = saved.search;
-            self.files.type_filter = if saved.visited {
-                saved.type_filter
-            } else {
-                // First visit only: preset to the kind's types.
-                kind.generic_type_filter().to_owned()
-            };
-            self.files.selected = saved.selected;
-            self.files.source = saved.source;
-            self.files.filter_cache = None;
+            if kind == BrowserKind::Storm {
+                self.set_item_type_filter(modforge_core::model::ItemEntry::by_class("Storm"));
+            }
         }
-        if let Some(slot) = kind.item_slot() {
-            let saved = self.browser.item_states[slot].clone();
-            self.item_search = saved.search;
-            self.item_type_filter = if saved.visited {
-                saved.type_filter
-            } else if kind == BrowserKind::Storm {
-                modforge_core::model::ItemEntry::by_class("Storm")
-            } else {
-                None
-            };
-            self.selected_item = saved.selected;
-            self.item_source = saved.source;
+        if kind.is_item_kind() {
             self.filter_cache = None;
             self.detail_cache = None;
         }
@@ -1362,8 +2154,8 @@ impl App {
             kind: self.browser.kind,
             view: self.browser.view,
             scroll: self.page_scroll_offset,
-            item: self.selected_item.as_ref().map(|item| ItemHistoryEntry {
-                mod_id: self.item_source.and_then(|i| {
+            item: self.selected_item().map(|item| ItemHistoryEntry {
+                mod_id: self.item_source().and_then(|i| {
                     self.forge
                         .as_ref()
                         .and_then(|f| f.mods.get(i))
@@ -1459,8 +2251,13 @@ impl App {
                     self.page = entry.page;
                     self.set_browser(entry.kind, entry.view);
                     if let Some(Some((source, item))) = item {
-                        self.item_source = source;
-                        self.selected_item = Some(item);
+                        let kind = if entry.kind.is_item_kind() {
+                            entry.kind
+                        } else {
+                            self.browser.last_item_kind
+                        };
+                        self.set_item_source_for(kind, source);
+                        self.set_selected_item_for(kind, Some(item));
                     }
                     self.nav_suppress = false;
                     self.nav_history_pos = Some(pos as usize);
@@ -1469,18 +2266,6 @@ impl App {
                 }
             }
         }
-    }
-
-    /// Run `f` with the Textures state swapped into `files`
-    /// (the Files body and its load/save paths operate on
-    /// `files`); job/discard targets are tagged meanwhile.
-    pub fn with_textures_state<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        std::mem::swap(&mut self.files, &mut self.textures);
-        self.files_target_textures = true;
-        let result = f(self);
-        self.files_target_textures = false;
-        std::mem::swap(&mut self.files, &mut self.textures);
-        result
     }
 
     pub fn navigate_back(&mut self) {
@@ -1635,8 +2420,7 @@ impl App {
         }
         if self.scripts.dirty {
             let inner = self
-                .scripts
-                .selected
+                .selected_index(BrowserKind::Scripts, ListSlot::List)
                 .and_then(|i| self.scripts.scripts.get(i))
                 .map_or("<unknown script>", |s| s.inner.as_str());
             let _ = writeln!(
@@ -1760,15 +2544,14 @@ impl App {
     /// otherwise a later unrelated confirm runs the stale action.
     pub fn clear_parked_pending(&mut self) {
         self.pending_discard = None;
-        self.materials.pending_source = None;
-        self.files.pending_source = None;
+        for (_, state) in self.browser.kinds.iter_mut() {
+            state.list.pending_source = None;
+            state.generic.pending_source = None;
+        }
         self.files.pending_write = None;
-        self.textures.pending_source = None;
         self.textures.pending_write = None;
-        self.adb.pending_source = None;
         self.adb.pending_write = None;
         self.audio.pending_write = None;
-        self.audio.pending_source = None;
     }
 
     /// Drop every cached preview/detail derived from data
@@ -1869,23 +2652,51 @@ impl App {
         ] {
             *clone_mod = remap(*clone_mod);
         }
-        for source in [
-            &mut self.files.source,
-            &mut self.textures.source,
-            &mut self.materials.source,
-            &mut self.adb.source,
-            &mut self.audio.source,
-        ] {
-            let taken = std::mem::take(source);
-            *source = taken.remapped(remap);
+        // Every kind's pointed/pending sources (own list +
+        // Generic list) remap by mod id. A vanished mod
+        // falls back to base game and clears that list's
+        // selection (identity included) instead of pointing
+        // at whichever mod took the index; a remapped index
+        // for the same mod keeps the selection.
+        for (_, state) in self.browser.kinds.iter_mut() {
+            let mut list_vanished = false;
+            for (slot, list) in [
+                (ListSlot::List, &mut state.list),
+                (ListSlot::Generic, &mut state.generic),
+            ] {
+                let before = list.pointed.clone();
+                let taken = std::mem::take(&mut list.pointed);
+                list.pointed = taken.remapped(remap);
+                if matches!(before, crate::pages::PageSource::Mod(_))
+                    && list.pointed == crate::pages::PageSource::BaseGame
+                {
+                    list.clear_selection();
+                    if slot == ListSlot::List {
+                        list_vanished = true;
+                    }
+                }
+                list.pending_source = list.pending_source.take().map(|s| s.remapped(remap));
+            }
+            // Snapshots follow their list selection: a
+            // vanished mod's item/lang/entity selection goes
+            // with it, never onto a namesake.
+            if list_vanished {
+                match &mut state.extra {
+                    KindExtra::Item { selected, .. } => *selected = None,
+                    KindExtra::Lang { selected, .. } => *selected = None,
+                    KindExtra::Scripts {
+                        entity_selection,
+                        entity_index,
+                        ..
+                    } => {
+                        *entity_selection = None;
+                        *entity_index = None;
+                    }
+                    KindExtra::None => {}
+                }
+            }
         }
-        self.item_source = remap(self.item_source);
-        self.lang_source = remap(self.lang_source);
-        // Scripts source indices remap too (they were missed:
-        // after a rescan the Lua page could point at a
-        // different mod than the one its scripts came from).
-        self.scripts.source = self.scripts.source.remapped(remap);
-        self.scripts.loaded_source = self.scripts.loaded_source.map(|s| s.remapped(remap));
+        self.scripts.loaded_source = self.scripts.loaded_source.take().map(|s| s.remapped(remap));
         self.scripts.load_gate.remap(|s| s.remapped(remap));
         self.scripts.entities_gate.remap(|s| s.remapped(remap));
         for gate in [
@@ -1897,39 +2708,14 @@ impl App {
         ] {
             gate.remap(|s| s.remapped(remap));
         }
-        self.scripts.loaded = self.scripts.loaded_source == Some(self.scripts.source);
         for loaded in [
             &mut self.materials.loaded_source,
             &mut self.files.loaded_source,
             &mut self.textures.loaded_source,
             &mut self.adb.loaded_source,
             &mut self.audio.loaded_source,
-            &mut self.materials.pending_source,
-            &mut self.files.pending_source,
-            &mut self.textures.pending_source,
-            &mut self.adb.pending_source,
-            &mut self.audio.pending_source,
         ] {
             *loaded = loaded.take().map(|s| s.remapped(remap));
-        }
-        // Saved per-kind Browser states carry their own
-        // source/selection: remap them too, or returning to
-        // a kind restores whichever mod now sits at the old
-        // index. A vanished mod clears its saved selection.
-        for state in &mut self.browser.file_states {
-            let before = state.source.clone();
-            let taken = std::mem::take(&mut state.source);
-            state.source = taken.remapped(remap);
-            if state.source != before {
-                state.selected = None;
-            }
-        }
-        for state in &mut self.browser.item_states {
-            let before = state.source;
-            state.source = remap(state.source);
-            if state.source != before {
-                state.selected = None;
-            }
         }
         if let Some(e) = &mut self.item_editor {
             e.source = remap(e.source);
@@ -1977,9 +2763,6 @@ impl App {
                 *source = remap(*source);
             }
             _ => {}
-        }
-        if self.item_source.is_none() {
-            self.selected_item = None;
         }
     }
 
@@ -2036,24 +2819,12 @@ impl App {
     /// Delete / history act on where the row actually lives,
     /// not on whatever source was browsed before the jump.
     pub fn select_item_from(&mut self, source: Option<usize>, item: ModItem) {
-        self.item_source = source;
+        self.set_item_source(source);
         self.select_item(item);
     }
 
     pub fn select_item(&mut self, item: ModItem) {
-        let mod_id = self.item_source.and_then(|i| {
-            self.forge
-                .as_ref()
-                .and_then(|f| f.mods.get(i))
-                .map(|m| m.id.clone())
-        });
-        let entry = ItemHistoryEntry {
-            mod_id,
-            class: item.entry.class.to_owned(),
-            id: item.id.clone(),
-        };
-        let _ = entry;
-        self.selected_item = Some(item);
+        self.set_selected_item(Some(item));
         self.record_nav();
     }
 
@@ -2084,7 +2855,7 @@ impl App {
     fn on_forge_ready(&mut self, forge: Forge, ctx: &egui::Context) {
         self.items_generation = self.items_generation.wrapping_add(1);
         self.icon_cache.clear();
-        self.lang_choice = forge.user_config.language;
+        self.set_lang_choice(forge.user_config.language);
         self.settings = forge.user_config.clone();
         let dir = &forge.config_dir;
         self.kcd = KcdPrefs::load(&dir.join("kcd-converter.properties"));
@@ -2161,7 +2932,7 @@ impl App {
                     }
                     // Stale (data changed / source switched
                     // since spawn): drop, next detail rebuilds.
-                    if generation == self.items_generation && source == self.item_source {
+                    if generation == self.items_generation && source == self.item_source() {
                         self.relation_cache = Some(crate::pages::RelationCache {
                             generation,
                             source,
@@ -2196,7 +2967,7 @@ impl App {
                     }
                     if game_current || mods_current {
                         if let Some(forge) = &self.forge {
-                            self.lang_choice = forge.user_config.language;
+                            self.set_lang_choice(forge.user_config.language);
                         }
                         self.success_key("ui_refresh_success", &[]);
                     }
@@ -2228,7 +2999,24 @@ impl App {
                     {
                         self.scripts.entities = entities;
                         self.scripts.entities_loaded = true;
-                        self.scripts.entity_selected = None;
+                        // Selection by identity survives reload.
+                        let entities = &self.scripts.entities;
+                        if let KindExtra::Scripts {
+                            entity_selection,
+                            entity_index,
+                            ..
+                        } = &mut self.browser.kinds[BrowserKind::Scripts].extra
+                        {
+                            let found = entity_selection.as_ref().and_then(|sel| {
+                                entities.iter().position(|e| {
+                                    matches!(sel, SelectionId::Entity { inner } if inner == &e.inner)
+                                })
+                            });
+                            *entity_index = found;
+                            if found.is_none() {
+                                *entity_selection = None;
+                            }
+                        }
                     }
                 }
                 JobMsg::JobDone => {
@@ -2443,8 +3231,18 @@ impl App {
                             "{skipped} pak(s) unreadable and skipped in the audio collect."
                         ));
                     }
+                    let had_selection = self.browser.kinds[BrowserKind::Audio]
+                        .list
+                        .selection
+                        .is_some();
                     self.audio.entries = entries;
-                    self.audio.selected = (!self.audio.entries.is_empty()).then_some(0);
+                    let entries = &self.audio.entries;
+                    let kept = self.browser.kinds[BrowserKind::Audio]
+                        .list
+                        .reresolve(entries, |sel, e| sel.matches_file(&e.inner, &e.source));
+                    if !had_selection && !kept && !self.audio.entries.is_empty() {
+                        self.select_kind_entry(BrowserKind::Audio, 0);
+                    }
                     self.audio.filter_cache = None;
                     self.audio.source_label = label;
                     self.audio.loaded_source = Some(source);
@@ -2466,8 +3264,7 @@ impl App {
                                 .as_ref()
                                 .is_none_or(|(loc, probed)| *loc != location || probed.is_none())
                                 && self
-                                    .audio
-                                    .selected
+                                    .selected_index(BrowserKind::Audio, ListSlot::List)
                                     .and_then(|i| self.audio.entries.get(i))
                                     .is_some_and(|e| e.location() == location)
                             {
@@ -2477,16 +3274,8 @@ impl App {
                         self.audio.waveform = Some((location, peaks, duration));
                     }
                 }
-                JobMsg::FileDetailLoaded(textures, location, detail) => {
-                    // detail_entry was set at spawn (Files/
-                    // Textures selection or a kind's Generic
-                    // entry); pending match in the target state
-                    // means it is still wanted.
-                    let state = if textures {
-                        &mut self.textures
-                    } else {
-                        &mut self.files
-                    };
+                JobMsg::FileDetailLoaded(target, location, detail) => {
+                    let state = self.files_state_mut(target);
                     if state.detail_pending.as_deref() == Some(location.as_str()) {
                         state.detail_pending = None;
                         state.detail = Some(*detail);
@@ -2546,9 +3335,23 @@ impl App {
                                 "{skipped} material source(s) unreadable/unparseable and skipped."
                             ));
                         }
+                        let had_selection = self.browser.kinds[BrowserKind::Materials]
+                            .list
+                            .selection
+                            .is_some();
                         self.materials.entries = entries;
-                        self.materials.selected = (!self.materials.entries.is_empty()).then_some(0);
-                        self.materials.material_index = 0;
+                        let entries = &self.materials.entries;
+                        let kept = self.browser.kinds[BrowserKind::Materials]
+                            .list
+                            .reresolve(entries, |sel, e| {
+                                sel.matches_file(&e.collected.inner, &e.collected.source)
+                            });
+                        if !kept {
+                            self.materials.material_index = 0;
+                            if !had_selection && !self.materials.entries.is_empty() {
+                                self.select_kind_entry(BrowserKind::Materials, 0);
+                            }
+                        }
                         self.materials.filter_cache = None;
                         self.materials.source_label = label;
                         self.materials.loaded_source = Some(source);
@@ -2562,29 +3365,17 @@ impl App {
                         }
                     }
                 }
-                JobMsg::FilesLoaded(textures, token, label, entries, skipped, discard) => {
-                    // Files/Textures gates are independent, like
-                    // their indexes.
-                    let current = if textures {
-                        self.textures.load_gate.accept(&token)
-                    } else {
-                        self.files.load_gate.accept(&token)
-                    };
+                JobMsg::FilesLoaded(target, token, label, entries, skipped, discard) => {
+                    let current = self.files_state_mut(target).load_gate.accept(&token);
                     if !current {
                         continue;
                     }
                     let source = token.source;
-                    // Files and Textures indexes are independent:
-                    // the landing touches only its target state.
-                    let (dirty, confirmed) = if textures {
+                    let (dirty, confirmed) = {
+                        let state = self.files_state(target);
                         (
-                            self.textures.dirty(),
-                            discard.is_some() && discard == self.textures.dirty_fingerprint(),
-                        )
-                    } else {
-                        (
-                            self.files.dirty(),
-                            discard.is_some() && discard == self.files.dirty_fingerprint(),
+                            state.dirty(),
+                            discard.is_some() && discard == state.dirty_fingerprint(),
                         )
                     };
                     if dirty && !confirmed {
@@ -2598,23 +3389,50 @@ impl App {
                                 "{skipped} pak(s) unreadable and skipped in the file index."
                             ));
                         }
-                        let state = if textures {
-                            &mut self.textures
-                        } else {
-                            &mut self.files
+                        {
+                            let state = self.files_state_mut(target);
+                            state.entries = entries;
+                            state.detail = None;
+                            state.detail_pending = None;
+                            state.detail_entry = None;
+                            state.type_cache = None;
+                            state.filter_cache = None;
+                            state.source_label = label;
+                            state.loaded_source = Some(source);
                         };
-                        state.entries = entries;
-                        state.selected = None;
-                        state.detail = None;
-                        state.detail_pending = None;
-                        state.detail_entry = None;
-                        state.type_cache = None;
-                        state.filter_cache = None;
-                        state.source_label = label;
-                        state.loaded_source = Some(source);
-                        if textures {
+                        if target.is_textures() {
                             self.browser.texture_preview = None;
                             self.browser.texture_pending = None;
+                        }
+                        // Selections reading this index follow
+                        // row identity across the reload.
+                        self.reresolve_file_selections(target);
+                        // If visible selection preserved, reopen detail.
+                        let (kind, slot, visible_target) =
+                            match (self.browser.kind, self.browser.view) {
+                                (BrowserKind::Textures, _) => {
+                                    (BrowserKind::Textures, ListSlot::List, FilesTarget::Textures)
+                                }
+                                (BrowserKind::Files, _) => {
+                                    (BrowserKind::Files, ListSlot::List, FilesTarget::Shared)
+                                }
+                                (kind, BrowserView::Generic) => {
+                                    (kind, ListSlot::Generic, FilesTarget::Shared)
+                                }
+                                (kind, BrowserView::Specific) => {
+                                    (kind, ListSlot::List, FilesTarget::Shared)
+                                }
+                            };
+                        if visible_target == target
+                            && matches!(
+                                (kind, self.browser.view),
+                                (BrowserKind::Files | BrowserKind::Textures, _)
+                                    | (_, BrowserView::Generic)
+                            )
+                            && let Some(index) = self.selected_index(kind, slot)
+                            && index < self.files_state(target).entries.len()
+                        {
+                            self.open_file(target, kind, slot, index);
                         }
                     }
                 }
@@ -2637,8 +3455,20 @@ impl App {
                                 "{skipped} .adb source(s) unreadable/unparseable and skipped."
                             ));
                         }
+                        let had_selection = self.browser.kinds[BrowserKind::Adb]
+                            .list
+                            .selection
+                            .is_some();
                         self.adb.entries = entries;
-                        self.adb.selected = (!self.adb.entries.is_empty()).then_some(0);
+                        let entries = &self.adb.entries;
+                        let kept = self.browser.kinds[BrowserKind::Adb]
+                            .list
+                            .reresolve(entries, |sel, e| {
+                                sel.matches_file(&e.collected.inner, &e.collected.source)
+                            });
+                        if !had_selection && !kept && !self.adb.entries.is_empty() {
+                            self.select_kind_entry(BrowserKind::Adb, 0);
+                        }
                         self.adb.filter_cache = None;
                         self.adb.source_label = label;
                         self.adb.loaded_source = Some(source);

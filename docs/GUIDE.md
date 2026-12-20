@@ -237,7 +237,12 @@ Each kind keeps its own search, type filter, selection and source —
 Textures and Files, Items and Storm included — so visiting one kind
 never rewrites another's filter, and the Specific/Generic toggle
 changes only the right-side view of the current row (list, search,
-selection and source untouched). Textures Specific shows the DDS
+selection and source untouched). Selection follows the row itself
+across a reload (reordered lists keep the same file/row selected;
+if it is gone, the selection clears rather than landing on a
+different row), and a jump to a row in another source waits for
+that source to load instead of selecting a same-named row from the
+currently loaded one. Textures Specific shows the DDS
 preview only; the hex dump is Generic-view only. Each kind's loaded
 data and unsaved edits stay put across switches, and dirty-discard confirms on reload
 still guard them. Nothing loads by itself — opening Browser, picking a

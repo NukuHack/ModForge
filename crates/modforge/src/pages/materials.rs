@@ -6,7 +6,8 @@
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui,
     list_selectable, load_prompt, loading_prompt, muted_label, muted_small, vscroll_min,
-    warning_line, App, EntryDoc as _, JobMsg, PathBuf, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    warning_line, App, BrowserKind, EntryDoc as _, JobMsg, ListSlot, PathBuf, ACCENT, LOAD_NOTE,
+    MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -24,13 +25,14 @@ impl App {
                 base_game: self.t("ui_base_game"),
                 not_found: self.t("ui_mods_not_Found"),
             };
+            let list = &mut self.browser.kinds[BrowserKind::Materials].list;
             let open = super::kind_toolbar(
                 ui,
                 mods,
                 &labels,
-                &mut self.materials.source,
-                &mut self.materials.pending_source,
-                &mut self.materials.search,
+                &mut list.pointed,
+                &mut list.pending_source,
+                &mut list.search,
                 &super::KindToolbar {
                     selector_id: "materials_mod",
                     search_hint: "filter path/shader/surface/texture",
@@ -39,7 +41,7 @@ impl App {
                     file_filter: ("Materials", &["pak", "mtl", "zip"]),
                 },
             );
-            let selected = self.materials.selected;
+            let selected = self.selected_index(BrowserKind::Materials, ListSlot::List);
             let can_save = selected
                 .and_then(|i| self.materials.entries.get(i))
                 .is_some_and(|e| e.collected.loose.is_some() && e.dirty());
@@ -84,7 +86,7 @@ impl App {
 
         ensure_filtered(
             &mut self.materials.filter_cache,
-            &self.materials.search,
+            &self.browser.kinds[BrowserKind::Materials].list.search,
             &self.materials.entries,
             super::EntryState::matches_search,
         );
@@ -100,13 +102,13 @@ impl App {
             let (list_width, _) = list_column(ui, 90.0, 16, 80);
             list_column_ui(ui, list_width, |ui| {
                 let entries = &self.materials.entries;
-                let selected = self.materials.selected;
+                let selected = self.selected_index(BrowserKind::Materials, ListSlot::List);
                 let indices: &[usize] = self
                     .materials
                     .filter_cache
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
-                if self.materials.loaded_source.as_ref() != Some(&self.materials.source) {
+                if !self.kind_load_state(BrowserKind::Materials).is_loaded() {
                     if self.materials.load_gate.is_loading() || self.busy.is_some() {
                         loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
                     } else if load_prompt(ui, "Load materials", LOAD_NOTE) {
@@ -115,12 +117,11 @@ impl App {
                 } else if indices.is_empty() {
                     muted_label(ui, "No materials match.");
                 }
-                let row_count =
-                    if self.materials.loaded_source.as_ref() == Some(&self.materials.source) {
-                        indices.len()
-                    } else {
-                        0
-                    };
+                let row_count = if self.kind_load_state(BrowserKind::Materials).is_loaded() {
+                    indices.len()
+                } else {
+                    0
+                };
                 vscroll_min("materials_list", 320.0, list_height).show_rows(
                     ui,
                     24.0,
@@ -155,11 +156,10 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if self.materials.loaded_source.as_ref() == Some(&self.materials.source) {
+                if self.kind_load_state(BrowserKind::Materials).is_loaded() {
                     if generic {
                         match self
-                            .materials
-                            .selected
+                            .selected_index(BrowserKind::Materials, ListSlot::List)
                             .and_then(|i| self.materials.entries.get(i))
                         {
                             Some(entry) => {
@@ -184,17 +184,20 @@ impl App {
             });
         });
         if load_clicked {
-            let source = self.materials.source.clone();
+            let source = self.browser.kinds[BrowserKind::Materials]
+                .list
+                .pointed
+                .clone();
             self.load_materials_source(&source);
         }
         if let Some(idx) = select {
-            self.materials.selected = Some(idx);
+            self.select_kind_entry(BrowserKind::Materials, idx);
             self.materials.material_index = 0;
         }
     }
 
     fn material_detail(&mut self, ui: &mut egui::Ui, height: f32) {
-        let Some(selected) = self.materials.selected else {
+        let Some(selected) = self.selected_index(BrowserKind::Materials, ListSlot::List) else {
             muted_label(ui, "Select a material to inspect it.");
             return;
         };
@@ -404,17 +407,20 @@ impl App {
 
     /// Load materials for the mod-selector source: base game
     /// Data, or the selected mod's folder (loose + its paks).
-    pub fn load_materials_source(&mut self, source: &super::MaterialsSource) {
-        self.materials.pending_source = Some(source.clone());
+    pub fn load_materials_source(&mut self, source: &super::PageSource) {
+        self.browser.kinds[BrowserKind::Materials]
+            .list
+            .pending_source = Some(source.clone());
         if let Some((path, label)) = self.resolve_load_source(source) {
             self.load_materials_from(path, label);
         }
     }
 
     pub fn load_materials_from(&mut self, path: PathBuf, label: String) {
+        let list = &mut self.browser.kinds[BrowserKind::Materials].list;
         super::take_pending_source(
-            &mut self.materials.pending_source,
-            &mut self.materials.source,
+            &mut list.pending_source,
+            &mut list.pointed,
             self.materials.dirty,
             self.discard_confirmed,
         );
@@ -425,7 +431,10 @@ impl App {
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
-        let source = self.materials.source.clone();
+        let source = self.browser.kinds[BrowserKind::Materials]
+            .list
+            .pointed
+            .clone();
         let discard_fingerprint = if self.discard_confirmed {
             self.materials.dirty_fingerprint(&self.files)
         } else {
@@ -450,7 +459,7 @@ impl App {
 
     /// Ctrl+S / Save button: write the selected loose material.
     pub fn save_material(&mut self) {
-        let Some(selected) = self.materials.selected else {
+        let Some(selected) = self.selected_index(BrowserKind::Materials, ListSlot::List) else {
             return;
         };
         let Some(entry) = self.materials.entries.get_mut(selected) else {
@@ -475,7 +484,7 @@ impl App {
     }
 
     pub(super) fn save_material_as(&mut self) {
-        let Some(selected) = self.materials.selected else {
+        let Some(selected) = self.selected_index(BrowserKind::Materials, ListSlot::List) else {
             return;
         };
         let Some(entry) = self.materials.entries.get_mut(selected) else {

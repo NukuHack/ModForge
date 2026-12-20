@@ -325,7 +325,7 @@ impl App {
                     .is_some();
                 if removed {
                     self.mark_unexported(mod_index);
-                    self.selected_item = None;
+                    self.clear_item_selection_matching(&item);
                     self.success_key("ui_item_deleted", &[&item.id]);
                 } else {
                     self.error(format!("item {} no longer exists", item.id));
@@ -398,32 +398,24 @@ impl App {
                     Some(PendingDiscard::LoadMaterials(path, label)) => {
                         self.load_materials_from(path, label);
                     }
-                    Some(PendingDiscard::LoadFiles(path, label, textures)) => {
-                        if textures {
-                            self.with_textures_state(|app| {
-                                app.load_files_from(path, label);
-                            });
-                        } else {
-                            self.load_files_from(path, label);
-                        }
+                    Some(PendingDiscard::LoadFiles(path, label, target, kind, slot)) => {
+                        self.load_files_from(target, kind, slot, path, label);
                     }
                     Some(PendingDiscard::LoadAdb(path, label)) => {
                         self.load_adb_from(path, label);
                     }
-                    Some(PendingDiscard::OpenFile(index, textures, source, inner)) => {
-                        let open = |app: &mut Self| {
-                            if app.files.entries.get(index).is_some_and(|entry| {
+                    Some(PendingDiscard::OpenFile(index, target, kind, slot, source, inner)) => {
+                        if self
+                            .files_state(target)
+                            .entries
+                            .get(index)
+                            .is_some_and(|entry| {
                                 entry.source.as_ref() == source && entry.inner == inner
-                            }) {
-                                app.open_file(index);
-                            } else {
-                                app.error(format!("file list changed; {inner} not opened"));
-                            }
-                        };
-                        if textures {
-                            self.with_textures_state(|app| open(app));
+                            })
+                        {
+                            self.open_file(target, kind, slot, index);
                         } else {
-                            open(self);
+                            self.error(format!("file list changed; {inner} not opened"));
                         }
                     }
                     None => {}
@@ -433,9 +425,9 @@ impl App {
             ConfirmAction::OverwriteFile => {
                 // Files, ADB and Audio pages park writes separately.
                 if self.textures.pending_write.is_some() {
-                    self.with_textures_state(Self::run_pending_file_write);
+                    self.run_pending_file_write(super::FilesTarget::Textures);
                 } else if self.files.pending_write.is_some() {
-                    self.run_pending_file_write();
+                    self.run_pending_file_write(super::FilesTarget::Shared);
                 } else if self.adb.pending_write.is_some() {
                     self.run_pending_adb_write();
                 } else {

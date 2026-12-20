@@ -8,8 +8,8 @@
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui,
     list_selectable, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
-    vscroll_min, warning_line, App, EntryDoc as _, JobMsg, PathBuf, PendingFileWrite, ACCENT,
-    LOAD_NOTE, MUTED, WARNING,
+    vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg, ListSlot, PathBuf,
+    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
@@ -408,13 +408,14 @@ impl App {
                 base_game: self.t("ui_base_game"),
                 not_found: self.t("ui_mods_not_Found"),
             };
+            let list = &mut self.browser.kinds[BrowserKind::Adb].list;
             let open = super::kind_toolbar(
                 ui,
                 mods,
                 &labels,
-                &mut self.adb.source,
-                &mut self.adb.pending_source,
-                &mut self.adb.search,
+                &mut list.pointed,
+                &mut list.pending_source,
+                &mut list.search,
                 &super::KindToolbar {
                     selector_id: "adb_mod",
                     search_hint: "filter path/group/animation",
@@ -423,7 +424,7 @@ impl App {
                     file_filter: ("Animation databases", &["pak", "adb", "zip"]),
                 },
             );
-            let selected = self.adb.selected;
+            let selected = self.selected_index(BrowserKind::Adb, ListSlot::List);
             let can_save = selected
                 .and_then(|i| self.adb.entries.get(i))
                 .is_some_and(|e| e.collected.loose.is_some() && e.dirty());
@@ -468,7 +469,7 @@ impl App {
 
         ensure_filtered(
             &mut self.adb.filter_cache,
-            &self.adb.search,
+            &self.browser.kinds[BrowserKind::Adb].list.search,
             &self.adb.entries,
             super::EntryState::matches_search,
         );
@@ -480,13 +481,13 @@ impl App {
             let (list_width, _) = list_column(ui, 90.0, 16, 80);
             list_column_ui(ui, list_width, |ui| {
                 let entries = &self.adb.entries;
-                let selected = self.adb.selected;
+                let selected = self.selected_index(BrowserKind::Adb, ListSlot::List);
                 let indices: &[usize] = self
                     .adb
                     .filter_cache
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
-                if self.adb.loaded_source.as_ref() != Some(&self.adb.source) {
+                if !self.kind_load_state(BrowserKind::Adb).is_loaded() {
                     if self.adb.load_gate.is_loading() || self.busy.is_some() {
                         loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
                     } else if load_prompt(ui, "Load adb", LOAD_NOTE) {
@@ -495,7 +496,7 @@ impl App {
                 } else if indices.is_empty() {
                     muted_label(ui, "No .adb files match.");
                 }
-                let row_count = if self.adb.loaded_source.as_ref() == Some(&self.adb.source) {
+                let row_count = if self.kind_load_state(BrowserKind::Adb).is_loaded() {
                     indices.len()
                 } else {
                     0
@@ -539,9 +540,12 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if self.adb.loaded_source.as_ref() == Some(&self.adb.source) {
+                if self.kind_load_state(BrowserKind::Adb).is_loaded() {
                     if generic {
-                        match self.adb.selected.and_then(|i| self.adb.entries.get(i)) {
+                        match self
+                            .selected_index(BrowserKind::Adb, ListSlot::List)
+                            .and_then(|i| self.adb.entries.get(i))
+                        {
                             Some(entry) => {
                                 let c = &entry.collected;
                                 let file = modforge_core::files::IndexedFile::from_parts(
@@ -564,16 +568,16 @@ impl App {
             });
         });
         if load_clicked {
-            let source = self.adb.source.clone();
+            let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
             self.load_adb_source(&source);
         }
         if let Some(idx) = select {
-            self.adb.selected = Some(idx);
+            self.select_kind_entry(BrowserKind::Adb, idx);
         }
     }
 
     fn adb_detail(&mut self, ui: &mut egui::Ui, height: f32) {
-        let Some(selected) = self.adb.selected else {
+        let Some(selected) = self.selected_index(BrowserKind::Adb, ListSlot::List) else {
             muted_label(ui, "Select an .adb file to inspect it.");
             return;
         };
@@ -828,17 +832,18 @@ impl App {
 
     /// Load .adb files for the selector source: base game
     /// Data, or the selected mod's folder (loose + its paks).
-    pub fn load_adb_source(&mut self, source: &super::AdbSource) {
-        self.adb.pending_source = Some(source.clone());
+    pub fn load_adb_source(&mut self, source: &super::PageSource) {
+        self.browser.kinds[BrowserKind::Adb].list.pending_source = Some(source.clone());
         if let Some((path, label)) = self.resolve_load_source(source) {
             self.load_adb_from(path, label);
         }
     }
 
     pub fn load_adb_from(&mut self, path: PathBuf, label: String) {
+        let list = &mut self.browser.kinds[BrowserKind::Adb].list;
         super::take_pending_source(
-            &mut self.adb.pending_source,
-            &mut self.adb.source,
+            &mut list.pending_source,
+            &mut list.pointed,
             self.adb.dirty,
             self.discard_confirmed,
         );
@@ -849,7 +854,7 @@ impl App {
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
-        let source = self.adb.source.clone();
+        let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
         let discard_fingerprint = if self.discard_confirmed {
             self.adb.dirty_fingerprint(&self.files)
         } else {
@@ -870,7 +875,7 @@ impl App {
 
     /// Ctrl+S / Save button: write the selected loose .adb.
     pub fn save_adb(&mut self) {
-        let Some(selected) = self.adb.selected else {
+        let Some(selected) = self.selected_index(BrowserKind::Adb, ListSlot::List) else {
             return;
         };
         let Some(entry) = self.adb.entries.get_mut(selected) else {
@@ -893,7 +898,7 @@ impl App {
     }
 
     fn save_adb_as(&mut self) {
-        let Some(selected) = self.adb.selected else {
+        let Some(selected) = self.selected_index(BrowserKind::Adb, ListSlot::List) else {
             return;
         };
         let Some(entry) = self.adb.entries.get_mut(selected) else {
@@ -931,7 +936,10 @@ impl App {
         let Some(mod_index) = self.adb.clone_mod else {
             return;
         };
-        let Some(entry) = self.adb.selected.and_then(|i| self.adb.entries.get(i)) else {
+        let Some(entry) = self
+            .selected_index(BrowserKind::Adb, ListSlot::List)
+            .and_then(|i| self.adb.entries.get(i))
+        else {
             return;
         };
         // Loose files collected from a mod folder carry a

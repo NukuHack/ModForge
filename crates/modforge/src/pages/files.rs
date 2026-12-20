@@ -9,8 +9,9 @@
 use super::{
     attr_rows, kind_controls, kind_status_line, list_column, list_column_ui, list_selectable,
     load_prompt, loading_placeholder, loading_prompt, mod_folder, muted_label, muted_small,
-    pick_folder, search_field, vscroll_min, warning_line, App, ConfirmAction, FileDetail,
-    FilePreview, FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    pick_folder, search_field, vscroll_min, warning_line, App, BrowserKind, ConfirmAction,
+    FileDetail, FilePreview, FilesTarget, JobMsg, ListSlot, PageSource, PathBuf, PendingFileWrite,
+    ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -99,7 +100,14 @@ impl App {
     /// `textures` marks the Textures specific view (DDS
     /// preview in the detail pane). The Browser scaffold
     /// owns the heading above this body.
-    pub(super) fn files_page(&mut self, ui: &mut egui::Ui, textures: bool) {
+    pub(super) fn files_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: FilesTarget,
+        kind: BrowserKind,
+        slot: ListSlot,
+        textures: bool,
+    ) {
         kind_controls(ui, |ui| {
             let mods: &[modforge_core::model::ModData] =
                 self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
@@ -108,13 +116,17 @@ impl App {
                 base_game: self.t("ui_base_game"),
                 not_found: self.t("ui_mods_not_Found"),
             };
+            let list = match slot {
+                ListSlot::List => &mut self.browser.kinds[kind].list,
+                ListSlot::Generic => &mut self.browser.kinds[kind].generic,
+            };
             let open = super::kind_toolbar(
                 ui,
                 mods,
                 &labels,
-                &mut self.files.source,
-                &mut self.files.pending_source,
-                &mut self.files.search,
+                &mut list.pointed,
+                &mut list.pending_source,
+                &mut list.search,
                 &super::KindToolbar {
                     selector_id: "files_mod",
                     search_hint: "filter path",
@@ -125,22 +137,22 @@ impl App {
             );
             search_field(
                 ui,
-                &mut self.files.type_filter,
+                &mut list.type_filter,
                 "type/ext (xml, dds, Lua…)",
                 150.0,
                 None,
             );
             if let Some(path) = open {
                 let label = path.display().to_string();
-                self.load_files_from(path, label);
+                self.load_files_from(target, kind, slot, path, label);
             }
         });
-        let status = (!self.files.source_label.is_empty()).then(|| {
+        let status = (!self.files_state(target).source_label.is_empty()).then(|| {
             format!(
                 "{} — {} file(s){}",
-                self.files.source_label,
-                self.files.entries.len(),
-                if self.files.dirty() {
+                self.files_state(target).source_label,
+                self.files_state(target).entries.len(),
+                if self.files_state(target).dirty() {
                     " · unsaved changes"
                 } else {
                     ""
@@ -152,80 +164,86 @@ impl App {
         // Filtered indices cached by (search, type filter).
         // The type subset is cached separately: with the
         // Textures preset ("dds,dds.*") search keystrokes scan
-        // only textures, not the full ~1M-file index (that was
-        // the slow texture search). Large subsets filter in
-        // parallel chunks; typing that extends the previous
-        // search rescans only the previous result.
-        if self
-            .files
-            .type_cache
-            .as_ref()
-            .is_none_or(|(key, _)| *key != self.files.type_filter)
+        // only textures, not the full ~1M-file index. Large
+        // subsets filter in parallel chunks; typing that
+        // extends the previous search rescans only the
+        // previous result. Caches live on the index state,
+        // keyed by this list's search/type text.
+        let search = self.list_state(kind, slot).search.clone();
+        let type_filter = self.list_state(kind, slot).type_filter.clone();
         {
-            let filter = TypeFilter::parse(&self.files.type_filter);
-            let all: Vec<usize> = (0..self.files.entries.len()).collect();
-            let subset: std::sync::Arc<[usize]> = if filter.is_empty() {
-                all.into()
-            } else {
-                filter_indices(&all, &self.files.entries, &|e| filter.matches(e)).into()
-            };
-            self.files.type_cache = Some((self.files.type_filter.clone(), subset));
-            self.files.filter_cache = None;
-        }
-        if self
-            .files
-            .filter_cache
-            .as_ref()
-            .is_none_or(|(key, _)| key.0 != self.files.search || key.1 != self.files.type_filter)
-        {
-            let filter_key = (self.files.search.clone(), self.files.type_filter.clone());
-            let needle = self.files.search.trim().to_owned();
-            let reuse: Option<std::sync::Arc<[usize]>> =
-                self.files
-                    .filter_cache
-                    .as_ref()
-                    .and_then(|((old_search, old_type), indices)| {
-                        (old_type == &self.files.type_filter
-                            && !old_search.is_empty()
-                            && self.files.search.starts_with(old_search.as_str()))
-                        .then(|| std::sync::Arc::clone(indices))
-                    });
-            // Arc clones: a keystroke over the ~1M index
-            // used to memcpy the whole subset Vec.
-            let base: std::sync::Arc<[usize]> = match reuse {
-                Some(previous) => previous,
-                None => self.files.type_cache.as_ref().map_or_else(
-                    || std::sync::Arc::from([]),
-                    |(_, subset)| std::sync::Arc::clone(subset),
-                ),
-            };
-            let indices: std::sync::Arc<[usize]> = if needle.is_empty() {
-                base
-            } else {
-                filter_indices(&base, &self.files.entries, &|e| e.matches_path(&needle)).into()
-            };
-            self.files.filter_cache = Some((filter_key, indices));
+            let state = self.files_state_mut(target);
+            if state
+                .type_cache
+                .as_ref()
+                .is_none_or(|(key, _)| *key != type_filter)
+            {
+                let filter = TypeFilter::parse(&type_filter);
+                let all: Vec<usize> = (0..state.entries.len()).collect();
+                let subset: std::sync::Arc<[usize]> = if filter.is_empty() {
+                    all.into()
+                } else {
+                    filter_indices(&all, &state.entries, &|e| filter.matches(e)).into()
+                };
+                state.type_cache = Some((type_filter.clone(), subset));
+                state.filter_cache = None;
+            }
+            if state
+                .filter_cache
+                .as_ref()
+                .is_none_or(|(key, _)| key.0 != search || key.1 != type_filter)
+            {
+                let filter_key = (search.clone(), type_filter.clone());
+                let needle = search.trim().to_owned();
+                let reuse: Option<std::sync::Arc<[usize]>> =
+                    state
+                        .filter_cache
+                        .as_ref()
+                        .and_then(|((old_search, old_type), indices)| {
+                            (old_type == &type_filter
+                                && !old_search.is_empty()
+                                && search.starts_with(old_search.as_str()))
+                            .then(|| std::sync::Arc::clone(indices))
+                        });
+                let base: std::sync::Arc<[usize]> = match reuse {
+                    Some(previous) => previous,
+                    None => state.type_cache.as_ref().map_or_else(
+                        || std::sync::Arc::from([]),
+                        |(_, subset)| std::sync::Arc::clone(subset),
+                    ),
+                };
+                let indices: std::sync::Arc<[usize]> = if needle.is_empty() {
+                    base
+                } else {
+                    filter_indices(&base, &state.entries, &|e| e.matches_path(&needle)).into()
+                };
+                state.filter_cache = Some((filter_key, indices));
+            }
         }
 
         let list_height = self.browser_list_height();
+        let pointed = self.list_state(kind, slot).pointed.clone();
+        let loaded = self.index_load_state(target, &pointed).is_loaded();
+        let loading = self.files_state(target).load_gate.is_loading() || self.busy.is_some();
+        let loading_label = self.t("ui_loading");
         let mut select: Option<usize> = None;
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
             let (list_width, _) = list_column(ui, 150.0, 16, 80);
-            // Leave room for the trailing source/size label so
-            // rows never exceed the fixed list width (the
-            // scrollbar used to wander with name lengths).
             list_column_ui(ui, list_width, |ui| {
-                let entries = &self.files.entries;
-                let selected = self.files.selected;
-                let indices: &[usize] = self
-                    .files
+                let state = match target {
+                    FilesTarget::Shared => &self.files,
+                    FilesTarget::Textures => &self.textures,
+                };
+                let entries = &state.entries;
+                let selected = self.selected_index(kind, slot);
+                let indices: &[usize] = state
                     .filter_cache
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
-                if self.files.loaded_source.as_ref() != Some(&self.files.source) {
-                    if self.files.load_gate.is_loading() || self.busy.is_some() {
-                        loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
+                if !loaded {
+                    if loading {
+                        loading_prompt(ui, &loading_label, LOAD_NOTE);
                     } else if load_prompt(
                         ui,
                         if textures {
@@ -240,11 +258,7 @@ impl App {
                 } else if indices.is_empty() {
                     muted_label(ui, "No files match.");
                 }
-                let row_count = if self.files.loaded_source.as_ref() == Some(&self.files.source) {
-                    indices.len()
-                } else {
-                    0
-                };
+                let row_count = if loaded { indices.len() } else { 0 };
                 vscroll_min("files_list", 320.0, list_height).show_rows(
                     ui,
                     24.0,
@@ -282,37 +296,44 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if self.files.loaded_source.as_ref() == Some(&self.files.source) {
-                    self.file_detail(ui, list_height, textures);
+                if loaded {
+                    self.file_detail(ui, list_height, target, kind, slot, textures);
                 } else {
                     muted_label(ui, "Select a file to preview it.");
                 }
             });
         });
         if load_clicked {
-            let source = self.files.source.clone();
-            self.load_files_source(&source);
+            self.load_files_source(target, kind, slot, &pointed);
         }
         if let Some(idx) = select {
-            self.open_file(idx);
+            self.open_file(target, kind, slot, idx);
         }
     }
 
-    fn file_detail(&mut self, ui: &mut egui::Ui, height: f32, textures: bool) {
-        let Some(selected) = self.files.selected else {
+    fn file_detail(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        target: FilesTarget,
+        kind: BrowserKind,
+        slot: ListSlot,
+        textures: bool,
+    ) {
+        let Some(selected) = self.selected_index(kind, slot) else {
             muted_label(ui, "Select a file to preview it.");
             return;
         };
-        let Some(entry) = self.files.entries.get(selected).cloned() else {
+        let Some(entry) = self.files_state(target).entries.get(selected).cloned() else {
             return;
         };
         if !self
-            .files
+            .files_state(target)
             .detail_entry
             .as_ref()
             .is_some_and(|d| d.same_location(&entry))
             && !self
-                .files
+                .files_state(target)
                 .detail_pending
                 .as_deref()
                 .is_some_and(|l| entry.location_eq(l))
@@ -322,18 +343,18 @@ impl App {
             muted_label(ui, "Select a file to preview it.");
             return;
         }
-        if self.files.detail.is_none()
+        if self.files_state(target).detail.is_none()
             && !self
-                .files
+                .files_state(target)
                 .detail_pending
                 .as_deref()
                 .is_some_and(|l| entry.location_eq(l))
         {
             // Detail was invalidated by an edit/save elsewhere:
             // re-read so the preview shows the edited version.
-            self.spawn_file_detail(entry.clone());
+            self.spawn_file_detail(target, entry.clone());
         }
-        self.file_detail_entry(ui, height, textures, &entry);
+        self.file_detail_entry(ui, height, target, textures, &entry);
     }
 
     /// Generic detail for a kind entry (Materials/ADB/Audio/
@@ -348,12 +369,12 @@ impl App {
         entry: &IndexedFile,
     ) {
         if !self
-            .files
+            .files_state(FilesTarget::Shared)
             .detail_entry
             .as_ref()
             .is_some_and(|d| d.same_location(entry))
             && !self
-                .files
+                .files_state(FilesTarget::Shared)
                 .detail_pending
                 .as_deref()
                 .is_some_and(|l| entry.location_eq(l))
@@ -369,27 +390,23 @@ impl App {
                 }
                 return;
             }
-            self.spawn_file_detail(entry.clone());
+            self.spawn_file_detail(FilesTarget::Shared, entry.clone());
         }
-        self.file_detail_entry(ui, height, false, entry);
+        self.file_detail_entry(ui, height, FilesTarget::Shared, false, entry);
     }
 
-    fn spawn_file_detail(&mut self, entry: IndexedFile) {
-        self.files.drafts.clear();
-        self.files.detail = None;
+    fn spawn_file_detail(&mut self, target: FilesTarget, entry: IndexedFile) {
+        let state = self.files_state_mut(target);
+        state.drafts.clear();
+        state.detail = None;
         let location = entry.location();
-        self.files.detail_entry = Some(entry.clone());
-        self.files.detail_pending = Some(location.clone());
-        let textures = self.files_target_textures;
+        state.detail_entry = Some(entry.clone());
+        state.detail_pending = Some(location.clone());
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
             let detail = build_file_detail(&entry);
-            let _ = tx.send(JobMsg::FileDetailLoaded(
-                textures,
-                location,
-                Box::new(detail),
-            ));
+            let _ = tx.send(JobMsg::FileDetailLoaded(target, location, Box::new(detail)));
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }
@@ -400,6 +417,7 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         height: f32,
+        target: FilesTarget,
         textures: bool,
         entry: &IndexedFile,
     ) {
@@ -418,7 +436,7 @@ impl App {
                 }
             ),
         );
-        if let Some(detail) = &self.files.detail {
+        if let Some(detail) = &self.files_state(target).detail {
             warning_line(ui, "Novel shapes", &detail.novel);
             if let Some(xml) = &detail.xml {
                 warning_line(ui, "Edited save will drop/move", &xml.lossy);
@@ -435,8 +453,12 @@ impl App {
         // Actions row: save/copy for XML, clone/extract for all.
         let mut action: Option<FileAction> = None;
         ui.horizontal(|ui| {
-            let dirty = self.files.dirty();
-            let has_xml = self.files.detail.as_ref().is_some_and(|d| d.xml.is_some());
+            let dirty = self.files_state(target).dirty();
+            let has_xml = self
+                .files_state(target)
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.xml.is_some());
             if ui
                 .add_enabled(
                     has_xml && entry.loose.is_some() && dirty,
@@ -459,7 +481,7 @@ impl App {
                 action = Some(FileAction::CopyXml);
             }
             if let Some(kind) = super::browser::specific_kind_for(&entry.inner)
-                && (self.browser.kind == crate::app::BrowserKind::Files
+                && (self.browser.kind == BrowserKind::Files
                     || self.browser.view == crate::app::BrowserView::Generic)
                 && ui
                     .button(format!("Open in {} editor", self.t(kind.title_key())))
@@ -472,9 +494,9 @@ impl App {
                 self.success("Inner path copied.".to_owned());
             }
             ui.separator();
-            let mut clone_mod = self.files.clone_mod;
+            let mut clone_mod = self.files_state(target).clone_mod;
             self.mod_selector(ui, "files_clone_mod", &mut clone_mod, false, None);
-            self.files.clone_mod = clone_mod;
+            self.files_state_mut(target).clone_mod = clone_mod;
             if ui
                 .add_enabled(clone_mod.is_some(), egui::Button::new("Clone into mod"))
                 .on_hover_text(
@@ -487,12 +509,14 @@ impl App {
             if ui.button("Extract to…").clicked() {
                 action = Some(FileAction::Extract);
             }
-            if has_xml && let Some(detail) = &mut self.files.detail {
+            if has_xml && let Some(detail) = &mut self.files_state_mut(target).detail {
                 ui.checkbox(&mut detail.show_raw, "Raw XML");
             }
         });
 
-        if self.files.detail.is_none() && self.files.detail_pending.is_some() {
+        if self.files_state(target).detail.is_none()
+            && self.files_state(target).detail_pending.is_some()
+        {
             loading_placeholder(ui, height.min(320.0));
             return;
         }
@@ -501,8 +525,8 @@ impl App {
         if textures && modforge_core::files::split_dds_base(&entry.inner).is_some() {
             match action {
                 Some(FileAction::OpenSpecific) => self.open_specific(entry),
-                Some(FileAction::Clone) => self.clone_file_entry(entry),
-                Some(FileAction::Extract) => self.extract_file_entry(entry),
+                Some(FileAction::Clone) => self.clone_file_entry(target, entry),
+                Some(FileAction::Extract) => self.extract_file_entry(target, entry),
                 _ => {}
             }
             return;
@@ -513,24 +537,28 @@ impl App {
             .max_height(height)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.file_detail_body(ui, entry);
+                self.file_detail_body(ui, target, entry);
             });
 
         match action {
             Some(FileAction::OpenSpecific) => self.open_specific(entry),
-            Some(FileAction::Save) => self.save_file_xml_entry(entry),
-            Some(FileAction::SaveAs) => self.save_file_xml_as_entry(entry),
+            Some(FileAction::Save) => self.save_file_xml_entry(target, entry),
+            Some(FileAction::SaveAs) => self.save_file_xml_as_entry(target, entry),
             Some(FileAction::CopyXml) => {
                 // Only the detail's own entry: copying another
                 // kind's Generic XML under this file's name
                 // would misattribute it.
                 let detail_is_entry = self
-                    .files
+                    .files_state(target)
                     .detail_entry
                     .as_ref()
                     .is_some_and(|d| d.same_location(entry));
                 if detail_is_entry
-                    && let Some(xml) = self.files.detail.as_ref().and_then(|d| d.xml.as_ref())
+                    && let Some(xml) = self
+                        .files_state(target)
+                        .detail
+                        .as_ref()
+                        .and_then(|d| d.xml.as_ref())
                 {
                     ui.ctx().copy_text(xml.serialize());
                     if xml.lossy.is_empty() {
@@ -543,20 +571,21 @@ impl App {
                     }
                 }
             }
-            Some(FileAction::Clone) => self.clone_file_entry(entry),
-            Some(FileAction::Extract) => self.extract_file_entry(entry),
+            Some(FileAction::Clone) => self.clone_file_entry(target, entry),
+            Some(FileAction::Extract) => self.extract_file_entry(target, entry),
             None => {}
         }
     }
 
-    fn file_detail_body(&mut self, ui: &mut egui::Ui, entry: &IndexedFile) {
-        let Some(detail) = &mut self.files.detail else {
+    fn file_detail_body(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
+        let state = self.files_state_mut(target);
+        let Some(detail) = &mut state.detail else {
             return;
         };
         if let Some(xml) = &mut detail.xml
             && !detail.show_raw
         {
-            let mut drafts = std::mem::take(&mut self.files.drafts);
+            let mut drafts = std::mem::take(&mut state.drafts);
             let mut changed = false;
             // Root cannot be removed; children can.
             xml_element_ui(
@@ -567,7 +596,7 @@ impl App {
                 &mut drafts,
                 &mut changed,
             );
-            self.files.drafts = drafts;
+            state.drafts = drafts;
             if changed {
                 let text = xml.serialize();
                 detail.dirty = detail
@@ -611,15 +640,15 @@ impl App {
                         .wrap_mode(egui::TextWrapMode::Extend),
                 );
                 if (*loaded as u64) < total {
-                    if self.files.hex_chunk_kb == 0 {
-                        self.files.hex_chunk_kb = 64;
+                    if state.hex_chunk_kb == 0 {
+                        state.hex_chunk_kb = 64;
                     }
                     ui.horizontal(|ui| {
                         if ui.button("Load next").clicked() {
                             load_more = true;
                         }
                         ui.add(
-                            egui::DragValue::new(&mut self.files.hex_chunk_kb)
+                            egui::DragValue::new(&mut state.hex_chunk_kb)
                                 .range(1..=65536)
                                 .suffix(" KB"),
                         );
@@ -629,7 +658,7 @@ impl App {
             FilePreview::Note(text) => muted_label(ui, text.clone()),
         }
         if load_more {
-            self.load_more_hex(entry);
+            self.load_more_hex(target, entry);
         }
     }
 
@@ -688,7 +717,7 @@ impl App {
         }
         let location = entry.location();
         self.browser.texture_pending = Some(location.clone());
-        let set = clone_set(&self.files.entries, entry);
+        let set = clone_set(&self.textures.entries, entry);
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -720,7 +749,7 @@ impl App {
         };
         // Decode + encode + write on a worker: a 4K texture
         // must not freeze the click frame.
-        let set = clone_set(&self.files.entries, entry);
+        let set = clone_set(&self.textures.entries, entry);
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -748,97 +777,132 @@ impl App {
     }
 
     /// Load the file index for the selector source.
-    pub fn load_files_source(&mut self, source: &FilesSource) {
-        self.files.pending_source = Some(source.clone());
+    pub fn load_files_source(
+        &mut self,
+        target: FilesTarget,
+        kind: BrowserKind,
+        slot: ListSlot,
+        source: &PageSource,
+    ) {
+        self.list_state_mut(kind, slot).pending_source = Some(source.clone());
         if let Some((path, label)) = self.resolve_load_source(source) {
-            self.load_files_from(path, label);
+            self.load_files_from(target, kind, slot, path, label);
         }
     }
 
-    pub fn load_files_from(&mut self, path: PathBuf, label: String) {
-        let dirty = self.files.dirty();
-        super::take_pending_source(
-            &mut self.files.pending_source,
-            &mut self.files.source,
-            dirty,
-            self.discard_confirmed,
-        );
-        if self.files.dirty() && !self.discard_confirmed {
+    pub fn load_files_from(
+        &mut self,
+        target: FilesTarget,
+        kind: BrowserKind,
+        slot: ListSlot,
+        path: PathBuf,
+        label: String,
+    ) {
+        let dirty = self.files_state(target).dirty();
+        let discard_confirmed = self.discard_confirmed;
+        {
+            let list = self.list_state_mut(kind, slot);
+            super::take_pending_source(
+                &mut list.pending_source,
+                &mut list.pointed,
+                dirty,
+                discard_confirmed,
+            );
+        };
+        if dirty && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::LoadFiles(
-                path,
-                label,
-                self.files_target_textures,
+                path, label, target, kind, slot,
             ));
             return;
         }
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
-        let source = self.files.source.clone();
-        let textures = self.files_target_textures;
+        let source = self.list_state(kind, slot).pointed.clone();
         // Fingerprint of the confirmed-discarded dirty state:
         // dirty flags stay set until the load lands and
         // matches, so a refused/failed spawn loses nothing.
         let discard_fingerprint = if self.discard_confirmed {
-            self.files.dirty_fingerprint()
+            self.files_state(target).dirty_fingerprint()
         } else {
             None
         };
-        crate::jobs::spawn_gated!(self, self.files.load_gate, source, |token, tx| {
-            let (entries, skipped) = collect_file_index(&path);
-            let _ = tx.send(JobMsg::FilesLoaded(
-                textures,
-                token,
-                label,
-                entries,
-                skipped,
-                discard_fingerprint,
-            ));
-        });
+        match target {
+            FilesTarget::Shared => {
+                crate::jobs::spawn_gated!(self, self.files.load_gate, source, |token, tx| {
+                    let (entries, skipped) = collect_file_index(&path);
+                    let _ = tx.send(JobMsg::FilesLoaded(
+                        target,
+                        token,
+                        label,
+                        entries,
+                        skipped,
+                        discard_fingerprint,
+                    ));
+                });
+            }
+            FilesTarget::Textures => {
+                crate::jobs::spawn_gated!(self, self.textures.load_gate, source, |token, tx| {
+                    let (entries, skipped) = collect_file_index(&path);
+                    let _ = tx.send(JobMsg::FilesLoaded(
+                        target,
+                        token,
+                        label,
+                        entries,
+                        skipped,
+                        discard_fingerprint,
+                    ));
+                });
+            }
+        }
     }
 
     /// Select a file: preview/detail parses on a plain worker
     /// thread (placeholder + spinner meanwhile, stale results
     /// dropped), never on the click frame. Dirty XML asks
     /// before being discarded.
-    pub fn open_file(&mut self, index: usize) {
-        // No same-target exemption: re-opening the selected
-        // file discards its Generic edits just like switching.
-        if self.files.dirty() && !self.discard_confirmed {
+    pub fn open_file(
+        &mut self,
+        target: FilesTarget,
+        kind: BrowserKind,
+        slot: ListSlot,
+        index: usize,
+    ) {
+        if self.files_state(target).dirty() && !self.discard_confirmed {
             let (source, inner) = self
-                .files
+                .files_state(target)
                 .entries
                 .get(index)
                 .map(|entry| (entry.source.to_string(), entry.inner.clone()))
                 .unwrap_or_default();
             self.confirm_discard(crate::app::PendingDiscard::OpenFile(
-                index,
-                self.files_target_textures,
-                source,
-                inner,
+                index, target, kind, slot, source, inner,
             ));
             return;
         }
-        let Some(entry) = self.files.entries.get(index).cloned() else {
+        let Some(entry) = self.files_state(target).entries.get(index).cloned() else {
             return;
         };
-        self.files.selected = Some(index);
-        self.spawn_file_detail(entry);
+        self.list_state_mut(kind, slot).set_selection(
+            crate::app::SelectionId::file(&entry.inner, &entry.source),
+            index,
+        );
+        self.spawn_file_detail(target, entry);
     }
 
     /// Page more binary bytes into the hex preview (chunk size
     /// from the shared KB input, kept across clicks/files).
-    fn load_more_hex(&mut self, entry: &IndexedFile) {
+    fn load_more_hex(&mut self, target: FilesTarget, entry: &IndexedFile) {
         let entry = entry.clone();
-        let loaded = match self.files.detail.as_ref().map(|d| &d.preview) {
+        let loaded = match self.files_state(target).detail.as_ref().map(|d| &d.preview) {
             Some(FilePreview::Hex { loaded, .. }) => *loaded,
             _ => return,
         };
-        let chunk = self.files.hex_chunk_kb.max(1) * 1024;
-        let target = (loaded + chunk) as u64;
-        match read_indexed_prefix(&entry, target) {
+        let chunk = self.files_state(target).hex_chunk_kb.max(1) * 1024;
+        let byte_target = (loaded + chunk) as u64;
+        match read_indexed_prefix(&entry, byte_target) {
             Ok(bytes) => {
-                if let Some(detail) = &mut self.files.detail {
+                if let Some(detail) = &mut self.files_state_mut(target).detail {
                     detail.preview = FilePreview::Hex {
                         loaded: bytes.len(),
                         text: hex_dump(&bytes),
@@ -850,22 +914,22 @@ impl App {
     }
 
     /// Ctrl+S / Save: write edited XML back to its loose file.
-    pub fn save_file_xml(&mut self) {
+    pub fn save_file_xml(&mut self, target: FilesTarget) {
         // The detail's own entry, not the Files selection:
         // in a kind's Generic view the detail is that kind's
         // file while `selected` still points at the Files
         // list — saving through it overwrote a different file.
-        let Some(entry) = self.files.detail_entry.clone() else {
+        let Some(entry) = self.files_state(target).detail_entry.clone() else {
             return;
         };
-        self.save_file_xml_entry(&entry);
+        self.save_file_xml_entry(target, &entry);
     }
 
-    fn save_file_xml_entry(&mut self, entry: &IndexedFile) {
+    fn save_file_xml_entry(&mut self, target: FilesTarget, entry: &IndexedFile) {
         // Never write the detail text into a different file
         // than the one it was loaded from.
         if !self
-            .files
+            .files_state(target)
             .detail_entry
             .as_ref()
             .is_some_and(|d| d.same_location(entry))
@@ -877,7 +941,7 @@ impl App {
             self.warn("This file is inside a pak — use Save as… or Clone into mod.".to_owned());
             return;
         };
-        let Some(detail) = &mut self.files.detail else {
+        let Some(detail) = &mut self.files_state_mut(target).detail else {
             return;
         };
         if !detail.dirty {
@@ -901,11 +965,11 @@ impl App {
         }
     }
 
-    fn save_file_xml_as_entry(&mut self, entry: &IndexedFile) {
+    fn save_file_xml_as_entry(&mut self, target: FilesTarget, entry: &IndexedFile) {
         // Same guard as Save: the detail text belongs to
         // detail_entry, never to a different pane entry.
         if !self
-            .files
+            .files_state(target)
             .detail_entry
             .as_ref()
             .is_some_and(|d| d.same_location(entry))
@@ -922,7 +986,7 @@ impl App {
         let Some(path) = rfd::FileDialog::new().set_file_name(&file_name).save_file() else {
             return;
         };
-        let Some(detail) = &mut self.files.detail else {
+        let Some(detail) = &mut self.files_state_mut(target).detail else {
             return;
         };
         let Some(text) = detail.xml.as_ref().map(GenericXml::serialize) else {
@@ -965,14 +1029,18 @@ impl App {
     /// raw bytes. The Generic detail is shared across kinds,
     /// so a dirty detail for file A must never clone/extract
     /// into file B's inner path (it did: no location check).
-    pub(crate) fn entry_bytes(&mut self, entry: &IndexedFile) -> Option<(IndexedFile, Vec<u8>)> {
+    pub(crate) fn entry_bytes(
+        &mut self,
+        target: FilesTarget,
+        entry: &IndexedFile,
+    ) -> Option<(IndexedFile, Vec<u8>)> {
         let entry = entry.clone();
         let detail_is_entry = self
-            .files
+            .files_state(target)
             .detail_entry
             .as_ref()
             .is_some_and(|d| d.same_location(&entry));
-        if let Some(detail) = &self.files.detail
+        if let Some(detail) = &self.files_state(target).detail
             && detail.dirty
             && let Some(xml) = &detail.xml
         {
@@ -988,7 +1056,7 @@ impl App {
                 return Some((entry, bytes));
             }
             let other = self
-                .files
+                .files_state(target)
                 .detail_entry
                 .as_ref()
                 .map_or("<unknown>", |d| d.inner.as_str())
@@ -1009,10 +1077,14 @@ impl App {
 
     /// Clone/extract payload: the selected file (edited XML
     /// when dirty) plus, for a split DDS, the whole set.
-    fn entry_set_bytes(&mut self, entry: &IndexedFile) -> Option<(IndexedFile, ClonePayload)> {
-        let (entry, bytes) = self.entry_bytes(entry)?;
+    fn entry_set_bytes(
+        &mut self,
+        target: FilesTarget,
+        entry: &IndexedFile,
+    ) -> Option<(IndexedFile, ClonePayload)> {
+        let (entry, bytes) = self.entry_bytes(target, entry)?;
         let mut bytes = Some(bytes);
-        let set = clone_set(&self.files.entries, &entry);
+        let set = clone_set(&self.files_state(target).entries, &entry);
         let mut files = Vec::with_capacity(set.len());
         for member in set {
             if member.inner == entry.inner {
@@ -1030,11 +1102,11 @@ impl App {
         Some((entry, files))
     }
 
-    fn clone_file_entry(&mut self, entry: &IndexedFile) {
-        let Some(mod_index) = self.files.clone_mod else {
+    fn clone_file_entry(&mut self, target: FilesTarget, entry: &IndexedFile) {
+        let Some(mod_index) = self.files_state(target).clone_mod else {
             return;
         };
-        let Some((entry, files)) = self.entry_set_bytes(entry) else {
+        let Some((entry, files)) = self.entry_set_bytes(target, entry) else {
             return;
         };
         let Some(forge) = self.forge.as_ref() else {
@@ -1057,22 +1129,23 @@ impl App {
         } else {
             format!("Cloned {} into mod {}", entry.inner, m.id)
         };
-        self.write_preserving_confirmed(base, files, done);
+        self.write_preserving_confirmed(target, base, files, done);
     }
 
-    fn extract_file_entry(&mut self, entry: &IndexedFile) {
-        let Some((entry, files)) = self.entry_set_bytes(entry) else {
+    fn extract_file_entry(&mut self, target: FilesTarget, entry: &IndexedFile) {
+        let Some((entry, files)) = self.entry_set_bytes(target, entry) else {
             return;
         };
         let Some(dir) = pick_folder() else {
             return;
         };
         let done = format!("Extracted {} to {}", entry.inner, dir.display());
-        self.write_preserving_confirmed(dir, files, done);
+        self.write_preserving_confirmed(target, dir, files, done);
     }
 
     fn write_preserving_confirmed(
         &mut self,
+        target: FilesTarget,
         base: PathBuf,
         files: ClonePayload,
         done_message: String,
@@ -1082,18 +1155,18 @@ impl App {
             files,
             done_message,
         };
-        if let Some(target) = pending.existing_target() {
+        if let Some(existing) = pending.existing_target() {
             let count = pending.files.len();
-            self.files.pending_write = Some(pending);
+            self.files_state_mut(target).pending_write = Some(pending);
             self.confirm(
                 "Overwrite existing file?".to_owned(),
                 if count > 1 {
                     format!(
                         "{} already exists. Overwrite the whole set ({count} files)?",
-                        target.display()
+                        existing.display()
                     )
                 } else {
-                    format!("{} already exists. Overwrite it?", target.display())
+                    format!("{} already exists. Overwrite it?", existing.display())
                 },
                 ConfirmAction::OverwriteFile,
             );
@@ -1105,8 +1178,8 @@ impl App {
         }
     }
 
-    pub fn run_pending_file_write(&mut self) {
-        let mut pending = self.files.pending_write.take();
+    pub fn run_pending_file_write(&mut self, target: FilesTarget) {
+        let mut pending = self.files_state_mut(target).pending_write.take();
         self.finish_pending_write(&mut pending);
     }
 }

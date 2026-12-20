@@ -1,7 +1,7 @@
 //! Background job runner: worker threads report back over a
 //! channel; a panic becomes `JobMsg::Failed` instead of silence.
 
-use crate::app::App;
+use crate::app::{App, FilesTarget};
 use modforge_core::conflicts::ScanResult;
 use modforge_core::error::Error;
 use modforge_core::language::Language;
@@ -96,7 +96,7 @@ pub enum JobMsg {
     ScriptsLoaded(Box<ScriptsPayload>),
     /// Entities tab collect done: token + entities.
     EntitiesLoaded(
-        crate::pages::LoadToken<crate::pages::ScriptsSource>,
+        crate::pages::LoadToken<crate::pages::PageSource>,
         Vec<modforge_core::entities::EntityDef>,
     ),
     /// Merge page: pak analysis (reads every source pak) done.
@@ -122,8 +122,8 @@ pub enum JobMsg {
     /// Files detail preview parsed on a plain worker thread
     /// (location + detail; stale locations dropped). Not a
     /// busy job: clicking through files must not block loads.
-    /// (textures-state target, location, detail)
-    FileDetailLoaded(bool, String, Box<crate::pages::FileDetail>),
+    /// (index target, location, detail)
+    FileDetailLoaded(FilesTarget, String, Box<crate::pages::FileDetail>),
     /// DDS preview decoded on a plain worker thread
     /// (location + image/note or failure note).
     TexturePreviewLoaded(
@@ -142,9 +142,9 @@ pub enum JobMsg {
         Option<String>,
     ),
     /// Files/Textures index of a source (names+sizes only);
-    /// first field is the textures-state target.
+    /// first field is the index target.
     FilesLoaded(
-        bool,
+        FilesTarget,
         crate::pages::LoadToken<crate::pages::PageSource>,
         String,
         Vec<modforge_core::files::IndexedFile>,
@@ -200,7 +200,7 @@ pub enum JobMsg {
 /// (collect + entry-point index + missing LoadScript refs +
 /// known-path set; entities too when the caller asked).
 pub struct ScriptsPayload {
-    pub token: crate::pages::LoadToken<crate::pages::ScriptsSource>,
+    pub token: crate::pages::LoadToken<crate::pages::PageSource>,
     pub scripts: Vec<modforge_core::lua::LuaScript>,
     pub entry_index: Option<usize>,
     pub missing_refs: Vec<String>,
