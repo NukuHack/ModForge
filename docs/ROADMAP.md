@@ -94,7 +94,8 @@ bespoke editors must beat that to justify themselves.
 | Rigged model export: `.cdf` / `.skin` / `.chr` → GLB / Blender with skeleton, weights, UVs and multi-part characters (detail below) | M–L | 🖥️ Character/animal opens rigged in Blender; proxies segregated, duplicate armatures merged |
 | Blender → KCD2 round-trip: add-on exports FBX/DAE, official `rc.exe` compiles `.cgf` / `.skin` + `.mtl` / `.cdf` / DDS (detail below) | L | 🎮🖥️ Edited static and rigged models load and behave in game, helpers/physics included |
 | Native (ASI) mod awareness: recognise/package/install `.asi`/DLL + config mods alongside pak mods, DetourModKit + KCD2Tools as references (detail below) | M | 🎮🖥️ Windows game install with a real ASI mod; read-only recognition first, no building/hooking |
-| Framework authoring support, if warranted: KCD2Tools Sound Framework / Animation Framework validation or scaffolding (detail below) | M | Only if their formats are documented/stable and authors ask; otherwise detect-and-link-out |
+| Framework authoring support, if warranted: KCD2Tools Sound Framework / Animation Framework dependency detection, validation or scaffolding (detail below) | M | Formats are documented upstream (reviewed 2026-12-20) but still moving; track their version, detect-and-link-out until authors ask |
+| HotPak hot-reload integration: detect [KCD2Tools HotPak](https://github.com/tkhquang/KCD2Tools/tree/main/HotPak), export to its watched pak path (detail below) | S–M | 🎮🖥️ Windows, running game, HotPak installed; runtime mounting stays HotPak's, never ported |
 
 ### DDS page and DDS handling
 
@@ -298,26 +299,87 @@ has a different crash/security surface.
   correctly. Building, injecting or hooking from ModForge would be a
   separate decision, not implied by this item.
 - [tkhquang/KCD2Tools](https://github.com/tkhquang/KCD2Tools) (MIT):
-  a collection of such mods (third-person camera, Henry's Senses
-  highlighting, Engine Tweaks; TPVToggle is built on DetourModKit),
-  plus two frameworks other mods author against. Sound Framework adds
-  sounds/voice lines (subtitles, lip sync, facial moods, replacements)
-  without code; Animation Framework merges mods shipping the same
-  animation files and adds/replaces clips without shipping the whole
-  clip index, with author tools (clip compiler, checker, action
-  maker, mocap retargeting, Blender add-on). Evaluate framework-aware
-  validation/scaffolding in ModForge only if those formats are
-  documented and stable enough and authors actually ask; until then,
-  detecting a framework dependency and linking out is the honest
-  scope. The repo also hosts Warhorse's Lua scriptbind documentation
-  (2025-01-14) — check it as another input source for the Lua
-  autocomplete item above, against the muyuanjin mirror's freshness.
+  a whole toolbox of such mods, reviewed in full 2026-12-20.
+  **Stance: do not port it.** It is actively maintained upstream
+  (465 commits, 64 releases, last push 2026-12-16 with Sound
+  Framework v1.5.0 the same day), most of it is engine-level native
+  code a cross-platform Rust editor cannot and should not absorb,
+  and a port would chase a moving target. Integrate at the
+  data/authoring boundary, detect-and-link-out for the runtime.
+  Classified inventory, so future evaluation starts from the map,
+  not a re-read:
+
+  - *Native runtime, link out, never port:*
+    [TPVCamera](https://github.com/tkhquang/KCD2Tools/tree/main/TPVCamera)
+    (third-person camera; successor to
+    [TPVToggle](https://github.com/tkhquang/KCD2Tools/tree/main/TPVToggle),
+    built on DetourModKit),
+    [HenrySenses](https://github.com/tkhquang/KCD2Tools/tree/main/HenrySenses)
+    (loot/object highlighting, ASI successor to LootBeacon),
+    [EngineTweaks](https://github.com/tkhquang/KCD2Tools/tree/main/EngineTweaks)
+    (inventory/map/journal freeze fixes),
+    [HUDClock](https://github.com/tkhquang/KCD2Tools/tree/main/HUDClock),
+    [OblivionLockpicking](https://github.com/tkhquang/KCD2Tools/tree/main/OblivionLockpicking)
+    (minigame replacement, early development), and the two framework
+    runtimes below. All C++ ASI plugins with INI config; several
+    state a Steam-version requirement.
+  - *Frameworks other mods author against — the integration surface:*
+    [SoundFramework](https://github.com/tkhquang/KCD2Tools/tree/main/SoundFramework)
+    ([Nexus](https://www.nexusmods.com/kingdomcomedeliverance2/mods/3860),
+    [author docs](https://github.com/tkhquang/KCD2Tools/blob/main/SoundFramework/docs/MODDING.md)):
+    a mod drops an INI pack into its own `SoundFramework` folder and
+    gets custom sounds/voice lines (subtitles, lip sync, facial
+    moods, replacements) without code; Lua surface still growing
+    (`sfw_version`, play-voice-line-at-entity in v1.5.0).
+    [AnimationFramework](https://github.com/tkhquang/KCD2Tools/tree/main/AnimationFramework)
+    ([Nexus](https://www.nexusmods.com/kingdomcomedeliverance2/mods/3981),
+    [author docs](https://github.com/tkhquang/KCD2Tools/blob/main/AnimationFramework/docs/MODDING.md),
+    [cutscenes](https://github.com/tkhquang/KCD2Tools/blob/main/AnimationFramework/docs/CUTSCENES.md)):
+    mods ship `<database>__<modid>.adb` Mannequin patches,
+    `clipswaps__<modid>.xml` and `<stem>_controllerdefs__<modid>.xml`
+    instead of whole databases/clip index; author tools in-repo
+    (clip compiler, checker, action maker, mocap retargeting,
+    Blender add-on) are invoke/link-out, not reimplement.
+  - *Dev tool:*
+    [HotPak](https://github.com/tkhquang/KCD2Tools/tree/main/HotPak)
+    reloads a rebuilt mod pak in the running game (watch, diff,
+    mount; Steam/GOG/Game Pass), still in development upstream.
+    Runtime mounting is engine-level and stays theirs; the ModForge
+    side is only feeding it (below).
+  - *Showcase/data/Lua mods — test corpus, should open/edit/merge
+    like any mod:* Sound packs
+    [CriminalScum](https://github.com/tkhquang/KCD2Tools/tree/main/CriminalScum)
+    and [MouthSoundBows](https://github.com/tkhquang/KCD2Tools/tree/main/MouthSoundBows)
+    (INI + `.ogg` + text table, no code), Animation showcases
+    [GestureWheel](https://github.com/tkhquang/KCD2Tools/tree/main/GestureWheel),
+    [CutsceneExamples](https://github.com/tkhquang/KCD2Tools/tree/main/CutsceneExamples)
+    and [TPVAnimations](https://github.com/tkhquang/KCD2Tools/tree/main/TPVAnimations)
+    (`.caf`/`.adb`/`.bspace` data), Lua/data mods
+    [LootBeacon](https://github.com/tkhquang/KCD2Tools/tree/main/LootBeacon),
+    [TrueLight](https://github.com/tkhquang/KCD2Tools/tree/main/TrueLight)
+    and [PizzleYanked](https://github.com/tkhquang/KCD2Tools/tree/main/PizzleYanked).
+  - *Docs:* Warhorse's Lua scriptbind documentation (2025-01-14)
+    hosted at
+    [tkhquang.github.io/KCD2Tools/script_bind](https://tkhquang.github.io/KCD2Tools/script_bind/script_bind_2025_01_14/)
+    — check it as another input source for the Lua autocomplete item
+    above, against the muyuanjin mirror's freshness.
+
+  What's actually missing in ModForge (integration, not ports):
+
+  | Item | Effort | Gate / done means |
+  |---|---|---|
+  | ASI mod recognition/install/config: `.asi`/DLL + INI layout and install location per each mod's README, enable/disable, INI editing with comments preserved (cfg-editor rules), game-version fragility warning, conflict/crash attribution. Never build, inject or hook | M | 🎮🖥️ Windows install with a real ASI mod; read-only recognition first |
+  | Framework dependency detection: a mod shipping a `SoundFramework/` INI pack or Animation patch files (`<database>__<modid>.adb`, `clipswaps__<modid>.xml`, `*_controllerdefs__<modid>.xml`) shows its dependency with GitHub + Nexus links, warns if the framework is not installed; conflicts/merge treat patch files as non-conflicting-by-design (verify merge doesn't smart-merge a patch `.adb` into a whole database) | S–M | 🖥️ A framework-consuming mod (showcases above) recognised; no silent drop on merge/export |
+  | Framework authoring validation/scaffolding: Sound pack INI checks (referenced `.ogg`/text keys exist, subtitle/lip-sync fields) and pack scaffold; Animation patch export (only changed fragments/blends as `<database>__<modid>.adb` vs vanilla — the `.adb` parser/merger already exists) plus clipswaps/controllerdefs validation. Track upstream docs/version; do not fork either format | M | Authors ask first; 🎮 framework installed, authored pack/patch loads in game |
+  | HotPak feeding: detect HotPak, point its `Paks=` watch config at the export output (or export to the watched path), surface reload status; opt-in, dev-only labelling matching upstream's own warning | S–M | 🎮🖥️ Windows, running game; export → in-game reload without restart |
+  | Showcase corpus: framework-consuming examples above join the round-trip/merge corpus when available (Sound INI+`.ogg` mod-root extras, Animation patch `.adb`, GestureWheel `.bspace`) | S | Corpus run counts them; open/edit/merge/export no-loss verified, not assumed |
 
 Gate for any of this: 🎮🖥️ a Windows game install with a real ASI mod
 (and a framework-consuming mod) to test recognition/install against.
 Why not now: Tier 1–3 data-mod work first; native support done
 half-way (installing DLLs ModForge cannot validate) is worse than
-linking out.
+linking out, and upstream's release cadence means any deeper
+integration must track their versions, not snapshot them.
 
 ### Merge at mod-limit scale
 
