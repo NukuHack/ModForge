@@ -2193,6 +2193,16 @@ impl App {
                             if let Some(warning) = done.backup_warning {
                                 self.warn(warning);
                             }
+                            for warning in done.lossy_warnings.iter().take(5) {
+                                self.warn(warning.clone());
+                            }
+                            if done.lossy_warnings.len() > 5 {
+                                self.warn(format!(
+                                    "…and {} more regenerated entr{} with lossy shapes dropped (listed in the export preview)",
+                                    done.lossy_warnings.len() - 5,
+                                    if done.lossy_warnings.len() == 6 { "y" } else { "ies" }
+                                ));
+                            }
                             done.bumped_version
                         }
                         Err(error) => {

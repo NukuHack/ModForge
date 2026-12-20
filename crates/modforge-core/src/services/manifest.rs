@@ -197,20 +197,66 @@ fn patch_manifest(root: &mut XmlNode, mod_data: &ModData) {
     }
 }
 
+/// Lossy shapes an edited manifest save would drop/move
+/// (comments, CRLF, …), as one warning string; empty when
+/// the manifest is absent, unparseable (save refuses it), or
+/// already matches the model (save leaves it byte-identical).
+/// The manifest serializer writes a UTF-8 declaration, so a
+/// UTF-8 declaration is preserved, not a lossy shape here.
+#[must_use]
+pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String> {
+    let folder = mod_folder(game_dir, &mod_data.id);
+    let manifest = existing_child_ci(&folder, "mod.manifest");
+    let Ok(bytes) = std::fs::read(&manifest) else {
+        return Vec::new();
+    };
+    let Some(existing) = parse_manifest(&bytes) else {
+        return Vec::new();
+    };
+    if manifest_fields_equal(&existing, mod_data) {
+        return Vec::new();
+    }
+    let shapes: Vec<String> = crate::xml::lossy_shapes(&bytes)
+        .iter()
+        .filter_map(|shape| match shape {
+            crate::xml::LossyShape::DeclarationEncoding(enc)
+                if enc.eq_ignore_ascii_case("utf-8") =>
+            {
+                None
+            }
+            crate::xml::LossyShape::DeclarationEncoding(enc) => Some(format!(
+                "declaration encoding {enc:?} rewritten as \"UTF-8\""
+            )),
+            other => Some(other.describe()),
+        })
+        .collect();
+    if shapes.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "mod.manifest edited save will drop/move: {}",
+            shapes.join("; ")
+        )]
+    }
+}
+
 /// Write `mod.manifest` (and create Data/). An existing
 /// manifest whose fields already match the model is left
 /// byte-for-byte alone; otherwise known fields are patched
 /// in place so unknown fields/elements survive. An existing
 /// non-empty manifest that does not parse is an error, never
-/// a silent overwrite.
-pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<()> {
+/// a silent overwrite. Returns the lossy-shape warnings for
+/// a rewrite (see [`manifest_lossy_warnings`]) so callers
+/// surface what the edited save dropped.
+pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>> {
+    let warnings = manifest_lossy_warnings(game_dir, mod_data);
     let folder = mod_folder(game_dir, &mod_data.id);
     std::fs::create_dir_all(existing_child_ci(&folder, "Data"))?;
     let manifest = existing_child_ci(&folder, "mod.manifest");
     if let Ok(bytes) = std::fs::read(&manifest) {
         if let Some(existing) = parse_manifest(&bytes) {
             if manifest_fields_equal(&existing, mod_data) {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let mut root = parse(&bytes).expect("parse_manifest succeeded");
             patch_manifest(&mut root, mod_data);
@@ -218,7 +264,8 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<()> {
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}",
                 root.render(0)
             );
-            return crate::util::write_atomic(&manifest, content.as_bytes());
+            crate::util::write_atomic(&manifest, content.as_bytes())?;
+            return Ok(warnings);
         }
         if !bytes.iter().all(u8::is_ascii_whitespace) {
             return Err(Error::msg(format!(
@@ -227,7 +274,8 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<()> {
             )));
         }
     }
-    crate::util::write_atomic(&manifest, render_manifest(mod_data).as_bytes())
+    crate::util::write_atomic(&manifest, render_manifest(mod_data).as_bytes())?;
+    Ok(Vec::new())
 }
 
 fn create_from_path(mod_path: &Path) -> ModData {

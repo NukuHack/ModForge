@@ -440,8 +440,12 @@ save (BOM/CRLF preserved; the editor notes editing may
 normalize line endings). `.ent`: unedited render/save is the
 original byte-for-byte (comments/children/CRLF included);
 edited render is canonical with the dropped shapes named.
-Manifest/table/localization/item-editor regeneration is not yet
-covered by lossy warnings (later stage).
+Manifest/table/localization/item-editor regeneration is covered
+too (2026-12-20): an edited manifest save returns its lossy
+shapes (UTF-8 declaration preserved, not flagged), and the
+export preview/outcome list lossy shapes in existing
+regenerated table/localization entries (carried entries and
+canonical ModForge output never warn).
 Manifest save patch-preserves unknown fields/elements and leaves
 an unedited manifest byte-identical. Export carries unrepresented
 pak entries forward (see GUIDE) and preserves an unedited
@@ -492,14 +496,14 @@ per format until zero (or explicitly waived per shape). Fuzz
 round-trip (existing seeded parser fuzz) extended to
 serialize→parse identity. Until a format is perfect, its
 editor detects lossy shapes on load and warns before save
-(stage 1, done for Generic/Materials/ADB/`.ent`/cfg), and
+(stage 1, done for Generic/Materials/ADB/`.ent`/cfg/manifest/export), and
 unedited clone/extract copies original bytes, never a
 re-serialization.
 
 Staged order: (1) lossy-shape detection + editor warnings and
 byte-exact Lua/`.ent`/cfg saves — **done 2026-12-20** (corpus
-harness included; manifest/table/localization warnings still
-open); (2) shared trivia-preserving XML
+harness included; manifest/table/localization warnings landed
+same day); (2) shared trivia-preserving XML
 tree + renderer unification; (3) `.mtl`/`.adb`/Prefab/`.cdf`/
 blend/commands on it; (4) Skald/GameXml/table/localization/
 manifest; (5) animation JSON; corpus diff report each stage.

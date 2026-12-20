@@ -3,11 +3,11 @@
 use super::{
     bump_version, card, cfg, check_mod_items, danger_button, dropped_files,
     export_mod_with_options, filled_frame, form_row, generate_mod_id, is_user_mod, load_mod,
-    load_prompt, loading_prompt, mod_folder, mod_id_valid, mods_dir, muted_label, muted_small,
-    open_in_file_manager, page_header, pak_fingerprint, primary_button, search_field,
-    section_label, trash_list, trash_move, trash_restore, write_manifest, App, ConfirmAction,
-    ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal,
-    Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
+    load_prompt, loading_prompt, manifest_lossy_warnings, mod_folder, mod_id_valid, mods_dir,
+    muted_label, muted_small, open_in_file_manager, page_header, pak_fingerprint, primary_button,
+    search_field, section_label, trash_list, trash_move, trash_restore, write_manifest, App,
+    ConfirmAction, ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm,
+    ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -538,23 +538,29 @@ impl App {
         // Write from a candidate clone: the stored mod (and
         // the form's dirty state against it) only changes
         // once manifest + mod.cfg are actually on disk.
-        let (ok, msg) = {
+        let (ok, msg, lossy) = {
             let forge = self.forge();
             let Some(mut candidate) = forge.mods.get(index).cloned() else {
                 return false;
             };
             self.mod_form.apply(&mut candidate);
-            let manifest_ok = write_manifest(&forge.user_config.game_dir, &candidate).is_ok();
+            let manifest_result = write_manifest(&forge.user_config.game_dir, &candidate);
+            let manifest_ok = manifest_result.is_ok();
+            let lossy = manifest_result.unwrap_or_default();
             let folder = mod_folder(&forge.user_config.game_dir, &candidate.id);
             let cfg_result = cfg::save_mod_config(&folder, &candidate.id, &candidate.config);
             let ok = manifest_ok && cfg_result.is_ok();
             (
                 ok,
                 ok.then(|| self.tf("ui_manifest_saved", &[&candidate.name])),
+                lossy,
             )
         };
         if ok {
             self.apply_mod_form(index);
+        }
+        for warning in lossy {
+            self.warn(warning);
         }
         if let Some(msg) = msg {
             self.success(msg);
@@ -584,6 +590,13 @@ impl App {
                 m.skipped_pak_entries,
                 if m.skipped_pak_entries == 1 { "y" } else { "ies" }
             );
+        }
+        for warning in plan
+            .lossy_warnings
+            .iter()
+            .chain(manifest_lossy_warnings(&forge.user_config.game_dir, m).iter())
+        {
+            let _ = writeln!(body, "⚠ {warning}");
         }
         if plan.writes.is_empty() {
             let _ = writeln!(body, "{}", self.t("ui_export_preview_none"));
@@ -716,9 +729,16 @@ impl App {
         // Manifest first, like Java. A refusal here (e.g.
         // unparseable existing manifest) aborts the export
         // instead of shipping with stale metadata.
-        if let Err(e) = write_manifest(&game_dir, &m) {
-            self.error(format!("Export aborted, manifest not written: {e}"));
-            return;
+        match write_manifest(&game_dir, &m) {
+            Ok(lossy) => {
+                for warning in lossy {
+                    self.warn(warning);
+                }
+            }
+            Err(e) => {
+                self.error(format!("Export aborted, manifest not written: {e}"));
+                return;
+            }
         }
         if let Err(e) = cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config) {
             self.error(format!("Export aborted, mod.cfg not written: {e}"));
@@ -769,10 +789,14 @@ impl App {
             );
             let after = pak_fingerprint(&folder);
             let mut bump_warning = None;
+            let mut bump_lossy: Vec<String> = Vec::new();
             let bumped = (exported.is_ok() && had_paks && after != before).then(|| {
                 m.mod_version = bump_version(&m.mod_version);
                 match write_manifest(&game_dir, &m) {
-                    Ok(()) => Some(std::mem::take(&mut m.mod_version)),
+                    Ok(lossy) => {
+                        bump_lossy = lossy;
+                        Some(std::mem::take(&mut m.mod_version))
+                    }
                     Err(e) => {
                         bump_warning = Some(format!(
                             "exported, but version bump not saved to manifest: {e}"
@@ -784,6 +808,7 @@ impl App {
             let outcome = exported.map(|done| crate::app::ExportDone {
                 bumped_version: bumped.flatten(),
                 backup_warning: bump_warning.or(done.backup_warning),
+                lossy_warnings: done.lossy_warnings.into_iter().chain(bump_lossy).collect(),
             });
             let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome));
         });

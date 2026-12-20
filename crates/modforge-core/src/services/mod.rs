@@ -28,8 +28,8 @@ pub use items::{
     write_mod_items,
 };
 pub use manifest::{
-    load_mod, load_mod_manifest, load_mod_with_icon_loading, parse_manifest, render_manifest,
-    write_manifest,
+    load_mod, load_mod_manifest, load_mod_with_icon_loading, manifest_lossy_warnings,
+    parse_manifest, render_manifest, write_manifest,
 };
 pub use scan::{
     audit_all_paks, audit_report_json, audit_report_text, scan_all_paks, scan_snapshot_json,
@@ -289,7 +289,9 @@ mod tests {
         assert_eq!(m.name, "Old");
         // Unedited save: byte-identical (comments too), and
         // the existing file casing is kept.
-        write_manifest(game.to_str().unwrap(), &m).unwrap();
+        assert!(write_manifest(game.to_str().unwrap(), &m)
+            .unwrap()
+            .is_empty());
         assert_eq!(
             std::fs::read_to_string(mod_dir.join("Mod.manifest")).unwrap(),
             original
@@ -299,7 +301,16 @@ mod tests {
         // Edited save: known fields patched, unknown kept.
         m.name = "New".into();
         m.supports_game_versions = vec!["1.1".into(), "1.2".into()];
-        write_manifest(game.to_str().unwrap(), &m).unwrap();
+        // Preview and save agree; the UTF-8 declaration the
+        // serializer also writes is not a lossy shape.
+        let preview = manifest_lossy_warnings(game.to_str().unwrap(), &m);
+        assert_eq!(preview.len(), 1, "{preview:?}");
+        assert!(
+            preview[0].contains("1 XML comment(s) dropped"),
+            "{preview:?}"
+        );
+        assert!(!preview[0].contains("encoding"), "{preview:?}");
+        assert_eq!(write_manifest(game.to_str().unwrap(), &m).unwrap(), preview);
         let text = std::fs::read_to_string(mod_dir.join("Mod.manifest")).unwrap();
         for kept in [
             "custom=\"kept\"",
@@ -443,6 +454,82 @@ mod tests {
         assert_eq!(
             loaded.localizations[&Language::ENGLISH]["xx_my_apple"],
             "My Apple"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_warns_lossy_shapes_in_regenerated_entries_once() {
+        let (dir, game) = game_fixture("export-lossy");
+        let config = dir.join("config");
+        let data = game.join("Mods/my_mod/Data");
+        let local = game.join("Mods/my_mod/Localization");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        // Foreign/hand-written entries export regenerates:
+        // comments + CRLF must be named, in the preview plan
+        // and the outcome. Carried entries keep theirs.
+        crate::pak::write_pak(
+            &data.join("Tables.pak"),
+            &[
+                (
+                    "Libs/Tables/item/item__my_mod.xml".to_owned(),
+                    b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<!-- hand tuned -->\r\n<database><ItemClasses><MiscItem Id=\"aaaaaaaa-1111-2222-3333-444444444444\" Name=\"my_apple\"/></ItemClasses></database>\r\n".to_vec(),
+                ),
+                (
+                    "Scripts/notes.xml".to_owned(),
+                    b"<!-- carried verbatim --><notes/>".to_vec(),
+                ),
+            ],
+        )
+        .unwrap();
+        crate::pak::write_pak(
+            &local.join("English_xml.pak"),
+            &[
+                (
+                    "text__my_mod.xml".to_owned(),
+                    b"<!-- translator note --><Table><Row><Cell>xx_my_apple</Cell><Cell>Old</Cell></Row></Table>".to_vec(),
+                ),
+                ("keep.xml".to_owned(), b"<!-- carried --><keep/>".to_vec()),
+            ],
+        )
+        .unwrap();
+        let mut m = my_mod();
+        let entry = ItemEntry::by_class("MiscItem").unwrap();
+        let mut item = ModItem::new(
+            entry,
+            "aaaaaaaa-1111-2222-3333-444444444444",
+            "Tables.pak:Libs/Tables/item/item.xml",
+        );
+        item.attributes_mut()
+            .unwrap()
+            .push(Attribute::string("Name", "my_apple"));
+        m.items.push(item);
+        let mut lang = IndexMap::new();
+        lang.insert("xx_my_apple".to_owned(), "My Apple".to_owned());
+        m.localizations.insert(Language::ENGLISH, lang);
+        let plan = export_plan(&m, game.to_str().unwrap(), &config);
+        assert_eq!(plan.lossy_warnings.len(), 2, "{:?}", plan.lossy_warnings);
+        assert!(
+            plan.lossy_warnings[0].starts_with("English_xml.pak:text__my_mod.xml"),
+            "{:?}",
+            plan.lossy_warnings
+        );
+        assert!(
+            plan.lossy_warnings[1].starts_with("Tables.pak:Libs/Tables/item/item__my_mod.xml")
+                && plan.lossy_warnings[1].contains("1 XML comment(s) dropped")
+                && plan.lossy_warnings[1].contains("CRLF"),
+            "{:?}",
+            plan.lossy_warnings
+        );
+        let outcome = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        assert_eq!(outcome.lossy_warnings, plan.lossy_warnings);
+        // ModForge's own canonical output warns never again.
+        let again = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        assert!(
+            again.lossy_warnings.is_empty(),
+            "{:?}",
+            again.lossy_warnings
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

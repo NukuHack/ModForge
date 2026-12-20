@@ -412,7 +412,12 @@ declaration, …) the detail pane lists them under **Edited save will
 drop/move**, and a save/clone/copy that reserializes repeats them in its
 message. An unedited Save as…/Clone/Extract writes the raw bytes
 verbatim, shapes and all. The same warning shows in the Materials, ADB,
-`.ent` and cfg editors; unedited Lua, `.ent` and cfg saves are
+`.ent` and cfg editors. Manifest, table and localization regeneration
+warns too: an edited manifest save names what it drops, and the export
+preview (and the export result) lists lossy shapes in existing
+table/localization entries the export regenerates — carried entries and
+ModForge's own canonical output never warn, so a foreign mod warns once,
+on its first export. Unedited Lua, `.ent` and cfg saves are
 byte-exact (BOM/CRLF/no trailing newline preserved), and an edited cfg
 save over a non-UTF8 file is refused instead of mangling it.
 Loose files save in place (Ctrl+S); pak entries **Save as…** or **Clone

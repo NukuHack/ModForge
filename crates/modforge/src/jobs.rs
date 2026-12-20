@@ -16,6 +16,7 @@ use std::sync::mpsc::Sender;
 pub struct ExportDone {
     pub bumped_version: Option<String>,
     pub backup_warning: Option<String>,
+    pub lossy_warnings: Vec<String>,
 }
 
 pub enum JobMsg {
