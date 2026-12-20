@@ -44,10 +44,11 @@ pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, danger_button, ensure_filtered, entity_form, form_row,
     grid_row, header, kind_controls, kind_status_line, kind_warning_line, language_selector,
     list_column, list_column_ui, list_selectable, list_selectable_font, list_width, load_prompt,
-    loading_placeholder, loading_prompt, muted_label, muted_small, page_header, path_edit_row,
-    path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
-    removable_list, search_field, section_label, truncate_ellipsis, undo_redo_buttons, vscroll,
-    vscroll_min, warning_line, wide_text, PathPick, CFG_RED,
+    loading_placeholder, loading_prompt, muted_label, muted_small, page_header,
+    page_header_with_action, path_edit_row, path_pick_button, pick_file, pick_folder,
+    primary_button, primary_button_sized, related_row, removable_list, search_field, section_label,
+    truncate_ellipsis, undo_redo_buttons, vscroll, vscroll_min, warning_line, wide_text, PathPick,
+    CFG_RED, LOAD_NOTE,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -1305,21 +1306,19 @@ pub struct ConfigCache {
 }
 
 impl App {
-    /// Kind body heading: inside Browser the scaffold already
-    /// showed title + note + kind/toggle row, so the body must
-    /// not repeat them (that separation was the complaint);
-    /// standalone (tests/legacy) it shows the full scaffold.
-    pub(super) fn kind_header(&self, ui: &mut egui::Ui, title: &str, note: &str) {
-        if self.page != Page::Browser {
-            page_header(ui, title, note);
-        }
-    }
-
     /// Height for a page's main list: the viewport minus the chrome
     /// above it, with a floor for small windows. Replaces fixed caps
     /// (560px etc.) that made tall windows scroll for no reason.
     pub fn page_list_height(&self, reserved: f32) -> f32 {
         (self.page_height - reserved).max(340.0)
+    }
+
+    /// List/detail height inside the Browser scaffold: same
+    /// reserved chrome for every kind (see
+    /// `widgets::KIND_LIST_RESERVED`), so no kind's list top
+    /// or bottom sits higher than its neighbours'.
+    pub fn browser_list_height(&self) -> f32 {
+        self.page_list_height(widgets::KIND_LIST_RESERVED)
     }
 
     pub fn page_ui(&mut self, ui: &mut egui::Ui) {

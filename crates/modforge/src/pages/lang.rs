@@ -11,11 +11,6 @@ impl App {
     // ── Localization browser ──────────────────────────────────────────────
 
     pub(super) fn lang_page(&mut self, ui: &mut egui::Ui) {
-        self.kind_header(
-            ui,
-            &self.t("ui_local_loaded"),
-            "Browse localization keys; related rows jump to their items.",
-        );
         kind_controls(ui, |ui| {
             let mut source = self.lang_source;
             self.mod_selector(ui, "lang_mod", &mut source, true, None);
@@ -109,7 +104,7 @@ impl App {
                 // frame made this page run at ~2fps. Only the visible
                 // rows exist as widgets now.
                 let mut clicked: Option<usize> = None;
-                vscroll_min("lang_list", 320.0, self.page_list_height(210.0)).show_rows(
+                vscroll_min("lang_list", 320.0, self.browser_list_height()).show_rows(
                     ui,
                     22.0,
                     filtered.len(),

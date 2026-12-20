@@ -7,8 +7,9 @@
 
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui,
-    list_selectable, load_prompt, mod_folder, muted_label, muted_small, vscroll_min, warning_line,
-    App, EntryDoc as _, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
+    list_selectable, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
+    vscroll_min, warning_line, App, EntryDoc as _, JobMsg, PathBuf, PendingFileWrite, ACCENT,
+    LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
@@ -399,11 +400,6 @@ fn variant_ui(
 
 impl App {
     pub(super) fn adb_page(&mut self, ui: &mut egui::Ui, generic: bool) {
-        self.kind_header(
-            ui,
-            &self.t("ui_adb"),
-            "Browse and edit .adb Mannequin animation databases.",
-        );
         kind_controls(ui, |ui| {
             let mods: &[modforge_core::model::ModData] =
                 self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
@@ -477,7 +473,7 @@ impl App {
             super::EntryState::matches_search,
         );
 
-        let list_height = self.page_list_height(210.0);
+        let list_height = self.browser_list_height();
         let mut select: Option<usize> = None;
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
@@ -491,11 +487,9 @@ impl App {
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
                 if self.adb.loaded_source.as_ref() != Some(&self.adb.source) {
-                    if load_prompt(
-                        ui,
-                        "Load adb",
-                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
-                    ) {
+                    if self.adb.load_gate.is_loading() || self.busy.is_some() {
+                        loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
+                    } else if load_prompt(ui, "Load adb", LOAD_NOTE) {
                         load_clicked = true;
                     }
                 } else if indices.is_empty() {
@@ -521,8 +515,8 @@ impl App {
                                     full,
                                     list_width - 90.0,
                                 )
-                                    .on_hover_text(full.as_str())
-                                    .clicked()
+                                .on_hover_text(full.as_str())
+                                .clicked()
                                 {
                                     select = Some(idx);
                                 }

@@ -5,8 +5,8 @@
 
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui,
-    list_selectable, load_prompt, muted_label, muted_small, vscroll_min, warning_line, App,
-    EntryDoc as _, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
+    list_selectable, load_prompt, loading_prompt, muted_label, muted_small, vscroll_min,
+    warning_line, App, EntryDoc as _, JobMsg, PathBuf, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -16,11 +16,6 @@ fn material_mut(file: &mut MaterialFile, index: usize) -> Option<&mut Material> 
 
 impl App {
     pub(super) fn materials_page(&mut self, ui: &mut egui::Ui, generic: bool) {
-        self.kind_header(
-            ui,
-            &self.t("ui_materials"),
-            "Browse and edit .mtl materials; pak entries save as a loose copy.",
-        );
         kind_controls(ui, |ui| {
             let mods: &[modforge_core::model::ModData] =
                 self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
@@ -94,7 +89,7 @@ impl App {
             super::EntryState::matches_search,
         );
 
-        let list_height = self.page_list_height(210.0);
+        let list_height = self.browser_list_height();
         let mut select: Option<usize> = None;
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
@@ -112,21 +107,20 @@ impl App {
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
                 if self.materials.loaded_source.as_ref() != Some(&self.materials.source) {
-                    if load_prompt(
-                        ui,
-                        "Load materials",
-                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
-                    ) {
+                    if self.materials.load_gate.is_loading() || self.busy.is_some() {
+                        loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
+                    } else if load_prompt(ui, "Load materials", LOAD_NOTE) {
                         load_clicked = true;
                     }
                 } else if indices.is_empty() {
                     muted_label(ui, "No materials match.");
                 }
-                let row_count = if self.materials.loaded_source.as_ref() == Some(&self.materials.source) {
-                    indices.len()
-                } else {
-                    0
-                };
+                let row_count =
+                    if self.materials.loaded_source.as_ref() == Some(&self.materials.source) {
+                        indices.len()
+                    } else {
+                        0
+                    };
                 vscroll_min("materials_list", 320.0, list_height).show_rows(
                     ui,
                     24.0,
@@ -142,8 +136,8 @@ impl App {
                                     full,
                                     list_width - 90.0,
                                 )
-                                    .on_hover_text(full.as_str())
-                                    .clicked()
+                                .on_hover_text(full.as_str())
+                                .clicked()
                                 {
                                     select = Some(idx);
                                 }

@@ -126,12 +126,29 @@ pub fn header(ui: &mut egui::Ui, text: &str) {
     ui.add_space(8.0);
 }
 
+/// Chrome height reserved above every Browser kind's
+/// list/detail columns (header, note, kind/toggle row,
+/// controls row, status line). One constant for all nine
+/// kinds: per-page copies of this number are how list tops
+/// drifted apart between kinds.
+pub const KIND_LIST_RESERVED: f32 = 210.0;
+
+/// Not-loaded note for the file-backed kinds, identical
+/// wording on each (Items/Localization keep their localized
+/// notes, Scripts its Settings-LUA wording).
+pub const LOAD_NOTE: &str =
+    "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.";
+
 /// Shared page scaffold (Items layout): title, one single-line
 /// note, then the page's picker/button/selector row and its
 /// fixed list/detail columns. The note never wraps, so the
 /// controls below it never move between pages or locales.
 pub fn page_header(ui: &mut egui::Ui, title: &str, note: &str) {
     header(ui, title);
+    page_header_note(ui, note);
+}
+
+fn page_header_note(ui: &mut egui::Ui, note: &str) {
     if !note.is_empty() {
         ui.add(
             egui::Label::new(egui::RichText::new(note).color(MUTED).size(12.0))
@@ -140,6 +157,30 @@ pub fn page_header(ui: &mut egui::Ui, title: &str, note: &str) {
         .on_hover_text(note);
         ui.add_space(4.0);
     }
+}
+
+/// Browser scaffold header: title left, one action button
+/// right on the same row (Load all kinds — it used to sit
+/// on its own row under the kind tabs, pushing every kind's
+/// list down), then the one-line note. Returns true when
+/// the action was clicked.
+pub fn page_header_with_action(
+    ui: &mut egui::Ui,
+    title: &str,
+    note: &str,
+    action: &str,
+    action_hover: &str,
+) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).size(22.0).strong().color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            clicked = ui.button(action).on_hover_text(action_hover).clicked();
+        });
+    });
+    ui.add_space(8.0);
+    page_header_note(ui, note);
+    clicked
 }
 
 /// Browser kind scaffold, shared by every kind so they all

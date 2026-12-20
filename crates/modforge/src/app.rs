@@ -199,17 +199,24 @@ impl BrowserKind {
         }
     }
 
-    /// Ctrl+F target: the search field of the active view.
+    /// Ctrl+F target: the search field of the list actually
+    /// shown. File-backed kinds keep their own list in
+    /// Generic (only the detail swaps), so their search id
+    /// is view-independent; row kinds' Generic view is the
+    /// Files list, with the Files search field.
     pub const fn search_id(self, view: BrowserView) -> &'static str {
         match (self, view) {
-            (_, BrowserView::Generic)
-            | (BrowserKind::Files | BrowserKind::Textures, BrowserView::Specific) => "files_search",
+            (BrowserKind::Files | BrowserKind::Textures, _)
+            | (
+                BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization,
+                BrowserView::Generic,
+            ) => "files_search",
             (BrowserKind::Items | BrowserKind::Storm, BrowserView::Specific) => "item_search",
             (BrowserKind::Localization, BrowserView::Specific) => "lang_search",
-            (BrowserKind::Audio, BrowserView::Specific) => "audio_search",
-            (BrowserKind::Materials, BrowserView::Specific) => "materials_search",
-            (BrowserKind::Adb, BrowserView::Specific) => "adb_search",
-            (BrowserKind::Scripts, BrowserView::Specific) => "scripts_search",
+            (BrowserKind::Audio, _) => "audio_search",
+            (BrowserKind::Materials, _) => "materials_search",
+            (BrowserKind::Adb, _) => "adb_search",
+            (BrowserKind::Scripts, _) => "scripts_search",
         }
     }
 }

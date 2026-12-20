@@ -51,11 +51,6 @@
 		<Cell>Storm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_tbl_note</Cell>
-		<Cell/>
-		<Cell>Úpravy tabulek se exportují jako přepsání tabulek v XML; zápis binárních souborů .tbl zatím není podporován.</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_lang</Cell>
 		<Cell/>
 		<Cell>Jazyk:</Cell>
@@ -139,11 +134,6 @@
 		<Cell>ui_mod_edit</Cell>
 		<Cell/>
 		<Cell>Upravit mody</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_local_loaded</Cell>
-		<Cell/>
-		<Cell>Lokalizace</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_navigate_page</Cell>

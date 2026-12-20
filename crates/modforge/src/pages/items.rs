@@ -80,7 +80,6 @@ pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Opti
 
 impl App {
     pub(super) fn items_page(&mut self, ui: &mut egui::Ui) {
-        self.kind_header(ui, &self.t("ui_items"), &self.t("ui_items_tbl_note"));
         kind_controls(ui, |ui| {
             let mut source = self.item_source;
             self.mod_selector(ui, "items_mod", &mut source, true, None);
@@ -155,7 +154,7 @@ impl App {
                     }
                     let row_count = if source_loaded { items.len() } else { 0 };
                     let mut clicked: Option<usize> = None;
-                    vscroll_min("items_list", 320.0, self.page_list_height(210.0)).show_rows(
+                    vscroll_min("items_list", 320.0, self.browser_list_height()).show_rows(
                         ui,
                         24.0,
                         row_count,
@@ -581,7 +580,7 @@ impl App {
         // own id so it never shares scroll state with the items list,
         // and auto_shrink off so the scrollbar stays at the right edge
         // instead of jumping with the widest visible row.
-        vscroll_min("item_detail", 320.0, self.page_list_height(210.0)).show(ui, |ui| {
+        vscroll_min("item_detail", 320.0, self.browser_list_height()).show(ui, |ui| {
             ui.group(|ui| {
                 section_label(ui, "Actions");
                 ui.horizontal_wrapped(|ui| {

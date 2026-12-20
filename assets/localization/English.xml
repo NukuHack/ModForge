@@ -51,11 +51,6 @@
 		<Cell>Storm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_tbl_note</Cell>
-		<Cell/>
-		<Cell>Table edits export as XML table overrides; binary .tbl writing is not supported yet.</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_lang</Cell>
 		<Cell/>
 		<Cell>Lang:</Cell>
@@ -139,11 +134,6 @@
 		<Cell>ui_mod_edit</Cell>
 		<Cell/>
 		<Cell>Edit Mods</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_local_loaded</Cell>
-		<Cell/>
-		<Cell>Localization</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_navigate_page</Cell>

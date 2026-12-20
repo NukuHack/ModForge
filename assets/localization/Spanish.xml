@@ -51,11 +51,6 @@
 		<Cell>Tormenta</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_tbl_note</Cell>
-		<Cell/>
-		<Cell>Las ediciones de tablas se exportan como reemplazos de tablas XML; la escritura de archivos .tbl binarios aún no es compatible.</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_lang</Cell>
 		<Cell/>
 		<Cell>Idioma:</Cell>
@@ -139,11 +134,6 @@
 		<Cell>ui_mod_edit</Cell>
 		<Cell/>
 		<Cell>Editar mods</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_local_loaded</Cell>
-		<Cell/>
-		<Cell>Localización</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_navigate_page</Cell>

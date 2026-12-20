@@ -51,11 +51,6 @@
 		<Cell>Storm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_tbl_note</Cell>
-		<Cell/>
-		<Cell>Tablo düzenlemeleri, tabloları geçersiz kılan XML olarak dışa aktarılır; ikili .tbl yazma henüz desteklenmiyor.</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_lang</Cell>
 		<Cell/>
 		<Cell>Dil:</Cell>
@@ -139,11 +134,6 @@
 		<Cell>ui_mod_edit</Cell>
 		<Cell/>
 		<Cell>Modları Düzenle</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_local_loaded</Cell>
-		<Cell/>
-		<Cell>Yerelleştirme</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_navigate_page</Cell>

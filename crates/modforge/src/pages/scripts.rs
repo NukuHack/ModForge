@@ -37,11 +37,6 @@ pub(super) fn collect_scripts_payload(
 
 impl App {
     pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui, generic: bool) {
-        self.kind_header(
-            ui,
-            &self.t("ui_scripts"),
-            "Browse and edit Lua scripts and .ent entities.",
-        );
         if self.scripts.source == ScriptsSource::Unchosen {
             // Pick a default source but do not load: opening the
             // page and changing the selector are not load
@@ -187,8 +182,10 @@ impl App {
                     }
                 } else if self.scripts.scripts.is_empty() {
                     muted_label(ui, "No .lua scripts in this mod");
+                } else if filtered.is_empty() {
+                    muted_label(ui, "No scripts match.");
                 }
-                vscroll_min("scripts_list", 320.0, self.page_list_height(210.0)).show_rows(
+                vscroll_min("scripts_list", 320.0, self.browser_list_height()).show_rows(
                     ui,
                     22.0,
                     filtered.len(),
@@ -330,7 +327,7 @@ impl App {
                                 size,
                                 script.loose.clone(),
                             );
-                            let height = self.page_list_height(210.0);
+                            let height = self.browser_list_height();
                             self.generic_detail_ui(ui, height, &file);
                         }
                         None => muted_label(ui, "Select a script to inspect it."),
@@ -643,7 +640,7 @@ impl App {
         // restored at the end. Known-script set is reload-cached and
         // borrowed plainly via disjoint field borrows below.
         let entities = std::mem::take(&mut self.scripts.entities);
-        let list_height = self.page_list_height(210.0);
+        let list_height = self.browser_list_height();
         let ScriptsState {
             known_scripts: known,
             entity_selected,
@@ -686,6 +683,8 @@ impl App {
             list_column_ui(ui, list_width, |ui| {
                 if entities.is_empty() {
                     muted_label(ui, "No .ent entities in this mod yet");
+                } else if filtered.is_empty() {
+                    muted_label(ui, "No entities match.");
                 }
                 vscroll_min("entities_list", 320.0, list_height).show_rows(
                     ui,

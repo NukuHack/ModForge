@@ -11,7 +11,9 @@
 //! Texture Exporter/Importer page stays separate; Textures
 //! here is browse/preview/clone/convert-to-PNG.
 
-use super::{page_header, App, BrowserKind, BrowserView, ACCENT, SURFACE, TEXT, TITLEBAR};
+use super::{
+    page_header_with_action, App, BrowserKind, BrowserView, ACCENT, SURFACE, TEXT, TITLEBAR,
+};
 
 impl App {
     /// Navigate a clickable relation to its Browser kind.
@@ -515,10 +517,10 @@ impl App {
 
     pub(super) fn browser_page(&mut self, ui: &mut egui::Ui) {
         self.apply_pending_jump();
-        // Items layout: title, single-line note, then the
-        // kind/toggle selector row, then list left / detail
-        // right (the kind body). Bodies do not repeat the
-        // heading inside Browser (see App::kind_header).
+        // Scaffold: header row (title, Load all), single-line
+        // note, kind/toggle selector row, then list left /
+        // detail right (the kind body). Bodies do not repeat
+        // the heading; they render controls/status/columns.
         let title = format!(
             "{} — {}",
             self.t("ui_browser"),
@@ -546,7 +548,16 @@ impl App {
             (BrowserKind::Adb, _) => "Browse and edit .adb Mannequin animation databases.",
             (BrowserKind::Scripts, _) => "Browse and edit Lua scripts and .ent entities.",
         };
-        page_header(ui, &title, note);
+        // Scaffold header owned here: title + note + Load-all
+        // on the header row; kind bodies render only their
+        // controls row, status line and list/detail columns.
+        let load_all = page_header_with_action(
+            ui,
+            &title,
+            note,
+            "Load all kinds",
+            "Load every Browser kind for the current mod/base game; selectors move there, searches/filters clear",
+        );
         // Kind selector row + big Specific/Generic toggle.
         let mut switch: Option<(BrowserKind, BrowserView)> = None;
         ui.horizontal_wrapped(|ui| {
@@ -586,17 +597,9 @@ impl App {
         if let Some((kind, view)) = switch {
             self.set_browser(kind, view);
         }
-        ui.horizontal(|ui| {
-            if ui
-                .button("Load all kinds")
-                .on_hover_text(
-                    "Load every Browser kind for the current mod/base game; selectors move there, searches/filters clear",
-                )
-                .clicked()
-            {
-                self.load_all_kinds();
-            }
-        });
+        if load_all {
+            self.load_all_kinds();
+        }
         ui.add_space(4.0);
 
         // Specific/Generic changes only the right side: for
@@ -607,15 +610,10 @@ impl App {
         // XML (containing file), documented in GUIDE.
         let generic = self.browser.view == BrowserView::Generic;
         match self.browser.kind {
-            BrowserKind::Files => {
-                let title = self.t("ui_files");
-                self.files_page(ui, &title, false);
-            }
             BrowserKind::Textures => {
                 // Own index/state, independent of Files: swap
                 // it into the Files body for this render.
-                let title = self.t("ui_textures");
-                self.with_textures_state(|app| app.files_page(ui, &title, !generic));
+                self.with_textures_state(|app| app.files_page(ui, !generic));
             }
             BrowserKind::Audio => self.audio_page(ui, generic),
             BrowserKind::Materials => self.materials_page(ui, generic),
@@ -623,14 +621,10 @@ impl App {
             BrowserKind::Scripts => self.scripts_page(ui, generic),
             BrowserKind::Items | BrowserKind::Storm if !generic => self.items_page(ui),
             BrowserKind::Localization if !generic => self.lang_page(ui),
+            // Files kind and row kinds' Generic view: the
+            // Files list body.
             _ => {
-                let title = format!(
-                    "{} — {} ({})",
-                    self.t("ui_browser"),
-                    self.t(self.browser.kind.title_key()),
-                    self.t("ui_browser_generic"),
-                );
-                self.files_page(ui, &title, false);
+                self.files_page(ui, false);
             }
         }
     }
@@ -661,7 +655,7 @@ pub(super) fn specific_kind_for(inner: &str) -> Option<BrowserKind> {
 
 #[cfg(test)]
 mod tests {
-    use super::{specific_kind_for, BrowserKind};
+    use super::{specific_kind_for, BrowserKind, BrowserView};
 
     #[test]
     fn specific_kind_classification() {
@@ -684,6 +678,29 @@ mod tests {
         ];
         for (path, want) in cases {
             assert_eq!(specific_kind_for(path), want, "{path}");
+        }
+    }
+    #[test]
+    fn ctrl_f_targets_the_list_actually_shown() {
+        // File-backed kinds keep their own list in Generic;
+        // row kinds land in the Files list there.
+        for (kind, specific, generic) in [
+            (BrowserKind::Files, "files_search", "files_search"),
+            (BrowserKind::Items, "item_search", "files_search"),
+            (BrowserKind::Storm, "item_search", "files_search"),
+            (BrowserKind::Localization, "lang_search", "files_search"),
+            (BrowserKind::Textures, "files_search", "files_search"),
+            (BrowserKind::Audio, "audio_search", "audio_search"),
+            (
+                BrowserKind::Materials,
+                "materials_search",
+                "materials_search",
+            ),
+            (BrowserKind::Adb, "adb_search", "adb_search"),
+            (BrowserKind::Scripts, "scripts_search", "scripts_search"),
+        ] {
+            assert_eq!(kind.search_id(BrowserView::Specific), specific, "{kind:?}");
+            assert_eq!(kind.search_id(BrowserView::Generic), generic, "{kind:?}");
         }
     }
 }

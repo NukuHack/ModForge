@@ -51,11 +51,6 @@
 		<Cell>Storm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_tbl_note</Cell>
-		<Cell/>
-		<Cell>테이블 편집은 XML 테이블 덮어쓰기로 내보내지며, 바이너리 .tbl 쓰기는 아직 지원되지 않습니다.</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_lang</Cell>
 		<Cell/>
 		<Cell>언어:</Cell>
@@ -139,11 +134,6 @@
 		<Cell>ui_mod_edit</Cell>
 		<Cell/>
 		<Cell>모드 편집</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_local_loaded</Cell>
-		<Cell/>
-		<Cell>로컬라이제이션</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_navigate_page</Cell>

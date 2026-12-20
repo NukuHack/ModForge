@@ -51,11 +51,6 @@
 		<Cell>Tempesta</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_tbl_note</Cell>
-		<Cell/>
-		<Cell>Le modifiche alle tabelle vengono esportate come override di tabelle XML; la scrittura di file .tbl binari non è ancora supportata.</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_lang</Cell>
 		<Cell/>
 		<Cell>Lingua:</Cell>
@@ -139,11 +134,6 @@
 		<Cell>ui_mod_edit</Cell>
 		<Cell/>
 		<Cell>Modifica mod</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_local_loaded</Cell>
-		<Cell/>
-		<Cell>Localizzazione</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_navigate_page</Cell>

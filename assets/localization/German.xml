@@ -51,11 +51,6 @@
 		<Cell>Sturm</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_tbl_note</Cell>
-		<Cell/>
-		<Cell>Tabellenänderungen werden als XML-Tabellen-Overrides exportiert; das Schreiben binärer .tbl-Dateien wird noch nicht unterstützt.</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_lang</Cell>
 		<Cell/>
 		<Cell>Sprache:</Cell>
@@ -139,11 +134,6 @@
 		<Cell>ui_mod_edit</Cell>
 		<Cell/>
 		<Cell>Mods bearbeiten</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_local_loaded</Cell>
-		<Cell/>
-		<Cell>Lokalisierung</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_navigate_page</Cell>

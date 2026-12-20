@@ -7,8 +7,8 @@
 
 use super::{
     ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui, list_selectable,
-    load_prompt, mod_folder, muted_label, muted_small, pick_folder, vscroll_min, App, AudioSource,
-    JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED,
+    load_prompt, loading_prompt, mod_folder, muted_label, muted_small, pick_folder, vscroll_min,
+    App, AudioSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 
@@ -42,11 +42,6 @@ impl App {
         {
             self.space_toggle_audio();
         }
-        self.kind_header(
-            ui,
-            &self.t("ui_audio"),
-            "Browse and play .ogg/.wav audio; waveform seek, Space pauses.",
-        );
         kind_controls(ui, |ui| {
             let mods: &[modforge_core::model::ModData] =
                 self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
@@ -100,7 +95,7 @@ impl App {
             CollectedAudio::matches_search,
         );
 
-        let list_height = self.page_list_height(210.0);
+        let list_height = self.browser_list_height();
         let mut select: Option<usize> = None;
         let mut play: Option<usize> = None;
         let mut load_clicked = false;
@@ -121,11 +116,9 @@ impl App {
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
                 if self.audio.loaded_source.as_ref() != Some(&self.audio.source) {
-                    if load_prompt(
-                        ui,
-                        "Load audio",
-                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
-                    ) {
+                    if self.audio.load_gate.is_loading() || self.busy.is_some() {
+                        loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
+                    } else if load_prompt(ui, "Load audio", LOAD_NOTE) {
                         load_clicked = true;
                     }
                 } else if indices.is_empty() {
@@ -158,8 +151,8 @@ impl App {
                                     &entry.inner,
                                     list_width - 190.0,
                                 )
-                                    .on_hover_text(location)
-                                    .clicked()
+                                .on_hover_text(location)
+                                .clicked()
                                 {
                                     select = Some(idx);
                                 }
@@ -191,7 +184,7 @@ impl App {
                                     entry.size,
                                     entry.loose.clone(),
                                 );
-                                let height = self.page_list_height(210.0);
+                                let height = self.browser_list_height();
                                 self.generic_detail_ui(ui, height, &file);
                             }
                             None => muted_label(ui, "Select an audio file to inspect it."),

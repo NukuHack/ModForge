@@ -8,9 +8,9 @@
 
 use super::{
     attr_rows, kind_controls, kind_status_line, list_column, list_column_ui, list_selectable,
-    load_prompt, loading_placeholder, mod_folder, muted_label, muted_small, pick_folder,
-    search_field, vscroll_min, warning_line, App, ConfirmAction, FileDetail, FilePreview,
-    FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
+    load_prompt, loading_placeholder, loading_prompt, mod_folder, muted_label, muted_small,
+    pick_folder, search_field, vscroll_min, warning_line, App, ConfirmAction, FileDetail,
+    FilePreview, FilesSource, JobMsg, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -94,16 +94,12 @@ fn filter_indices(
 }
 
 impl App {
-    /// `title` is the Browser kind/view heading (Files,
-    /// Textures, or a Generic kind); `textures` marks the
-    /// Browser Textures specific view (DDS preview in the
-    /// detail pane).
-    pub(super) fn files_page(&mut self, ui: &mut egui::Ui, title: &str, textures: bool) {
-        self.kind_header(
-            ui,
-            title,
-            "Browse every file in the paks; preview, edit XML, clone into a mod.",
-        );
+    /// Files list/detail body (Files kind, Textures kind via
+    /// its swapped-in state, and row kinds' Generic view);
+    /// `textures` marks the Textures specific view (DDS
+    /// preview in the detail pane). The Browser scaffold
+    /// owns the heading above this body.
+    pub(super) fn files_page(&mut self, ui: &mut egui::Ui, textures: bool) {
         kind_controls(ui, |ui| {
             let mods: &[modforge_core::model::ModData] =
                 self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
@@ -211,7 +207,7 @@ impl App {
             self.files.filter_cache = Some((filter_key, indices));
         }
 
-        let list_height = self.page_list_height(210.0);
+        let list_height = self.browser_list_height();
         let mut select: Option<usize> = None;
         let mut load_clicked = false;
         ui.horizontal_top(|ui| {
@@ -228,10 +224,16 @@ impl App {
                     .as_ref()
                     .map_or(&[], |(_, indices)| indices);
                 if self.files.loaded_source.as_ref() != Some(&self.files.source) {
-                    if load_prompt(
+                    if self.files.load_gate.is_loading() || self.busy.is_some() {
+                        loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
+                    } else if load_prompt(
                         ui,
-                        if textures { "Load textures" } else { "Load files" },
-                        "Nothing loads by itself — Load, open a folder/pak, or Load now in Settings.",
+                        if textures {
+                            "Load textures"
+                        } else {
+                            "Load files"
+                        },
+                        LOAD_NOTE,
                     ) {
                         load_clicked = true;
                     }
@@ -258,8 +260,8 @@ impl App {
                                     &entry.inner,
                                     list_width - 150.0,
                                 )
-                                    .on_hover_text(full)
-                                    .clicked()
+                                .on_hover_text(full)
+                                .clicked()
                                 {
                                     select = Some(idx);
                                 }

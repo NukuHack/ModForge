@@ -204,14 +204,16 @@ Localization, Textures, Audio, Materials, ADB, Scripts** — and the big
 | ADB | typed `.adb` editor | `adb` |
 | Scripts | Lua + Entities (.ent) editor | `lua,ent` |
 
-Every kind shares the same scaffold by default: fixed-height
+Every kind shares the same scaffold by default: header row (title,
+**Load all kinds**), one-line note, kind/toggle row, fixed-height
 controls row, one always-allocated status line under it (source/count,
 or Scripts warnings, truncated with the full text on hover), then the
-fixed list/detail columns at the same position. A not-loaded kind (and
+fixed list/detail columns at the same position and height. A kind
+whose load is running shows a spinner where its Load button was. A not-loaded kind (and
 the Mods page) shows the same prompt everywhere: **Load …** button with
 its explanatory note under it.
 
-**Load all kinds** (under the kind row) loads every kind for the
+**Load all kinds** (right end of the Browser header row) loads every kind for the
 current source in one background job: all selectors move to that
 mod/base game and searches, type filters and selections clear, so
 every editor is ready at once. In the Files kind (and any Generic

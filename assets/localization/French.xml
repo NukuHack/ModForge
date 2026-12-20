@@ -51,11 +51,6 @@
 		<Cell>Tempête</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_items_tbl_note</Cell>
-		<Cell/>
-		<Cell>Les modifications de tables sont exportées comme remplacements de tables XML ; l'écriture de fichiers .tbl binaires n'est pas encore prise en charge.</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_lang</Cell>
 		<Cell/>
 		<Cell>Langue :</Cell>
@@ -139,11 +134,6 @@
 		<Cell>ui_mod_edit</Cell>
 		<Cell/>
 		<Cell>Modifier les mods</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_local_loaded</Cell>
-		<Cell/>
-		<Cell>Localisation</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_navigate_page</Cell>
