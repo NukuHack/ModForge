@@ -1146,6 +1146,25 @@ impl crate::pak::Collected for CollectedMaterial {
     }
 }
 
+/// Raw bytes of a collected `.mtl` (loose read, or the pak
+/// entry): save-as of an unedited material writes these
+/// verbatim instead of reserializing the model (comments and
+/// layout survive), like `adb::read_collected_adb`.
+pub fn read_collected_material(entry: &CollectedMaterial) -> crate::error::Result<Vec<u8>> {
+    if let Some(path) = &entry.loose {
+        return Ok(std::fs::read(path)?);
+    }
+    if let Some(pak) = &entry.pak
+        && let Some(data) = crate::pak::read_entry(pak, &entry.inner)?
+    {
+        return Ok(data);
+    }
+    Err(crate::error::Error::msg(format!(
+        "{} not readable (missing or over the size cap)",
+        entry.location()
+    )))
+}
+
 impl CollectedMaterial {
     /// `source:inner`, or just `inner` for loose files.
     #[must_use]

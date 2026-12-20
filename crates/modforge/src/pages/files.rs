@@ -723,26 +723,19 @@ impl App {
     /// Load the file index for the selector source.
     pub fn load_files_source(&mut self, source: &FilesSource) {
         self.files.pending_source = Some(source.clone());
-        let Some(forge) = self.forge.as_ref() else {
-            return;
-        };
-        match super::page_source_path(forge, source) {
-            Some((path, label)) => self.load_files_from(path, label),
-            None if forge.user_config.game_dir.trim().is_empty() => {
-                self.warn("No game directory configured (Settings).".to_owned());
-            }
-            None => {}
+        if let Some((path, label)) = self.resolve_load_source(source) {
+            self.load_files_from(path, label);
         }
     }
 
     pub fn load_files_from(&mut self, path: PathBuf, label: String) {
-        if let Some(source) = self.files.pending_source.take() {
-            if self.files.dirty() && !self.discard_confirmed {
-                self.files.pending_source = Some(source);
-            } else {
-                self.files.source = source;
-            }
-        }
+        let dirty = self.files.dirty();
+        super::take_pending_source(
+            &mut self.files.pending_source,
+            &mut self.files.source,
+            dirty,
+            self.discard_confirmed,
+        );
         if self.files.dirty() && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::LoadFiles(
                 path,
@@ -764,11 +757,11 @@ impl App {
         } else {
             None
         };
-        self.spawn_job("ui_loading", move |tx| {
+        crate::jobs::spawn_gated!(self, self.files.load_gate, source, |token, tx| {
             let (entries, skipped) = collect_file_index(&path);
             let _ = tx.send(JobMsg::FilesLoaded(
                 textures,
-                source,
+                token,
                 label,
                 entries,
                 skipped,
@@ -1021,13 +1014,8 @@ impl App {
     }
 
     pub fn run_pending_file_write(&mut self) {
-        let Some(pending) = self.files.pending_write.take() else {
-            return;
-        };
-        match pending.write_all(true) {
-            Ok(()) => self.success(pending.done_message),
-            Err(e) => self.error(e.to_string()),
-        }
+        let mut pending = self.files.pending_write.take();
+        self.finish_pending_write(&mut pending);
     }
 }
 

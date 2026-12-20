@@ -43,8 +43,10 @@ pub enum JobMsg {
     /// Items page Load / game-data Load now: base-game data
     /// computed on a worker, swapped into the live forge (the
     /// forge is never taken, so no splash lock). Bool =
-    /// announce with the refresh-success toast.
-    GameDataLoaded(Box<GameData>, bool),
+    /// announce with the refresh-success toast. The token
+    /// (game dir + generation) drops stale landings: an unload
+    /// or a newer load supersedes this one.
+    GameDataLoaded(crate::pages::LoadToken<String>, Box<GameData>, bool),
     /// Relation index built on a worker (generation, source,
     /// pool, index); stale generations/sources are dropped.
     /// Background file write finished (Save as PNG):
@@ -56,20 +58,37 @@ pub enum JobMsg {
         Vec<(Option<usize>, usize)>,
         modforge_core::relations::RelationIndex,
     ),
-    /// Mods rescan done: mods, mod ids from before the scan
-    /// (for index remapping), announce-count flag.
-    ModsLoaded(Vec<ModData>, Vec<String>, bool),
+    /// Mods rescan done: token, mods, mod ids from before the
+    /// scan (for index remapping), announce-count flag.
+    ModsLoaded(
+        crate::pages::LoadToken<String>,
+        Vec<ModData>,
+        Vec<String>,
+        bool,
+    ),
     /// Refresh all / settings reload: game data + mods in one
-    /// job, swapped in together.
-    ReloadedAll(Box<GameData>, Vec<ModData>, Vec<String>),
+    /// job, swapped in together. Each half carries its own
+    /// token, so unloading one half mid-load drops only it.
+    ReloadedAll(
+        crate::pages::LoadToken<String>,
+        crate::pages::LoadToken<String>,
+        Box<GameData>,
+        Vec<ModData>,
+        Vec<String>,
+    ),
     /// Lang page: one game language read on a worker
-    /// (None = no such localization pak / empty table).
-    LanguageLoaded(Language, Option<indexmap::IndexMap<String, String>>),
+    /// (None = no such localization pak / empty table). The
+    /// token's source is the language; a stale landing still
+    /// inserts its (correctly keyed) map but never warns.
+    LanguageLoaded(
+        crate::pages::LoadToken<Language>,
+        Option<indexmap::IndexMap<String, String>>,
+    ),
     /// Scripts page collect done (see ScriptsPayload).
     ScriptsLoaded(Box<ScriptsPayload>),
-    /// Entities tab collect done: source + entities.
+    /// Entities tab collect done: token + entities.
     EntitiesLoaded(
-        crate::pages::ScriptsSource,
+        crate::pages::LoadToken<crate::pages::ScriptsSource>,
         Vec<modforge_core::entities::EntityDef>,
     ),
     /// Merge page: pak analysis (reads every source pak) done.
@@ -78,9 +97,10 @@ pub enum JobMsg {
     MergeDone(PathBuf, Result<MergeReport, Error>),
     /// Merge page: .pak files found under a picked folder.
     MergeSourcesFound(Vec<PathBuf>),
-    /// Audio page: collect .ogg/.wav from a folder/pak/game Data.
+    /// Audio page: collect .ogg/.wav from a folder/pak/game
+    /// Data. Token = source + generation (see LoadGate).
     AudioLoaded(
-        crate::pages::PageSource,
+        crate::pages::LoadToken<crate::pages::PageSource>,
         String,
         Vec<modforge_core::audio::CollectedAudio>,
         usize,
@@ -107,7 +127,7 @@ pub enum JobMsg {
     /// user confirmed discarding at spawn (`None` = clean or
     /// unconfirmed); landing applies only if it still matches.
     MaterialsLoaded(
-        crate::pages::PageSource,
+        crate::pages::LoadToken<crate::pages::PageSource>,
         String,
         Vec<crate::pages::MaterialEntryState>,
         usize,
@@ -117,7 +137,7 @@ pub enum JobMsg {
     /// first field is the textures-state target.
     FilesLoaded(
         bool,
-        crate::pages::PageSource,
+        crate::pages::LoadToken<crate::pages::PageSource>,
         String,
         Vec<modforge_core::files::IndexedFile>,
         usize,
@@ -125,7 +145,7 @@ pub enum JobMsg {
     ),
     /// ADB page: collect .adb from a folder/pak/game Data.
     AdbLoaded(
-        crate::pages::PageSource,
+        crate::pages::LoadToken<crate::pages::PageSource>,
         String,
         Vec<crate::pages::AdbEntryState>,
         usize,
@@ -172,7 +192,7 @@ pub enum JobMsg {
 /// (collect + entry-point index + missing LoadScript refs +
 /// known-path set; entities too when the caller asked).
 pub struct ScriptsPayload {
-    pub source: crate::pages::ScriptsSource,
+    pub token: crate::pages::LoadToken<crate::pages::ScriptsSource>,
     pub scripts: Vec<modforge_core::lua::LuaScript>,
     pub entry_index: Option<usize>,
     pub missing_refs: Vec<String>,
@@ -239,6 +259,29 @@ pub fn run_job_catching(
         }));
     }
 }
+
+/// Spawn one gated load job: mint the gate token, run
+/// `job(token, tx)` on a worker, and restore the superseded
+/// token when the spawn is busy-refused (the load actually
+/// running stays current). A macro because the gate is an
+/// `App` field: `app.spawn_gated(&mut app.materials.load_gate)`
+/// would double-borrow. Combined multi-kind jobs begin each
+/// gate themselves and restore all on refusal.
+macro_rules! spawn_gated {
+    ($app:expr, $gate:expr, $source:expr, |$token:ident, $tx:ident| $body:block) => {{
+        let ($token, previous) = $gate.begin($source);
+        let check = $token.clone();
+        let spawned = $app.spawn_job(
+            "ui_loading",
+            move |$tx: std::sync::mpsc::Sender<crate::jobs::JobMsg>| $body,
+        );
+        if !spawned {
+            $gate.refused(&check, previous);
+        }
+        spawned
+    }};
+}
+pub(crate) use spawn_gated;
 
 impl App {
     /// Set the busy label and run `job` on a thread with a sender

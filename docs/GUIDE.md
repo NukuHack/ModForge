@@ -224,7 +224,11 @@ still guard them. Nothing loads by itself — opening Browser, picking a
 kind or a source loads nothing; each kind's **Load** button where its
 list would be (or Settings **Load now** / a startup toggle) is the
 deliberate trigger, and loads run in the background with only the
-sidebar spinner showing. Clicking a row never blocks the window either:
+sidebar spinner showing. Every load carries a source+generation
+token: a result that lands after a newer load for the same kind
+began, or after that kind was unloaded in Settings, is dropped
+instead of overwriting the newer state or resurrecting the kind
+(game data, mods and language loads are gated the same way). Clicking a row never blocks the window either:
 DDS previews, generic XML parses and the item relation index build on
 workers, with a blank placeholder, spinner and "(Loading)" in the
 detail pane until the result swaps in (stale results for a deselected

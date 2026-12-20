@@ -13,7 +13,7 @@ use crate::app::ScriptsPayload;
 /// synchronously in `scripts_reload` freezing the UI.
 pub(super) fn collect_scripts_payload(
     folder: &std::path::Path,
-    source: ScriptsSource,
+    token: super::LoadToken<ScriptsSource>,
     mod_id: &str,
     include_entities: bool,
 ) -> ScriptsPayload {
@@ -25,7 +25,7 @@ pub(super) fn collect_scripts_payload(
     // central-directory scan per script: 26k opens for base).
     let missing_refs = modforge_core::lua::missing_load_script_refs(&scripts, &known);
     ScriptsPayload {
-        source,
+        token,
         scripts,
         entry_index: if mod_id.is_empty() { None } else { entry_index },
         missing_refs,
@@ -182,7 +182,7 @@ impl App {
                 if !self.scripts.loaded {
                     let note =
                         "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.";
-                    if self.scripts.loading_source.is_some() || self.busy.is_some() {
+                    if self.scripts.load_gate.is_loading() || self.busy.is_some() {
                         loading_prompt(ui, &self.t("ui_loading"), note);
                     } else if load_prompt(ui, "Load scripts", note) {
                         load_clicked = true;
@@ -612,8 +612,8 @@ impl App {
                 ui.set_width(list_width);
                 ui.set_max_width(list_width);
                 let note = "Nothing loads by itself — Load entities when ready.";
-                if self.scripts.entities_loading
-                    || self.scripts.loading_source.is_some()
+                if self.scripts.entities_gate.is_loading()
+                    || self.scripts.load_gate.is_loading()
                     || self.busy.is_some()
                 {
                     loading_prompt(ui, &self.t("ui_loading"), note);
@@ -1081,12 +1081,12 @@ impl App {
         };
         let source = self.scripts.source;
         let mod_id = self.scripts.mod_id.clone();
-        let spawned = self.spawn_job("ui_loading", move |tx| {
-            let payload = collect_scripts_payload(&folder, source, &mod_id, include_entities);
-            let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
-        });
+        let spawned =
+            crate::jobs::spawn_gated!(self, self.scripts.load_gate, source, |token, tx| {
+                let payload = collect_scripts_payload(&folder, token, &mod_id, include_entities);
+                let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
+            });
         if spawned {
-            self.scripts.loading_source = Some(source);
             self.scripts.loading_discard_text =
                 self.scripts.dirty.then(|| self.scripts.text.clone());
             self.scripts.pending_after_load = after;
@@ -1100,7 +1100,12 @@ impl App {
     /// ran (dirty text differing from the spawn snapshot) win:
     /// the result is dropped instead of discarding them.
     pub(crate) fn apply_scripts_loaded(&mut self, payload: ScriptsPayload) {
-        self.scripts.loading_source = None;
+        // Stale (unloaded / superseded): drop silently; the
+        // newer load's discard snapshot/after-action stay.
+        if !self.scripts.load_gate.accept(&payload.token) {
+            return;
+        }
+        let source = payload.token.source;
         let discard_snapshot = self.scripts.loading_discard_text.take();
         let after = self.scripts.pending_after_load.take();
         if self.scripts.dirty && discard_snapshot.as_deref() != Some(self.scripts.text.as_str()) {
@@ -1110,8 +1115,8 @@ impl App {
             );
             return;
         }
-        self.scripts.loaded_source = Some(payload.source);
-        self.scripts.loaded = payload.source == self.scripts.source;
+        self.scripts.loaded_source = Some(source);
+        self.scripts.loaded = source == self.scripts.source;
         self.scripts.scripts = payload.scripts;
         self.scripts.entry_index = payload.entry_index;
         self.scripts.missing_refs_joined = payload.missing_refs.join(", ");
@@ -1135,7 +1140,7 @@ impl App {
             self.scripts.entities.clear();
             self.scripts.entities_loaded = false;
         }
-        self.scripts.entities_loading = false;
+        self.scripts.entities_gate.invalidate();
         self.scripts.entity_selected = None;
         match after {
             Some(ScriptsAfterLoad::ReselectEntity(inner)) => self.entity_reselect(&inner),
@@ -1154,20 +1159,22 @@ impl App {
     /// Collect entities on the Entities tab Load button, on a
     /// worker (was a main-thread collect).
     pub(super) fn ensure_entities_loaded(&mut self) {
-        if self.scripts.entities_loaded || self.scripts.entities_loading || !self.scripts.loaded {
+        if self.scripts.entities_loaded
+            || self.scripts.entities_gate.is_loading()
+            || !self.scripts.loaded
+        {
             return;
         }
         let Some(folder) = self.scripts_folder() else {
             return;
         };
         let source = self.scripts.source;
-        let spawned = self.spawn_job("ui_loading", move |tx| {
-            let entities = modforge_core::entities::collect_entities(&folder);
-            let _ = tx.send(JobMsg::EntitiesLoaded(source, entities));
-        });
-        if spawned {
-            self.scripts.entities_loading = true;
-        } else {
+        let spawned =
+            crate::jobs::spawn_gated!(self, self.scripts.entities_gate, source, |token, tx| {
+                let entities = modforge_core::entities::collect_entities(&folder);
+                let _ = tx.send(JobMsg::EntitiesLoaded(token, entities));
+            });
+        if !spawned {
             self.warn("Another load is already running — try again in a moment".to_owned());
         }
     }

@@ -647,6 +647,12 @@ pub struct App {
     /// settings save rescanning mods and reloading for icons):
     /// runs when busy clears instead of being dropped.
     pub pending_reload_all: bool,
+    /// Load lifecycle gates for game data / mods / language
+    /// (source+generation tokens in job messages; unload or a
+    /// newer load makes an in-flight result stale).
+    pub game_gate: crate::pages::LoadGate<String>,
+    pub mods_gate: crate::pages::LoadGate<String>,
+    pub lang_gate: crate::pages::LoadGate<Language>,
     /// egui context clone for waking the UI when a background job
     /// finishes (set at startup, refreshed every frame).
     pub egui_ctx: Option<egui::Context>,
@@ -854,6 +860,9 @@ impl App {
             busy: None,
             pending_rescan_mods: false,
             pending_reload_all: false,
+            game_gate: Default::default(),
+            mods_gate: Default::default(),
+            lang_gate: Default::default(),
             egui_ctx: Some(ctx.clone()),
             last_slow_frame_log: None,
             page_width: 1100.0,
@@ -1774,7 +1783,17 @@ impl App {
         // different mod than the one its scripts came from).
         self.scripts.source = self.scripts.source.remapped(remap);
         self.scripts.loaded_source = self.scripts.loaded_source.map(|s| s.remapped(remap));
-        self.scripts.loading_source = self.scripts.loading_source.map(|s| s.remapped(remap));
+        self.scripts.load_gate.remap(|s| s.remapped(remap));
+        self.scripts.entities_gate.remap(|s| s.remapped(remap));
+        for gate in [
+            &mut self.materials.load_gate,
+            &mut self.files.load_gate,
+            &mut self.textures.load_gate,
+            &mut self.adb.load_gate,
+            &mut self.audio.load_gate,
+        ] {
+            gate.remap(|s| s.remapped(remap));
+        }
         self.scripts.loaded = self.scripts.loaded_source == Some(self.scripts.source);
         for loaded in [
             &mut self.materials.loaded_source,
@@ -1875,9 +1894,10 @@ impl App {
             return false;
         }
         let old = self.mod_ids();
-        self.spawn_job("ui_loading", move |tx| {
+        let game_dir = config.game_dir.clone();
+        crate::jobs::spawn_gated!(self, self.mods_gate, game_dir, |token, tx| {
             let mods = Forge::scan_mods_snapshot(&config);
-            let _ = tx.send(JobMsg::ModsLoaded(mods, old, announce));
+            let _ = tx.send(JobMsg::ModsLoaded(token, mods, old, announce));
         })
     }
 
@@ -1891,9 +1911,10 @@ impl App {
         if config.game_dir.trim().is_empty() {
             return false;
         }
-        self.spawn_job("ui_loading", move |tx| {
+        let game_dir = config.game_dir.clone();
+        crate::jobs::spawn_gated!(self, self.game_gate, game_dir, |token, tx| {
             let data = Forge::load_game_data_snapshot(&config);
-            let _ = tx.send(JobMsg::GameDataLoaded(Box::new(data), true));
+            let _ = tx.send(JobMsg::GameDataLoaded(token, Box::new(data), true));
         })
     }
 
@@ -2017,10 +2038,14 @@ impl App {
             match msg {
                 JobMsg::ForgeReady(forge) => self.on_forge_ready(*forge, ctx),
                 JobMsg::SystemFonts(fonts) => install_fonts(ctx, fonts),
-                JobMsg::GameDataLoaded(data, announce) => {
-                    self.apply_game_data_loaded(*data);
-                    if announce {
-                        self.success_key("ui_refresh_success", &[]);
+                JobMsg::GameDataLoaded(token, data, announce) => {
+                    // Stale (unloaded / superseded while loading):
+                    // drop without resurrecting or toasting.
+                    if self.game_gate.accept(&token) {
+                        self.apply_game_data_loaded(*data);
+                        if announce {
+                            self.success_key("ui_refresh_success", &[]);
+                        }
                     }
                 }
                 JobMsg::FileWritten(Ok(msg)) => self.success(msg),
@@ -2043,39 +2068,59 @@ impl App {
                         self.direct_bundle_cache = None;
                     }
                 }
-                JobMsg::ModsLoaded(mods, old, announce) => {
+                JobMsg::ModsLoaded(token, mods, old, announce) => {
+                    if !self.mods_gate.accept(&token) {
+                        continue;
+                    }
                     self.apply_mods_loaded(mods, &old);
                     if announce {
                         let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
                         self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
                     }
                 }
-                JobMsg::ReloadedAll(data, mods, old) => {
-                    self.apply_game_data_loaded(*data);
-                    self.apply_mods_loaded(mods, &old);
-                    if let Some(forge) = &self.forge {
-                        self.lang_choice = forge.user_config.language;
+                JobMsg::ReloadedAll(game_token, mods_token, data, mods, old) => {
+                    // Each half gated separately: unloading game
+                    // data mid-reload drops only that half.
+                    let game_current = self.game_gate.accept(&game_token);
+                    let mods_current = self.mods_gate.accept(&mods_token);
+                    if game_current {
+                        self.apply_game_data_loaded(*data);
                     }
-                    self.success_key("ui_refresh_success", &[]);
+                    if mods_current {
+                        self.apply_mods_loaded(mods, &old);
+                    }
+                    if game_current || mods_current {
+                        if let Some(forge) = &self.forge {
+                            self.lang_choice = forge.user_config.language;
+                        }
+                        self.success_key("ui_refresh_success", &[]);
+                    }
                 }
-                JobMsg::LanguageLoaded(lang, map) => {
+                JobMsg::LanguageLoaded(token, map) => {
+                    let current = self.lang_gate.accept(&token);
                     if let Some(map) = map {
+                        // Keyed by language, so even a stale
+                        // landing inserts correct data; only the
+                        // warning is gated on currency.
                         if let Some(forge) = &mut self.forge {
-                            forge.game.localizations.insert(lang, map);
+                            forge.game.localizations.insert(token.source, map);
                         }
                         self.lang_cache = None;
                         self.lang_filtered = None;
-                    } else {
-                        let name = lang.display_name();
+                    } else if current {
+                        let name = token.source.display_name();
                         self.warn(self.tf("ui_no_localization_data", &[name]));
                     }
                 }
                 JobMsg::ScriptsLoaded(payload) => self.apply_scripts_loaded(*payload),
-                JobMsg::EntitiesLoaded(source, entities) => {
-                    self.scripts.entities_loading = false;
-                    // Drop stale results: a reload/source switch
-                    // since the collect started wins.
-                    if self.scripts.loaded_source == Some(source) {
+                JobMsg::EntitiesLoaded(token, entities) => {
+                    // Drop stale results: a reload/unload since
+                    // the collect started wins (token), and the
+                    // entities must still belong to the loaded
+                    // source.
+                    if self.scripts.entities_gate.accept(&token)
+                        && self.scripts.loaded_source == Some(token.source)
+                    {
                         self.scripts.entities = entities;
                         self.scripts.entities_loaded = true;
                         self.scripts.entity_selected = None;
@@ -2221,7 +2266,11 @@ impl App {
                     Err(e) => self.error_core(&e),
                 },
                 JobMsg::MergeSourcesFound(files) => self.merge_add_sources(files),
-                JobMsg::AudioLoaded(source, label, entries, skipped) => {
+                JobMsg::AudioLoaded(token, label, entries, skipped) => {
+                    if !self.audio.load_gate.accept(&token) {
+                        continue;
+                    }
+                    let source = token.source;
                     if skipped > 0 {
                         self.warn(format!(
                             "{skipped} pak(s) unreadable and skipped in the audio collect."
@@ -2307,7 +2356,11 @@ impl App {
                         });
                     }
                 }
-                JobMsg::MaterialsLoaded(source, label, entries, skipped, discard) => {
+                JobMsg::MaterialsLoaded(token, label, entries, skipped, discard) => {
+                    if !self.materials.load_gate.accept(&token) {
+                        continue;
+                    }
+                    let source = token.source;
                     // Edits made while loading win over the
                     // landing result (Specific or Generic),
                     // unless they are exactly the dirty state
@@ -2342,7 +2395,18 @@ impl App {
                         }
                     }
                 }
-                JobMsg::FilesLoaded(textures, source, label, entries, skipped, discard) => {
+                JobMsg::FilesLoaded(textures, token, label, entries, skipped, discard) => {
+                    // Files/Textures gates are independent, like
+                    // their indexes.
+                    let current = if textures {
+                        self.textures.load_gate.accept(&token)
+                    } else {
+                        self.files.load_gate.accept(&token)
+                    };
+                    if !current {
+                        continue;
+                    }
+                    let source = token.source;
                     // Files and Textures indexes are independent:
                     // the landing touches only its target state.
                     let (dirty, confirmed) = if textures {
@@ -2387,7 +2451,11 @@ impl App {
                         }
                     }
                 }
-                JobMsg::AdbLoaded(source, label, entries, skipped, discard) => {
+                JobMsg::AdbLoaded(token, label, entries, skipped, discard) => {
+                    if !self.adb.load_gate.accept(&token) {
+                        continue;
+                    }
+                    let source = token.source;
                     let dirty = self.adb.dirty || self.files.dirty();
                     let confirmed =
                         discard.is_some() && discard == self.adb.dirty_fingerprint(&self.files);
@@ -2957,10 +3025,14 @@ mod smoke_tests {
         let mut app = test_app();
         app.busy = Some("Loading".to_owned());
         let ctx = egui::Context::default();
+        let (token, _) = app
+            .files
+            .load_gate
+            .begin(crate::pages::PageSource::BaseGame);
         app.tx
             .send(JobMsg::FilesLoaded(
                 false,
-                crate::pages::PageSource::BaseGame,
+                token,
                 "x".to_owned(),
                 Vec::new(),
                 0,
@@ -2983,6 +3055,61 @@ mod smoke_tests {
     }
 
     #[test]
+    fn stale_load_token_never_lands() {
+        // Same source, two loads: the older collect finishing
+        // after a newer one began (or after an unload) must not
+        // overwrite state or resurrect the kind.
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let (stale, _) = app
+            .files
+            .load_gate
+            .begin(crate::pages::PageSource::BaseGame);
+        let (current, _) = app
+            .files
+            .load_gate
+            .begin(crate::pages::PageSource::BaseGame);
+        app.tx
+            .send(JobMsg::FilesLoaded(
+                false,
+                stale,
+                "stale".to_owned(),
+                Vec::new(),
+                0,
+                None,
+            ))
+            .expect("send stale");
+        app.poll_jobs(&ctx);
+        assert!(app.files.loaded_source.is_none(), "stale landing dropped");
+        assert_eq!(app.files.source_label, "");
+        // Unload invalidates the current token too.
+        app.files.load_gate.invalidate();
+        app.tx
+            .send(JobMsg::FilesLoaded(
+                false,
+                current,
+                "current".to_owned(),
+                Vec::new(),
+                0,
+                None,
+            ))
+            .expect("send current");
+        app.poll_jobs(&ctx);
+        assert!(
+            app.files.loaded_source.is_none(),
+            "unload wins over in-flight load"
+        );
+        // A refused spawn restores the in-flight token.
+        let (in_flight, _) = app
+            .audio
+            .load_gate
+            .begin(crate::pages::PageSource::BaseGame);
+        let (refused, previous) = app.audio.load_gate.begin(crate::pages::PageSource::Mod(0));
+        app.audio.load_gate.refused(&refused, previous);
+        assert!(app.audio.load_gate.accept(&in_flight));
+    }
+
+    #[test]
     fn scripts_load_applies_and_rebuilds_filter() {
         // Regression: Load scripts froze, then showed nothing —
         // the pre-load empty filtered indices were restored
@@ -2992,8 +3119,12 @@ mod smoke_tests {
         app.scripts.source = crate::pages::ScriptsSource::BaseGame;
         app.scripts.search = String::new();
         app.scripts.filtered_cache = Some((String::new(), Default::default()));
+        let (token, _) = app
+            .scripts
+            .load_gate
+            .begin(crate::pages::ScriptsSource::BaseGame);
         let payload = ScriptsPayload {
-            source: crate::pages::ScriptsSource::BaseGame,
+            token,
             scripts: vec![modforge_core::lua::LuaScript {
                 inner: "Scripts/a.lua".to_owned(),
                 loose: None,
@@ -3022,8 +3153,12 @@ mod smoke_tests {
         app.scripts.dirty = true;
         app.scripts.text = "edited while loading".to_owned();
         app.scripts.loading_discard_text = Some("before".to_owned());
+        let (token, _) = app
+            .scripts
+            .load_gate
+            .begin(crate::pages::ScriptsSource::BaseGame);
         app.apply_scripts_loaded(ScriptsPayload {
-            source: crate::pages::ScriptsSource::BaseGame,
+            token,
             scripts: Vec::new(),
             entry_index: None,
             missing_refs: Vec::new(),
@@ -3214,10 +3349,14 @@ mod smoke_tests {
         let fingerprint = app.files.dirty_fingerprint();
         assert!(fingerprint.is_some());
         let ctx = egui::Context::default();
+        let (token, _) = app
+            .files
+            .load_gate
+            .begin(crate::pages::PageSource::BaseGame);
         app.tx
             .send(JobMsg::FilesLoaded(
                 false,
-                crate::pages::PageSource::BaseGame,
+                token,
                 "x".to_owned(),
                 Vec::new(),
                 0,
@@ -3233,10 +3372,14 @@ mod smoke_tests {
         // A stale fingerprint (edits changed since confirm)
         // keeps the dirty detail.
         app.files.detail = Some(dirty_detail());
+        let (token, _) = app
+            .files
+            .load_gate
+            .begin(crate::pages::PageSource::BaseGame);
         app.tx
             .send(JobMsg::FilesLoaded(
                 false,
-                crate::pages::PageSource::BaseGame,
+                token,
                 "y".to_owned(),
                 Vec::new(),
                 0,

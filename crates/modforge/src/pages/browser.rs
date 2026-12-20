@@ -432,19 +432,29 @@ impl App {
         let load_game = mod_index.is_none()
             && !matches!(source, super::PageSource::Custom(_))
             && !self.forge.as_ref().is_some_and(|f| f.game_data_loaded);
-        if scripts_folder.is_some() {
-            self.scripts.loading_source = Some(scripts_source);
-        }
+        // One token per kind in the combined job; a refused
+        // spawn restores every superseded token.
+        let (files_token, files_prev) = self.files.load_gate.begin(source.clone());
+        let (textures_token, textures_prev) = self.textures.load_gate.begin(source.clone());
+        let (materials_token, materials_prev) = self.materials.load_gate.begin(source.clone());
+        let (adb_token, adb_prev) = self.adb.load_gate.begin(source.clone());
+        let (audio_token, audio_prev) = self.audio.load_gate.begin(source);
+        let scripts_gate = scripts_folder
+            .is_some()
+            .then(|| self.scripts.load_gate.begin(scripts_source));
+        let scripts_token = scripts_gate.as_ref().map(|(token, _)| token.clone());
+        let game_gate = load_game.then(|| self.game_gate.begin(game_dir.clone()));
+        let game_token = game_gate.as_ref().map(|(token, _)| token.clone());
         let spawned = self.spawn_job("ui_loading", move |tx| {
             use super::JobMsg;
-            if load_game {
+            if let Some(token) = game_token {
                 let data = modforge_core::services::Forge::load_game_data_snapshot(&config);
-                let _ = tx.send(JobMsg::GameDataLoaded(Box::new(data), false));
+                let _ = tx.send(JobMsg::GameDataLoaded(token, Box::new(data), false));
             }
             let (entries, skipped) = modforge_core::files::collect_file_index(&root);
             let _ = tx.send(JobMsg::FilesLoaded(
                 false,
-                source.clone(),
+                files_token,
                 label.clone(),
                 entries.clone(),
                 skipped,
@@ -452,7 +462,7 @@ impl App {
             ));
             let _ = tx.send(JobMsg::FilesLoaded(
                 true,
-                source.clone(),
+                textures_token,
                 label.clone(),
                 entries,
                 skipped,
@@ -460,7 +470,7 @@ impl App {
             ));
             let (mats, skipped) = modforge_core::material::collect_materials(&root);
             let _ = tx.send(JobMsg::MaterialsLoaded(
-                source.clone(),
+                materials_token,
                 label.clone(),
                 mats.into_iter()
                     .map(super::MaterialEntryState::new)
@@ -470,22 +480,36 @@ impl App {
             ));
             let (adbs, skipped) = modforge_core::adb::collect_adbs(&root);
             let _ = tx.send(JobMsg::AdbLoaded(
-                source.clone(),
+                adb_token,
                 label.clone(),
                 adbs.into_iter().map(super::AdbEntryState::new).collect(),
                 skipped,
                 None,
             ));
             let (audio, skipped) = modforge_core::audio::collect_audio(&root);
-            let _ = tx.send(JobMsg::AudioLoaded(source, label, audio, skipped));
-            if let Some(folder) = scripts_folder {
+            let _ = tx.send(JobMsg::AudioLoaded(audio_token, label, audio, skipped));
+            if let (Some(folder), Some(token)) = (scripts_folder, scripts_token) {
                 let payload =
-                    super::scripts::collect_scripts_payload(&folder, scripts_source, &mod_id, true);
+                    super::scripts::collect_scripts_payload(&folder, token, &mod_id, true);
                 let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
             }
         });
         if !spawned {
-            self.scripts.loading_source = None;
+            // Tokens were cloned into the refused closure;
+            // rebuild check tokens from the gates' current
+            // state by refusing with the previous ones saved.
+            // (begin returned them; the clones above moved.)
+            self.files.load_gate.restore_previous(files_prev);
+            self.textures.load_gate.restore_previous(textures_prev);
+            self.materials.load_gate.restore_previous(materials_prev);
+            self.adb.load_gate.restore_previous(adb_prev);
+            self.audio.load_gate.restore_previous(audio_prev);
+            if let Some((_, prev)) = scripts_gate {
+                self.scripts.load_gate.restore_previous(prev);
+            }
+            if let Some((_, prev)) = game_gate {
+                self.game_gate.restore_previous(prev);
+            }
         }
     }
 

@@ -382,6 +382,10 @@ impl App {
     pub(super) fn unload_kind(&mut self, kind: &str) {
         match kind {
             "game" => {
+                // In-flight game/language loads are stale now:
+                // their landings must not resurrect the data.
+                self.game_gate.invalidate();
+                self.lang_gate.invalidate();
                 if let Some(forge) = &mut self.forge {
                     forge.game = modforge_core::model::ModData::game();
                     forge.game_data_loaded = false;
@@ -403,6 +407,7 @@ impl App {
                 self.lang_filtered = None;
             }
             "mods" => {
+                self.mods_gate.invalidate();
                 let unexported = !self.unexported.is_empty();
                 if unexported {
                     self.warn(
@@ -435,6 +440,7 @@ impl App {
                 self.lang_filtered = None;
             }
             "materials" => {
+                self.materials.load_gate.invalidate();
                 if self.materials.dirty {
                     self.warn("Unload refused: unsaved material edits".to_owned());
                     return;
@@ -446,6 +452,7 @@ impl App {
                 self.materials.source_label.clear();
             }
             "adb" => {
+                self.adb.load_gate.invalidate();
                 if self.adb.dirty {
                     self.warn("Unload refused: unsaved ADB edits".to_owned());
                     return;
@@ -457,6 +464,7 @@ impl App {
                 self.adb.source_label.clear();
             }
             "audio" => {
+                self.audio.load_gate.invalidate();
                 self.stop_audio();
                 self.audio.entries.clear();
                 self.audio.selected = None;
@@ -473,6 +481,7 @@ impl App {
                 } else {
                     &mut self.files
                 };
+                state.load_gate.invalidate();
                 if state.dirty() {
                     self.warn("Unload refused: unsaved file edits".to_owned());
                     return;
@@ -492,6 +501,10 @@ impl App {
                 }
             }
             "lua" => {
+                self.scripts.load_gate.invalidate();
+                self.scripts.entities_gate.invalidate();
+                self.scripts.pending_after_load = None;
+                self.scripts.loading_discard_text = None;
                 if self.scripts.dirty {
                     self.warn("Unload refused: unsaved script edits".to_owned());
                     return;
@@ -607,7 +620,6 @@ impl App {
             // Collected inside the combined job below (was a
             // synchronous main-thread collect at startup).
             self.scripts.source = super::ScriptsSource::BaseGame;
-            self.scripts.loading_source = Some(super::ScriptsSource::BaseGame);
         }
         if !load_materials && !load_audio && !load_files && !load_textures && !load_adb && !load_lua
         {
@@ -615,15 +627,33 @@ impl App {
         }
         let data = modforge_core::paths::data_dir(&game_dir);
         let label = format!("{game_dir}/Data");
+        // One token per enabled kind; refused spawn restores all.
+        let materials_gate =
+            load_materials.then(|| self.materials.load_gate.begin(super::PageSource::BaseGame));
+        let materials_token = materials_gate.as_ref().map(|(t, _)| t.clone());
+        let files_gate =
+            load_files.then(|| self.files.load_gate.begin(super::PageSource::BaseGame));
+        let files_token = files_gate.as_ref().map(|(t, _)| t.clone());
+        let textures_gate =
+            load_textures.then(|| self.textures.load_gate.begin(super::PageSource::BaseGame));
+        let textures_token = textures_gate.as_ref().map(|(t, _)| t.clone());
+        let adb_gate = load_adb.then(|| self.adb.load_gate.begin(super::PageSource::BaseGame));
+        let adb_token = adb_gate.as_ref().map(|(t, _)| t.clone());
+        let audio_gate =
+            load_audio.then(|| self.audio.load_gate.begin(super::PageSource::BaseGame));
+        let audio_token = audio_gate.as_ref().map(|(t, _)| t.clone());
+        let scripts_gate =
+            load_lua.then(|| self.scripts.load_gate.begin(super::ScriptsSource::BaseGame));
+        let scripts_token = scripts_gate.as_ref().map(|(t, _)| t.clone());
         let spawned = self.spawn_job("ui_loading", move |tx| {
-            if load_materials {
+            if let Some(token) = materials_token {
                 let (entries, skipped) = modforge_core::material::collect_materials(&data);
                 let entries = entries
                     .into_iter()
                     .map(super::MaterialEntryState::new)
                     .collect();
                 let _ = tx.send(JobMsg::MaterialsLoaded(
-                    super::PageSource::BaseGame,
+                    token,
                     label.clone(),
                     entries,
                     skipped,
@@ -633,22 +663,22 @@ impl App {
             // Files and Textures have independent indexes:
             // each startup toggle loads only its own state
             // (both on = collect once, clone for the second).
-            if load_files || load_textures {
+            if files_token.is_some() || textures_token.is_some() {
                 let (entries, skipped) = modforge_core::files::collect_file_index(&data);
-                if load_files {
+                if let Some(token) = files_token {
                     let _ = tx.send(JobMsg::FilesLoaded(
                         false,
-                        super::PageSource::BaseGame,
+                        token,
                         label.clone(),
                         entries.clone(),
                         skipped,
                         None,
                     ));
                 }
-                if load_textures {
+                if let Some(token) = textures_token {
                     let _ = tx.send(JobMsg::FilesLoaded(
                         true,
-                        super::PageSource::BaseGame,
+                        token,
                         label.clone(),
                         entries,
                         skipped,
@@ -656,38 +686,50 @@ impl App {
                     ));
                 }
             }
-            if load_adb {
+            if let Some(token) = adb_token {
                 let (entries, skipped) = modforge_core::adb::collect_adbs(&data);
                 let entries = entries.into_iter().map(super::AdbEntryState::new).collect();
                 let _ = tx.send(JobMsg::AdbLoaded(
-                    super::PageSource::BaseGame,
+                    token,
                     label.clone(),
                     entries,
                     skipped,
                     None,
                 ));
             }
-            if load_audio {
+            if let Some(token) = audio_token {
                 let (entries, skipped) = modforge_core::audio::collect_audio(&data);
-                let _ = tx.send(JobMsg::AudioLoaded(
-                    super::PageSource::BaseGame,
-                    label,
-                    entries,
-                    skipped,
-                ));
+                let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
             }
-            if load_lua {
+            if let Some(token) = scripts_token {
                 let payload = super::scripts::collect_scripts_payload(
                     std::path::Path::new(&game_dir),
-                    super::ScriptsSource::BaseGame,
+                    token,
                     "",
                     false,
                 );
                 let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
             }
         });
-        if !spawned && load_lua {
-            self.scripts.loading_source = None;
+        if !spawned {
+            if let Some((_, prev)) = materials_gate {
+                self.materials.load_gate.restore_previous(prev);
+            }
+            if let Some((_, prev)) = files_gate {
+                self.files.load_gate.restore_previous(prev);
+            }
+            if let Some((_, prev)) = textures_gate {
+                self.textures.load_gate.restore_previous(prev);
+            }
+            if let Some((_, prev)) = adb_gate {
+                self.adb.load_gate.restore_previous(prev);
+            }
+            if let Some((_, prev)) = audio_gate {
+                self.audio.load_gate.restore_previous(prev);
+            }
+            if let Some((_, prev)) = scripts_gate {
+                self.scripts.load_gate.restore_previous(prev);
+            }
         }
     }
 
@@ -708,11 +750,21 @@ impl App {
             return;
         }
         let old = self.mod_ids();
+        let (game_token, game_prev) = self.game_gate.begin(config.game_dir.clone());
+        let (mods_token, mods_prev) = self.mods_gate.begin(config.game_dir.clone());
         if !self.spawn_job("ui_loading", move |tx| {
             let data = modforge_core::services::Forge::load_game_data_snapshot(&config);
             let mods = modforge_core::services::Forge::scan_mods_snapshot(&config);
-            let _ = tx.send(JobMsg::ReloadedAll(Box::new(data), mods, old));
+            let _ = tx.send(JobMsg::ReloadedAll(
+                game_token,
+                mods_token,
+                Box::new(data),
+                mods,
+                old,
+            ));
         }) {
+            self.game_gate.restore_previous(game_prev);
+            self.mods_gate.restore_previous(mods_prev);
             self.pending_reload_all = true;
         }
     }

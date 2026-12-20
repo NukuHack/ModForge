@@ -5,8 +5,8 @@
 
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, load_prompt, muted_label,
-    muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min, App, JobMsg,
-    PathBuf, ACCENT, MUTED, WARNING,
+    muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min, App,
+    EntryDoc as _, JobMsg, PathBuf, ACCENT, MUTED, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -422,28 +422,18 @@ impl App {
     /// Data, or the selected mod's folder (loose + its paks).
     pub fn load_materials_source(&mut self, source: &super::MaterialsSource) {
         self.materials.pending_source = Some(source.clone());
-        let Some(forge) = self.forge.as_ref() else {
-            return;
-        };
-        match super::page_source_path(forge, source) {
-            Some((path, label)) => self.load_materials_from(path, label),
-            None if forge.user_config.game_dir.trim().is_empty() => {
-                self.warn("No game directory configured (Settings).".to_owned());
-            }
-            None => {}
+        if let Some((path, label)) = self.resolve_load_source(source) {
+            self.load_materials_from(path, label);
         }
     }
 
     pub fn load_materials_from(&mut self, path: PathBuf, label: String) {
-        if let Some(source) = self.materials.pending_source.take() {
-            if self.materials.dirty && !self.discard_confirmed {
-                // Put it back: applied on confirm, dropped on cancel
-                // only in the sense the selector never moved.
-                self.materials.pending_source = Some(source);
-            } else {
-                self.materials.source = source;
-            }
-        }
+        super::take_pending_source(
+            &mut self.materials.pending_source,
+            &mut self.materials.source,
+            self.materials.dirty,
+            self.discard_confirmed,
+        );
         if (self.materials.dirty || self.files.dirty()) && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::LoadMaterials(path, label));
             return;
@@ -457,7 +447,7 @@ impl App {
         } else {
             None
         };
-        self.spawn_job("ui_loading", move |tx| {
+        crate::jobs::spawn_gated!(self, self.materials.load_gate, source, |token, tx| {
             let (entries, skipped) = modforge_core::material::collect_materials(&path);
             // Search haystacks built here, not on the UI thread.
             let entries = entries
@@ -465,7 +455,7 @@ impl App {
                 .map(super::MaterialEntryState::new)
                 .collect();
             let _ = tx.send(JobMsg::MaterialsLoaded(
-                source,
+                token,
                 label,
                 entries,
                 skipped,
@@ -482,23 +472,21 @@ impl App {
         let Some(entry) = self.materials.entries.get_mut(selected) else {
             return;
         };
-        let Some(path) = entry.collected.loose.clone() else {
-            self.warn("This material is inside a pak — use Save as… for a loose copy.".to_owned());
-            return;
-        };
-        if !entry.cached_dirty {
-            return;
-        }
-        let text = entry.collected.file.serialize();
-        match modforge_core::util::write_xml(&text, &path) {
-            Ok(()) => {
-                entry.saved_text = Some(text);
-                entry.cached_dirty = false;
+        match entry.save_loose() {
+            super::EntrySave::Idle => {}
+            super::EntrySave::PakOnly => {
+                self.warn(
+                    "This material is inside a pak — use Save as… for a loose copy.".to_owned(),
+                );
+            }
+            super::EntrySave::Saved(path) => {
                 self.materials.refresh_dirty();
                 self.invalidate_previews();
                 self.success(format!("Saved {}", path.display()));
             }
-            Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
+            super::EntrySave::Failed(path, e) => {
+                self.error(format!("Cannot save {}: {e}", path.display()));
+            }
         }
     }
 
@@ -511,7 +499,7 @@ impl App {
         };
         let file_name = entry
             .collected
-            .inner
+            .inner_path()
             .rsplit('/')
             .next()
             .unwrap_or("material.mtl")
@@ -523,19 +511,16 @@ impl App {
         else {
             return;
         };
-        let text = entry.collected.file.serialize();
-        match modforge_core::util::write_xml(&text, &path) {
-            Ok(()) => {
-                // Adopt the destination: further saves go there
-                // and the entry is clean.
-                entry.collected.loose = Some(path.clone());
-                entry.saved_text = Some(text);
-                entry.cached_dirty = false;
+        match entry.save_as(path) {
+            super::EntrySave::Saved(path) => {
                 self.materials.refresh_dirty();
                 self.invalidate_previews();
                 self.success(format!("Saved {}", path.display()));
             }
-            Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
+            super::EntrySave::Failed(path, e) => {
+                self.error(format!("Cannot save {}: {e}", path.display()));
+            }
+            super::EntrySave::Idle | super::EntrySave::PakOnly => {}
         }
     }
 }

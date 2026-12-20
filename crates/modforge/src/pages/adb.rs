@@ -8,7 +8,7 @@
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, load_prompt, mod_folder,
     muted_label, muted_small, pick_file, pick_folder, search_field, truncate_ellipsis, vscroll_min,
-    App, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
+    App, EntryDoc as _, JobMsg, PathBuf, PendingFileWrite, ACCENT, MUTED, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
@@ -845,26 +845,18 @@ impl App {
     /// Data, or the selected mod's folder (loose + its paks).
     pub fn load_adb_source(&mut self, source: &super::AdbSource) {
         self.adb.pending_source = Some(source.clone());
-        let Some(forge) = self.forge.as_ref() else {
-            return;
-        };
-        match super::page_source_path(forge, source) {
-            Some((path, label)) => self.load_adb_from(path, label),
-            None if forge.user_config.game_dir.trim().is_empty() => {
-                self.warn("No game directory configured (Settings).".to_owned());
-            }
-            None => {}
+        if let Some((path, label)) = self.resolve_load_source(source) {
+            self.load_adb_from(path, label);
         }
     }
 
     pub fn load_adb_from(&mut self, path: PathBuf, label: String) {
-        if let Some(source) = self.adb.pending_source.take() {
-            if self.adb.dirty && !self.discard_confirmed {
-                self.adb.pending_source = Some(source);
-            } else {
-                self.adb.source = source;
-            }
-        }
+        super::take_pending_source(
+            &mut self.adb.pending_source,
+            &mut self.adb.source,
+            self.adb.dirty,
+            self.discard_confirmed,
+        );
         if (self.adb.dirty || self.files.dirty()) && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::LoadAdb(path, label));
             return;
@@ -878,11 +870,11 @@ impl App {
         } else {
             None
         };
-        self.spawn_job("ui_loading", move |tx| {
+        crate::jobs::spawn_gated!(self, self.adb.load_gate, source, |token, tx| {
             let (entries, skipped) = modforge_core::adb::collect_adbs(&path);
             let entries = entries.into_iter().map(super::AdbEntryState::new).collect();
             let _ = tx.send(JobMsg::AdbLoaded(
-                source,
+                token,
                 label,
                 entries,
                 skipped,
@@ -899,23 +891,19 @@ impl App {
         let Some(entry) = self.adb.entries.get_mut(selected) else {
             return;
         };
-        let Some(path) = entry.collected.loose.clone() else {
-            self.warn("This .adb is inside a pak — use Save as… or Clone into mod.".to_owned());
-            return;
-        };
-        if !entry.cached_dirty {
-            return;
-        }
-        let text = entry.collected.db.serialize();
-        match modforge_core::util::write_xml(&text, &path) {
-            Ok(()) => {
-                entry.saved_text = Some(text);
-                entry.cached_dirty = false;
+        match entry.save_loose() {
+            super::EntrySave::Idle => {}
+            super::EntrySave::PakOnly => {
+                self.warn("This .adb is inside a pak — use Save as… or Clone into mod.".to_owned());
+            }
+            super::EntrySave::Saved(path) => {
                 self.adb.refresh_dirty();
                 self.invalidate_previews();
                 self.success(format!("Saved {}", path.display()));
             }
-            Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
+            super::EntrySave::Failed(path, e) => {
+                self.error(format!("Cannot save {}: {e}", path.display()));
+            }
         }
     }
 
@@ -928,7 +916,7 @@ impl App {
         };
         let file_name = entry
             .collected
-            .inner
+            .inner_path()
             .rsplit('/')
             .next()
             .unwrap_or("database.adb")
@@ -940,34 +928,17 @@ impl App {
         else {
             return;
         };
-        // Unedited: raw bytes verbatim, no reserialize.
-        let raw = if entry.cached_dirty {
-            None
-        } else {
-            match modforge_core::adb::read_collected_adb(&entry.collected) {
-                Ok(bytes) => Some(bytes),
-                Err(e) => {
-                    self.error(e.to_string());
-                    return;
-                }
-            }
-        };
-        let text = entry.collected.db.serialize();
-        let written = match &raw {
-            Some(bytes) => modforge_core::util::write_atomic(&path, bytes),
-            None => modforge_core::util::write_xml(&text, &path),
-        };
-        match written {
-            Ok(()) => {
-                entry.collected.loose = Some(path.clone());
-                entry.collected.pak = None;
-                entry.saved_text = Some(text);
-                entry.cached_dirty = false;
+        // Unedited: raw bytes verbatim (EntryState::save_as).
+        match entry.save_as(path) {
+            super::EntrySave::Saved(path) => {
                 self.adb.refresh_dirty();
                 self.invalidate_previews();
                 self.success(format!("Saved {}", path.display()));
             }
-            Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
+            super::EntrySave::Failed(path, e) => {
+                self.error(format!("Cannot save {}: {e}", path.display()));
+            }
+            super::EntrySave::Idle | super::EntrySave::PakOnly => {}
         }
     }
 
@@ -1026,12 +997,7 @@ impl App {
     }
 
     pub fn run_pending_adb_write(&mut self) {
-        let Some(pending) = self.adb.pending_write.take() else {
-            return;
-        };
-        match pending.write_all(true) {
-            Ok(()) => self.success(pending.done_message),
-            Err(e) => self.error(e.to_string()),
-        }
+        let mut pending = self.adb.pending_write.take();
+        self.finish_pending_write(&mut pending);
     }
 }

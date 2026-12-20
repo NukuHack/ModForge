@@ -219,9 +219,9 @@ impl App {
             return;
         }
         let lang = self.lang_choice;
-        self.spawn_job("ui_loading", move |tx| {
+        crate::jobs::spawn_gated!(self, self.lang_gate, lang, |token, tx| {
             let map = modforge_core::localization::load_one_language(&game_dir, lang);
-            let _ = tx.send(super::JobMsg::LanguageLoaded(lang, map));
+            let _ = tx.send(super::JobMsg::LanguageLoaded(token, map));
         });
     }
 

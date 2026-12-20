@@ -113,6 +113,116 @@ impl ModForm {
     }
 }
 
+/// Source+generation token carried by every load job result.
+/// A landing result applies only while its token is still the
+/// gate's current one: a newer load for the same kind, or an
+/// unload, supersedes it, so a stale collect can never land
+/// over newer state or resurrect an unloaded kind (the source
+/// alone could not tell two loads of the same source apart,
+/// e.g. Load-all then Open-folder on the same mod).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadToken<S> {
+    generation: u64,
+    pub source: S,
+}
+
+/// Load lifecycle gate for one kind (see [`LoadToken`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadGate<S> {
+    generation: u64,
+    loading: Option<LoadToken<S>>,
+}
+
+impl<S> Default for LoadGate<S> {
+    fn default() -> Self {
+        LoadGate {
+            generation: 0,
+            loading: None,
+        }
+    }
+}
+
+impl<S: Clone + PartialEq> LoadGate<S> {
+    /// Start a load: mint its token, superseding any in-flight
+    /// one. Returns the token plus the superseded one, which
+    /// [`Self::refused`] restores when the spawn is busy-refused
+    /// (the in-flight load is still the current one then).
+    pub fn begin(&mut self, source: S) -> (LoadToken<S>, Option<LoadToken<S>>) {
+        self.generation = self.generation.wrapping_add(1);
+        let token = LoadToken {
+            generation: self.generation,
+            source,
+        };
+        let previous = self.loading.replace(token.clone());
+        (token, previous)
+    }
+
+    /// The spawn was refused: restore the superseded token so
+    /// the load actually running can still land.
+    pub fn refused(&mut self, token: &LoadToken<S>, previous: Option<LoadToken<S>>) {
+        if self.loading.as_ref() == Some(token) {
+            self.loading = previous;
+        }
+    }
+
+    /// Combined-job variant of [`Self::refused`]: the token
+    /// moved into the refused closure, but nothing else touched
+    /// the gate since `begin` in the same call, so restoring
+    /// the previous token unconditionally is exact.
+    pub fn restore_previous(&mut self, previous: Option<LoadToken<S>>) {
+        self.loading = previous;
+    }
+
+    /// A result landed: true (and the gate clears) only when
+    /// `token` is still current. Stale results are dropped by
+    /// the caller without touching state or toasting success.
+    pub fn accept(&mut self, token: &LoadToken<S>) -> bool {
+        if self.loading.as_ref() == Some(token) {
+            self.loading = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Unload: any in-flight result for this kind is stale.
+    pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.loading = None;
+    }
+
+    pub const fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// Remap the in-flight token's source after a mod rescan,
+    /// like `loaded_source`: indices must not point at a
+    /// different mod when the result lands.
+    pub fn remap(&mut self, map: impl Fn(S) -> S) {
+        if let Some(token) = &mut self.loading {
+            token.source = map(token.source.clone());
+        }
+    }
+}
+
+/// Apply a parked selector source when a load starts: while
+/// dirty and unconfirmed it stays parked (cancelling the
+/// discard confirm keeps the selector on the loaded source).
+pub fn take_pending_source(
+    pending: &mut Option<PageSource>,
+    source: &mut PageSource,
+    dirty: bool,
+    discard_confirmed: bool,
+) {
+    if let Some(parked) = pending.take() {
+        if dirty && !discard_confirmed {
+            *pending = Some(parked);
+        } else {
+            *source = parked;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AudioState {
     pub source: AudioSource,
@@ -120,6 +230,7 @@ pub struct AudioState {
     /// changes only move `source`, loading is a button click.
     pub loaded_source: Option<AudioSource>,
     pub pending_source: Option<AudioSource>,
+    pub load_gate: LoadGate<PageSource>,
     pub entries: Vec<modforge_core::audio::CollectedAudio>,
     /// Filtered row indices, keyed by search text; cleared when
     /// the entry list is replaced.
@@ -163,6 +274,14 @@ pub struct AudioState {
 /// taxed the frame at base-game scale).
 pub trait EntryDoc {
     fn serialize_doc(&self) -> String;
+    /// Loose file editable in place (`None` = inside a pak).
+    fn loose_path(&self) -> Option<&PathBuf>;
+    /// Inner path, for the Save-as default file name.
+    fn inner_path(&self) -> &str;
+    /// Adopt a Save-as destination as the loose file.
+    fn set_loose_path(&mut self, path: PathBuf);
+    /// Original bytes, for unedited save-as/clone verbatim.
+    fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>>;
     /// Alloc-free search match; runs only on search change
     /// (filtered indices are cached).
     fn matches_search(&self, needle: &str) -> bool;
@@ -171,6 +290,19 @@ pub trait EntryDoc {
 impl EntryDoc for modforge_core::material::CollectedMaterial {
     fn serialize_doc(&self) -> String {
         self.file.serialize()
+    }
+    fn loose_path(&self) -> Option<&PathBuf> {
+        self.loose.as_ref()
+    }
+    fn inner_path(&self) -> &str {
+        &self.inner
+    }
+    fn set_loose_path(&mut self, path: PathBuf) {
+        self.loose = Some(path);
+        self.pak = None;
+    }
+    fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>> {
+        modforge_core::material::read_collected_material(self)
     }
     fn matches_search(&self, needle: &str) -> bool {
         use modforge_core::util::contains_ignore_case;
@@ -196,6 +328,19 @@ impl EntryDoc for modforge_core::material::CollectedMaterial {
 impl EntryDoc for modforge_core::adb::CollectedAdb {
     fn serialize_doc(&self) -> String {
         self.db.serialize()
+    }
+    fn loose_path(&self) -> Option<&PathBuf> {
+        self.loose.as_ref()
+    }
+    fn inner_path(&self) -> &str {
+        &self.inner
+    }
+    fn set_loose_path(&mut self, path: PathBuf) {
+        self.loose = Some(path);
+        self.pak = None;
+    }
+    fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>> {
+        modforge_core::adb::read_collected_adb(self)
     }
     fn matches_search(&self, needle: &str) -> bool {
         use modforge_core::util::contains_ignore_case;
@@ -250,6 +395,70 @@ impl<T: EntryDoc> EntryState<T> {
             .saved_text
             .as_ref()
             .is_some_and(|saved| self.collected.serialize_doc() != *saved);
+    }
+}
+
+/// Outcome of a Materials/ADB entry save, for the caller's
+/// toast + dirty refresh (the two pages' save/save-as were
+/// twins differing only in wording and dialog filter).
+pub enum EntrySave {
+    /// Nothing to do (no selection, or already clean).
+    Idle,
+    /// Inside a pak: caller warns with its own wording.
+    PakOnly,
+    Saved(PathBuf),
+    Failed(PathBuf, String),
+}
+
+impl<T: EntryDoc> EntryState<T> {
+    /// Ctrl+S / Save: write the loose file in place. A failed
+    /// write leaves the entry dirty (baseline untouched), so
+    /// the edit is never silently marked saved.
+    pub fn save_loose(&mut self) -> EntrySave {
+        let Some(path) = self.collected.loose_path().cloned() else {
+            return EntrySave::PakOnly;
+        };
+        if !self.cached_dirty {
+            return EntrySave::Idle;
+        }
+        let text = self.collected.serialize_doc();
+        match modforge_core::util::write_xml(&text, &path) {
+            Ok(()) => {
+                self.saved_text = Some(text);
+                self.cached_dirty = false;
+                EntrySave::Saved(path)
+            }
+            Err(e) => EntrySave::Failed(path, e.to_string()),
+        }
+    }
+
+    /// Save as…: write a loose copy and adopt it as the
+    /// entry's file (further saves go there, entry clean).
+    pub fn save_as(&mut self, path: PathBuf) -> EntrySave {
+        // Unedited: raw bytes verbatim, no reserialize (a
+        // reserialize would drop comments/layout silently).
+        let raw = if self.cached_dirty {
+            None
+        } else {
+            match self.collected.read_raw() {
+                Ok(bytes) => Some(bytes),
+                Err(e) => return EntrySave::Failed(path, e.to_string()),
+            }
+        };
+        let text = self.collected.serialize_doc();
+        let written = match &raw {
+            Some(bytes) => modforge_core::util::write_atomic(&path, bytes),
+            None => modforge_core::util::write_xml(&text, &path),
+        };
+        match written {
+            Ok(()) => {
+                self.collected.set_loose_path(path.clone());
+                self.saved_text = Some(text);
+                self.cached_dirty = false;
+                EntrySave::Saved(path)
+            }
+            Err(e) => EntrySave::Failed(path, e.to_string()),
+        }
     }
 }
 
@@ -339,6 +548,7 @@ pub struct MaterialsState {
     /// when the load actually starts so cancelling keeps the
     /// selector on the loaded source.
     pub pending_source: Option<MaterialsSource>,
+    pub load_gate: LoadGate<PageSource>,
     pub entries: Vec<MaterialEntryState>,
     pub selected: Option<usize>,
     /// 0 = root material, 1.. = sub-materials.
@@ -435,6 +645,43 @@ impl PendingFileWrite {
         }
         Ok(())
     }
+
+    /// Confirmed-overwrite run: Ok = success toast text,
+    /// Err = error toast text. One runner for the four kinds'
+    /// pending writes (they were identical twins).
+    pub fn run(self) -> Result<String, String> {
+        match self.write_all(true) {
+            Ok(()) => Ok(self.done_message),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+impl App {
+    /// Resolve a kind selector source to its collect root,
+    /// warning once when no game directory is configured (the
+    /// four kinds' `load_*_source` each copied this match).
+    pub fn resolve_load_source(&mut self, source: &PageSource) -> Option<(PathBuf, String)> {
+        let forge = self.forge.as_ref()?;
+        match page_source_path(forge, source) {
+            Some(resolved) => Some(resolved),
+            None if forge.user_config.game_dir.trim().is_empty() => {
+                self.warn("No game directory configured (Settings).".to_owned());
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Finish a confirmed pending write parked on a kind.
+    pub fn finish_pending_write(&mut self, pending: &mut Option<PendingFileWrite>) {
+        if let Some(pending) = pending.take() {
+            match pending.run() {
+                Ok(done) => self.success(done),
+                Err(e) => self.error(e),
+            }
+        }
+    }
 }
 
 /// Filtered index rows, shared by refcount: cloning the
@@ -449,6 +696,7 @@ pub struct FilesState {
     /// MaterialsState::loaded_source).
     pub loaded_source: Option<FilesSource>,
     pub pending_source: Option<FilesSource>,
+    pub load_gate: LoadGate<PageSource>,
     pub entries: Vec<modforge_core::files::IndexedFile>,
     pub selected: Option<usize>,
     pub search: String,
@@ -503,6 +751,7 @@ pub struct AdbState {
     pub source: AdbSource,
     pub loaded_source: Option<AdbSource>,
     pub pending_source: Option<AdbSource>,
+    pub load_gate: LoadGate<PageSource>,
     pub entries: Vec<AdbEntryState>,
     pub selected: Option<usize>,
     pub search: String,
@@ -642,11 +891,13 @@ pub struct ScriptsState {
     /// Source `scripts` were loaded from; switching the
     /// selector back to it reuses them without a reload.
     pub loaded_source: Option<ScriptsSource>,
-    /// Source a collect job is currently running for, if any.
-    /// `loaded`/`loaded_source` only change when it lands, so a
-    /// refused (busy) or panicked job never strands the page in
-    /// a loaded-but-empty state.
-    pub loading_source: Option<ScriptsSource>,
+    /// Collect job in flight (source+generation token; see
+    /// [`LoadGate`]). `loaded`/`loaded_source` only change when
+    /// it lands, so a refused (busy) or panicked job never
+    /// strands the page in a loaded-but-empty state.
+    pub load_gate: LoadGate<ScriptsSource>,
+    /// Entities collect in flight, gated the same way.
+    pub entities_gate: LoadGate<ScriptsSource>,
     /// Editor text at collect spawn when it was dirty (discard
     /// already confirmed): the result applies only if the text
     /// is unchanged since, so edits made while loading are
@@ -654,8 +905,6 @@ pub struct ScriptsState {
     pub loading_discard_text: Option<String>,
     /// Post-load action for entity save/create flows.
     pub pending_after_load: Option<ScriptsAfterLoad>,
-    /// Entities collect job in flight (tab shows a spinner).
-    pub entities_loading: bool,
     /// Cached id of the source mod (empty for base game),
     /// refreshed when it no longer matches the forge.
     pub mod_id: String,

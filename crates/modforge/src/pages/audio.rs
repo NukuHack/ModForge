@@ -551,29 +551,25 @@ impl App {
     /// the selected mod's folder (loose + its paks).
     pub fn load_audio_source(&mut self, source: &AudioSource) {
         self.audio.pending_source = Some(source.clone());
-        let Some(forge) = self.forge.as_ref() else {
-            return;
-        };
-        match super::page_source_path(forge, source) {
-            Some((path, label)) => self.load_audio_from(path, label),
-            None if forge.user_config.game_dir.trim().is_empty() => {
-                self.warn("No game directory configured (Settings).".to_owned());
-            }
-            None => {}
+        if let Some((path, label)) = self.resolve_load_source(source) {
+            self.load_audio_from(path, label);
         }
     }
 
     pub fn load_audio_from(&mut self, path: PathBuf, label: String) {
-        if let Some(source) = self.audio.pending_source.take() {
-            self.audio.source = source;
-        }
+        super::take_pending_source(
+            &mut self.audio.pending_source,
+            &mut self.audio.source,
+            false,
+            true,
+        );
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
         let source = self.audio.source.clone();
-        self.spawn_job("ui_loading", move |tx| {
+        crate::jobs::spawn_gated!(self, self.audio.load_gate, source, |token, tx| {
             let (entries, skipped) = collect_audio(&path);
-            let _ = tx.send(JobMsg::AudioLoaded(source, label, entries, skipped));
+            let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
         });
     }
 
@@ -661,13 +657,8 @@ impl App {
     }
 
     pub fn run_pending_audio_write(&mut self) {
-        let Some(pending) = self.audio.pending_write.take() else {
-            return;
-        };
-        match pending.write_all(true) {
-            Ok(()) => self.success(pending.done_message),
-            Err(e) => self.error(e.to_string()),
-        }
+        let mut pending = self.audio.pending_write.take();
+        self.finish_pending_write(&mut pending);
     }
 
     pub(super) fn play_audio(&mut self, entry: &CollectedAudio) {
