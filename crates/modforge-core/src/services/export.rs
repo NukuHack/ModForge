@@ -240,8 +240,13 @@ fn write_pak_carrying(
     let mut combined = carried_entries_from(&paks, &overriding, represented)?;
     combined.extend(entries);
     write_pak(dest, &combined)?;
+    // Differently-cased existing pak: remove the old
+    // spelling, unless it is the same file on a
+    // case-insensitive filesystem (tables.pak ==
+    // Tables.pak on macOS/Windows), where removing it
+    // would delete the pak just written.
     if let Some(existing) = existing
-        && existing != dest
+        && !same_path(&existing, dest)
     {
         std::fs::remove_file(&existing)?;
     }
@@ -1886,7 +1891,7 @@ fn pack_loose_data(
     let entries = dedupe_entries(entries, &dest)?;
     write_pak(&dest, &entries)?;
     if let Some(existing) = &existing
-        && *existing != dest
+        && !same_path(existing, &dest)
     {
         std::fs::remove_file(existing)?;
     }
@@ -1955,7 +1960,7 @@ fn pack_carried_paks(
                 .and_then(|p| p.parent())
                 .map(Path::to_path_buf);
             for source in &carried.sources {
-                if source != &carried.dest
+                if !same_path(source, &carried.dest)
                     && dest_folder.as_ref().is_some_and(|folder| {
                         source
                             .parent()
