@@ -858,6 +858,15 @@ Exit codes for the headless commands are listed under
 - **Update check / network:** see [README.md](README.md#security-and-privacy). Local/dev
   builds never nag.
 
+## Mod development and usage help
+
+External references for making and understanding KCD2 mods:
+
+- [Structure of a Mod](https://warhorse.youtrack.cloud/articles/KM-A-3/Structure-of-a-Mod)
+  — Warhorse's official guide to how a KCD2 mod folder is laid out.
+- [kcd2-mercenaries-mod documentation](https://github.com/Heragoga/kcd2-mercenaries-mod/blob/main/docs/README.md)
+  — a community mod's docs, useful as a worked example of mod development and usage.
+
 ## Verification status
 
 **Tested** = covered by automated tests in CI. **Manual** = GUI behaviour
