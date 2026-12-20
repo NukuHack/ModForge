@@ -432,7 +432,7 @@ impl App {
         // set assembled) above the generic actions, so clone/
         // extract/hex below still work on the raw parts.
         if textures && modforge_core::files::split_dds_base(&entry.inner).is_some() {
-            self.texture_preview_ui(ui, &entry);
+            self.texture_preview_ui(ui, entry);
         }
 
         // Actions row: save/copy for XML, clone/extract for all.
@@ -503,9 +503,9 @@ impl App {
         // dump is Generic-view only.
         if textures && modforge_core::files::split_dds_base(&entry.inner).is_some() {
             match action {
-                Some(FileAction::OpenSpecific) => self.open_specific(&entry),
-                Some(FileAction::Clone) => self.clone_file_entry(&entry),
-                Some(FileAction::Extract) => self.extract_file_entry(&entry),
+                Some(FileAction::OpenSpecific) => self.open_specific(entry),
+                Some(FileAction::Clone) => self.clone_file_entry(entry),
+                Some(FileAction::Extract) => self.extract_file_entry(entry),
                 _ => {}
             }
             return;
@@ -516,13 +516,13 @@ impl App {
             .max_height(height)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.file_detail_body(ui, &entry);
+                self.file_detail_body(ui, entry);
             });
 
         match action {
-            Some(FileAction::OpenSpecific) => self.open_specific(&entry),
-            Some(FileAction::Save) => self.save_file_xml_entry(&entry),
-            Some(FileAction::SaveAs) => self.save_file_xml_as_entry(&entry),
+            Some(FileAction::OpenSpecific) => self.open_specific(entry),
+            Some(FileAction::Save) => self.save_file_xml_entry(entry),
+            Some(FileAction::SaveAs) => self.save_file_xml_as_entry(entry),
             Some(FileAction::CopyXml) => {
                 // Only the detail's own entry: copying another
                 // kind's Generic XML under this file's name
@@ -531,7 +531,7 @@ impl App {
                     .files
                     .detail_entry
                     .as_ref()
-                    .is_some_and(|d| d.same_location(&entry));
+                    .is_some_and(|d| d.same_location(entry));
                 if detail_is_entry
                     && let Some(xml) = self.files.detail.as_ref().and_then(|d| d.xml.as_ref())
                 {
@@ -546,8 +546,8 @@ impl App {
                     }
                 }
             }
-            Some(FileAction::Clone) => self.clone_file_entry(&entry),
-            Some(FileAction::Extract) => self.extract_file_entry(&entry),
+            Some(FileAction::Clone) => self.clone_file_entry(entry),
+            Some(FileAction::Extract) => self.extract_file_entry(entry),
             None => {}
         }
     }
