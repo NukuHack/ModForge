@@ -39,68 +39,97 @@ impl std::fmt::Display for SetSettingError {
 }
 impl std::error::Error for SetSettingError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserConfig {
-    pub game_dir: String,
-    pub user_name: String,
-    pub nexus_mods_dir: String,
-    pub language: Language,
-    pub auto_load_game_data: bool,
-    /// Scan and keep every UI icon texture in RAM. Off loads only
-    /// the placeholder fallback icon.
-    pub load_all_icons: bool,
-    /// Load game-Data materials at startup (Materials page),
-    /// independent of `auto_load_game_data`.
-    pub load_materials: bool,
-    /// Scan game-Data audio at startup (Audio page),
-    /// independent of `auto_load_game_data`.
-    pub load_audio: bool,
-    /// Collect base-game Lua scripts at startup (Scripts page),
-    /// independent of `auto_load_game_data`.
-    pub load_lua: bool,
-    /// Scan the Mods folder at startup. Off starts with no mods
-    /// loaded; explicit reload still scans.
-    pub load_mods: bool,
-    /// Index game-Data files at startup (Files page),
-    /// independent of `auto_load_game_data`.
-    pub load_files: bool,
-    /// Collect game-Data `.adb` animation databases at startup
-    /// (ADB page), independent of `auto_load_game_data`.
-    pub load_adb: bool,
-    /// Index game-Data textures at startup (Browser Textures
-    /// kind; own index, independent of Files), independent of
-    /// `auto_load_game_data`. Replaces the old load-icons
-    /// settings row (icons themselves always load now).
-    pub load_textures: bool,
-    /// Format version read from disk (never downgraded on save:
-    /// a newer ModForge's file stays stamped as its own).
-    pub version: u64,
-    /// Unknown keys preserved verbatim (key, raw JSON value) so a
-    /// save never destroys a newer version's or hand-added keys.
-    pub extra: Vec<(String, String)>,
+/// The bool toggles, declared once: field, JSON/`--set` key,
+/// default, doc. Struct fields, `Default`, the load/save
+/// tables and `SETTING_KEYS` all expand from this list (the
+/// X-macro pattern), so adding a toggle is one line here plus
+/// its settings row — the four hand-synced lists it replaces
+/// could drift (a key saved but not settable, a default that
+/// disagreed with the table). Macros cannot expand to struct
+/// fields, so each callback expands to a whole item.
+macro_rules! for_each_bool_field {
+    ($m:ident) => {
+        $m! {
+            auto_load_game_data, "autoLoadGameData", true,
+                "Load base-game data at startup.";
+            load_all_icons, "loadAllIcons", true,
+                "Scan and keep every UI icon texture in RAM. Off loads only the placeholder fallback icon.";
+            load_materials, "loadMaterials", false,
+                "Load game-Data materials at startup (Materials page), independent of `auto_load_game_data`.";
+            load_audio, "loadAudio", false,
+                "Scan game-Data audio at startup (Audio page), independent of `auto_load_game_data`.";
+            load_lua, "loadLua", false,
+                "Collect base-game Lua scripts at startup (Scripts page), independent of `auto_load_game_data`.";
+            load_mods, "loadMods", true,
+                "Scan the Mods folder at startup. Off starts with no mods loaded; explicit reload still scans.";
+            load_files, "loadFiles", false,
+                "Index game-Data files at startup (Files page), independent of `auto_load_game_data`.";
+            load_adb, "loadAdb", false,
+                "Collect game-Data `.adb` animation databases at startup (ADB page), independent of `auto_load_game_data`.";
+            load_textures, "loadTextures", false,
+                "Index game-Data textures at startup (Browser Textures kind; own index, independent of Files), independent of `auto_load_game_data`. Replaces the old load-icons settings row (icons themselves always load now)."
+        }
+    };
 }
 
-impl Default for UserConfig {
-    fn default() -> Self {
-        UserConfig {
-            game_dir: String::new(),
-            user_name: String::new(),
-            nexus_mods_dir: String::new(),
-            language: Language::ENGLISH,
-            auto_load_game_data: true,
-            load_all_icons: true,
-            load_materials: false,
-            load_audio: false,
-            load_lua: false,
-            load_mods: true,
-            load_files: false,
-            load_adb: false,
-            load_textures: false,
-            version: 1,
-            extra: Vec::new(),
+macro_rules! define_user_config {
+    ($($field:ident, $key:literal, $default:expr, $doc:literal);*) => {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct UserConfig {
+            pub game_dir: String,
+            pub user_name: String,
+            pub nexus_mods_dir: String,
+            pub language: Language,
+            $(#[doc = $doc] pub $field: bool,)*
+            /// Format version read from disk (never downgraded on save:
+            /// a newer ModForge's file stays stamped as its own).
+            pub version: u64,
+            /// Unknown keys preserved verbatim (key, raw JSON value) so a
+            /// save never destroys a newer version's or hand-added keys.
+            pub extra: Vec<(String, String)>,
         }
-    }
+        impl Default for UserConfig {
+            fn default() -> Self {
+                UserConfig {
+                    game_dir: String::new(),
+                    user_name: String::new(),
+                    nexus_mods_dir: String::new(),
+                    language: Language::ENGLISH,
+                    $($field: $default,)*
+                    version: 1,
+                    extra: Vec::new(),
+                }
+            }
+        }
+    };
 }
+macro_rules! bool_fields_table {
+    ($($field:ident, $key:literal, $default:expr, $doc:literal);*) => {
+        /// The bool toggles as (JSON key, field) — one table
+        /// driving load/save/settings/`--set`.
+        const fn bool_fields(&self) -> [(&'static str, bool); { 0 $(+ { let _ = stringify!($field); 1 })* }] {
+            [$(($key, self.$field)),*]
+        }
+        const fn bool_fields_mut(&mut self) -> [(&'static str, &mut bool); { 0 $(+ { let _ = stringify!($field); 1 })* }] {
+            [$(($key, &mut self.$field)),*]
+        }
+    };
+}
+macro_rules! define_setting_keys {
+    ($($field:ident, $key:literal, $default:expr, $doc:literal);*) => {
+        /// Setting keys accepted by [`UserConfig::set_setting`], with
+        /// the value shape each expects.
+        pub const SETTING_KEYS: &[(&str, &str)] = &[
+            ("gameDir", "path"),
+            ("userName", "name"),
+            ("nexusModsDir", "path"),
+            ("language", "ISO code or name, e.g. en, hu, English"),
+            $(($key, "true/false"),)*
+        ];
+    };
+}
+
+for_each_bool_field!(define_user_config);
 
 impl UserConfig {
     #[must_use]
@@ -108,35 +137,7 @@ impl UserConfig {
         config_dir.join("userconfig.json")
     }
 
-    /// The bool toggles as (JSON key, field) — one table driving
-    /// load/save/settings/--set instead of four hand-synced lists.
-    const fn bool_fields(&self) -> [(&'static str, bool); 9] {
-        [
-            ("autoLoadGameData", self.auto_load_game_data),
-            ("loadAllIcons", self.load_all_icons),
-            ("loadMaterials", self.load_materials),
-            ("loadAudio", self.load_audio),
-            ("loadLua", self.load_lua),
-            ("loadMods", self.load_mods),
-            ("loadFiles", self.load_files),
-            ("loadAdb", self.load_adb),
-            ("loadTextures", self.load_textures),
-        ]
-    }
-
-    const fn bool_fields_mut(&mut self) -> [(&'static str, &mut bool); 9] {
-        [
-            ("autoLoadGameData", &mut self.auto_load_game_data),
-            ("loadAllIcons", &mut self.load_all_icons),
-            ("loadMaterials", &mut self.load_materials),
-            ("loadAudio", &mut self.load_audio),
-            ("loadLua", &mut self.load_lua),
-            ("loadMods", &mut self.load_mods),
-            ("loadFiles", &mut self.load_files),
-            ("loadAdb", &mut self.load_adb),
-            ("loadTextures", &mut self.load_textures),
-        ]
-    }
+    for_each_bool_field!(bool_fields_table);
 
     /// Any failure (missing/corrupt/wrong types) keeps defaults per-field.
     #[must_use]
@@ -226,23 +227,7 @@ impl UserConfig {
         serde_json::Value::Object(obj).to_string()
     }
 
-    /// Setting keys accepted by [`UserConfig::set_setting`], with
-    /// the value shape each expects.
-    pub const SETTING_KEYS: &[(&str, &str)] = &[
-        ("gameDir", "path to the KCD2 install"),
-        ("userName", "author name for new mods"),
-        ("nexusModsDir", "path to the Nexus mods folder"),
-        ("language", "ISO code or name, e.g. en, hu, English"),
-        ("autoLoadGameData", "true/false"),
-        ("loadAllIcons", "true/false"),
-        ("loadMaterials", "true/false"),
-        ("loadAudio", "true/false"),
-        ("loadLua", "true/false"),
-        ("loadMods", "true/false"),
-        ("loadFiles", "true/false"),
-        ("loadAdb", "true/false"),
-        ("loadTextures", "true/false"),
-    ];
+    for_each_bool_field!(define_setting_keys);
 
     /// Current settings as (key, value) pairs, in file order.
     #[must_use]
@@ -259,6 +244,25 @@ impl UserConfig {
                 .map(|(k, v)| (k, v.to_string())),
         );
         out
+    }
+
+    /// One bool toggle by its JSON key (`None` = not a bool
+    /// setting). Lets callers table-drive toggle checks
+    /// (autoload, newly-enabled) instead of naming fields.
+    #[must_use]
+    pub fn bool_value(&self, key: &str) -> Option<bool> {
+        self.bool_fields()
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v)
+    }
+
+    /// Any of `keys` switched on in `self` vs `old` (settings
+    /// save: load now instead of next restart).
+    #[must_use]
+    pub fn newly_enabled(&self, old: &UserConfig, keys: &[&str]) -> bool {
+        keys.iter()
+            .any(|key| self.bool_value(key) == Some(true) && old.bool_value(key) != Some(true))
     }
 
     /// Update one setting by key (camelCase, kebab-case and
@@ -437,6 +441,41 @@ mod tests {
         serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap())
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bool_field_table_is_single_source() {
+        // Every bool key in SETTING_KEYS is settable, saved and
+        // reported, in the same order — the drift the field
+        // table exists to prevent.
+        let cfg = UserConfig::default();
+        let table_keys: Vec<&str> = cfg.bool_fields().iter().map(|(k, _)| *k).collect();
+        let setting_bool_keys: Vec<&str> = UserConfig::SETTING_KEYS
+            .iter()
+            .filter(|(_, shape)| *shape == "true/false")
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(table_keys, setting_bool_keys);
+        let reported: Vec<&str> = cfg
+            .settings()
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| table_keys.contains(k))
+            .collect();
+        assert_eq!(reported, table_keys);
+        for key in &table_keys {
+            let mut cfg = UserConfig::default();
+            let before = cfg.bool_value(key).unwrap();
+            let flipped = if before { "false" } else { "true" };
+            assert_eq!(
+                cfg.set_setting(key, flipped).unwrap(),
+                format!("{key}={flipped}")
+            );
+            assert_eq!(cfg.bool_value(key), Some(!before));
+            assert!(cfg.to_json().contains(&format!("\"{key}\":{}", !before)));
+            assert_eq!(cfg.newly_enabled(&UserConfig::default(), &[key]), !before);
+        }
+        assert_eq!(cfg.bool_value("gameDir"), None);
     }
 
     #[test]

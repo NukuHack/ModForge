@@ -6,6 +6,17 @@ use super::{
     JobMsg, PathPick, MUTED,
 };
 
+/// Browser-kind autoload toggles (JSON keys): settings save
+/// loads newly-enabled kinds now; startup loads enabled ones.
+const AUTOLOAD_KEYS: &[&str] = &[
+    "loadMaterials",
+    "loadAudio",
+    "loadLua",
+    "loadFiles",
+    "loadAdb",
+    "loadTextures",
+];
+
 impl App {
     // ── Settings ──────────────────────────────────────────────────────────
 
@@ -157,65 +168,51 @@ impl App {
                             ui.label("");
                         },
                     );
-                    ui.label("");
-                    ui.checkbox(&mut self.settings.auto_load_game_data, &auto_label);
-                    load_buttons(ui, is_loaded(LoadNow::GameData), LoadNow::GameData, &mut load_action);
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut self.settings.load_mods, "Load mods at startup")
-                        .on_hover_text(
-                            "Scan the Mods folder when ModForge starts. Off starts                              with no mods loaded; Load now / Refresh all still scan.",
-                        );
-                    load_buttons(ui, is_loaded(LoadNow::Mods), LoadNow::Mods, &mut load_action);
-                    ui.end_row();
-                    ui.label("Browser kinds:");
-                    ui.checkbox(
-                        &mut self.settings.load_textures,
-                        &textures_label,
-                    )
-                    .on_hover_text(
-                        "Index game Data textures when ModForge starts, so the Browser Textures kind is ready (its own index, independent of Files). Works even when Load game data at startup is off.",
+                    // Toggle rows as a table: group label, label,
+                    // hover, field accessor, Load-now kind. Adding
+                    // a toggle is one row here (+ the core field
+                    // table line); order/labels/buttons unchanged.
+                    type ToggleRow<'a> = (
+                        &'static str,
+                        std::borrow::Cow<'a, str>,
+                        Option<&'static str>,
+                        fn(&mut modforge_core::user_config::UserConfig) -> &mut bool,
+                        LoadNow,
                     );
-                    load_buttons(ui, is_loaded(LoadNow::Textures), LoadNow::Textures, &mut load_action);
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(
-                        &mut self.settings.load_materials,
-                        "Load materials at startup",
-                    )
-                    .on_hover_text(
-                        "Collect .mtl materials from the game Data folder when                          ModForge starts, so the Browser Materials kind is ready. Works                          even when Load game data at startup is off.",
-                    );
-                    load_buttons(ui, is_loaded(LoadNow::Materials), LoadNow::Materials, &mut load_action);
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut self.settings.load_files, "Load files at startup")
-                        .on_hover_text(
-                            "Index every file in the game Data paks when ModForge                              starts, so the Browser Files kind (and every Generic view) is ready. Works even when                              Load game data at startup is off.",
-                        );
-                    load_buttons(ui, is_loaded(LoadNow::Files), LoadNow::Files, &mut load_action);
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut self.settings.load_adb, "Load adb at startup")
-                        .on_hover_text(
-                            "Collect .adb animation databases from the game Data                              folder when ModForge starts, so the Browser ADB kind is ready.                              Works even when Load game data at startup is off.",
-                        );
-                    load_buttons(ui, is_loaded(LoadNow::Adb), LoadNow::Adb, &mut load_action);
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut self.settings.load_lua, "Load LUA at startup")
-                        .on_hover_text(
-                            "Collect base-game Lua scripts when ModForge starts,                              so the Browser Scripts kind is ready. Works even when Load                              game data at startup is off.",
-                        );
-                    load_buttons(ui, is_loaded(LoadNow::Lua), LoadNow::Lua, &mut load_action);
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut self.settings.load_audio, "Load audio at startup")
-                        .on_hover_text(
-                            "Scan the game Data folder for .ogg/.wav audio when                              ModForge starts, so the Browser Audio kind is ready. Works                              even when Load game data at startup is off.",
-                        );
-                    load_buttons(ui, is_loaded(LoadNow::Audio), LoadNow::Audio, &mut load_action);
-                    ui.end_row();
+                    let toggle_rows: [ToggleRow<'_>; 8] = [
+                        ("", std::borrow::Cow::Borrowed(&auto_label), None,
+                         |c| &mut c.auto_load_game_data, LoadNow::GameData),
+                        ("", std::borrow::Cow::Borrowed("Load mods at startup"),
+                         Some("Scan the Mods folder when ModForge starts. Off starts with no mods loaded; Load now / Refresh all still scan."),
+                         |c| &mut c.load_mods, LoadNow::Mods),
+                        ("Browser kinds:", std::borrow::Cow::Borrowed(&textures_label),
+                         Some("Index game Data textures when ModForge starts, so the Browser Textures kind is ready (its own index, independent of Files). Works even when Load game data at startup is off."),
+                         |c| &mut c.load_textures, LoadNow::Textures),
+                        ("", std::borrow::Cow::Borrowed("Load materials at startup"),
+                         Some("Collect .mtl materials from the game Data folder when ModForge starts, so the Browser Materials kind is ready. Works even when Load game data at startup is off."),
+                         |c| &mut c.load_materials, LoadNow::Materials),
+                        ("", std::borrow::Cow::Borrowed("Load files at startup"),
+                         Some("Index every file in the game Data paks when ModForge starts, so the Browser Files kind (and every Generic view) is ready. Works even when Load game data at startup is off."),
+                         |c| &mut c.load_files, LoadNow::Files),
+                        ("", std::borrow::Cow::Borrowed("Load adb at startup"),
+                         Some("Collect .adb animation databases from the game Data folder when ModForge starts, so the Browser ADB kind is ready. Works even when Load game data at startup is off."),
+                         |c| &mut c.load_adb, LoadNow::Adb),
+                        ("", std::borrow::Cow::Borrowed("Load LUA at startup"),
+                         Some("Collect base-game Lua scripts when ModForge starts, so the Browser Scripts kind is ready. Works even when Load game data at startup is off."),
+                         |c| &mut c.load_lua, LoadNow::Lua),
+                        ("", std::borrow::Cow::Borrowed("Load audio at startup"),
+                         Some("Scan the game Data folder for .ogg/.wav audio when ModForge starts, so the Browser Audio kind is ready. Works even when Load game data at startup is off."),
+                         |c| &mut c.load_audio, LoadNow::Audio),
+                    ];
+                    for (group, label, hover, field, kind) in toggle_rows {
+                        ui.label(group);
+                        let checkbox = ui.checkbox(field(&mut self.settings), label.as_ref());
+                        if let Some(hover) = hover {
+                            checkbox.on_hover_text(hover);
+                        }
+                        load_buttons(ui, is_loaded(kind), kind, &mut load_action);
+                        ui.end_row();
+                    }
                     ui.label(self.t("ui_nexus_dir"));
                     wide_text(ui, &mut self.settings.nexus_mods_dir, &nexus_hint);
                     let browse_label = self.t("ui_browse");
@@ -541,15 +538,13 @@ impl App {
         let mods_newly_enabled = self
             .forge
             .as_ref()
-            .is_some_and(|f| self.settings.load_mods && !f.user_config.load_mods);
-        let autoload_newly_enabled = self.forge.as_ref().is_some_and(|f| {
-            (self.settings.load_materials && !f.user_config.load_materials)
-                || (self.settings.load_audio && !f.user_config.load_audio)
-                || (self.settings.load_lua && !f.user_config.load_lua)
-                || (self.settings.load_files && !f.user_config.load_files)
-                || (self.settings.load_textures && !f.user_config.load_textures)
-                || (self.settings.load_adb && !f.user_config.load_adb)
-        });
+            .is_some_and(|f| self.settings.newly_enabled(&f.user_config, &["loadMods"]));
+        // Browser-kind autoloads newly switched on load now
+        // instead of next restart (same contract as mods).
+        let autoload_newly_enabled = self
+            .forge
+            .as_ref()
+            .is_some_and(|f| self.settings.newly_enabled(&f.user_config, AUTOLOAD_KEYS));
         let Some(forge) = self.forge.as_mut() else {
             return;
         };
@@ -591,13 +586,16 @@ impl App {
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
+        // Enabled toggles from the key table; a dirty page is
+        // left alone (its guard rides along per kind).
+        let enabled = |key: &str| forge.user_config.bool_value(key) == Some(true);
         let (load_materials, load_audio, load_lua, load_files, load_textures, load_adb) = (
-            forge.user_config.load_materials && !self.materials.dirty,
-            forge.user_config.load_audio,
-            forge.user_config.load_lua,
-            forge.user_config.load_files && !self.files.dirty(),
-            forge.user_config.load_textures && !self.textures.dirty(),
-            forge.user_config.load_adb && !self.adb.dirty,
+            enabled("loadMaterials") && !self.materials.dirty,
+            enabled("loadAudio"),
+            enabled("loadLua"),
+            enabled("loadFiles") && !self.files.dirty(),
+            enabled("loadTextures") && !self.textures.dirty(),
+            enabled("loadAdb") && !self.adb.dirty,
         );
         let game_dir = forge.user_config.game_dir.clone();
         if game_dir.trim().is_empty() {
