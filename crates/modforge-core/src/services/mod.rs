@@ -1100,8 +1100,15 @@ mod tests {
         .unwrap();
         assert!(!outcome.warnings.is_empty());
         // One canonical Data/, loose lua packed, adb carried,
-        // parsed perk wins over the stale loose patch.
-        assert!(!dest.join("data").exists());
+        // parsed perk wins over the stale loose patch. (Not
+        // `!dest.join("data").exists()`: on case-insensitive
+        // filesystems that is the same folder as Data/.)
+        let data_variants: Vec<String> = std::fs::read_dir(&dest)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .filter(|n| n.eq_ignore_ascii_case("data"))
+            .collect();
+        assert_eq!(data_variants, ["Data"], "one canonical Data/ only");
         assert_eq!(
             std::fs::read_to_string(dest.join("README.txt")).unwrap(),
             "hello"
