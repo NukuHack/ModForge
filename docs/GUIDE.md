@@ -589,7 +589,11 @@ entries); they are only counted in `merge-provenance.txt`,
 and a column with no side for an entry just says "absent".
 The entry list is flattened into the page scroll (no nested
 box): the page scrolls as a whole, shift+scroll moves the
-columns sideways.
+columns sideways. The other conflict hunks (loose files
+included) and the pak-merge conflicts below are flattened
+the same way. After a merge finishes, its plan, conflicts,
+picks and selection are cleared and a result toast shows —
+the page is back to a fresh pick-mods state.
 Without a vanilla copy the view degrades to mod-against-mod.
 If the merged file ends up identical to vanilla, a warning
 says it changes nothing in game.

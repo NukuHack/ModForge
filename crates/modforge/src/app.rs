@@ -2267,13 +2267,32 @@ impl App {
                     Err(e) => self.error_core(&e),
                 },
                 JobMsg::MergeDone(dest, result) => match result {
-                    Ok(report) => self.success(format!(
-                        "Merged {} entries ({} conflicts resolved) into {}",
-                        report.entries,
-                        report.conflicts_resolved,
-                        dest.display()
-                    )),
-                    Err(e) => self.error_core(&e),
+                    Ok(report) => {
+                        // Fresh pak-merge state: the plan was
+                        // consumed by the job, and stale
+                        // sources/picks must not linger as a
+                        // half-visible merge. Output path stays
+                        // for convenience.
+                        self.merge.sources.clear();
+                        self.merge.plan = None;
+                        self.merge.choices.clear();
+                        self.merge.identical = 0;
+                        self.success(format!(
+                            "Merged {} entries ({} conflicts resolved) into {}",
+                            report.entries,
+                            report.conflicts_resolved,
+                            dest.display()
+                        ));
+                    }
+                    Err(e) => {
+                        // Plan was consumed; picks without a plan
+                        // are stale. Sources/output stay so the
+                        // user can Analyze and retry.
+                        self.merge.plan = None;
+                        self.merge.choices.clear();
+                        self.merge.identical = 0;
+                        self.error_core(&e);
+                    }
                 },
                 JobMsg::MergeSourcesFound(files) => self.merge_add_sources(files),
                 JobMsg::AudioLoaded(token, label, entries, skipped) => {

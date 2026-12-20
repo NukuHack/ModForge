@@ -3,8 +3,7 @@
 use super::{
     card, cfg_badge, filled_frame, generate_mod_id, muted_label, muted_small, page_header,
     pick_folder, primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg,
-    MergeState, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR,
-    WARNING,
+    ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
@@ -135,7 +134,7 @@ fn adb_entry_height(
 /// (`offsets.len() == rows + 1`). Flattened virtualization:
 /// the page scrolls as a whole, only rows near the page
 /// viewport render, spacers stand in for the rest.
-fn adb_visible_range(offsets: &[f32], view_min: f32, view_max: f32) -> (usize, usize) {
+fn visible_range(offsets: &[f32], view_min: f32, view_max: f32) -> (usize, usize) {
     let rows = offsets.len().saturating_sub(1);
     let first = offsets
         .partition_point(|&y| y < view_min)
@@ -143,6 +142,40 @@ fn adb_visible_range(offsets: &[f32], view_min: f32, view_max: f32) -> (usize, u
         .min(rows);
     let last = offsets.partition_point(|&y| y < view_max).min(rows);
     (first, last.max(first))
+}
+
+/// Height estimate for one non-.adb conflict hunk (loose
+/// files included) for flattened virtualization: header +
+/// strategy/custom rows + one framed row per candidate,
+/// wrapped at `width`. Visible hunks render at natural
+/// height, so an estimate error only shifts spacers.
+fn conflict_hunk_height(c: &mm::Conflict, labels: &[String], width: f32) -> f32 {
+    let inner = (width - 36.0).max(120.0);
+    let header = format!("{} {} {}", c.kind.label(), c.title, c.context);
+    let mut h = 16.0 + adb_wrapped_lines(&header, inner, 7.5) as f32 * 22.0;
+    if c.kind == ConflictKind::DuplicateId {
+        h += 44.0;
+    }
+    if c.kind == ConflictKind::File {
+        h += 26.0;
+    }
+    for cand in &c.candidates {
+        let who = labels.get(cand.mod_index).map_or("?", String::as_str);
+        let line = format!("Keep + {who}: {}", cand.value);
+        h += 10.0 + adb_wrapped_lines(&line, inner - 16.0, 7.9) as f32 * 20.0;
+    }
+    if c.editable {
+        h += 30.0;
+    }
+    h + 12.0
+}
+
+/// Height estimate for one pak-merge conflict (key line +
+/// wrapped candidate row) for flattened virtualization.
+fn pak_conflict_height(display: &str, candidates: usize, width: f32) -> f32 {
+    let inner = width.max(120.0);
+    24.0 + adb_wrapped_lines(display, inner, 7.9) as f32 * 20.0
+        + (candidates as f32 * 170.0 / inner).ceil().max(1.0) * 26.0
 }
 
 /// How one token segment compares to vanilla.
@@ -407,6 +440,7 @@ impl App {
         }
         self.merge.plan = None;
         self.merge.choices.clear();
+        self.merge.identical = 0;
     }
 
     fn merge_mods_section(&mut self, ui: &mut egui::Ui) {
@@ -431,6 +465,8 @@ impl App {
         self.merge.mod_plan_ids.clear();
         self.merge.mod_choices.clear();
         self.merge.mod_custom.clear();
+        self.merge.adb_show_auto = false;
+        self.merge.adb_heights.clear();
     }
 
     fn merge_mods_analyze(&mut self) {
@@ -457,9 +493,9 @@ impl App {
         self.merge.mod_plan_ids = ids;
     }
 
-    fn merge_mods_run(&mut self) {
+    fn merge_mods_run(&mut self) -> bool {
         let Some(game_dir) = self.game_dir_or_warn() else {
-            return;
+            return false;
         };
         let ids = self.merge.mod_plan_ids.clone();
         let meta = MergeMeta {
@@ -497,14 +533,22 @@ impl App {
                 let idx = forge.mods.len() - 1;
                 self.mark_unexported(idx);
                 self.merge.pending_copies = Some(super::PendingMergeCopies {
-                    mod_id: id,
+                    mod_id: id.clone(),
                     copies: out.copies,
                     provenance: out.provenance,
                 });
+                // Fresh state: no plan/conflicts/picks/selection
+                // or name/id from the finished merge may linger
+                // (pending_copies stays: the export needs it).
                 self.merge_mods_reset_plan();
                 self.merge.mod_sel.clear();
                 self.merge.mod_id.clear();
+                self.merge.mod_name.clear();
+                self.success(format!(
+                    "Merged into {id} — exporting it now. Pick mods to merge again."
+                ));
                 self.start_export(idx, GameRunningGate::Ask, super::IncompleteLoadGate::Refuse);
+                true
             }
             Err(body) => {
                 // Stale plan (a mod changed since Analyze) → refresh it.
@@ -515,6 +559,7 @@ impl App {
                     title: "Merge failed".into(),
                     body,
                 });
+                false
             }
         }
     }
@@ -706,16 +751,23 @@ impl App {
                     .map_or_else(|| id.clone(), mod_title)
             })
             .collect();
-        self.merge_mods_plan_ui(ui, &plan, &labels);
-        self.merge.mod_plan = Some(plan);
+        let merged = self.merge_mods_plan_ui(ui, &plan, &labels);
+        // A successful merge consumed the plan: restoring it
+        // here resurrected the conflicts/picks/selection the
+        // merge had just cleared (stale, half-visible UI).
+        if !merged {
+            self.merge.mod_plan = Some(plan);
+        }
     }
 
+    /// Returns true when a merge ran and consumed the plan
+    /// (caller must not restore it).
     fn merge_mods_plan_ui(
         &mut self,
         ui: &mut egui::Ui,
         plan: &mm::ModMergePlan,
         labels: &[String],
-    ) {
+    ) -> bool {
         let st = &plan.stats;
         let unresolved = plan
             .conflicts
@@ -850,16 +902,36 @@ impl App {
                 .filter(|c| c.kind != ConflictKind::Adb)
                 .collect();
             if !other.is_empty() {
-                vscroll(
-                    "merge_mods_conflicts",
-                    self.page_list_height(520.0).min(380.0),
-                )
-                .show(ui, |ui| {
-                    for c in other {
-                        self.merge_conflict_hunk(ui, c, labels);
-                        ui.add_space(4.0);
-                    }
-                });
+                // Flattened into the page scroll like the .adb
+                // entries: a nested vscroll here sat at the
+                // bottom of the card, so its clip was the
+                // intersection with the page viewport and only
+                // ~2 lines of the loose-file conflicts were
+                // ever visible. Virtualized by page clip rect
+                // + spacers; hunks render at natural height.
+                let width = ui.available_width();
+                let mut offsets = Vec::with_capacity(other.len() + 1);
+                offsets.push(0.0f32);
+                for c in &other {
+                    let h = conflict_hunk_height(c, labels, width) + 4.0;
+                    offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
+                }
+                let total = offsets.last().copied().unwrap_or(0.0);
+                let top = ui.cursor().top();
+                let clip = ui.clip_rect();
+                let (first, last) =
+                    visible_range(&offsets, clip.min.y - top - 400.0, clip.max.y - top + 400.0);
+                if first > 0 {
+                    ui.allocate_space(egui::vec2(width, offsets[first]));
+                }
+                ui.skip_ahead_auto_ids(first);
+                for c in &other[first..last] {
+                    self.merge_conflict_hunk(ui, c, labels);
+                    ui.add_space(4.0);
+                }
+                if last < other.len() {
+                    ui.allocate_space(egui::vec2(width, total - offsets[last]));
+                }
             }
         }
 
@@ -902,6 +974,7 @@ impl App {
         } else {
             None
         };
+        let mut merged = false;
         ui.horizontal(|ui| {
             let can = problem.is_none() && self.busy.is_none();
             if ui
@@ -909,14 +982,17 @@ impl App {
                 .inner
                 .clicked()
             {
-                self.merge_mods_run();
+                merged = self.merge_mods_run();
             }
-            if let Some(p) = &problem {
-                muted_small(ui, p.clone());
-            } else {
-                muted_small(ui, "Creates the mod and exports it right away.");
+            if !merged {
+                if let Some(p) = &problem {
+                    muted_small(ui, p.clone());
+                } else {
+                    muted_small(ui, "Creates the mod and exports it right away.");
+                }
             }
         });
+        merged
     }
 
     /// Side-by-side 3-way view for one smart-merged `.adb`:
@@ -1106,11 +1182,8 @@ impl App {
                     ui.set_height(total_height);
                     let top = ui.cursor().top();
                     let clip = ui.clip_rect();
-                    let (first, last) = adb_visible_range(
-                        &offsets,
-                        clip.min.y - top - 400.0,
-                        clip.max.y - top + 400.0,
-                    );
+                    let (first, last) =
+                        visible_range(&offsets, clip.min.y - top - 400.0, clip.max.y - top + 400.0);
                     if first > 0 {
                         ui.allocate_space(egui::vec2(total_width, offsets[first]));
                     }
@@ -1449,7 +1522,13 @@ impl App {
                 });
             }
             if ui.button("Clear").clicked() {
-                self.merge = MergeState::default();
+                // Pak section only: resetting all of MergeState
+                // also wiped the mod-merge selection/plan above.
+                self.merge.sources.clear();
+                self.merge.plan = None;
+                self.merge.choices.clear();
+                self.merge.identical = 0;
+                self.merge.output.clear();
             }
         });
         let mut remove: Option<usize> = None;
@@ -1465,6 +1544,7 @@ impl App {
             self.merge.sources.remove(i);
             self.merge.plan = None;
             self.merge.choices.clear();
+            self.merge.identical = 0;
         }
         if self.merge.sources.len() >= 2
             && ui
@@ -1498,8 +1578,28 @@ impl App {
                     .strong()
                     .color(WARNING),
             );
-            vscroll("conflict_keys", self.page_list_height(320.0)).show(ui, |ui| {
+            // Flattened into the page scroll (nested vscroll
+            // at the page bottom showed only ~2 lines);
+            // virtualized by page clip rect + spacers.
+            {
+                let width = ui.available_width();
+                let mut offsets = Vec::with_capacity(conflicts.len() + 1);
+                offsets.push(0.0f32);
                 for key in &conflicts {
+                    let display = plan.display_names.get(*key).unwrap_or(key);
+                    let h = pak_conflict_height(display, plan.entries[*key].len(), width);
+                    offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
+                }
+                let total = offsets.last().copied().unwrap_or(0.0);
+                let top = ui.cursor().top();
+                let clip = ui.clip_rect();
+                let (first, last) =
+                    visible_range(&offsets, clip.min.y - top - 400.0, clip.max.y - top + 400.0);
+                if first > 0 {
+                    ui.allocate_space(egui::vec2(width, offsets[first]));
+                }
+                ui.skip_ahead_auto_ids(first);
+                for key in &conflicts[first..last] {
                     let display = plan.display_names.get(*key).unwrap_or(key);
                     ui.monospace(display.as_str());
                     ui.horizontal_wrapped(|ui| {
@@ -1533,7 +1633,10 @@ impl App {
                         }
                     });
                 }
-            });
+                if last < conflicts.len() {
+                    ui.allocate_space(egui::vec2(width, total - offsets[last]));
+                }
+            }
         }
         let unresolved = conflicts
             .iter()
@@ -1658,16 +1761,44 @@ mod tests {
     }
 
     #[test]
-    fn adb_visible_range_flattened() {
+    fn visible_range_flattened() {
         // 10 rows of 100px.
         let offsets: Vec<f32> = (0..=10).map(|i| i as f32 * 100.0).collect();
-        assert_eq!(adb_visible_range(&offsets, 0.0, 250.0), (0, 3));
-        assert_eq!(adb_visible_range(&offsets, 250.0, 550.0), (2, 6));
+        assert_eq!(visible_range(&offsets, 0.0, 250.0), (0, 3));
+        assert_eq!(visible_range(&offsets, 250.0, 550.0), (2, 6));
         // Scrolled past the end / before the start.
-        assert_eq!(adb_visible_range(&offsets, 2000.0, 2400.0), (10, 10));
-        assert_eq!(adb_visible_range(&offsets, -800.0, -100.0), (0, 0));
+        assert_eq!(visible_range(&offsets, 2000.0, 2400.0), (10, 10));
+        assert_eq!(visible_range(&offsets, -800.0, -100.0), (0, 0));
         // Empty list.
-        assert_eq!(adb_visible_range(&[0.0], 0.0, 100.0), (0, 0));
+        assert_eq!(visible_range(&[0.0], 0.0, 100.0), (0, 0));
+    }
+
+    #[test]
+    fn conflict_hunk_height_grows_with_candidates() {
+        use modforge_core::mod_merge::{Candidate, Conflict};
+        let mk = |n: usize, value: &str| Conflict {
+            key: ConflictKey::File("Data/x.lua".into()),
+            kind: ConflictKind::File,
+            title: "Data/x.lua".into(),
+            context: "loose file".into(),
+            candidates: (0..n)
+                .map(|mod_index| Candidate {
+                    mod_index,
+                    value: value.into(),
+                })
+                .collect(),
+            editable: false,
+        };
+        let labels = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        let one = conflict_hunk_height(&mk(1, "1 KB"), &labels, 900.0);
+        let three = conflict_hunk_height(&mk(3, "1 KB"), &labels, 900.0);
+        assert!(three > one + 40.0, "{three} vs {one}");
+        let long = conflict_hunk_height(&mk(1, &"x".repeat(600)), &labels, 900.0);
+        assert!(long > one + 40.0, "{long} vs {one}");
+        assert!(
+            pak_conflict_height("a/b.dds", 3, 900.0)
+                > pak_conflict_height("a/b.dds", 1, 300.0) - 30.0
+        );
     }
 
     #[test]
