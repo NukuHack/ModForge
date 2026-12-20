@@ -1,7 +1,7 @@
 use crate::error::Result;
 use crate::model::{AttrValue, Attribute, ItemEntry, ItemPath, ModData, ModItem};
 use crate::pak::{map_entries_parallel_budget, safe_join};
-use crate::paths::mod_staging;
+use crate::paths::existing_child_ci;
 use crate::storm::Storm;
 use crate::util::{
     mod_xml_file, os_string, random_string, stem_of, write_xml, XmlFileNaming, STORM_HEADER,
@@ -773,6 +773,17 @@ pub fn export_stem(item_path: &ItemPath, mod_id: &str) -> String {
 /// Staging path for an item/icon path: `_stage/<pakStem>/<dir>/<file>`.
 #[must_use]
 pub fn output_file(game_dir: &str, item_path: &ItemPath, mod_id: &str) -> PathBuf {
+    output_file_in(
+        &crate::paths::mod_folder(game_dir, mod_id),
+        item_path,
+        mod_id,
+    )
+}
+
+/// [`output_file`] under a known mod folder (the loaded
+/// source folder, which an edited modid must not orphan).
+#[must_use]
+pub fn output_file_in(folder: &Path, item_path: &ItemPath, mod_id: &str) -> PathBuf {
     let pak_stem = export_stem(item_path, mod_id);
     let inner = item_path.inner();
     let (dir_suffix, file_name) = inner
@@ -788,7 +799,9 @@ pub fn output_file(game_dir: &str, item_path: &ItemPath, mod_id: &str) -> PathBu
         .chars()
         .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
         .collect();
-    let stage = mod_staging(game_dir, mod_id).join(safe_stem);
+    let stage = existing_child_ci(folder, "Data")
+        .join("_stage")
+        .join(safe_stem);
     // Canonical casing for known segments (`libs/tables` ->
     // `Libs/Tables`), not just a capital first letter.
     let inner = crate::paths::canonical_inner_path(&if dir_suffix.is_empty() {
@@ -833,7 +846,7 @@ fn to_us_ascii(xml: &str) -> std::borrow::Cow<'_, str> {
 fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> {
     let entry = item.entry;
     // keep origin filename
-    let base = output_file(game_dir, &item.path, &mod_data.id);
+    let base = output_file_in(&mod_data.folder_in(game_dir), &item.path, &mod_data.id);
     let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
     let file_name = Path::new(item.path_without_prefix())
         .file_name()
@@ -859,7 +872,7 @@ fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -
 
 /// Staging file a table row is written to.
 pub(super) fn table_output_file(game_dir: &str, mod_data: &ModData, item: &ModItem) -> PathBuf {
-    let base = output_file(game_dir, &item.path, &mod_data.id);
+    let base = output_file_in(&mod_data.folder_in(game_dir), &item.path, &mod_data.id);
     let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
     parent.join(mod_xml_file(
         item.entry.file_name,

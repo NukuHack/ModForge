@@ -427,6 +427,11 @@ pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> Result<()> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
+    if existing.is_none() && config.is_empty() {
+        // Nothing to write and no file yet: do not invent a
+        // header-only mod.cfg (or its folder) on save/export.
+        return Ok(());
+    }
     if let Some(text) = &existing {
         let on_disk: BTreeMap<String, String> = parse_config(text)
             .into_iter()

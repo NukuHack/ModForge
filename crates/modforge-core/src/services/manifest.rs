@@ -2,7 +2,7 @@ use crate::cfg::load_mod_config;
 use crate::error::{Error, Result};
 use crate::localization::load_game_localizations;
 use crate::model::ModData;
-use crate::paths::{existing_child_ci, mod_folder};
+use crate::paths::existing_child_ci;
 use crate::util::random_string;
 use crate::xml::{parse, XmlNode};
 use std::path::Path;
@@ -205,7 +205,7 @@ fn patch_manifest(root: &mut XmlNode, mod_data: &ModData) {
 /// UTF-8 declaration is preserved, not a lossy shape here.
 #[must_use]
 pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String> {
-    let folder = mod_folder(game_dir, &mod_data.id);
+    let folder = mod_data.folder_in(game_dir);
     let manifest = existing_child_ci(&folder, "mod.manifest");
     let Ok(bytes) = std::fs::read(&manifest) else {
         return Vec::new();
@@ -255,7 +255,7 @@ pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String
 /// surface what the edited save dropped.
 pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>> {
     let warnings = manifest_lossy_warnings(game_dir, mod_data);
-    let folder = mod_folder(game_dir, &mod_data.id);
+    let folder = mod_data.folder_in(game_dir);
     let manifest = existing_child_ci(&folder, "mod.manifest");
     if let Ok(bytes) = std::fs::read(&manifest) {
         if let Some(existing) = parse_manifest(&bytes) {
@@ -305,9 +305,15 @@ fn create_from_path(mod_path: &Path) -> ModData {
 /// save/export/delete stay inside Mods/).
 #[must_use]
 pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
+    let mut mod_data = load_mod_manifest_inner(mod_path);
+    mod_data.source_folder = Some(mod_path.to_path_buf());
+    Some(mod_data)
+}
+
+fn load_mod_manifest_inner(mod_path: &Path) -> ModData {
     let manifest = existing_child_ci(mod_path, "mod.manifest");
     if !manifest.exists() {
-        return Some(create_from_path(mod_path));
+        return create_from_path(mod_path);
     }
     let fallback = |warning: String| {
         let mut mod_data = create_from_path(mod_path);
@@ -317,15 +323,15 @@ pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
     let bytes = match std::fs::read(&manifest) {
         Ok(bytes) => bytes,
         Err(e) => {
-            return Some(fallback(format!(
+            return fallback(format!(
                 "could not read manifest {}: {e} — showing folder-name defaults; fix the file before saving/exporting",
                 manifest.display()
-            )));
+            ));
         }
     };
     let Some(mut mod_data) = parse_manifest(&bytes) else {
         let empty = bytes.iter().all(u8::is_ascii_whitespace);
-        return Some(fallback(if empty {
+        return fallback(if empty {
             format!(
                 "manifest {} is empty — showing folder-name defaults",
                 manifest.display()
@@ -335,7 +341,7 @@ pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
                 "manifest {} does not parse as XML — showing folder-name defaults; fix the file, save/export refuse to overwrite it",
                 manifest.display()
             )
-        }));
+        });
     };
     // Folder name != modid is common and resolved by manifest
     // everywhere; warn only when a sibling folder named
@@ -369,7 +375,7 @@ pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
             mod_data.name.clone_from(&mod_data.id);
         }
     }
-    Some(mod_data)
+    mod_data
 }
 
 #[must_use]

@@ -59,7 +59,11 @@ to overwrite an unparseable manifest. Two folders declaring the same
 need not equal `modid`: identity is the manifest id, resolved in sorted
 folder order (the same folder scan keeps), so export/delete/open-folder
 act on the manifest owner's folder even when another folder is named
-exactly that id — that ambiguous setup warns on scan.
+exactly that id — that ambiguous setup warns on scan. Editing a loaded
+mod's id likewise keeps its original folder (the folder is the identity,
+the id is manifest metadata): save/export update that folder in place
+instead of creating a fresh one and orphaning its paks/loose files, and
+an empty config invents no header-only `mod.cfg`.
 Delete moves the folder to `Trash/` in the config dir; export first copies the
 previous `.pak` files to `Backups/` (newest 5 kept) so a bad export is undoable.
 
@@ -322,8 +326,9 @@ tutorial tables); clicking one opens that item. 16 game languages, loaded
 on demand.
 
 *Technical:* keys come from the game's `<Language>_xml.pak` tables and each mod's
-own; export writes both the legacy `text__<modid>.xml` and the ≥1.3
-`<language>_xml__<modid>.xml` names so old and new game versions both find them.
+own, deduped by key on load (`text__<modid>.xml` wins over the
+`<language>_xml__<modid>.xml` twin or a hand-named table); export writes
+the keys once as `text__<modid>.xml`, never as duplicated twin files.
 
 #### Textures (Browser kind)
 The Files body preset to `dds,dds.*` — main `.dds` files and their

@@ -36,6 +36,51 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
     out
 }
 
+/// Merge localization pak entries into one map, deduped by
+/// key: the same key in several files (a mod shipping both
+/// `text__<mod>.xml` and `english_xml__<mod>.xml`, or a
+/// hand-named `text_fastforward.xml` beside them) counts
+/// once. Priority is the items-style `text__<mod>.xml`
+/// first, then `<language>_xml__<mod>.xml`, then any other
+/// name; first file wins per key, later duplicates are
+/// ignored instead of silently overwriting by sort order.
+#[must_use]
+pub fn merge_table_entries<'a>(
+    entries: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> IndexMap<String, String> {
+    fn rank(name: &str) -> u8 {
+        let file = name.rsplit('/').next().unwrap_or(name).to_lowercase();
+        if file.starts_with("text__") {
+            0
+        } else if file.contains("_xml__") {
+            1
+        } else {
+            2
+        }
+    }
+    let mut sorted: Vec<(&str, &[u8])> = entries.into_iter().collect();
+    sorted.sort_by(|a, b| (rank(a.0), a.0).cmp(&(rank(b.0), b.0)));
+    let mut map = IndexMap::new();
+    for (_, data) in sorted {
+        for (key, value) in parse_table(data) {
+            map.entry(key).or_insert(value);
+        }
+    }
+    map
+}
+
+/// True when pak entries repeat a localization key across
+/// files (export regenerates those into one file instead of
+/// preserving the duplicated pak byte-for-byte).
+#[must_use]
+pub fn has_duplicate_keys<'a>(entries: impl IntoIterator<Item = &'a [u8]>) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .into_iter()
+        .flat_map(|data| parse_table(data).into_keys())
+        .any(|key| !seen.insert(key))
+}
+
 #[must_use]
 pub fn render_table(entries: &IndexMap<String, String>) -> String {
     let mut sorted: Vec<(&String, &String)> = entries
@@ -100,12 +145,11 @@ pub fn load_localizations_for(
 pub fn load_one_language(game_dir: &str, lang: Language) -> Option<IndexMap<String, String>> {
     let pak = loc_import(game_dir, lang);
     let entries = crate::pak::read_entries(&pak).ok()?;
-    let mut map = IndexMap::new();
-    let mut sorted = entries;
-    sorted.sort_by(|a, b| a.name.cmp(&b.name));
-    for entry in sorted {
-        map.extend(parse_table(&entry.data));
-    }
+    let map = merge_table_entries(
+        entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.data.as_slice())),
+    );
     (!map.is_empty()).then_some(map)
 }
 
@@ -319,6 +363,22 @@ mod tests {
         assert_eq!(map["k1"], "v <1>");
         let rendered = render_table(&map);
         assert_eq!(parse_table(rendered.as_bytes()), map);
+    }
+
+    #[test]
+    fn merge_dedupes_keys_preferring_text_style() {
+        let dup =
+            |v: &str| format!("<Table><Row><Cell>k</Cell><Cell/><Cell>{v}</Cell></Row></Table>");
+        let (a, b, c) = (dup("hand"), dup("items"), dup("new"));
+        let map = merge_table_entries([
+            ("text_fastforward.xml", a.as_bytes()),
+            ("english_xml__my_mod.xml", c.as_bytes()),
+            ("text__my_mod.xml", b.as_bytes()),
+        ]);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map["k"], "items");
+        assert!(has_duplicate_keys([a.as_bytes(), b.as_bytes()]));
+        assert!(!has_duplicate_keys([a.as_bytes()]));
     }
 
     #[test]

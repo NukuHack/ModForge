@@ -1,13 +1,11 @@
 use super::items::sorted_dir_entries;
 use crate::error::{Error, Result};
 use crate::language::Language;
-use crate::localization::{parse_table, write_table};
+use crate::localization::{has_duplicate_keys, merge_table_entries, parse_table, write_table};
 use crate::model::ModData;
 use crate::mods::{export_backup, starting_inventory_read, starting_inventory_write_table};
 use crate::pak::{delete_recursively, is_plain_dir, read_entries, safe_join, write_pak};
-use crate::paths::{
-    canonical_inner_path, existing_child_ci, mod_data_dir, mod_folder, mod_local_dir, mod_staging,
-};
+use crate::paths::{canonical_inner_path, existing_child_ci};
 use crate::util::os_string;
 use crate::validate::is_patch_table_name;
 use std::collections::{HashMap, HashSet};
@@ -300,8 +298,8 @@ fn check_export_collisions(
     game_dir: &str,
     sources: &ExportSources,
 ) -> Result<()> {
-    let data = mod_data_dir(game_dir, &mod_data.id);
-    let local = mod_local_dir(game_dir, &mod_data.id);
+    let data = mod_data.data_dir_in(game_dir);
+    let local = mod_data.local_dir_in(game_dir);
     // Destination pak (lowercased relative path) -> claiming phase.
     let mut dests: HashMap<String, &'static str> = HashMap::new();
     let mut claim_dest = |rel: String, phase: &'static str| -> Result<()> {
@@ -319,7 +317,7 @@ fn check_export_collisions(
 
     // Staged paks, with the staged `data` stem's entries kept
     // for the deliberate loose merge check below.
-    let stage_root = mod_staging(game_dir, &mod_data.id);
+    let stage_root = mod_data.staging_in(game_dir);
     let mut staged_data: EntryClaims = Vec::new();
     for stage_dir in sorted_dir_entries(&stage_root)
         .into_iter()
@@ -455,13 +453,49 @@ fn represented_data_entry(name: &str, data: &[u8], origins: &HashSet<String>, st
     !items.is_empty()
 }
 
-/// Generated localization entry names for this mod (the two
-/// spellings export writes); other entries in a localization
-/// pak are the user's and carry forward.
+/// Generated localization entry names for this mod (the
+/// `text__<mod>.xml` export writes, plus the
+/// `<language>_xml__<mod>.xml` twin older exports wrote);
+/// other entries in a localization pak are the user's and
+/// carry forward unless the model represents their keys.
 fn generated_loc_name(mod_data: &ModData, name: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name).to_lowercase();
     file == format!("text__{}.xml", mod_data.id)
         || (file.ends_with(&format!("_xml__{}.xml", mod_data.id)))
+}
+
+/// A localization pak entry the model already represents:
+/// a generated name, or any table whose keys are all in
+/// the model (a hand-named `text_fastforward.xml`, the
+/// `<language>_xml__<mod>.xml` twin). Regenerating writes
+/// the keys once as `text__<mod>.xml`; carrying these too
+/// duplicated every key in the exported pak. Entries with
+/// keys outside the model (or no table keys) are the
+/// user's and carry forward.
+fn represented_loc_entry(
+    mod_data: &ModData,
+    lang: Option<Language>,
+    name: &str,
+    data: &[u8],
+) -> bool {
+    if generated_loc_name(mod_data, name) {
+        return true;
+    }
+    let table = parse_table(data);
+    if table.is_empty() {
+        return false;
+    }
+    let known = |key: &str| match lang {
+        Some(lang) => mod_data
+            .localizations
+            .get(&lang)
+            .is_some_and(|entries| entries.contains_key(key)),
+        None => mod_data
+            .localizations
+            .values()
+            .any(|entries| entries.contains_key(key)),
+    };
+    table.keys().all(|key| known(key))
 }
 
 /// Lossy shapes in the existing destination-pak entries an
@@ -505,7 +539,7 @@ fn regeneration_lossy_warnings(
             }
         }
     };
-    let data = mod_data_dir(game_dir, &mod_data.id);
+    let data = mod_data.data_dir_in(game_dir);
     for stem in &sources.staged_stems {
         let origins = represented_origins(mod_data, stem);
         scan(
@@ -518,7 +552,9 @@ fn regeneration_lossy_warnings(
         .iter()
         .filter(|l| l.preserved.is_none())
     {
-        scan(&loc.dest, &|name, _| generated_loc_name(mod_data, name));
+        scan(&loc.dest, &|name, bytes| {
+            represented_loc_entry(mod_data, Some(loc.lang), name, bytes)
+        });
     }
     warnings.sort();
     warnings.dedup();
@@ -579,8 +615,8 @@ pub(super) struct ExportSources {
 }
 
 impl ExportSources {
-    fn writes(&self, game_dir: &str, mod_id: &str) -> Vec<PathBuf> {
-        let data = mod_data_dir(game_dir, mod_id);
+    fn writes(&self, mod_data: &ModData, game_dir: &str) -> Vec<PathBuf> {
+        let data = mod_data.data_dir_in(game_dir);
         let mut writes: Vec<PathBuf> = self
             .staged_stems
             .iter()
@@ -610,7 +646,7 @@ impl ExportSources {
 /// but *which* paks, languages, folders and files take part
 /// is decided only here.
 pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSources {
-    let folder = mod_folder(game_dir, &mod_data.id);
+    let folder = mod_data.folder_in(game_dir);
     // Staged stems, mirroring write_mod_items: duplicate
     // class+id rows stage into `<modid>_dup<N>` paks.
     let mut staged_stems: Vec<String> = Vec::new();
@@ -645,7 +681,7 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
     if !starting_inventory.is_empty() {
         add_stem(mod_data.id.clone(), &mut staged_stems);
     }
-    let local = mod_local_dir(game_dir, &mod_data.id);
+    let local = mod_data.local_dir_in(game_dir);
     let preserved = preserved_localization(mod_data, game_dir);
     let localization = mod_data
         .localizations
@@ -682,7 +718,7 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
             }),
         }
     }
-    let data = mod_data_dir(game_dir, &mod_data.id);
+    let data = mod_data.data_dir_in(game_dir);
     let loose = if data.is_dir() {
         let mut files = Vec::new();
         crate::pak::collect_files(&data, &mut files);
@@ -715,12 +751,12 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
 
 #[must_use]
 pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> ExportPlan {
-    let folder = mod_folder(game_dir, &mod_data.id);
+    let folder = mod_data.folder_in(game_dir);
     // Same discovery the real export consumes: the plan cannot
     // drift from export's stems/languages/folders/files.
     let sources = export_sources(mod_data, game_dir);
     let lossy_warnings = regeneration_lossy_warnings(mod_data, game_dir, &sources);
-    let mut writes = sources.writes(game_dir, &mod_data.id);
+    let mut writes = sources.writes(mod_data, game_dir);
     writes.sort();
     writes.dedup();
     // Stale prunes: recorded last time, not written this time.
@@ -797,7 +833,7 @@ pub fn export_mod_with_options(
     if !crate::mods::mod_id_valid(&mod_data.id) {
         return Err(Error::msg(format!("invalid mod id: {}", mod_data.id)));
     }
-    let folder = mod_folder(game_dir, &mod_data.id);
+    let folder = mod_data.folder_in(game_dir);
     let sources = export_sources(mod_data, game_dir);
     // Before anything is overwritten: shapes in existing
     // regenerated entries that this export will not preserve.
@@ -807,7 +843,7 @@ pub fn export_mod_with_options(
     // re-packed (deleted items would resurrect). A cleanup failure
     // aborts: exporting over a wedged stage dir would silently
     // re-pack deleted rows/tables.
-    delete_recursively(&mod_staging(game_dir, &mod_data.id))?;
+    delete_recursively(&mod_data.staging_in(game_dir))?;
     // A failed rollback backup must not block the export itself,
     // but it must not be silent either.
     let backup_warning = export_backup(&folder, &config_dir.join("Backups"), &mod_data.id, 5)
@@ -823,7 +859,7 @@ pub fn export_mod_with_options(
     let sequence = |exported: &mut Vec<PathBuf>| -> Result<()> {
         write_mod_items(mod_data, game_dir)?;
         starting_inventory_write_table(
-            &mod_staging(game_dir, &mod_data.id).join(&mod_data.id),
+            &mod_data.staging_in(game_dir).join(&mod_data.id),
             &mod_data.id,
             &sources.starting_inventory,
         )?;
@@ -878,7 +914,7 @@ pub(super) fn prune_stale_exported_paks(
     let previous: Vec<String> = std::fs::read_to_string(&record)
         .map(|t| t.lines().map(str::to_owned).collect())
         .unwrap_or_default();
-    let folder = mod_folder(game_dir, &mod_data.id);
+    let folder = mod_data.folder_in(game_dir);
     let mut current: Vec<String> = exported
         .iter()
         .filter_map(|p| {
@@ -934,7 +970,7 @@ fn record_exported_paks(
     let record = config_dir
         .join("exported-paks")
         .join(format!("{}.txt", mod_data.id));
-    let folder = mod_folder(game_dir, &mod_data.id);
+    let folder = mod_data.folder_in(game_dir);
     let mut current: Vec<String> = std::fs::read_to_string(&record)
         .map(|t| t.lines().map(str::to_owned).collect())
         .unwrap_or_default();
@@ -973,7 +1009,7 @@ fn stale_pak_rescue(mod_data: &ModData, rel: &str, target: &Path) -> Option<(usi
         let represented = if in_data {
             represented_data_entry(&name, &entry.data, &origins, &stem)
         } else {
-            generated_loc_name(mod_data, &name)
+            represented_loc_entry(mod_data, None, &name, &entry.data)
                 || (name
                     .get(.."dialog/".len())
                     .is_some_and(|p| p.eq_ignore_ascii_case("dialog/"))
@@ -1021,7 +1057,7 @@ fn stale_export_target(folder: &Path, rel: &str) -> Option<PathBuf> {
 /// preserves them byte-for-byte (other entries, extra cells,
 /// comments, row order) instead of regenerating.
 fn preserved_localization(mod_data: &ModData, game_dir: &str) -> Vec<(Language, PathBuf)> {
-    let local = mod_local_dir(game_dir, &mod_data.id);
+    let local = mod_data.local_dir_in(game_dir);
     let mut preserved = Vec::new();
     for (lang, entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
         let folder = existing_child_ci(&local, &format!("{}_xml", lang.pak_stem()));
@@ -1035,12 +1071,18 @@ fn preserved_localization(mod_data: &ModData, game_dir: &str) -> Vec<(Language, 
         let Ok(pak_entries) = read_entries(&existing) else {
             continue;
         };
-        let mut sorted = pak_entries;
-        sorted.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut union = std::collections::BTreeMap::new();
-        for entry in &sorted {
-            union.extend(parse_table(&entry.data));
+        if has_duplicate_keys(pak_entries.iter().map(|e| e.data.as_slice())) {
+            // Same keys in several files: regenerate once
+            // instead of preserving the duplication.
+            continue;
         }
+        let union: std::collections::BTreeMap<String, String> = merge_table_entries(
+            pak_entries
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.data.as_slice())),
+        )
+        .into_iter()
+        .collect();
         let model: std::collections::BTreeMap<_, _> = entries.iter().collect();
         let model: std::collections::BTreeMap<String, String> = model
             .into_iter()
@@ -1058,30 +1100,23 @@ fn write_mod_localization(
     game_dir: &str,
     localization: &[LocSource],
 ) -> Result<()> {
-    let local = mod_local_dir(game_dir, &mod_data.id);
+    let local = mod_data.local_dir_in(game_dir);
     for loc in localization.iter().filter(|l| l.preserved.is_none()) {
         let lang = &loc.lang;
         let Some(entries) = mod_data.localizations.get(lang).filter(|e| !e.is_empty()) else {
             continue;
         };
         let dir = existing_child_ci(&local, &format!("{}_xml", lang.pak_stem()));
+        // One file, items-style name: writing the
+        // `<language>_xml__<modid>.xml` twin as well
+        // duplicated every key in the pak.
         write_table(entries, &dir.join(format!("text__{}.xml", mod_data.id)))?;
-        // game >= 1.3 inner name: <language>_xml__<modid>.xml
-        // (legacy text__<modid>.xml kept for older versions)
-        write_table(
-            entries,
-            &dir.join(format!(
-                "{}_xml__{}.xml",
-                lang.pak_stem().to_lowercase(),
-                mod_data.id
-            )),
-        )?;
     }
     Ok(())
 }
 
 fn create_mod_paks(mod_data: &ModData, game_dir: &str, exported: &mut Vec<PathBuf>) -> Result<()> {
-    let stage_root = mod_staging(game_dir, &mod_data.id);
+    let stage_root = mod_data.staging_in(game_dir);
     // Staging is ModForge-owned: a symlinked stage dir is never a
     // legitimate setup, and packing through it would pull outside
     // files into the pak. Plain dirs only.
@@ -1095,7 +1130,7 @@ fn create_mod_paks(mod_data: &ModData, game_dir: &str, exported: &mut Vec<PathBu
             continue;
         }
         let stem = os_string(stage_dir.file_name());
-        let dest = mod_data_dir(game_dir, &mod_data.id).join(format!("{stem}.pak"));
+        let dest = mod_data.data_dir_in(game_dir).join(format!("{stem}.pak"));
         let origins = represented_origins(mod_data, &stem);
         let dest = write_pak_carrying(&dest, entries, &|name, data| {
             represented_data_entry(name, data, &origins, &stem)
@@ -1121,7 +1156,7 @@ fn pack_localization(
     localization: &[LocSource],
     exported: &mut Vec<PathBuf>,
 ) -> Result<()> {
-    let local = mod_local_dir(game_dir, &mod_data.id);
+    let local = mod_data.local_dir_in(game_dir);
     // only languages this mod actually has entries for (the
     // shared discovery); other Localization/<Lang>_xml
     // folders may be the user's own sources
@@ -1129,12 +1164,22 @@ fn pack_localization(
         let lang = loc.lang;
         let folder = existing_child_ci(&local, &format!("{}_xml", lang.pak_stem()));
         if folder.is_dir() {
-            let entries = folder_entries(&folder, |_| true)?;
+            // Loose duplicates of the model (hand-named table
+            // beside the generated one) stay loose, not packed
+            // as a second copy of every key.
+            let generated = format!("text__{}.xml", mod_data.id);
+            let entries: PakEntries = folder_entries(&folder, |_| true)?
+                .into_iter()
+                .filter(|(name, data)| {
+                    name.rsplit('/').next().unwrap_or(name) == generated
+                        || !represented_loc_entry(mod_data, Some(lang), name, data)
+                })
+                .collect();
             let dest = loc.dest.clone();
             // Other entries already in the pak carry forward;
             // only the generated tables are regenerated.
-            let dest = write_pak_carrying(&dest, entries, &|name, _| {
-                generated_loc_name(mod_data, name)
+            let dest = write_pak_carrying(&dest, entries, &|name, data| {
+                represented_loc_entry(mod_data, Some(lang), name, data)
             })?;
             exported.push(dest);
             // Remove only the generated tables; user files in the
@@ -1256,7 +1301,7 @@ fn pack_loose_data(
     loose: &LooseData,
     exported: &mut Vec<PathBuf>,
 ) -> Result<()> {
-    let data = mod_data_dir(game_dir, &mod_data.id);
+    let data = mod_data.data_dir_in(game_dir);
     let (dest, files) = match loose {
         LooseData::None => return Ok(()),
         // Already packed by an earlier export (loose sources are

@@ -3,11 +3,11 @@
 use super::{
     bump_version, card, cfg, check_mod_items, danger_button, dropped_files,
     export_mod_with_options, filled_frame, form_row, generate_mod_id, is_user_mod, load_mod,
-    load_prompt, loading_prompt, manifest_lossy_warnings, mod_folder, mod_id_valid, mods_dir,
-    muted_label, muted_small, open_in_file_manager, page_header, pak_fingerprint, primary_button,
-    search_field, section_label, trash_list, trash_move, trash_restore, write_manifest, App,
-    ConfirmAction, ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm,
-    ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
+    load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label,
+    muted_small, open_in_file_manager, page_header, pak_fingerprint, primary_button, search_field,
+    section_label, trash_list, trash_move, trash_restore, write_manifest, App, ConfirmAction,
+    ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal,
+    Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -433,10 +433,11 @@ impl App {
             }
             if ui.button(self.t("ui_open_folder")).clicked() {
                 let forge = self.forge();
-                let folder = mod_folder(
-                    &forge.user_config.game_dir,
-                    forge.mods.get(index).map_or("", |m| &m.id),
-                );
+                let folder = forge
+                    .mods
+                    .get(index)
+                    .map(|m| m.folder_in(&forge.user_config.game_dir))
+                    .unwrap_or_default();
                 open_in_file_manager(&folder);
             }
             if ui.button(self.t("ui_back")).clicked() {
@@ -557,7 +558,7 @@ impl App {
             let manifest_result = write_manifest(&forge.user_config.game_dir, &candidate);
             let manifest_ok = manifest_result.is_ok();
             let lossy = manifest_result.unwrap_or_default();
-            let folder = mod_folder(&forge.user_config.game_dir, &candidate.id);
+            let folder = candidate.folder_in(&forge.user_config.game_dir);
             let cfg_result = cfg::save_mod_config(&folder, &candidate.id, &candidate.config);
             let ok = manifest_ok && cfg_result.is_ok();
             (
@@ -750,7 +751,7 @@ impl App {
                 return;
             }
         }
-        if let Err(e) = cfg::save_mod_config(&mod_folder(&game_dir, &m.id), &m.id, &m.config) {
+        if let Err(e) = cfg::save_mod_config(&m.folder_in(&game_dir), &m.id, &m.config) {
             self.error(format!("Export aborted, mod.cfg not written: {e}"));
             return;
         }
@@ -770,7 +771,7 @@ impl App {
         let snapshot = self.unexported_snapshot(&m.id);
         self.spawn_job("ui_loading", move |tx| {
             // roadmap: automatic version bump when the build changes
-            let folder = mod_folder(&game_dir, &m.id);
+            let folder = m.folder_in(&game_dir);
             // Merged loose files first; a copy failure aborts the
             // export (rolled back) instead of silently shipping a
             // half-merged mod.
@@ -828,7 +829,13 @@ impl App {
         if self.busy.is_some() {
             return;
         }
-        let Some(id) = self.forge().mods.get(index).map(|m| m.id.clone()) else {
+        let game_dir = self.forge().user_config.game_dir.clone();
+        let Some((id, folder)) = self
+            .forge()
+            .mods
+            .get(index)
+            .map(|m| (m.id.clone(), m.folder_in(&game_dir)))
+        else {
             return;
         };
         // Worker thread: trash_move is a rename on the same
@@ -837,7 +844,6 @@ impl App {
         // Windows) — that must not stall the frame. Completion
         // (list removal, navigation) happens in poll_jobs.
         let forge = self.forge();
-        let folder = mod_folder(&forge.user_config.game_dir, &id);
         let mods_root = mods_dir(&forge.user_config.game_dir);
         let trash_root = forge.config_dir.join("Trash");
         self.spawn_job("ui_loading", move |tx| {

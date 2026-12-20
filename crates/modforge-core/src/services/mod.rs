@@ -947,6 +947,132 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Editing the modid (zfast_forward_r3 -> zfast_forward,
+    /// as forced by the old digit ban) must not orphan the
+    /// loaded folder: save/export used to resolve the folder
+    /// by the *new* id, creating a fresh empty folder and
+    /// exporting only in-memory represented content there —
+    /// Data pak and mod.xml left behind, localization
+    /// regenerated, empty mod.cfg invented.
+    #[test]
+    fn export_after_modid_rename_keeps_original_folder() {
+        let (dir, game) = game_fixture("export-rename-id");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/zfast_forward_r3");
+        std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("Localization")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>zfast_forward_r3</name><modid>zfast_forward_r3</modid><version>1.1</version></info></kcd_mod>",
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("mod.xml"), "<url>example</url>").unwrap();
+        crate::pak::write_pak(
+            &mod_dir.join("Data/zfast_forward_r3.pak"),
+            &[
+                (
+                    "Scripts/Startup/fastforward.lua".into(),
+                    b"FastForwardStart()".to_vec(),
+                ),
+                (
+                    "Libs/Config/fastForwardProfile.xml".into(),
+                    br#"<profile><actionmap name="fast_forward"><action consoleCmd="1" name="FastForwardStart"/></actionmap></profile>"#.to_vec(),
+                ),
+            ],
+        )
+        .unwrap();
+        crate::pak::write_pak(
+            &mod_dir.join("Localization/English_xml.pak"),
+            &[(
+                "text_fastforward.xml".into(),
+                b"<Table><Row><Cell>ui_fast_forward_start</Cell><Cell>Fast-forwarding time</Cell><Cell>Fast-forwarding time</Cell></Row></Table>".to_vec(),
+            )],
+        )
+        .unwrap();
+        let data_before = std::fs::read(mod_dir.join("Data/zfast_forward_r3.pak")).unwrap();
+        let loc_before = std::fs::read(mod_dir.join("Localization/English_xml.pak")).unwrap();
+
+        let mut m = load_mod(&mod_dir).unwrap();
+        m.id = "zfast_forward".into();
+        // Export preview must already point at the real folder.
+        let plan = export_plan(&m, game.to_str().unwrap(), &config);
+        assert!(
+            plan.writes.iter().all(|p| p.starts_with(&mod_dir)),
+            "plan writes outside original folder: {:?}",
+            plan.writes
+        );
+        // GUI sequence: manifest, mod.cfg, export.
+        write_manifest(game.to_str().unwrap(), &m).unwrap();
+        crate::cfg::save_mod_config(&m.folder_in(game.to_str().unwrap()), &m.id, &m.config)
+            .unwrap();
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+
+        assert!(
+            !game.join("Mods/zfast_forward").exists(),
+            "rename created a fresh folder"
+        );
+        assert_eq!(
+            std::fs::read(mod_dir.join("Data/zfast_forward_r3.pak")).unwrap(),
+            data_before,
+            "Data pak lost/changed"
+        );
+        assert_eq!(
+            std::fs::read(mod_dir.join("Localization/English_xml.pak")).unwrap(),
+            loc_before,
+            "localization pak regenerated instead of preserved"
+        );
+        assert!(mod_dir.join("mod.xml").exists(), "mod.xml lost");
+        assert!(!mod_dir.join("mod.cfg").exists(), "empty mod.cfg invented");
+        let manifest = std::fs::read_to_string(mod_dir.join("mod.manifest")).unwrap();
+        assert!(
+            manifest.contains("<modid>zfast_forward</modid>"),
+            "{manifest}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Localization duplicated across files in one pak
+    /// (hand-named + both generated spellings) loads once
+    /// (text__<mod> wins) and exports once.
+    #[test]
+    fn localization_duplicates_dedupe_on_load_and_export() {
+        let (dir, game) = game_fixture("loc-dedupe");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Localization")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>My</name><modid>my_mod</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        let table = |v: &str| {
+            format!("<Table><Row><Cell>xx_dup</Cell><Cell/><Cell>{v}</Cell></Row></Table>")
+                .into_bytes()
+        };
+        crate::pak::write_pak(
+            &mod_dir.join("Localization/English_xml.pak"),
+            &[
+                ("text_hand.xml".into(), table("hand")),
+                ("english_xml__my_mod.xml".into(), table("twin")),
+                ("text__my_mod.xml".into(), table("items")),
+            ],
+        )
+        .unwrap();
+        let m = load_mod(&mod_dir).unwrap();
+        assert_eq!(m.localizations[&Language::ENGLISH].len(), 1);
+        assert_eq!(m.localizations[&Language::ENGLISH]["xx_dup"], "items");
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        let entries = read_entries(&mod_dir.join("Localization/English_xml.pak")).unwrap();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].name, "text__my_mod.xml");
+        assert!(
+            String::from_utf8_lossy(&entries[0].data).contains("items"),
+            "{}",
+            String::from_utf8_lossy(&entries[0].data)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Load -> export must not lose anything the model does
     /// not represent: split DDS, audio, .mtl/.adb/.ent/.lua,
     /// unknown entries in a staged pak, other localization
@@ -1062,8 +1188,9 @@ mod tests {
             assert!(voice_names.contains(&name), "{name} in {voice_names:?}");
         }
 
-        // Edited localization: generated tables regenerate,
-        // other entries still carry.
+        // Edited localization: keys regenerate once in
+        // text__<mod>.xml (other.xml's keys consolidate into
+        // it, not duplicated); non-table entries carry.
         m.localizations
             .get_mut(&Language::ENGLISH)
             .unwrap()
@@ -1071,11 +1198,12 @@ mod tests {
         export_mod(&m, game.to_str().unwrap(), &config).unwrap();
         let loc = read_entries(&mod_dir.join("Localization/English_xml.pak")).unwrap();
         let loc_names: Vec<&str> = loc.iter().map(|e| e.name.as_str()).collect();
-        assert!(loc_names.contains(&"other.xml"), "{loc_names:?}");
+        assert!(!loc_names.contains(&"other.xml"), "{loc_names:?}");
         assert!(loc_names.contains(&"notes.txt"), "{loc_names:?}");
         let generated = loc.iter().find(|e| e.name == "text__my_mod.xml").unwrap();
         assert!(
-            String::from_utf8_lossy(&generated.data).contains("v1-edited"),
+            String::from_utf8_lossy(&generated.data).contains("v1-edited")
+                && String::from_utf8_lossy(&generated.data).contains("k3"),
             "{}",
             String::from_utf8_lossy(&generated.data)
         );

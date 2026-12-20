@@ -1,4 +1,4 @@
-use super::items::{output_file, sorted_dir_entries};
+use super::items::{output_file_in, sorted_dir_entries};
 use crate::error::Result;
 use crate::model::{Icon, ItemPath, ModData};
 use crate::pak::map_entries_parallel;
@@ -94,7 +94,7 @@ pub fn icon_rgba_by_id(
 
 pub(super) fn write_mod_icons(mod_data: &ModData, game_dir: &str) -> Result<()> {
     for icon in &mod_data.icons {
-        let out = output_file(game_dir, &icon.path, &mod_data.id);
+        let out = output_file_in(&mod_data.folder_in(game_dir), &icon.path, &mod_data.id);
         // Atomic (tmp+rename): a crash must not leave a truncated
         // icon staged for packing. Creates the parent itself.
         crate::util::write_atomic(&out, &icon.data)?;

@@ -1004,6 +1004,14 @@ pub struct ModData {
     /// unless the user explicitly confirms (pruning could
     /// delete the previously-good pak holding them).
     pub skipped_pak_entries: usize,
+    /// Folder this mod was loaded from, when it came from
+    /// disk. The folder is the mod's identity; `id` is
+    /// manifest metadata the user can edit. Resolving the
+    /// folder by a just-edited id created a fresh empty
+    /// folder and exported only represented content there,
+    /// orphaning the real Data pak/loose files. `None` for
+    /// new/merged mods not yet on disk.
+    pub source_folder: Option<std::path::PathBuf>,
 }
 
 impl ModData {
@@ -1039,6 +1047,43 @@ impl ModData {
         m.modifies_level = true;
         m.supports_game_versions = vec!["*".to_owned()];
         m
+    }
+    /// On-disk folder for save/export: the folder the mod
+    /// was loaded from while it still exists (an edited
+    /// `id` must not orphan it), else resolved by id.
+    #[must_use]
+    pub fn folder_in(&self, game_dir: &str) -> std::path::PathBuf {
+        // Only an installed mod's folder is identity: a mod
+        // imported from elsewhere exports into Mods/ as
+        // before, not back into the import source.
+        let installed = self.source_folder.as_ref().is_some_and(|folder| {
+            folder.is_dir()
+                && folder.parent().is_some_and(|parent| {
+                    let root = crate::paths::mods_dir(game_dir);
+                    parent == root
+                        || parent
+                            .canonicalize()
+                            .ok()
+                            .zip(root.canonicalize().ok())
+                            .is_some_and(|(parent, root)| parent == root)
+                })
+        });
+        match &self.source_folder {
+            Some(folder) if installed => folder.clone(),
+            _ => crate::paths::mod_folder(game_dir, &self.id),
+        }
+    }
+    #[must_use]
+    pub fn data_dir_in(&self, game_dir: &str) -> std::path::PathBuf {
+        crate::paths::existing_child_ci(&self.folder_in(game_dir), "Data")
+    }
+    #[must_use]
+    pub fn local_dir_in(&self, game_dir: &str) -> std::path::PathBuf {
+        crate::paths::existing_child_ci(&self.folder_in(game_dir), "Localization")
+    }
+    #[must_use]
+    pub fn staging_in(&self, game_dir: &str) -> std::path::PathBuf {
+        self.data_dir_in(game_dir).join("_stage")
     }
     pub fn add_item(&mut self, item: ModItem) {
         // Same class+id already present: update it (re-adding an edited
