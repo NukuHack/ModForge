@@ -498,13 +498,27 @@ pub struct ItemHistoryEntry {
 /// One unified navigation-history entry: page + Browser
 /// kind/view + selected item (when on Items/Storm). Covers
 /// every page, in-memory only, cleared on close.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct NavEntry {
     pub page: Page,
     pub kind: BrowserKind,
     pub view: BrowserView,
     pub item: Option<ItemHistoryEntry>,
+    /// Page scroll offset when this entry was left;
+    /// restored on history back/forward (Mods list keeps
+    /// its place). Not part of location identity.
+    pub scroll: f32,
 }
+
+impl PartialEq for NavEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.page == other.page
+            && self.kind == other.kind
+            && self.view == other.view
+            && self.item == other.item
+    }
+}
+impl Eq for NavEntry {}
 
 /// Whether the KCD2-running warning still has to be asked about
 /// before an export/install. Passed as a parameter (not stored on
@@ -710,6 +724,14 @@ pub struct App {
     /// Suppress recording while applying a history entry or
     /// while navigate() composes a kind switch + page switch.
     pub nav_suppress: bool,
+    /// Last rendered page scroll offset (the shared page
+    /// ScrollArea), captured into the current history
+    /// entry when leaving it.
+    pub page_scroll_offset: f32,
+    /// Scroll offset to re-apply after a history jump,
+    /// with frames remaining (content height can settle
+    /// over a few frames, clamping a one-shot restore).
+    pub pending_scroll_restore: Option<(f32, u8)>,
     /// Icon textures by (source, icon id); `None` is a cached miss, so
     /// items without art do not rescan every icon on every frame.
     pub icon_cache: std::collections::HashMap<
@@ -898,6 +920,8 @@ impl App {
             nav_history: Vec::new(),
             nav_history_pos: None,
             nav_suppress: false,
+            page_scroll_offset: 0.0,
+            pending_scroll_restore: None,
             icon_cache: Default::default(),
             items_generation: 0,
             filter_cache: None,
@@ -1330,6 +1354,7 @@ impl App {
             page: self.page,
             kind: self.browser.kind,
             view: self.browser.view,
+            scroll: self.page_scroll_offset,
             item: self.selected_item.as_ref().map(|item| ItemHistoryEntry {
                 mod_id: self.item_source.and_then(|i| {
                     self.forge
@@ -1349,12 +1374,31 @@ impl App {
         if self.nav_suppress {
             return;
         }
-        let entry = self.nav_snapshot();
+        let mut entry = self.nav_snapshot();
         if let Some(pos) = self.nav_history_pos {
             if self.nav_history.get(pos) == Some(&entry) {
+                // Same location: keep its scroll current.
+                if let Some(current) = self.nav_history.get_mut(pos) {
+                    current.scroll = self.page_scroll_offset;
+                }
                 return;
             }
+            // Leaving the current entry: remember where it
+            // was scrolled to, for history back.
+            if let Some(current) = self.nav_history.get_mut(pos) {
+                current.scroll = self.page_scroll_offset;
+            }
+            let previous = self.nav_history.get(pos).cloned();
             self.nav_history.truncate(pos + 1);
+            // A new page/kind starts at the top; selecting
+            // another item in the same view keeps the place.
+            let same_view = previous.is_some_and(|p| {
+                p.page == entry.page && p.kind == entry.kind && p.view == entry.view
+            });
+            if !same_view {
+                entry.scroll = 0.0;
+                self.pending_scroll_restore = Some((0.0, 10));
+            }
         }
         if self.nav_history.last() != Some(&entry) {
             self.nav_history.push(entry);
@@ -1382,6 +1426,10 @@ impl App {
         let Some(current) = self.nav_history_pos else {
             return;
         };
+        // Leaving this entry: remember its scroll place.
+        if let Some(entry) = self.nav_history.get_mut(current) {
+            entry.scroll = self.page_scroll_offset;
+        }
         let mut pos = current as isize + delta;
         while pos >= 0 && (pos as usize) < self.nav_history.len() {
             let entry = self.nav_history[pos as usize].clone();
@@ -1409,6 +1457,7 @@ impl App {
                     }
                     self.nav_suppress = false;
                     self.nav_history_pos = Some(pos as usize);
+                    self.pending_scroll_restore = Some((entry.scroll, 10));
                     return;
                 }
             }
@@ -1434,6 +1483,16 @@ impl App {
             let body = self.t("ui_discard_changes_confirm");
             let action = ConfirmAction::DiscardAndGo(self.source_page);
             self.confirm(title, body, action);
+        } else if self.can_nav_back()
+            && self
+                .nav_history_pos
+                .and_then(|pos| pos.checked_sub(1))
+                .and_then(|pos| self.nav_history.get(pos))
+                .is_some_and(|entry| entry.page == self.source_page)
+        {
+            // In-page Back to where history came from is a
+            // history step: scroll place is restored.
+            self.navigate_history(-1);
         } else {
             let target = self.source_page;
             self.navigate(target);
@@ -2902,10 +2961,25 @@ impl App {
             .show(ui, |ui| {
                 self.page_width = ui.available_width();
                 self.page_height = ui.available_height();
-                egui::ScrollArea::vertical()
+                let mut page_scroll = egui::ScrollArea::vertical()
                     .id_salt("page")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.page_ui(ui));
+                    .auto_shrink([false, false]);
+                if let Some((offset, _)) = self.pending_scroll_restore {
+                    page_scroll = page_scroll.vertical_scroll_offset(offset);
+                }
+                let page_output = page_scroll.show(ui, |ui| self.page_ui(ui));
+                self.page_scroll_offset = page_output.state.clamped_offset().y;
+                if let Some((offset, frames)) = self.pending_scroll_restore {
+                    // Re-apply for a few frames: content
+                    // height can settle after the jump and
+                    // clamp a one-shot restore.
+                    self.pending_scroll_restore =
+                        if frames <= 1 || (self.page_scroll_offset - offset).abs() < 0.5 {
+                            None
+                        } else {
+                            Some((offset, frames - 1))
+                        };
+                }
             });
         self.toasts_ui(&ctx);
         self.modal_ui(&ctx);

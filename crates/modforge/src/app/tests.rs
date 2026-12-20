@@ -1041,6 +1041,34 @@ mod smoke_tests {
     }
 
     #[test]
+    fn nav_history_restores_scroll_position() {
+        let mut app = test_app();
+        app.record_nav(); // initial Home
+        app.navigate(Page::Mods);
+        // Scrolled down the Mods list, then open a mod edit.
+        app.page_scroll_offset = 640.0;
+        app.navigate(Page::ModEdit);
+        assert_eq!(app.pending_scroll_restore, Some((0.0, 10)));
+        app.page_scroll_offset = 120.0;
+        // History back returns to Mods at its scroll place;
+        // forward returns to the edit page at its place.
+        app.navigate_history(-1);
+        assert_eq!(app.page, Page::Mods);
+        assert_eq!(app.pending_scroll_restore, Some((640.0, 10)));
+        app.page_scroll_offset = 640.0;
+        app.navigate_history(1);
+        assert_eq!(app.page, Page::ModEdit);
+        assert_eq!(app.pending_scroll_restore, Some((120.0, 10)));
+        // In-page Back to the history source is a history
+        // step too (Mods example), not a fresh navigation.
+        app.source_page = Page::Mods;
+        app.navigate_back();
+        assert_eq!(app.page, Page::Mods);
+        assert_eq!(app.pending_scroll_restore, Some((640.0, 10)));
+        assert!(app.can_nav_forward());
+    }
+
+    #[test]
     fn pages_render_populated() {
         for page in Page::ALL {
             let mut app = populated_app();
