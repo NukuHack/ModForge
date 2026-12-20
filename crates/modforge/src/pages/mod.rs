@@ -1015,10 +1015,6 @@ pub struct MergeState {
     /// Side-by-side .adb diff: also list auto-merged entries
     /// (default: conflicts only, auto count is in the header).
     pub adb_show_auto: bool,
-    /// Side-by-side .adb diff: deletions/absences are listed
-    /// by default (every one, with its reason); this hides
-    /// the list only when the user explicitly unchecks it.
-    pub adb_hide_deletions: bool,
     /// Cached .adb entry row heights per diff (key hashes
     /// titles/summaries/columns), so virtualization offsets
     /// do not re-layout hundreds of token galleys per frame.

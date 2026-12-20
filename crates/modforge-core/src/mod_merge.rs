@@ -141,11 +141,10 @@ pub struct AdbEntryDiff {
     pub sides: Vec<AdbSide>,
 }
 
-/// Why an entry/attribute is missing from one mod. Every
-/// deletion/absence in a smart `.adb` merge is recorded
-/// explicitly (merge view + provenance), never silently
-/// hidden — including absences in entries all present mods
-/// agreed on, which otherwise would not be listed at all.
+/// Why an entry/attribute is missing from one mod.
+/// Deletions show as red tokens in the merge view;
+/// absences (older base, not deletions) are only counted
+/// in provenance — listing ~1k of them buried the view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdbDeletionKind {
     /// Attribute present in vanilla, removed by this mod.
@@ -153,15 +152,16 @@ pub enum AdbDeletionKind {
     /// Entry/attribute absent in this mod, present in
     /// vanilla and/or other mods. Absence is not treated
     /// as a deletion (older base), so the merged file
-    /// keeps it — but it is still listed with the reason.
+    /// keeps it.
     Absent {
         in_vanilla: bool,
         present_in: Vec<usize>,
     },
 }
 
-/// One explicit deletion/absence record for the merge view
-/// and `merge-provenance.txt`.
+/// One deletion/absence record; counted in
+/// `merge-provenance.txt`, deletions also visible as red
+/// tokens in the merge view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdbDeletion {
     /// Entry title, e.g. `Group Door fragment guid:{1}` or
@@ -175,49 +175,8 @@ pub struct AdbDeletion {
     pub merged_deleted: bool,
 }
 
-impl AdbDeletion {
-    /// Human-readable reason + outcome, with mod indices
-    /// resolved through `label`.
-    pub fn describe(&self, label: impl Fn(usize) -> String) -> String {
-        let who = label(self.mod_index);
-        match &self.kind {
-            AdbDeletionKind::AttributeRemoved { vanilla_value } => format!(
-                "{}: attribute removed by {who} (vanilla value {vanilla_value:?}); merged: {}",
-                self.title,
-                if self.merged_deleted {
-                    "deleted"
-                } else {
-                    "kept (another side or your pick wins)"
-                }
-            ),
-            AdbDeletionKind::Absent {
-                in_vanilla,
-                present_in,
-            } => {
-                let present: Vec<String> = present_in.iter().map(|mi| label(*mi)).collect();
-                let present = if present.is_empty() {
-                    "no other mod".to_owned()
-                } else {
-                    present.join(", ")
-                };
-                if *in_vanilla {
-                    format!(
-                        "{}: absent in {who} but present in vanilla (and {present}); \
-                         absence is not treated as a deletion (older base?) — merged keeps it",
-                        self.title
-                    )
-                } else {
-                    format!(
-                        "{}: absent in {who}, present in {present} (not in vanilla); merged keeps it",
-                        self.title
-                    )
-                }
-            }
-        }
-    }
-}
-
-/// Per-file `.adb` 3-way diff: vanilla | mod A | mod B | …
+/// Per-file `.adb` 3-way diff: one column per mod,
+/// tokens coloured against vanilla (no vanilla column).
 #[derive(Debug, Clone)]
 pub struct AdbFileDiff {
     /// Destination path in the merged mod, `/` separators.
@@ -225,7 +184,7 @@ pub struct AdbFileDiff {
     /// A vanilla copy was found in the game Data folder/paks.
     pub vanilla_found: bool,
     pub entries: Vec<AdbEntryDiff>,
-    /// Every deletion/absence, each with its reason.
+    /// Deletion/absence records (provenance count).
     pub deletions: Vec<AdbDeletion>,
     /// Entries every mod agreed on (not listed).
     pub agreed: usize,
@@ -1419,18 +1378,15 @@ fn run<S: std::hash::BuildHasher>(
                                 "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
                             ));
                         }
+                        // Deletions/absences: count only in
+                        // provenance. Real deletions show as
+                        // red tokens in the merge view; listing
+                        // every absence (older-base mods lack
+                        // ~1k entries) buried the useful lines.
                         let n_deletions = diff.deletions.len();
-                        // Every deletion/absence in provenance,
-                        // each with its reason and outcome.
-                        for deletion in &diff.deletions {
-                            r.loose_notes.push(format!(
-                                "adb deletion: {dest_s} — {}",
-                                deletion.describe(|mi| mods[mi].id.clone())
-                            ));
-                        }
                         r.adb_diffs.push(diff);
                         r.loose_notes.push(format!(
-                            "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked, {n_deletions} deletion(s)/absence(s) listed above)",
+                            "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked, {n_deletions} deletion(s)/absence(s))",
                             dbs.iter()
                                 .map(|(mi, _)| mods[*mi].id.as_str())
                                 .collect::<Vec<_>>()

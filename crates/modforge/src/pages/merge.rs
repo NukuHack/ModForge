@@ -29,23 +29,19 @@ const ADB_COL_W: f32 = 320.0;
 const ADB_COL_NARROW_W: f32 = 168.0;
 const ADB_COL_GAP: f32 = 10.0;
 
-/// One column of the `.adb` side-by-side view. `mod_index`
-/// `None` is the vanilla column. A mod that does not ship
-/// the file at all gets no column.
+/// One column of the `.adb` side-by-side view: one mod.
+/// There is no vanilla column — each mod's tokens are
+/// coloured against vanilla instead (grey unchanged, green
+/// added, red deleted, blue changed), which says the same
+/// thing in less space. A mod that does not ship the file
+/// at all gets no column.
 struct AdbColumn {
-    mod_index: Option<usize>,
+    mod_index: usize,
     width: f32,
 }
 
 fn adb_columns(diff: &mm::AdbFileDiff, label_count: usize) -> Vec<AdbColumn> {
-    let mut columns = vec![AdbColumn {
-        mod_index: None,
-        width: if diff.vanilla_found {
-            ADB_COL_W
-        } else {
-            ADB_COL_NARROW_W
-        },
-    }];
+    let mut columns = Vec::new();
     for mi in 0..label_count {
         let mut present = false;
         let mut changed = false;
@@ -59,7 +55,7 @@ fn adb_columns(diff: &mm::AdbFileDiff, label_count: usize) -> Vec<AdbColumn> {
         }
         if present {
             columns.push(AdbColumn {
-                mod_index: Some(mi),
+                mod_index: mi,
                 width: if changed { ADB_COL_W } else { ADB_COL_NARROW_W },
             });
         }
@@ -75,17 +71,11 @@ fn adb_wrapped_lines(text: &str, width: f32, char_w: f32) -> usize {
     text.chars().count().max(1).div_ceil(chars_per_line)
 }
 
-/// Explicit absence note for a mod column with no side.
+/// Short absence note for a mod column with no side.
+/// Absence is not a deletion (older base); the merged file
+/// keeps the entry, so one line is all it earns.
 fn adb_absent_note(label: &str) -> String {
-    format!(
-        "\u{2715} absent in {label} \u{2014} entry not in this mod (older base?); \
-         absence is not a deletion, merged keeps it"
-    )
-}
-
-/// Explicit deletion note for a removed attribute side.
-fn adb_removed_note(label: &str) -> String {
-    format!("\u{2715} deleted \u{2014} attribute removed by {label}")
+    format!("\u{2715} absent in {label}")
 }
 
 /// Row height estimate for virtualization offsets: title +
@@ -98,7 +88,7 @@ fn adb_entry_height(
     entry: &mm::AdbEntryDiff,
     columns: &[AdbColumn],
     labels: &[String],
-    token_height: &mut impl FnMut(&str, f32) -> f32,
+    token_height: &mut impl FnMut(Option<&str>, &mm::AdbSide, f32) -> f32,
 ) -> f32 {
     const SPACING: f32 = 8.0; // style item_spacing.y
     const HEADER_LINE: f32 = 22.0;
@@ -110,40 +100,25 @@ fn adb_entry_height(
         let inner = column.width - 16.0;
         // Frame inner margin (6 top + 6 bottom).
         let mut cell = 12.0;
-        match column.mod_index {
-            None => {
-                cell += HEADER_LINE + SPACING;
-                cell += match &entry.vanilla {
-                    Some(summary) => token_height(summary, column.width),
-                    None => NOTE_LINE * 2.0,
-                };
-            }
-            Some(mi) => {
-                let label = labels.get(mi).map_or("?", String::as_str);
-                let side = entry.sides.iter().find(|side| side.mod_index == mi);
-                let badge = side.map_or("", |side| side.change.label());
-                let header_lines =
-                    adb_wrapped_lines(&format!("{label} {badge}"), inner, 7.5).max(1);
-                cell += header_lines as f32 * HEADER_LINE + SPACING;
-                match side {
-                    None => {
-                        cell += adb_wrapped_lines(&adb_absent_note(label), inner, 6.8) as f32
-                            * NOTE_LINE;
-                    }
-                    Some(side) => {
-                        // Keep radio.
-                        cell += 22.0 + SPACING;
-                        cell += match side.change {
-                            AdbChange::Unchanged => NOTE_LINE,
-                            AdbChange::Removed => {
-                                adb_wrapped_lines(&adb_removed_note(label), inner, 6.8) as f32
-                                    * NOTE_LINE
-                                    + SPACING
-                                    + token_height(&side.summary, column.width)
-                            }
-                            _ => token_height(&side.summary, column.width),
-                        };
-                    }
+        {
+            let mi = column.mod_index;
+            let label = labels.get(mi).map_or("?", String::as_str);
+            let side = entry.sides.iter().find(|side| side.mod_index == mi);
+            let badge = side.map_or("", |side| side.change.label());
+            let header_lines = adb_wrapped_lines(&format!("{label} {badge}"), inner, 7.5).max(1);
+            cell += header_lines as f32 * HEADER_LINE + SPACING;
+            match side {
+                None => {
+                    cell +=
+                        adb_wrapped_lines(&adb_absent_note(label), inner, 6.8) as f32 * NOTE_LINE;
+                }
+                Some(side) => {
+                    // Keep radio.
+                    cell += 22.0 + SPACING;
+                    cell += match side.change {
+                        AdbChange::Unchanged => NOTE_LINE,
+                        _ => token_height(entry.vanilla.as_deref(), side, column.width),
+                    };
                 }
             }
         }
@@ -170,41 +145,245 @@ fn adb_visible_range(offsets: &[f32], view_min: f32, view_max: f32) -> (usize, u
     (first, last.max(first))
 }
 
-/// Height of one deletion/absence line of `chars` chars
-/// at `width` (reason text estimated, not formatted, so
-/// virtualization offsets stay cheap for 1k+ absences).
-fn adb_deletion_height(chars: usize, width: f32) -> f32 {
-    let chars_per_line = ((width / 6.8).floor().max(8.0)) as usize;
-    chars.max(1).div_ceil(chars_per_line) as f32 * 19.0 + 6.0
+/// How one token segment compares to vanilla.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdbTokenKind {
+    /// Identical to vanilla: grey.
+    Same,
+    /// Not in vanilla: green.
+    Added,
+    /// In vanilla, gone in this mod: red, struck through.
+    /// The deleted content itself is shown, in place.
+    Deleted,
+    /// Same key, different value: blue, shown old\u{2192}new.
+    Changed,
 }
 
-/// Token summary as one wrapping text job: tokens that
-/// differ from vanilla green, removed red, shared muted.
-/// One job wraps at token boundaries and breaks over-long
-/// tokens, instead of a row of tiny labels.
-fn adb_token_job(
+/// Diff key of a token: `Tags=x` \u{2192} `Tags`,
+/// `proc:Move(a=1)` \u{2192} `proc:Move`, `blend ExitTime=0
+/// \u{2026}` \u{2192} `blend`, a bare animation name is its
+/// own key. Deleted/added tokens sharing a key in the same
+/// gap are one changed value, not a delete plus an add.
+fn adb_token_key(token: &str) -> &str {
+    let head = token.split([' ', '(']).next().unwrap_or(token);
+    head.split('=').next().unwrap_or(head)
+}
+
+/// Split a changed token pair into grey common prefix/suffix
+/// around a blue old\u{2192}new middle, so only the value
+/// that actually changed stands out.
+fn adb_changed_segments(old: &str, new: &str) -> Vec<(String, AdbTokenKind)> {
+    let old_chars: Vec<char> = old.chars().collect();
+    let new_chars: Vec<char> = new.chars().collect();
+    let mut prefix = 0;
+    while prefix < old_chars.len().min(new_chars.len()) && old_chars[prefix] == new_chars[prefix] {
+        prefix += 1;
+    }
+    // Backtrack the prefix to just after the last '=' in
+    // the current value, so Duration=0.3\u{2192}0 colours
+    // the whole value, not ".3\u{2192}".
+    if let Some(eq) = old_chars[..prefix].iter().rposition(|c| *c == '=') {
+        let sep = old_chars[..prefix]
+            .iter()
+            .rposition(|c| matches!(c, ' ' | ',' | '('))
+            .map_or(0, |i| i + 1);
+        if eq >= sep && prefix > eq + 1 {
+            prefix = eq + 1;
+        }
+    }
+    let mut suffix = 0;
+    while suffix < (old_chars.len() - prefix).min(new_chars.len() - prefix)
+        && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let take = |chars: &[char]| chars.iter().collect::<String>();
+    let old_mid = take(&old_chars[prefix..old_chars.len() - suffix]);
+    let new_mid = take(&new_chars[prefix..new_chars.len() - suffix]);
+    let middle = match (old_mid.is_empty(), new_mid.is_empty()) {
+        (false, false) => format!("{old_mid}\u{2192}{new_mid}"),
+        (true, false) => new_mid,
+        (false, true) => format!("{old_mid}\u{2192}"),
+        (true, true) => String::new(),
+    };
+    let mut out = Vec::new();
+    if prefix > 0 {
+        out.push((take(&new_chars[..prefix]), AdbTokenKind::Same));
+    }
+    if !middle.is_empty() {
+        out.push((middle, AdbTokenKind::Changed));
+    }
+    if suffix > 0 {
+        out.push((
+            take(&new_chars[new_chars.len() - suffix..]),
+            AdbTokenKind::Same,
+        ));
+    }
+    out
+}
+
+/// Token-level diff of one mod side against vanilla, as
+/// coloured segments in display order: unchanged grey,
+/// added green, deleted red (vanilla content, in place),
+/// changed blue. Sequence-aligned (LCS), so repeated tokens
+/// (the many identical `blend \u{2026}`) match in order and
+/// a deletion lands where it was removed from.
+fn adb_diff_segments(
+    vanilla: Option<&str>,
     summary: &str,
-    vanilla_tokens: &[&str],
-    removed: bool,
-    width: f32,
-) -> egui::text::LayoutJob {
+    change: AdbChange,
+) -> Vec<Vec<(String, AdbTokenKind)>> {
+    fn tokens(text: &str) -> Vec<&str> {
+        if text.is_empty() {
+            Vec::new()
+        } else {
+            text.split(" \u{b7} ").collect()
+        }
+    }
+    if change == AdbChange::Removed {
+        // Show what was deleted: the vanilla tokens, red.
+        let gone = vanilla.unwrap_or(summary);
+        return tokens(gone)
+            .into_iter()
+            .map(|t| vec![(t.to_owned(), AdbTokenKind::Deleted)])
+            .collect();
+    }
+    let Some(vanilla) = vanilla else {
+        // No vanilla base: added entries are all green,
+        // anything else has nothing to diff against (grey).
+        let kind = if change == AdbChange::Added {
+            AdbTokenKind::Added
+        } else {
+            AdbTokenKind::Same
+        };
+        return tokens(summary)
+            .into_iter()
+            .map(|t| vec![(t.to_owned(), kind)])
+            .collect();
+    };
+    let old = tokens(vanilla);
+    let new = tokens(summary);
+    // LCS lengths; summaries are capped token lists, so the
+    // quadratic table stays tiny.
+    let mut lcs = vec![vec![0usize; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            lcs[i][j] = if old[i] == new[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    // One gap between matched tokens: pair deleted/added by
+    // key into changed values, the rest are pure
+    // deletions (red, first) and additions (green).
+    fn flush_gap(out: &mut Vec<Vec<(String, AdbTokenKind)>>, deleted: &[&str], added: &[&str]) {
+        let mut paired = vec![false; deleted.len()];
+        let mut changed: Vec<Option<usize>> = vec![None; added.len()];
+        for (ai, token) in added.iter().enumerate() {
+            if let Some(di) = deleted
+                .iter()
+                .enumerate()
+                .find(|(di, gone)| !paired[*di] && adb_token_key(gone) == adb_token_key(token))
+                .map(|(di, _)| di)
+            {
+                paired[di] = true;
+                changed[ai] = Some(di);
+            }
+        }
+        for (di, gone) in deleted.iter().enumerate() {
+            if !paired[di] {
+                out.push(vec![((*gone).to_owned(), AdbTokenKind::Deleted)]);
+            }
+        }
+        for (ai, token) in added.iter().enumerate() {
+            match changed[ai] {
+                Some(di) => out.push(adb_changed_segments(deleted[di], token)),
+                None => out.push(vec![((*token).to_owned(), AdbTokenKind::Added)]),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let (mut deleted, mut added) = (Vec::new(), Vec::new());
+    while i < old.len() && j < new.len() {
+        if old[i] == new[j] {
+            flush_gap(&mut out, &deleted, &added);
+            deleted.clear();
+            added.clear();
+            out.push(vec![(new[j].to_owned(), AdbTokenKind::Same)]);
+            i += 1;
+            j += 1;
+        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+            deleted.push(old[i]);
+            i += 1;
+        } else {
+            added.push(new[j]);
+            j += 1;
+        }
+    }
+    deleted.extend(&old[i..]);
+    added.extend(&new[j..]);
+    flush_gap(&mut out, &deleted, &added);
+    out
+}
+
+/// Insert zero-width break opportunities into words longer
+/// than ~40 chars, so wrapping breaks at token/word
+/// boundaries and only splits a word when it is really
+/// long (a GUID, a long path).
+fn adb_wrap_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = 0usize;
+    for ch in text.chars() {
+        out.push(ch);
+        if ch.is_whitespace() {
+            run = 0;
+        } else if matches!(ch, '(' | ',') {
+            // Natural break points inside proc tokens.
+            out.push('\u{200b}');
+            run = 0;
+        } else {
+            run += 1;
+            if run >= 40 {
+                out.push('\u{200b}');
+                run = 0;
+            }
+        }
+    }
+    out
+}
+
+/// One mod side as a wrapping text job, tokens coloured
+/// against vanilla (see [`adb_diff_segments`]). Wraps at
+/// token/word boundaries; only >40-char words break inside.
+fn adb_token_job(vanilla: Option<&str>, side: &mm::AdbSide, width: f32) -> egui::text::LayoutJob {
     use egui::text::{LayoutJob, TextFormat};
     let font = egui::FontId::monospace(13.0);
     let mut job = LayoutJob::default();
     job.wrap.max_width = (width - 20.0).max(60.0);
-    job.wrap.break_anywhere = true;
-    for (n, token) in summary.split(" · ").enumerate() {
+    job.wrap.break_anywhere = false;
+    for (n, token) in adb_diff_segments(vanilla, &side.summary, side.change)
+        .iter()
+        .enumerate()
+    {
         if n > 0 {
-            job.append(" · ", 0.0, TextFormat::simple(font.clone(), MUTED));
+            job.append(" \u{b7} ", 0.0, TextFormat::simple(font.clone(), MUTED));
         }
-        let color = if removed {
-            CFG_RED
-        } else if vanilla_tokens.contains(&token) {
-            MUTED
-        } else {
-            SUCCESS
-        };
-        job.append(token, 0.0, TextFormat::simple(font.clone(), color));
+        for (text, kind) in token {
+            let color = match kind {
+                AdbTokenKind::Same => MUTED,
+                AdbTokenKind::Added => SUCCESS,
+                AdbTokenKind::Deleted => CFG_RED,
+                AdbTokenKind::Changed => ACCENT,
+            };
+            let mut format = TextFormat::simple(font.clone(), color);
+            if *kind == AdbTokenKind::Deleted {
+                format.strikethrough = egui::Stroke::new(1.0, CFG_RED);
+            }
+            job.append(&adb_wrap_breaks(text), 0.0, format);
+        }
     }
     job
 }
@@ -659,7 +838,8 @@ impl App {
                 }
             });
             // .adb entries get the side-by-side 3-way view
-            // (vanilla | each mod); the rest keep diff hunks.
+            // (one column per mod, tokens coloured vs
+            // vanilla); the rest keep diff hunks.
             for diff in &plan.adb_diffs {
                 self.merge_adb_diff_ui(ui, diff, labels);
                 ui.add_space(6.0);
@@ -740,7 +920,8 @@ impl App {
     }
 
     /// Side-by-side 3-way view for one smart-merged `.adb`:
-    /// vanilla column plus one column per mod, per differing
+    /// one column per mod (tokens coloured against vanilla,
+    /// no vanilla column), per differing
     /// fragment/attribute entry. Auto-merged entries (only
     /// one distinct change vs vanilla) are counted and can be
     /// listed/overridden; conflicts need a Keep pick.
@@ -769,13 +950,6 @@ impl App {
                     );
                 }
                 cfg_badge(ui, &format!("{} agreed", diff.agreed), MUTED);
-                if !diff.deletions.is_empty() {
-                    cfg_badge(
-                        ui,
-                        &format!("{} deletion(s)/absence(s)", diff.deletions.len()),
-                        CFG_RED,
-                    );
-                }
                 if diff.identical_to_vanilla {
                     cfg_badge(ui, "identical to vanilla — changes nothing", WARNING);
                 }
@@ -783,32 +957,21 @@ impl App {
             muted_label(
                 ui,
                 if diff.vanilla_found {
-                    "Vanilla is the base: entries identical to it never conflict, a change \
-                     only one mod made is auto-taken, distinct changes from several mods \
-                     need a pick. Green tokens differ from vanilla. The page scrolls \
-                     as a whole; shift+scroll moves the columns sideways. Every \
-                     deletion/absence is listed with its reason below the entries."
+                    "Vanilla is the base (no vanilla column — tokens are coloured \
+                     against it): grey unchanged, green added, red deleted, blue \
+                     changed (old\u{2192}new). Entries identical to vanilla never \
+                     conflict, a change only one mod made is auto-taken, distinct \
+                     changes from several mods need a pick. The page scrolls as a \
+                     whole; shift+scroll moves the columns sideways."
                 } else {
                     "No vanilla copy in the game Data folder/paks, so entries compare \
-                     mod against mod only. Set the game folder to get the 3-way view. \
-                     The page scrolls as a whole; shift+scroll moves the columns \
-                     sideways. Every deletion/absence is listed below the entries."
+                     mod against mod only and tokens stay grey. Set the game folder \
+                     to get the 3-way view. The page scrolls as a whole; \
+                     shift+scroll moves the columns sideways."
                 },
             );
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.merge.adb_show_auto, "Show auto-merged entries");
-                if !diff.deletions.is_empty() {
-                    let mut show = !self.merge.adb_hide_deletions;
-                    if ui
-                        .checkbox(
-                            &mut show,
-                            format!("Show deletions & absences ({})", diff.deletions.len()),
-                        )
-                        .changed()
-                    {
-                        self.merge.adb_hide_deletions = !show;
-                    }
-                }
                 if small_hover_button(
                     ui,
                     "Accept all auto",
@@ -858,7 +1021,6 @@ impl App {
                     ui,
                     "Nothing to pick here — every differing entry auto-merged against vanilla.",
                 );
-                self.merge_adb_deletions_ui(ui, diff, labels);
                 return;
             }
             // Columns are fixed readable widths; a mod that
@@ -914,14 +1076,9 @@ impl App {
                                     &diff.entries[i],
                                     &columns,
                                     labels,
-                                    &mut |summary: &str, width: f32| {
+                                    &mut |vanilla: Option<&str>, side: &mm::AdbSide, width: f32| {
                                         ui.fonts_mut(|fonts| {
-                                            fonts.layout_job(adb_token_job(
-                                                summary,
-                                                &[],
-                                                false,
-                                                width,
-                                            ))
+                                            fonts.layout_job(adb_token_job(vanilla, side, width))
                                         })
                                         .size()
                                         .y
@@ -970,79 +1127,7 @@ impl App {
                         ui.allocate_space(egui::vec2(total_width, total_height - offsets[last]));
                     }
                 });
-            self.merge_adb_deletions_ui(ui, diff, labels);
         });
-    }
-
-    /// Every deletion/absence for this file, each with its
-    /// reason and merged outcome — never silently hidden.
-    /// Flattened like the entry list: full content height,
-    /// page scrolls as a whole, only lines near the page
-    /// viewport render.
-    fn merge_adb_deletions_ui(&self, ui: &mut egui::Ui, diff: &mm::AdbFileDiff, labels: &[String]) {
-        if diff.deletions.is_empty() || self.merge.adb_hide_deletions {
-            return;
-        }
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(format!(
-                "Deletions & absences ({}) \u{2014} every one, with its reason:",
-                diff.deletions.len()
-            ))
-            .strong()
-            .size(14.0)
-            .color(CFG_RED),
-        );
-        let width = ui.available_width();
-        let heights: Vec<f32> = diff
-            .deletions
-            .iter()
-            .map(|d| adb_deletion_height(d.title.chars().count() + 140, width))
-            .collect();
-        let mut offsets = Vec::with_capacity(heights.len() + 1);
-        offsets.push(0.0f32);
-        for h in &heights {
-            offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
-        }
-        let total_height = offsets.last().copied().unwrap_or(0.0);
-        let top = ui.cursor().top();
-        let clip = ui.clip_rect();
-        let (first, last) =
-            adb_visible_range(&offsets, clip.min.y - top - 400.0, clip.max.y - top + 400.0);
-        ui.allocate_ui_with_layout(
-            egui::vec2(width, total_height),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                if first > 0 {
-                    ui.allocate_space(egui::vec2(width, offsets[first]));
-                }
-                ui.skip_ahead_auto_ids(first);
-                for deletion in &diff.deletions[first..last] {
-                    let text = deletion.describe(|mi| {
-                        labels
-                            .get(mi)
-                            .cloned()
-                            .unwrap_or_else(|| format!("mod {mi}"))
-                    });
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("\u{2715} {text}"))
-                                .size(13.0)
-                                .color(if deletion.merged_deleted {
-                                    CFG_RED
-                                } else {
-                                    WARNING
-                                }),
-                        )
-                        .wrap_mode(egui::TextWrapMode::Wrap),
-                    );
-                }
-                if last < diff.deletions.len() {
-                    ui.allocate_space(egui::vec2(width, total_height - offsets[last]));
-                }
-            },
-        );
     }
 
     fn merge_adb_entry_row(
@@ -1075,9 +1160,10 @@ impl App {
             {
                 cfg_badge(ui, "deletion", CFG_RED);
             } else if columns.iter().any(|column| {
-                column
-                    .mod_index
-                    .is_some_and(|mi| !entry.sides.iter().any(|side| side.mod_index == mi))
+                !entry
+                    .sides
+                    .iter()
+                    .any(|side| side.mod_index == column.mod_index)
             }) {
                 cfg_badge(ui, "absent in a mod", WARNING);
             }
@@ -1089,20 +1175,14 @@ impl App {
                     .size(14.0),
             );
         });
-        let vanilla_tokens: Vec<&str> = entry
-            .vanilla
-            .as_deref()
-            .map(|v| v.split(" · ").collect())
-            .unwrap_or_default();
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = ADB_COL_GAP;
             for column in columns {
                 // Selected side gets a green tint + stroke so
                 // the current pick reads at a glance.
-                let selected = column.mod_index.is_some_and(|mi| {
-                    choice == Some(Choice::Mod(mi))
-                        || (choice.is_none() && entry.status == AdbEntryStatus::AutoTaken(mi))
-                });
+                let mi = column.mod_index;
+                let selected = choice == Some(Choice::Mod(mi))
+                    || (choice.is_none() && entry.status == AdbEntryStatus::AutoTaken(mi));
                 let (fill, stroke) = if selected {
                     (
                         egui::Color32::from_rgba_unmultiplied(80, 220, 120, 22),
@@ -1135,7 +1215,6 @@ impl App {
                                 vanilla_found,
                                 labels,
                                 column,
-                                &vanilla_tokens,
                                 choice.as_ref(),
                             );
                         });
@@ -1145,55 +1224,18 @@ impl App {
         ui.separator();
     }
 
-    /// One cell of the `.adb` side-by-side row: vanilla or
-    /// one mod's side of the entry.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "cell rendering needs the whole row context"
-    )]
+    /// One cell of the `.adb` side-by-side row: one mod's
+    /// side of the entry, tokens coloured against vanilla.
     fn merge_adb_cell(
         &mut self,
         ui: &mut egui::Ui,
         entry: &mm::AdbEntryDiff,
-        vanilla_found: bool,
+        _vanilla_found: bool,
         labels: &[String],
         column: &AdbColumn,
-        vanilla_tokens: &[&str],
         choice: Option<&Choice>,
     ) {
-        let Some(mi) = column.mod_index else {
-            // Vanilla column.
-            ui.label(
-                egui::RichText::new(if vanilla_found {
-                    "Vanilla (base game)"
-                } else {
-                    "Vanilla — not found"
-                })
-                .strong()
-                .size(14.0)
-                .color(MUTED),
-            );
-            match &entry.vanilla {
-                Some(summary) => {
-                    // Every vanilla token is "shared", so the
-                    // whole column renders muted.
-                    let own: Vec<&str> = summary.split(" · ").collect();
-                    ui.add(
-                        egui::Label::new(adb_token_job(summary, &own, false, column.width))
-                            .wrap_mode(egui::TextWrapMode::Wrap),
-                    );
-                }
-                None => muted_label(
-                    ui,
-                    if vanilla_found {
-                        "(not in vanilla \u{2014} added by mod(s))"
-                    } else {
-                        "(no vanilla copy)"
-                    },
-                ),
-            }
-            return;
-        };
+        let mi = column.mod_index;
         let label = labels.get(mi).map_or("?", String::as_str);
         let side = entry.sides.iter().find(|side| side.mod_index == mi);
         ui.horizontal_wrapped(|ui| {
@@ -1202,7 +1244,8 @@ impl App {
                 Some(side) => {
                     let color = match side.change {
                         AdbChange::Unchanged => MUTED,
-                        AdbChange::Changed | AdbChange::Added => SUCCESS,
+                        AdbChange::Changed => ACCENT,
+                        AdbChange::Added => SUCCESS,
                         AdbChange::Removed => CFG_RED,
                         AdbChange::Unknown => WARNING,
                     };
@@ -1233,31 +1276,16 @@ impl App {
                 .insert(entry.key.clone(), Choice::Mod(mi));
         }
         if side.change == AdbChange::Unchanged {
-            // Collapsed: repeating the vanilla tokens in
-            // every unchanged column was the squish. The
-            // vanilla column already shows them.
+            // Collapsed: repeating the grey vanilla tokens in
+            // every unchanged column was the squish.
             muted_label(ui, "= same as vanilla");
             return;
         }
-        if side.change == AdbChange::Removed {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(adb_removed_note(label))
-                        .size(13.0)
-                        .strong()
-                        .color(CFG_RED),
-                )
-                .wrap_mode(egui::TextWrapMode::Wrap),
-            );
-        }
+        // Removed sides render the deleted vanilla tokens in
+        // red (see adb_diff_segments); no separate note.
         ui.add(
-            egui::Label::new(adb_token_job(
-                &side.summary,
-                vanilla_tokens,
-                side.change == AdbChange::Removed,
-                column.width,
-            ))
-            .wrap_mode(egui::TextWrapMode::Wrap),
+            egui::Label::new(adb_token_job(entry.vanilla.as_deref(), side, column.width))
+                .wrap_mode(egui::TextWrapMode::Wrap),
         );
     }
 
@@ -1593,11 +1621,15 @@ mod tests {
             (1, AdbChange::Unchanged, "guid=abc · speed=1"),
         ])]);
         let columns = adb_columns(&d, 3);
-        assert_eq!(columns.len(), 3, "vanilla + 2 present mods, absent skipped");
-        assert_eq!(columns[0].mod_index, None);
+        assert_eq!(
+            columns.len(),
+            2,
+            "2 present mods, absent skipped, no vanilla column"
+        );
+        assert_eq!(columns[0].mod_index, 0);
         assert_eq!(columns[0].width, ADB_COL_W);
-        assert_eq!(columns[1].width, ADB_COL_W);
-        assert_eq!(columns[2].width, ADB_COL_NARROW_W);
+        assert_eq!(columns[1].mod_index, 1);
+        assert_eq!(columns[1].width, ADB_COL_NARROW_W);
     }
 
     #[test]
@@ -1608,19 +1640,17 @@ mod tests {
         let columns = adb_columns(&diff(vec![short.clone()]), 1);
         let labels = vec!["mod_a".to_owned()];
         // Fake exact galley: 19px per wrapped token line.
-        let mut token_height =
-            |summary: &str, width: f32| adb_wrapped_lines(summary, width - 20.0, 7.9) as f32 * 19.0;
+        let mut token_height = |_vanilla: Option<&str>, side: &AdbSide, width: f32| {
+            adb_wrapped_lines(&side.summary, width - 20.0, 7.9) as f32 * 19.0
+        };
         let short_h = adb_entry_height(&short, &columns, &labels, &mut token_height);
         let long_h = adb_entry_height(&long, &columns, &labels, &mut token_height);
         assert!(long_h > short_h + 100.0, "long {long_h} vs short {short_h}");
         assert!(short_h >= 118.0);
-        // Removed side adds the explicit deletion note line.
+        // Removed side still gets token height (deleted
+        // vanilla tokens render in red).
         let removed = entry(vec![(0, AdbChange::Removed, "(absent)")]);
-        let changed = entry(vec![(0, AdbChange::Changed, "(absent)")]);
-        assert!(
-            adb_entry_height(&removed, &columns, &labels, &mut token_height)
-                > adb_entry_height(&changed, &columns, &labels, &mut token_height)
-        );
+        assert!(adb_entry_height(&removed, &columns, &labels, &mut token_height) >= 118.0);
         // Absent side (column exists, no side) still gets
         // height for its explicit absence note.
         let absent = entry(vec![]);
@@ -1641,9 +1671,71 @@ mod tests {
     }
 
     #[test]
-    fn adb_deletion_height_wraps() {
-        assert!(adb_deletion_height(200, 400.0) > adb_deletion_height(20, 400.0));
-        assert!(adb_deletion_height(200, 800.0) < adb_deletion_height(200, 400.0));
-        assert!(adb_deletion_height(0, 400.0) >= 25.0);
+    fn adb_diff_segments_colours_vs_vanilla() {
+        // nukuhack's example shape: Faster Trough changed a
+        // blend duration and added a proc; Keep Your Head
+        // deleted the trailing proc.
+        let vanilla = "Tags= \u{b7} blend ExitTime=0 Duration=0.3 \u{b7} proc:CameraBoneAnimated";
+        let kinds = |summary: &str, change: AdbChange| -> Vec<(String, AdbTokenKind)> {
+            adb_diff_segments(Some(vanilla), summary, change)
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let faster = kinds(
+            "Tags= \u{b7} blend ExitTime=0 Duration=0 \u{b7} proc:PositionAdjustAlignBone(UseZAxis=false) \u{b7} proc:CameraBoneAnimated",
+            AdbChange::Changed,
+        );
+        assert!(faster.contains(&("Tags=".into(), AdbTokenKind::Same)));
+        // Changed value: grey prefix, blue old\u{2192}new.
+        assert!(
+            faster.contains(&("blend ExitTime=0 Duration=".into(), AdbTokenKind::Same)),
+            "{faster:?}"
+        );
+        assert!(faster.contains(&("0.3\u{2192}0".into(), AdbTokenKind::Changed)));
+        assert!(faster.contains(&(
+            "proc:PositionAdjustAlignBone(UseZAxis=false)".into(),
+            AdbTokenKind::Added
+        )));
+        assert!(!faster.iter().any(|(_, k)| *k == AdbTokenKind::Deleted));
+        // Deletion: deleted vanilla token shown, red, in place.
+        let keep = kinds(
+            "Tags= \u{b7} blend ExitTime=0 Duration=0.3",
+            AdbChange::Changed,
+        );
+        assert_eq!(
+            keep.last(),
+            Some(&("proc:CameraBoneAnimated".into(), AdbTokenKind::Deleted))
+        );
+        // Removed attribute side: vanilla value in red.
+        let removed = adb_diff_segments(Some("0.2"), "(absent)", AdbChange::Removed);
+        assert_eq!(removed, vec![vec![("0.2".into(), AdbTokenKind::Deleted)]]);
+        // Added entry: everything green. No vanilla: grey.
+        let added = adb_diff_segments(None, "a=1 \u{b7} b=2", AdbChange::Added);
+        assert!(added
+            .iter()
+            .flatten()
+            .all(|(_, k)| *k == AdbTokenKind::Added));
+        let unknown = adb_diff_segments(None, "a=1", AdbChange::Unknown);
+        assert!(unknown
+            .iter()
+            .flatten()
+            .all(|(_, k)| *k == AdbTokenKind::Same));
+    }
+
+    #[test]
+    fn adb_wrap_breaks_only_long_words() {
+        assert_eq!(adb_wrap_breaks("blend Duration=0.3"), "blend Duration=0.3");
+        let guid = "guid:157e1385-b7d2-c099-8ec5-84d27746b924";
+        let broken = adb_wrap_breaks(guid);
+        assert_eq!(broken.matches('\u{200b}').count(), 1, "{broken}");
+        assert_eq!(broken.replace('\u{200b}', ""), guid);
+        // Proc params break after '(' / ',', never mid-word.
+        let proc = "proc:MovementControlMethod(Horizontal=2, Vertical=0, XyMove=0)";
+        let broken = adb_wrap_breaks(proc);
+        assert_eq!(broken.replace('\u{200b}', ""), proc);
+        for (i, _) in broken.match_indices('\u{200b}') {
+            assert!(matches!(broken[..i].chars().last(), Some('(' | ',')));
+        }
     }
 }

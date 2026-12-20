@@ -564,9 +564,12 @@ file, attributes by name — identical entries dedupe, entries only
 one mod has union in, and differing entries with the same key are
 per-fragment conflicts (bulk "take everything from" works too).
 The merge is 3-way against vanilla: the base-game copy is read
-from the game `Data/` folder/paks and shown side by side
-(vanilla | each mod) per differing fragment/attribute, with
-tokens that differ from vanilla highlighted. Columns are a
+from the game `Data/` folder/paks, and each mod gets a column
+per differing fragment/attribute with its tokens coloured
+against vanilla — grey unchanged, green added, red deleted
+(the deleted vanilla content, struck through, in place), blue
+changed value (old→new). There is no vanilla column; the
+colours say the same thing in less space. Columns are a
 fixed readable width and scroll sideways (shift+scroll or the
 bottom scrollbar) instead of squishing when many mods merge;
 a mod that does not ship the file gets no column, and one
@@ -579,12 +582,11 @@ entry, bulk "accept all auto" / "take this file from …" too),
 and distinct changes from several mods are the conflicts you
 pick. A fragment one mod lacks is not a deletion (mods are
 often full copies from an older game version), so it stays.
-Deletions are explicit, never silently hidden: an attribute
-a mod removed vs vanilla and every entry/attribute absent
-in a mod (vs vanilla or another mod) is shown in its column
-("deleted — attribute removed by …" / "absent in …"), listed
-under the entries with its reason and merged outcome
-(deleted vs kept), and written to `merge-provenance.txt`.
+Deletions are explicit in the entry itself: a token or
+attribute a mod removed vs vanilla shows in red where it was.
+Absences are not listed (an older-base mod can lack ~1,000
+entries); they are only counted in `merge-provenance.txt`,
+and a column with no side for an entry just says "absent".
 The entry list is flattened into the page scroll (no nested
 box): the page scrolls as a whole, shift+scroll moves the
 columns sideways.

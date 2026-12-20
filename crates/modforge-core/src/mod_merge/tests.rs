@@ -925,7 +925,7 @@ fn adb_three_way_vanilla_base_auto_and_conflict() {
 }
 
 #[test]
-fn adb_deletions_and_absences_explicit_with_reason() {
+fn adb_deletions_and_absences_recorded_counted_only() {
     // a removes the root TagDef attribute (vanilla has it,
     // b keeps it: auto-removal); b lacks fragment {2}
     // (older base; a and vanilla have it: absence, kept).
@@ -995,20 +995,20 @@ fn adb_deletions_and_absences_explicit_with_reason() {
         "{absent:?}"
     );
     let out = build(&mods, &game, &HashMap::new(), &meta()).unwrap();
-    for want in [
-        "adb deletion:",
-        "AnimDB @TagDef: attribute removed by a",
-        "merged: deleted",
-        "absent in b but present in vanilla",
-        "merged keeps it",
-        "deletion(s)/absence(s) listed above",
-    ] {
-        assert!(
-            out.provenance.contains(want),
-            "missing {want:?}:\n{}",
-            out.provenance
-        );
-    }
+    // Provenance counts deletions/absences only; the
+    // per-entry list was removed (red tokens in the merge
+    // view show real deletions, absences are older-base
+    // noise at ~1k lines).
+    assert!(
+        out.provenance.contains("deletion(s)/absence(s))"),
+        "{}",
+        out.provenance
+    );
+    assert!(
+        !out.provenance.contains("adb deletion:"),
+        "{}",
+        out.provenance
+    );
     // Merged output: TagDef gone, fragment {2} kept.
     let folder = dir.join("Mods/merged");
     std::fs::create_dir_all(&folder).unwrap();
