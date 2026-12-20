@@ -87,6 +87,24 @@ impl IndexedFile {
         }
     }
 
+    /// Whether `location` equals [`Self::location`], without
+    /// building it: detail/texture pending checks run per
+    /// frame against a stored location string.
+    #[must_use]
+    pub fn location_eq(&self, location: &str) -> bool {
+        match &self.loose {
+            Some(path) => path
+                .to_str()
+                .map_or_else(|| path.display().to_string() == location, |s| s == location),
+            None => {
+                location.len() == self.source.len() + 1 + self.inner.len()
+                    && location.starts_with(&*self.source)
+                    && location.as_bytes()[self.source.len()] == b':'
+                    && location.ends_with(&self.inner)
+            }
+        }
+    }
+
     /// Same file as `other`, without building location
     /// strings: loose paths compare directly, pak entries by
     /// source + inner path.

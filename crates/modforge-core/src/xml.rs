@@ -98,55 +98,90 @@ impl XmlNode {
     /// editor / XML copy.
     #[must_use]
     pub fn summary(&self) -> String {
+        let mut out = String::new();
+        self.summary_into(&mut out);
+        out
+    }
+
+    /// [`Self::summary`] appended to `out`: detail panes rebuild
+    /// one summary per visible node per frame, so the whole
+    /// summary (attrs, text, child summaries) is written into a
+    /// single buffer instead of a Vec of part Strings.
+    fn summary_into(&self, out: &mut String) {
         const MAX_ATTRS: usize = 6;
         const MAX_VALUE_CHARS: usize = 48;
         const MAX_TEXT_CHARS: usize = 80;
         const MAX_SUMMARY_CHARS: usize = 260;
-        fn truncate(text: &str, max: usize) -> String {
+        fn truncate_into(out: &mut String, text: &str, max: usize) {
             // char_indices().nth(max) is the start of char max+1:
             // present only when the text is actually too long, and
             // finding it never scans past max+1 chars.
-            text.char_indices()
-                .nth(max)
-                .map_or_else(|| text.to_owned(), |(idx, _)| format!("{}…", &text[..idx]))
+            match text.char_indices().nth(max) {
+                Some((idx, _)) => {
+                    out.push_str(&text[..idx]);
+                    out.push('…');
+                }
+                None => out.push_str(text),
+            }
         }
 
-        let mut parts: Vec<String> = Vec::new();
+        let start = out.len();
+        // Attr parts are written after the lead, so collect
+        // which attrs show first (indices only, no Strings).
         let mut lead: Option<&str> = None;
+        let mut shown: [usize; MAX_ATTRS] = [0; MAX_ATTRS];
+        let mut shown_len = 0usize;
         let mut hidden_attrs = 0usize;
-        for (name, value) in &self.attrs {
+        for (i, (name, value)) in self.attrs.iter().enumerate() {
             if name.starts_with('_') {
                 continue;
             }
             if lead.is_none() && LEAD_ATTRS.contains(&name.as_str()) {
                 lead = Some(value);
-            } else if parts.len() < MAX_ATTRS {
-                parts.push(format!("{name}={}", truncate(value, MAX_VALUE_CHARS)));
+            } else if shown_len < MAX_ATTRS {
+                shown[shown_len] = i;
+                shown_len += 1;
             } else {
                 hidden_attrs += 1;
             }
         }
-        let mut out = lead.map_or_else(|| self.tag.clone(), str::to_owned);
-        if hidden_attrs > 0 {
-            parts.push(format!("+{hidden_attrs} attrs"));
-        }
-        if !parts.is_empty() {
-            let _ = write!(out, " ({})", parts.join(", "));
+        out.push_str(lead.unwrap_or(&self.tag));
+        if shown_len > 0 || hidden_attrs > 0 {
+            out.push_str(" (");
+            for (n, &i) in shown[..shown_len].iter().enumerate() {
+                if n > 0 {
+                    out.push_str(", ");
+                }
+                let (name, value) = &self.attrs[i];
+                out.push_str(name);
+                out.push('=');
+                truncate_into(out, value, MAX_VALUE_CHARS);
+            }
+            if hidden_attrs > 0 {
+                if shown_len > 0 {
+                    out.push_str(", ");
+                }
+                let _ = write!(out, "+{hidden_attrs} attrs");
+            }
+            out.push(')');
         }
         let text = self.text.trim();
         if !text.is_empty() {
-            let _ = write!(out, ": {}", truncate(text, MAX_TEXT_CHARS));
+            out.push_str(": ");
+            truncate_into(out, text, MAX_TEXT_CHARS);
         }
         if !self.children.is_empty() {
             let descendants = self.descendant_count();
             if descendants <= 3 {
                 for child in &self.children {
-                    let _ = write!(out, " [{}]", child.summary());
+                    out.push_str(" [");
+                    child.summary_into(out);
+                    out.push(']');
                 }
             } else {
                 let _ = write!(
                     out,
-                    " · {} {} · {descendants} descendants",
+                    " · {} {} · {descendants} descendants: ",
                     self.children.len(),
                     if self.children.len() == 1 {
                         "child"
@@ -154,19 +189,23 @@ impl XmlNode {
                         "children"
                     }
                 );
-                let names: Vec<String> = self
-                    .children
-                    .iter()
-                    .take(3)
-                    .map(|child| truncate(child.lead_name(), 40))
-                    .collect();
-                let _ = write!(out, ": {}", names.join(", "));
-                if self.children.len() > names.len() {
+                for (n, child) in self.children.iter().take(3).enumerate() {
+                    if n > 0 {
+                        out.push_str(", ");
+                    }
+                    truncate_into(out, child.lead_name(), 40);
+                }
+                if self.children.len() > 3 {
                     out.push_str(", …");
                 }
             }
         }
-        truncate(&out, MAX_SUMMARY_CHARS)
+        // Bound this node's segment (a child summary embedded
+        // in a parent is bounded the same way).
+        if let Some((idx, _)) = out[start..].char_indices().nth(MAX_SUMMARY_CHARS) {
+            out.truncate(start + idx);
+            out.push('…');
+        }
     }
 
     /// Indented rendering, 2 spaces, leaf `<tag attrs />`.

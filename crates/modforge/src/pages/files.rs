@@ -314,7 +314,11 @@ impl App {
             .detail_entry
             .as_ref()
             .is_some_and(|d| d.same_location(&entry))
-            && self.files.detail_pending.as_deref() != Some(entry.location().as_str())
+            && !self
+                .files
+                .detail_pending
+                .as_deref()
+                .is_some_and(|l| entry.location_eq(l))
         {
             // Detail slot holds another kind's Generic file;
             // selecting in this list reloads it (open_file).
@@ -322,7 +326,11 @@ impl App {
             return;
         }
         if self.files.detail.is_none()
-            && self.files.detail_pending.as_deref() != Some(entry.location().as_str())
+            && !self
+                .files
+                .detail_pending
+                .as_deref()
+                .is_some_and(|l| entry.location_eq(l))
         {
             // Detail was invalidated by an edit/save elsewhere:
             // re-read so the preview shows the edited version.
@@ -347,7 +355,11 @@ impl App {
             .detail_entry
             .as_ref()
             .is_some_and(|d| d.same_location(entry))
-            && self.files.detail_pending.as_deref() != Some(entry.location().as_str())
+            && !self
+                .files
+                .detail_pending
+                .as_deref()
+                .is_some_and(|l| entry.location_eq(l))
         {
             if self.files.dirty() {
                 muted_label(
@@ -394,7 +406,6 @@ impl App {
         textures: bool,
         entry: &IndexedFile,
     ) {
-        let entry = entry.clone();
         ui.label(egui::RichText::new(entry.location()).strong().color(ACCENT));
         muted_small(
             ui,
@@ -551,7 +562,14 @@ impl App {
             let mut drafts = std::mem::take(&mut self.files.drafts);
             let mut changed = false;
             // Root cannot be removed; children can.
-            xml_element_ui(ui, &mut xml.root, "root", true, &mut drafts, &mut changed);
+            xml_element_ui(
+                ui,
+                &mut xml.root,
+                &mut "root".to_owned(),
+                true,
+                &mut drafts,
+                &mut changed,
+            );
             self.files.drafts = drafts;
             if changed {
                 let text = xml.serialize();
@@ -626,12 +644,17 @@ impl App {
     fn texture_preview_ui(&mut self, ui: &mut egui::Ui, entry: &IndexedFile) {
         self.ensure_texture_preview(entry);
         let mut save_png = false;
-        if self.browser.texture_pending.as_deref() == Some(entry.location().as_str()) {
+        if self
+            .browser
+            .texture_pending
+            .as_deref()
+            .is_some_and(|l| entry.location_eq(l))
+        {
             loading_placeholder(ui, 220.0);
             return;
         }
         if let Some(preview) = &self.browser.texture_preview
-            && preview.location == entry.location()
+            && entry.location_eq(&preview.location)
         {
             if let Some(handle) = &preview.handle {
                 let scale = (ui.available_width() / preview.width.max(1) as f32)
@@ -653,16 +676,20 @@ impl App {
     }
 
     fn ensure_texture_preview(&mut self, entry: &IndexedFile) {
-        let location = entry.location();
         if self
             .browser
             .texture_preview
             .as_ref()
-            .is_some_and(|p| p.location == location)
-            || self.browser.texture_pending.as_deref() == Some(location.as_str())
+            .is_some_and(|p| entry.location_eq(&p.location))
+            || self
+                .browser
+                .texture_pending
+                .as_deref()
+                .is_some_and(|l| entry.location_eq(l))
         {
             return;
         }
+        let location = entry.location();
         self.browser.texture_pending = Some(location.clone());
         let set = clone_set(&self.files.entries, entry);
         let tx = self.tx.clone();
@@ -1273,7 +1300,10 @@ fn truncate_chars(text: &str, max: usize) -> String {
 fn xml_element_ui(
     ui: &mut egui::Ui,
     node: &mut XmlNode,
-    path: &str,
+    // Reused path buffer (push child index, recurse, truncate):
+    // a format! per node per frame was thousands of allocs on
+    // big table XML.
+    path: &mut String,
     is_root: bool,
     drafts: &mut std::collections::HashMap<String, (String, String)>,
     changed: &mut bool,
@@ -1285,7 +1315,7 @@ fn xml_element_ui(
         format!("{} ({} children)", node.tag, node.children.len())
     };
     egui::CollapsingHeader::new(header)
-        .id_salt(path)
+        .id_salt(path.as_str())
         .default_open(is_root)
         .show(ui, |ui| {
             // Attributes, Materials-style rows.
@@ -1309,7 +1339,12 @@ fn xml_element_ui(
                 });
             }
             // Add attribute / child element / remove element.
-            let draft = drafts.entry(path.to_owned()).or_default();
+            // No alloc on the hot path: the draft almost
+            // always exists after the first frame.
+            if !drafts.contains_key(path.as_str()) {
+                drafts.insert(path.clone(), (String::new(), String::new()));
+            }
+            let draft = drafts.get_mut(path.as_str()).expect("draft inserted");
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.0)
@@ -1343,12 +1378,16 @@ fn xml_element_ui(
                 }
             });
             let mut remove_child: Option<usize> = None;
+            let base = path.len();
             for (i, child) in node.children.iter_mut().enumerate() {
-                let child_path = format!("{path}/{i}");
-                if xml_element_ui(ui, child, &child_path, false, drafts, changed) {
+                path.truncate(base);
+                use std::fmt::Write as _;
+                let _ = write!(path, "/{i}");
+                if xml_element_ui(ui, child, path, false, drafts, changed) {
                     remove_child = Some(i);
                 }
             }
+            path.truncate(base);
             if let Some(i) = remove_child {
                 node.children.remove(i);
             }
