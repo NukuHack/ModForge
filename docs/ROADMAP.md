@@ -472,19 +472,34 @@ write edits back into it rather than serializing from scratch.
 JSON/cfg get the same treatment at smaller scale (ordered keys,
 raw tokens).
 
-Verification: corpus round-trip tests over vanilla samples — the
-`--scan-paks --audit-unused` corpus is the fixture source: every
-parseable file in a full game install must satisfy bar 1, and
-bar 2 diffs are counted/reported per format until zero (or
-explicitly waived per shape). Fuzz round-trip (existing seeded
-parser fuzz) extended to serialize→parse identity. Until a format
-is perfect, its editor detects lossy shapes on load and warns
-before save (novel-shape reporting already exists — extend it to
-"this save will drop/move X"), and clone/extract always copies
-original bytes, never a re-serialization.
+Verification: `crates/modforge-core/tests/corpus_round_trip.rs`
+(synthetic corpus always in CI; real corpus ignored, run with
+`MODFORGE_CORPUS_DIR=<archives> cargo test -p modforge-core
+--test corpus_round_trip -- --ignored --nocapture`, nested
+paks recursed). First real run 2026-12-20 over the uploaded
+archives (18 archives, 7,848 entries incl. 272 nested paks):
+6,690 checked entries (5,318 XML, 696 `.mtl`, 305 Lua, 144
+`.ent`, 104 `.adb`, 60 manifest, 52 other XML-like, 11 cfg),
+**0 semantic parse→serialize→parse failures** (generic and
+typed `.mtl`/`.adb`; unedited `.ent` render byte-exact on all
+144), 65 unparseable XML counted separately, byte diffs on
+nearly every reserialized XML (canonical layout), lossy shapes
+dominated by CRLF (5,997 entries), declaration encoding
+(3,107) and BOM (2,999), with comments in 265 and mixed text
+in 6. Full-game-install corpus still to run when available:
+every parseable file must satisfy bar 1, bar 2 diffs counted
+per format until zero (or explicitly waived per shape). Fuzz
+round-trip (existing seeded parser fuzz) extended to
+serialize→parse identity. Until a format is perfect, its
+editor detects lossy shapes on load and warns before save
+(stage 1, done for Generic/Materials/ADB/`.ent`/cfg), and
+unedited clone/extract copies original bytes, never a
+re-serialization.
 
 Staged order: (1) lossy-shape detection + editor warnings and
-byte-exact Lua/`.ent`/cfg saves; (2) shared trivia-preserving XML
+byte-exact Lua/`.ent`/cfg saves — **done 2026-12-20** (corpus
+harness included; manifest/table/localization warnings still
+open); (2) shared trivia-preserving XML
 tree + renderer unification; (3) `.mtl`/`.adb`/Prefab/`.cdf`/
 blend/commands on it; (4) Skald/GameXml/table/localization/
 manifest; (5) animation JSON; corpus diff report each stage.
@@ -499,10 +514,12 @@ manifest; (5) animation JSON; corpus diff report each stage.
 > (and decide what happens to a deleted node's comments), and
 > clone/merge must preserve them like any other content. Stage it
 > explicitly: (a) count comments in the audit corpus per format so
-> the scale is known; (b) comments as ordered trivia nodes in the
-> shared XML tree, parse + write, with corpus/fuzz round-trip
-> tests for every position above; (c) editor/merge attachment
-> rules + lossy-shape warnings until (b) lands. Until then, a
+> the scale is known — done for the uploaded corpus (265 entries
+> with comments, 2026-12-20); (b) comments as ordered trivia
+> nodes in the shared XML tree, parse + write, with corpus/fuzz
+> round-trip tests for every position above; (c) editor/merge
+> attachment rules + lossy-shape warnings until (b) lands
+> (warnings done stage 1; merge attachment open). Until then, a
 > save that drops comments must say so — never silently.
 
 Deliberately not planned: `.properties` config migration (churn
