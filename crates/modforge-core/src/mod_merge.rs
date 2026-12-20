@@ -478,16 +478,32 @@ fn pick_text<S: std::hash::BuildHasher>(
         kind,
         title: title.to_owned(),
         context: context.to_owned(),
-        candidates: vals
-            .iter()
-            .map(|(m, v)| Candidate {
-                mod_index: *m,
-                value: v.clone(),
-            })
-            .collect(),
+        candidates: dedupe_candidates(
+            vals.iter()
+                .map(|(m, v)| Candidate {
+                    mod_index: *m,
+                    value: v.clone(),
+                })
+                .collect(),
+        ),
         editable: true,
     });
     first
+}
+
+/// One candidate per distinct (mod, value): duplicate rows
+/// inside one mod must not repeat the same pick in the UI.
+fn dedupe_candidates(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::with_capacity(candidates.len());
+    for c in candidates {
+        if !out
+            .iter()
+            .any(|o| o.mod_index == c.mod_index && o.value == c.value)
+        {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn sanitize_modid(id: &str) -> String {
@@ -756,17 +772,18 @@ fn run<S: std::hash::BuildHasher>(
                         kind: ConflictKind::Icon,
                         title: path.to_string(),
                         context: "icon".into(),
-                        candidates: refs
-                            .iter()
-                            .map(|(m, i)| Candidate {
-                                mod_index: *m,
-                                value: format!(
-                                    "{} bytes · #{:08x}",
-                                    mods[*m].icons[*i].data.len(),
-                                    fingerprint(&mods[*m].icons[*i].data) & 0xffff_ffff
-                                ),
-                            })
-                            .collect(),
+                        candidates: dedupe_candidates(
+                            refs.iter()
+                                .map(|(m, i)| Candidate {
+                                    mod_index: *m,
+                                    value: format!(
+                                        "{} bytes · #{:08x}",
+                                        mods[*m].icons[*i].data.len(),
+                                        fingerprint(&mods[*m].icons[*i].data) & 0xffff_ffff
+                                    ),
+                                })
+                                .collect(),
+                        ),
                         editable: false,
                     });
                     first
@@ -800,18 +817,94 @@ fn run<S: std::hash::BuildHasher>(
         };
         let (fm, fi) = refs[0];
         let first = &mods[fm].items[fi];
-        let all_same = refs
-            .iter()
-            .all(|(m, i)| first.same_content(&mods[*m].items[*i]));
-        r.stats.items += 1;
-        if all_same {
-            if refs.len() > 1 {
-                r.stats.identical += 1;
+        // Rows grouped by mod. The id is not always unique
+        // within a table (generic combat tables key rows by
+        // action_type_id, shared by dozens of distinct rows),
+        // so several rows from one mod under one key are a
+        // set, not versions of one item: attribute-merging
+        // them conflicts the mod against itself (the same
+        // candidate repeated per row) and collapses the set
+        // to a single row.
+        let mut per_mod: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (m, i) in refs {
+            match per_mod.iter_mut().find(|(pm, _)| pm == m) {
+                Some((_, rows)) => rows.push(*i),
+                None => per_mod.push((*m, vec![*i])),
             }
-            out.items.push(first.clone());
+        }
+        let push_rows = |out: &mut ModData, stats: &mut MergeStats, m: usize, rows: &[usize]| {
+            for i in rows {
+                out.items.push(mods[m].items[*i].clone());
+            }
+            stats.items += rows.len();
+        };
+        if per_mod.len() == 1 {
+            // Only one mod ships this key: carry every row
+            // verbatim, however many share the id.
+            let (m, rows) = &per_mod[0];
+            push_rows(out, &mut r.stats, *m, rows);
+            continue;
+        }
+        // Identical row sets (as multisets) in every mod
+        // dedupe to one set.
+        let same_set = |a: &(usize, Vec<usize>), b: &(usize, Vec<usize>)| {
+            if a.1.len() != b.1.len() {
+                return false;
+            }
+            let mut used = vec![false; b.1.len()];
+            a.1.iter().all(|ai| {
+                match b.1.iter().enumerate().find(|(n, bi)| {
+                    !used[*n] && mods[a.0].items[*ai].same_content(&mods[b.0].items[**bi])
+                }) {
+                    Some((n, _)) => {
+                        used[n] = true;
+                        true
+                    }
+                    None => false,
+                }
+            })
+        };
+        if per_mod.iter().all(|g| same_set(&per_mod[0], g)) {
+            r.stats.identical += 1;
+            let (m, rows) = &per_mod[0];
+            push_rows(out, &mut r.stats, *m, rows);
             continue;
         }
         let ikey = item_key(&key.0, &key.1, &key.2);
+        if per_mod.iter().any(|(_, rows)| rows.len() > 1) {
+            // Non-unique id in at least one mod and the sets
+            // differ: rows cannot be matched across mods, so
+            // pick one mod's whole set for this id.
+            let ckey = ConflictKey::ItemBody(ikey);
+            let picked = match choices.get(&ckey) {
+                Some(Choice::Mod(want)) => per_mod.iter().find(|(m, _)| m == want),
+                _ => None,
+            };
+            if let Some((m, rows)) = picked {
+                push_rows(out, &mut r.stats, *m, rows);
+            } else {
+                r.conflicts.push(Conflict {
+                    key: ckey,
+                    kind: ConflictKind::ItemBody,
+                    title: key.1.clone(),
+                    context: format!(
+                        "{} · {} · id shared by several rows; pick one mod's set",
+                        key.0, key.2
+                    ),
+                    candidates: per_mod
+                        .iter()
+                        .map(|(m, rows)| Candidate {
+                            mod_index: *m,
+                            value: format!("{} row(s) with this id", rows.len()),
+                        })
+                        .collect(),
+                    editable: false,
+                });
+                let (m, rows) = &per_mod[0];
+                push_rows(out, &mut r.stats, *m, rows);
+            }
+            continue;
+        }
         let all_attrs = refs
             .iter()
             .all(|(m, i)| matches!(mods[*m].items[*i].body, ItemBody::Attributes(_)));
@@ -822,6 +915,7 @@ fn run<S: std::hash::BuildHasher>(
                 Some(Choice::Mod(want)) => refs.iter().find(|(m, _)| m == want).copied(),
                 _ => None,
             };
+            r.stats.items += 1;
             if let Some((m, i)) = picked {
                 out.items.push(mods[m].items[i].clone());
             } else {
@@ -830,16 +924,19 @@ fn run<S: std::hash::BuildHasher>(
                     kind: ConflictKind::ItemBody,
                     title: key.1.clone(),
                     context: format!("{} · {}", key.0, key.2),
-                    candidates: refs
-                        .iter()
-                        .map(|(m, i)| Candidate {
-                            mod_index: *m,
-                            value: match &mods[*m].items[*i].body {
-                                ItemBody::Attributes(a) => format!("{} attributes", a.len()),
-                                ItemBody::Storm(_) => "STORM definition".into(),
-                            },
-                        })
-                        .collect(),
+                    candidates: dedupe_candidates(
+                        refs.iter()
+                            .map(|(m, i)| Candidate {
+                                mod_index: *m,
+                                value: match &mods[*m].items[*i].body {
+                                    ItemBody::Attributes(a) => {
+                                        format!("{} attributes", a.len())
+                                    }
+                                    ItemBody::Storm(_) => "STORM definition".into(),
+                                },
+                            })
+                            .collect(),
+                    ),
                     editable: false,
                 });
                 out.items.push(first.clone());
@@ -907,13 +1004,14 @@ fn run<S: std::hash::BuildHasher>(
                     kind: ConflictKind::ItemAttribute,
                     title: format!("{} · {name}", key.1),
                     context: format!("{} · {}", key.0, key.2),
-                    candidates: have
-                        .iter()
-                        .map(|(m, a)| Candidate {
-                            mod_index: *m,
-                            value: a.display_value(),
-                        })
-                        .collect(),
+                    candidates: dedupe_candidates(
+                        have.iter()
+                            .map(|(m, a)| Candidate {
+                                mod_index: *m,
+                                value: a.display_value(),
+                            })
+                            .collect(),
+                    ),
                     editable,
                 });
                 merged.push(fa.clone());
@@ -922,6 +1020,7 @@ fn run<S: std::hash::BuildHasher>(
         let mut item = first.clone();
         item.body = ItemBody::Attributes(merged);
         out.items.push(item);
+        r.stats.items += 1;
         r.stats.auto_merged_items += 1;
     }
     // Same class+id under several paths: the game loads every

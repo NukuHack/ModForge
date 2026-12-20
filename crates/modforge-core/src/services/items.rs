@@ -153,11 +153,27 @@ fn generic_entry(
 ) -> &'static ItemEntry {
     use crate::util::FastMap;
     use std::sync::{Mutex, OnceLock};
+    // A guid attribute is the row identity when present:
+    // combat action tables key rows by mn_fragment_guid
+    // (unique per row), while their first *id attribute
+    // (action_type_id) is shared by dozens of distinct rows
+    // and would collapse them into one item.
     let id_key = element
         .attrs
         .iter()
         .map(|(n, _)| n.as_str())
-        .find(|n| n.is_ascii() && crate::util::ends_with_ignore_case(n, "id"))
+        .find(|n| {
+            n.is_ascii()
+                && (n.eq_ignore_ascii_case("guid")
+                    || crate::util::ends_with_ignore_case(n, "_guid"))
+        })
+        .or_else(|| {
+            element
+                .attrs
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .find(|n| n.is_ascii() && crate::util::ends_with_ignore_case(n, "id"))
+        })
         .or_else(|| element.attrs.first().map(|(n, _)| n.as_str()))
         .unwrap_or("name")
         .to_owned();

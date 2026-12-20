@@ -1018,3 +1018,108 @@ fn adb_deletions_and_absences_recorded_counted_only() {
     assert!(text.contains("\"two\""), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn row_mod(id: &str, hashes: &[&str]) -> ModData {
+    // Generic combat tables key rows by a non-unique id
+    // (action_type_id): many distinct rows share one id.
+    let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
+    let entry = crate::model::ItemEntry::by_class("Perk").unwrap();
+    for hash in hashes {
+        m.items.push(crate::model::ModItem::with_attributes(
+            entry,
+            "3",
+            "fast_cmb_anims.pak:Libs/Tables/combat/combat_action_attack.xml",
+            vec![Attribute::string("actor_class_hash", *hash)],
+        ));
+    }
+    m
+}
+
+#[test]
+fn non_unique_id_rows_do_not_conflict_with_themselves() {
+    // Fast Combat Anims shape: one mod, 14 rows under id 3,
+    // actor_class_hash repeating. Merging with an unrelated
+    // mod must carry every row, with no self-conflict and no
+    // repeated candidates.
+    let a = row_mod(
+        "fast",
+        &[
+            "20967892",
+            "20967892",
+            "20967892",
+            "20967892",
+            "20967892",
+            "1578932418",
+            "1578932418",
+            "1578932418",
+            "1578932418",
+            "1578932418",
+            "1578932418",
+            "1578932418",
+            "1578932418",
+            "1578932418",
+        ],
+    );
+    let b = perk_mod("b", "Tables.pak:Libs/Tables/rpg/perk.xml", "other");
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    assert!(
+        p.conflicts.is_empty(),
+        "{:?}",
+        p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    let out = build(&mods, "", &HashMap::new(), &meta()).unwrap();
+    assert_eq!(out.data.items.len(), 15, "all rows kept, none collapsed");
+    assert_eq!(p.stats.items, 15);
+}
+
+#[test]
+fn non_unique_id_differing_sets_pick_whole_set_once() {
+    let a = row_mod("a", &["1", "1", "2"]);
+    let b = row_mod("b", &["1", "3"]);
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    assert_eq!(
+        p.conflicts.len(),
+        1,
+        "{:?}",
+        p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    let c = &p.conflicts[0];
+    assert_eq!(c.kind, ConflictKind::ItemBody);
+    assert_eq!(c.candidates.len(), 2, "one candidate per mod, not per row");
+    assert_eq!(c.candidates[0].value, "3 row(s) with this id");
+    assert_eq!(c.candidates[1].value, "2 row(s) with this id");
+    let mut ch = HashMap::new();
+    ch.insert(c.key.clone(), Choice::Mod(1));
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(out.data.items.len(), 2, "picked mod's whole set");
+    // Identical sets in both mods dedupe silently.
+    let c2 = row_mod("c", &["2", "1", "1"]);
+    let p = plan(&[&a, &c2], "");
+    assert!(p.conflicts.is_empty());
+    assert_eq!(p.stats.items, 3);
+}
+
+#[test]
+fn candidates_dedupe_per_mod_and_value() {
+    let cands = dedupe_candidates(vec![
+        Candidate {
+            mod_index: 0,
+            value: "20967892".into(),
+        },
+        Candidate {
+            mod_index: 0,
+            value: "20967892".into(),
+        },
+        Candidate {
+            mod_index: 0,
+            value: "1578932418".into(),
+        },
+        Candidate {
+            mod_index: 1,
+            value: "20967892".into(),
+        },
+    ]);
+    assert_eq!(cands.len(), 3);
+}

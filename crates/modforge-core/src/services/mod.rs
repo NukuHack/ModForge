@@ -199,6 +199,30 @@ mod tests {
     }
 
     #[test]
+    fn generic_combat_rows_key_by_fragment_guid() {
+        // combat_action_attack rows share action_type_id (46
+        // rows under id 3 in Fast Combat Anims); the unique
+        // row identity is mn_fragment_guid. Keying by
+        // action_type_id collapsed distinct rows into one
+        // item and merge conflicted the mod against itself.
+        let xml = r#"<database><combat_action_attacks version="30">
+          <combat_action_attack action_type_id="3" actor_class_hash="20967892" mn_fragment_guid="840a4cef-ab44-727a-03d4-d81a171dca77"/>
+          <combat_action_attack action_type_id="3" actor_class_hash="20967892" mn_fragment_guid="8718fdfa-0638-d5ab-8b9e-8963081b24ba"/>
+          <combat_action_attack action_type_id="3" actor_class_hash="1578932418" mn_fragment_guid="3ed26197-41eb-41eb-8ddb-97018fce7017"/>
+        </combat_action_attacks></database>"#;
+        let mut items = Vec::new();
+        read_items_from_xml(
+            xml.as_bytes(),
+            "fast_cmb_anims.pak:Libs/Tables/combat/combat_action_attack.xml",
+            &mut items,
+        );
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].id, "840a4cef-ab44-727a-03d4-d81a171dca77");
+        assert_eq!(items[1].id, "8718fdfa-0638-d5ab-8b9e-8963081b24ba");
+        assert_eq!(items[0].entry.id_key, "mn_fragment_guid");
+    }
+
+    #[test]
     fn composite_key_join_rows_load_and_merge() {
         // location2perk identity is (location_id, perk_id): rows
         // sharing one half must not dedupe or overwrite each other.
