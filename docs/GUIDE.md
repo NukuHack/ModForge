@@ -563,6 +563,20 @@ by (from, to) and variants by (from, to, fromFrag), SubADBs by
 file, attributes by name — identical entries dedupe, entries only
 one mod has union in, and differing entries with the same key are
 per-fragment conflicts (bulk "take everything from" works too).
+The merge is 3-way against vanilla: the base-game copy is read
+from the game `Data/` folder/paks and shown side by side
+(vanilla | each mod) per differing fragment/attribute, with
+tokens that differ from vanilla highlighted. Entries identical
+to vanilla never conflict and are never carried as changes —
+the merged file is vanilla plus only the mods' real changes; a
+change only one mod made auto-takes (still overridable per
+entry, bulk "accept all auto" / "take this file from …" too),
+and distinct changes from several mods are the conflicts you
+pick. A fragment one mod lacks is not a deletion (mods are
+often full copies from an older game version), so it stays.
+Without a vanilla copy the view degrades to mod-against-mod.
+If the merged file ends up identical to vanilla, a warning
+says it changes nothing in game.
 Unknown sections/children are kept, never dropped; an `.adb` that
 does not parse falls back to the whole-file conflict with a
 warning, and the whatever/keep-all/sum-by strategies or an

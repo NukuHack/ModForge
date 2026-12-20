@@ -6,7 +6,8 @@ use super::{
     MergeState, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TITLEBAR, WARNING,
 };
 use modforge_core::mod_merge::{
-    self as mm, Choice, ConflictKind, LooseStrategy, MergeMeta, MergeOptions,
+    self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
+    MergeOptions,
 };
 
 fn mod_title(m: &ModData) -> String {
@@ -381,6 +382,14 @@ impl App {
                     SUCCESS,
                 );
             }
+            let adb_auto: usize = plan.adb_diffs.iter().map(mm::AdbFileDiff::auto_count).sum();
+            if adb_auto > 0 {
+                cfg_badge(
+                    ui,
+                    &format!("{adb_auto} .adb entries auto-merged vs vanilla"),
+                    SUCCESS,
+                );
+            }
             if plan.conflicts.is_empty() {
                 cfg_badge(ui, "no conflicts", SUCCESS);
             } else if unresolved == 0 {
@@ -410,7 +419,7 @@ impl App {
         }
 
         // ── 3. conflicts (git-diff style hunks) ─────────────────────
-        if !plan.conflicts.is_empty() {
+        if !plan.conflicts.is_empty() || !plan.adb_diffs.is_empty() {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("3 · Resolve").strong().color(ACCENT));
@@ -458,16 +467,29 @@ impl App {
                     self.merge.mod_custom.clear();
                 }
             });
-            vscroll(
-                "merge_mods_conflicts",
-                self.page_list_height(520.0).min(380.0),
-            )
-            .show(ui, |ui| {
-                for c in &plan.conflicts {
-                    self.merge_conflict_hunk(ui, c, labels);
-                    ui.add_space(4.0);
-                }
-            });
+            // .adb entries get the side-by-side 3-way view
+            // (vanilla | each mod); the rest keep diff hunks.
+            for diff in &plan.adb_diffs {
+                self.merge_adb_diff_ui(ui, diff, labels);
+                ui.add_space(6.0);
+            }
+            let other: Vec<&mm::Conflict> = plan
+                .conflicts
+                .iter()
+                .filter(|c| c.kind != ConflictKind::Adb)
+                .collect();
+            if !other.is_empty() {
+                vscroll(
+                    "merge_mods_conflicts",
+                    self.page_list_height(520.0).min(380.0),
+                )
+                .show(ui, |ui| {
+                    for c in other {
+                        self.merge_conflict_hunk(ui, c, labels);
+                        ui.add_space(4.0);
+                    }
+                });
+            }
         }
 
         // ── 4. merge ────────────────────────────────────────────────
@@ -524,6 +546,243 @@ impl App {
                 muted_small(ui, "Creates the mod and exports it right away.");
             }
         });
+    }
+
+    /// Side-by-side 3-way view for one smart-merged `.adb`:
+    /// vanilla column plus one column per mod, per differing
+    /// fragment/attribute entry. Auto-merged entries (only
+    /// one distinct change vs vanilla) are counted and can be
+    /// listed/overridden; conflicts need a Keep pick.
+    fn merge_adb_diff_ui(&mut self, ui: &mut egui::Ui, diff: &mm::AdbFileDiff, labels: &[String]) {
+        filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                cfg_badge(ui, "Animation DB", ACCENT);
+                ui.label(
+                    egui::RichText::new(&diff.dest)
+                        .strong()
+                        .color(ACCENT)
+                        .monospace(),
+                );
+                if diff.vanilla_found {
+                    cfg_badge(ui, "vanilla base found", SUCCESS);
+                } else {
+                    cfg_badge(ui, "no vanilla copy found", WARNING);
+                }
+                cfg_badge(ui, &format!("{} auto-merged", diff.auto_count()), SUCCESS);
+                if diff.conflict_count() > 0 {
+                    cfg_badge(
+                        ui,
+                        &format!("{} conflict(s)", diff.conflict_count()),
+                        CFG_RED,
+                    );
+                }
+                cfg_badge(ui, &format!("{} agreed", diff.agreed), MUTED);
+                if diff.identical_to_vanilla {
+                    cfg_badge(ui, "identical to vanilla — changes nothing", WARNING);
+                }
+            });
+            muted_small(
+                ui,
+                if diff.vanilla_found {
+                    "Vanilla is the base: entries identical to it never conflict, a change \
+                     only one mod made is auto-taken, distinct changes from several mods \
+                     need a pick. Green tokens differ from vanilla."
+                } else {
+                    "No vanilla copy in the game Data folder/paks, so entries compare \
+                     mod against mod only. Set the game folder to get the 3-way view."
+                },
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.merge.adb_show_auto, "Show auto-merged entries");
+                if small_hover_button(
+                    ui,
+                    "Accept all auto",
+                    "Forget overrides on auto-merged entries of this file",
+                ) {
+                    for e in &diff.entries {
+                        if matches!(e.status, AdbEntryStatus::AutoTaken(_)) {
+                            self.merge.mod_choices.remove(&e.key);
+                        }
+                    }
+                }
+                ui.label("Take this file from:");
+                for (mi, label) in labels.iter().enumerate() {
+                    if small_hover_button(
+                        ui,
+                        label.as_str(),
+                        "Pick this mod's side for every entry of this file",
+                    ) {
+                        for e in &diff.entries {
+                            if e.sides.iter().any(|side| side.mod_index == mi) {
+                                self.merge
+                                    .mod_choices
+                                    .insert(e.key.clone(), Choice::Mod(mi));
+                            }
+                        }
+                    }
+                }
+                if small_hover_button(ui, "Reset file picks", "Forget picks for this file") {
+                    for e in &diff.entries {
+                        self.merge.mod_choices.remove(&e.key);
+                    }
+                }
+            });
+            let shown: Vec<usize> = diff
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    e.status == AdbEntryStatus::Conflict
+                        || self.merge.adb_show_auto
+                        || self.merge.mod_choices.contains_key(&e.key)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if shown.is_empty() {
+                muted_small(
+                    ui,
+                    "Nothing to pick here — every differing entry auto-merged against vanilla.",
+                );
+                return;
+            }
+            // Virtualized: a full database can differ in
+            // hundreds of entries; only visible rows render.
+            egui::ScrollArea::vertical()
+                .id_salt(format!("adb_diff_{}", diff.dest))
+                .max_height(self.page_list_height(520.0).min(420.0))
+                .show_rows(ui, 118.0, shown.len(), |ui, range| {
+                    for &i in &shown[range] {
+                        self.merge_adb_entry_row(ui, &diff.entries[i], diff.vanilla_found, labels);
+                    }
+                });
+        });
+    }
+
+    fn merge_adb_entry_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        entry: &mm::AdbEntryDiff,
+        vanilla_found: bool,
+        labels: &[String],
+    ) {
+        let choice = self.merge.mod_choices.get(&entry.key).cloned();
+        ui.horizontal_wrapped(|ui| {
+            match entry.status {
+                AdbEntryStatus::AutoTaken(mi) => {
+                    let who = labels.get(mi).map_or("?", String::as_str);
+                    cfg_badge(ui, &format!("auto: {who}"), SUCCESS);
+                }
+                AdbEntryStatus::Conflict => {
+                    if choice.is_some() {
+                        cfg_badge(ui, "resolved", SUCCESS);
+                    } else {
+                        cfg_badge(ui, "pick one", CFG_RED);
+                    }
+                }
+            }
+            ui.label(
+                egui::RichText::new(&entry.title)
+                    .strong()
+                    .color(ACCENT)
+                    .monospace()
+                    .small(),
+            );
+        });
+        let columns = labels.len() + 1;
+        let col_w = (ui.available_width() / columns as f32 - 6.0).max(120.0);
+        let vanilla_tokens: Vec<&str> = entry
+            .vanilla
+            .as_deref()
+            .map(|v| v.split(" · ").collect())
+            .unwrap_or_default();
+        ui.horizontal_top(|ui| {
+            // Vanilla column.
+            ui.vertical(|ui| {
+                ui.set_width(col_w);
+                ui.label(
+                    egui::RichText::new(if vanilla_found {
+                        "Vanilla (base game)"
+                    } else {
+                        "Vanilla — not found"
+                    })
+                    .strong()
+                    .small()
+                    .color(MUTED),
+                );
+                match &entry.vanilla {
+                    Some(summary) => {
+                        ui.label(
+                            egui::RichText::new(summary)
+                                .monospace()
+                                .small()
+                                .color(MUTED),
+                        );
+                    }
+                    None => muted_small(
+                        ui,
+                        if vanilla_found {
+                            "(not in vanilla)"
+                        } else {
+                            "(no vanilla copy)"
+                        },
+                    ),
+                }
+            });
+            // One column per mod, aligned across rows.
+            for (mi, label) in labels.iter().enumerate() {
+                ui.vertical(|ui| {
+                    ui.set_width(col_w);
+                    let side = entry.sides.iter().find(|side| side.mod_index == mi);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(label).strong().small());
+                        if let Some(side) = side {
+                            let color = match side.change {
+                                AdbChange::Unchanged => MUTED,
+                                AdbChange::Changed | AdbChange::Added => SUCCESS,
+                                AdbChange::Removed => CFG_RED,
+                                AdbChange::Unknown => WARNING,
+                            };
+                            cfg_badge(ui, side.change.label(), color);
+                        }
+                    });
+                    match side {
+                        None => muted_small(ui, "— not in this mod (kept)"),
+                        Some(side) => {
+                            let selected = choice == Some(Choice::Mod(mi))
+                                || (choice.is_none()
+                                    && entry.status == AdbEntryStatus::AutoTaken(mi));
+                            if ui.radio(selected, "Keep").clicked() {
+                                self.merge
+                                    .mod_choices
+                                    .insert(entry.key.clone(), Choice::Mod(mi));
+                            }
+                            // Token diff vs vanilla: new/changed
+                            // tokens green, removed red.
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for (n, token) in side.summary.split(" · ").enumerate() {
+                                    if n > 0 {
+                                        ui.label(egui::RichText::new("·").small().color(MUTED));
+                                    }
+                                    let color = if side.change == AdbChange::Removed {
+                                        CFG_RED
+                                    } else if vanilla_tokens.contains(&token) {
+                                        MUTED
+                                    } else {
+                                        SUCCESS
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(token).monospace().small().color(color),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        });
+        ui.separator();
     }
 
     fn merge_conflict_hunk(&mut self, ui: &mut egui::Ui, c: &mm::Conflict, labels: &[String]) {

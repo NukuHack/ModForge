@@ -1012,6 +1012,9 @@ pub struct MergeState {
     pub mod_id: String,
     /// Loose files the next export of this mod must copy first.
     pub pending_copies: Option<PendingMergeCopies>,
+    /// Side-by-side .adb diff: also list auto-merged entries
+    /// (default: conflicts only, auto count is in the header).
+    pub adb_show_auto: bool,
 }
 
 /// Merged loose files waiting for the merged mod's first export.

@@ -80,6 +80,99 @@ pub struct Conflict {
     pub editable: bool,
 }
 
+/// How one mod's `.adb` entry compares to the vanilla
+/// (base-game) entry with the same key, for the side-by-side
+/// 3-way merge view. `Unknown` when no vanilla file was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdbChange {
+    Unchanged,
+    Changed,
+    /// Not in vanilla, present in this mod.
+    Added,
+    /// In vanilla, absent (or attribute removed) in this mod.
+    Removed,
+    Unknown,
+}
+
+impl AdbChange {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            AdbChange::Unchanged => "= vanilla",
+            AdbChange::Changed => "changed",
+            AdbChange::Added => "added",
+            AdbChange::Removed => "removed",
+            AdbChange::Unknown => "no vanilla",
+        }
+    }
+}
+
+/// One mod's side of an [`AdbEntryDiff`].
+#[derive(Debug, Clone)]
+pub struct AdbSide {
+    pub mod_index: usize,
+    pub summary: String,
+    pub change: AdbChange,
+}
+
+/// What the 3-way merge decided for one differing `.adb` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdbEntryStatus {
+    /// Only one distinct change vs vanilla (or a recorded
+    /// pick): taken automatically, still overridable per entry.
+    AutoTaken(usize),
+    /// Several distinct changes vs vanilla (or no vanilla to
+    /// compare): needs a pick, like any other conflict.
+    Conflict,
+}
+
+/// One differing `.adb` entry (fragment or attribute) with the
+/// vanilla summary and every mod's side, for the git-like
+/// side-by-side view. Entries all mods agree on are counted in
+/// [`AdbFileDiff::agreed`], not listed.
+#[derive(Debug, Clone)]
+pub struct AdbEntryDiff {
+    pub key: ConflictKey,
+    pub title: String,
+    pub status: AdbEntryStatus,
+    /// Vanilla summary; `None` = entry not in vanilla, or no
+    /// vanilla file found (see [`AdbFileDiff::vanilla_found`]).
+    pub vanilla: Option<String>,
+    pub sides: Vec<AdbSide>,
+}
+
+/// Per-file `.adb` 3-way diff: vanilla | mod A | mod B | …
+#[derive(Debug, Clone)]
+pub struct AdbFileDiff {
+    /// Destination path in the merged mod, `/` separators.
+    pub dest: String,
+    /// A vanilla copy was found in the game Data folder/paks.
+    pub vanilla_found: bool,
+    pub entries: Vec<AdbEntryDiff>,
+    /// Entries every mod agreed on (not listed).
+    pub agreed: usize,
+    /// Merged result equals vanilla: the merged mod would do
+    /// nothing for this file.
+    pub identical_to_vanilla: bool,
+}
+
+impl AdbFileDiff {
+    #[must_use]
+    pub fn auto_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.status, AdbEntryStatus::AutoTaken(_)))
+            .count()
+    }
+    #[must_use]
+    pub fn conflict_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.status == AdbEntryStatus::Conflict)
+            .count()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     Mod(usize),
@@ -255,6 +348,8 @@ pub struct MergeStats {
 #[derive(Debug, Default, Clone)]
 pub struct ModMergePlan {
     pub conflicts: Vec<Conflict>,
+    /// Side-by-side 3-way diffs for smart-merged `.adb` files.
+    pub adb_diffs: Vec<AdbFileDiff>,
     pub warnings: Vec<String>,
     pub stats: MergeStats,
     /// mods with nothing loaded (probably not loaded yet)
@@ -284,6 +379,7 @@ pub struct MergeOutput {
 #[derive(Default)]
 struct Run {
     conflicts: Vec<Conflict>,
+    adb_diffs: Vec<AdbFileDiff>,
     warnings: Vec<String>,
     errors: Vec<String>,
     stats: MergeStats,
@@ -1080,6 +1176,10 @@ fn run<S: std::hash::BuildHasher>(
         // every dest name that exists, so keep-all renames never
         // collide with a real file or each other
         let mut reserved: HashSet<String> = file_order.iter().cloned().collect();
+        // Vanilla .adb copies for the 3-way merge, looked up
+        // once per destination (game paks are not rescanned
+        // for every unit).
+        let mut vanilla_cache: HashMap<String, Option<AnimDb>> = HashMap::new();
         let (mut n_whatever, mut n_keep_all, mut n_sum_by) = (0usize, 0usize, 0usize);
         for unit_key in &unit_order {
             let Some(variants) = units.get(unit_key) else {
@@ -1153,6 +1253,29 @@ fn run<S: std::hash::BuildHasher>(
                 if variants.len() > 1 {
                     r.stats.identical += 1;
                 }
+                // A lone/identical .adb that equals vanilla
+                // changes nothing in game: say so instead of
+                // silently carrying it as a "change".
+                if crate::util::ends_with_ignore_case(&dest_s, ".adb")
+                    && first_variant.len() == 1
+                    && let Some(db) = AnimDb::parse(&first_variant[0].1.read())
+                {
+                    let vanilla = vanilla_cache
+                        .entry(unit_key.clone())
+                        .or_insert_with(|| vanilla_adb(game_dir, &dest_s));
+                    if vanilla.as_ref() == Some(&db) {
+                        r.warnings.push(format!(
+                            "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
+                        ));
+                        r.adb_diffs.push(AdbFileDiff {
+                            dest: dest_s.clone(),
+                            vanilla_found: true,
+                            entries: Vec::new(),
+                            agreed: db.fragment_count(),
+                            identical_to_vanilla: true,
+                        });
+                    }
+                }
                 emit(&mut r, &mut copies, first_variant, None);
                 continue;
             }
@@ -1200,10 +1323,26 @@ fn run<S: std::hash::BuildHasher>(
                                 matches!(key, ConflictKey::Adb(k) if k.starts_with(&format!("{unit_key}|")))
                             })
                             .count();
-                        let (merged, n_groups, n_fragments, n_blends) =
-                            merge_adb(unit_key, &dest_s, &dbs, choices, &mut r.conflicts);
+                        let vanilla = vanilla_cache
+                            .entry(unit_key.clone())
+                            .or_insert_with(|| vanilla_adb(game_dir, &dest_s));
+                        let (merged, n_groups, n_fragments, n_blends, diff) = merge_adb(
+                            unit_key,
+                            &dest_s,
+                            &dbs,
+                            vanilla.as_ref(),
+                            choices,
+                            &mut r.conflicts,
+                        );
+                        let (auto, conflicted) = (diff.auto_count(), diff.conflict_count());
+                        if diff.identical_to_vanilla {
+                            r.warnings.push(format!(
+                                "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
+                            ));
+                        }
+                        r.adb_diffs.push(diff);
                         r.loose_notes.push(format!(
-                            "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {picked} picked conflict(s))",
+                            "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked)",
                             dbs.iter()
                                 .map(|(mi, _)| mods[*mi].id.as_str())
                                 .collect::<Vec<_>>()
@@ -1377,6 +1516,49 @@ fn run<S: std::hash::BuildHasher>(
     (r, copies)
 }
 
+/// Vanilla (base-game) copy of a merged `.adb` destination,
+/// for the 3-way merge: loose file under `<game>/Data/` first,
+/// then the game paks (animation-named paks first, so the
+/// common case does not scan every pak's directory). `None`
+/// when the game folder/Data is unknown or the file is not in
+/// vanilla — the merge then degrades to the 2-way pick.
+fn vanilla_adb(game_dir: &str, dest_s: &str) -> Option<AnimDb> {
+    if game_dir.trim().is_empty() {
+        return None;
+    }
+    // Only Data/ destinations have a vanilla counterpart;
+    // a mod-root or Localization .adb must not false-match
+    // a same-named Data entry.
+    let inner = dest_s
+        .strip_prefix("Data/")
+        .or_else(|| dest_s.strip_prefix("data/"))?;
+    let data = crate::paths::data_dir(game_dir);
+    if let Ok(bytes) = std::fs::read(data.join(inner))
+        && let Some(db) = AnimDb::parse(&bytes)
+    {
+        return Some(db);
+    }
+    let mut paks: Vec<PathBuf> = std::fs::read_dir(&data)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")))
+        .collect();
+    paks.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().to_ascii_lowercase());
+        (!name.contains("anim"), name)
+    });
+    for pak in paks {
+        if let Ok(Some(bytes)) = crate::pak::read_entry(&pak, inner)
+            && let Some(db) = AnimDb::parse(&bytes)
+        {
+            return Some(db);
+        }
+    }
+    None
+}
+
 // ── Smart .adb merge ─────────────────────────────────────────────────────
 //
 // Several mods shipping the same Mannequin database (the common
@@ -1400,40 +1582,102 @@ type AttrSets = Vec<(usize, Vec<(String, Option<String>)>)>;
 /// Entries of one kind per source mod: (mod index, entries).
 type PerMod<'a, T> = Vec<(usize, Vec<&'a T>)>;
 
+/// Vanilla participates in the merge as a pseudo-mod with
+/// this index: it is the base every side is compared against,
+/// never a candidate. Entries only vanilla has union in (the
+/// merged file is vanilla + the mods' real changes), entries
+/// identical to vanilla never conflict, a change only one mod
+/// made auto-takes, and distinct changes from several mods
+/// conflict. Absence in a mod is *not* a deletion — mods are
+/// often full copies based on an older game version, so a
+/// fragment one mod lacks and another kept unchanged stays.
+const VANILLA: usize = usize::MAX;
+
 struct AdbMerge<'a, S: std::hash::BuildHasher> {
     dest_key: &'a str,
     dest_s: &'a str,
     choices: &'a HashMap<ConflictKey, Choice, S>,
     conflicts: Vec<Conflict>,
+    entries: Vec<AdbEntryDiff>,
+    agreed: usize,
+    vanilla_found: bool,
 }
 
 impl<S: std::hash::BuildHasher> AdbMerge<'_, S> {
-    /// Pick one of `vals` (mod, value, candidate summary):
-    /// identical values pass, a recorded choice wins, else a
-    /// conflict is recorded and the first value stands in
-    /// (build refuses while conflicts remain, like the rest).
+    /// 3-way pick over `vals` (mod, value, summary), where a
+    /// [`VANILLA`] side, when present, is the base: identical
+    /// values pass, a recorded choice wins, one distinct
+    /// change vs vanilla auto-takes, several distinct changes
+    /// (or no vanilla) conflict and the first mod value stands
+    /// in (build refuses while conflicts remain). Differing
+    /// entries are recorded for the side-by-side diff view.
     fn pick<T: Clone + PartialEq>(
         &mut self,
         subkey: &str,
         title: &str,
         vals: &[(usize, T, String)],
     ) -> T {
-        let first = vals[0].1.clone();
-        if vals.iter().all(|(_, v, _)| *v == first) {
+        let mods: Vec<&(usize, T, String)> =
+            vals.iter().filter(|(m, _, _)| *m != VANILLA).collect();
+        let vanilla = vals.iter().find(|(m, _, _)| *m == VANILLA);
+        let first = mods
+            .first()
+            .map_or_else(|| vals[0].1.clone(), |v| v.1.clone());
+        if mods.iter().all(|(_, v, _)| *v == first) {
+            self.agreed += 1;
             return first;
         }
         let key = ConflictKey::Adb(format!("{}|{subkey}", self.dest_key));
+        let sides: Vec<AdbSide> = mods
+            .iter()
+            .map(|(m, v, summary)| AdbSide {
+                mod_index: *m,
+                summary: summary.clone(),
+                change: match vanilla {
+                    None if !self.vanilla_found => AdbChange::Unknown,
+                    None => AdbChange::Added,
+                    Some((_, base, _)) if *v == *base => AdbChange::Unchanged,
+                    Some(_) => AdbChange::Changed,
+                },
+            })
+            .collect();
+        let record = |status: AdbEntryStatus| AdbEntryDiff {
+            key: key.clone(),
+            title: title.to_owned(),
+            status,
+            vanilla: vanilla.map(|(_, _, summary)| summary.clone()),
+            sides: sides.clone(),
+        };
         if let Some(Choice::Mod(want)) = self.choices.get(&key)
-            && let Some((_, v, _)) = vals.iter().find(|(m, _, _)| m == want)
+            && let Some((_, v, _)) = mods.iter().find(|(m, _, _)| m == want)
         {
+            self.entries.push(record(AdbEntryStatus::AutoTaken(*want)));
             return v.clone();
         }
+        // Distinct values that differ from vanilla: exactly
+        // one means a single real change to auto-take, however
+        // many mods carry it or kept the vanilla entry.
+        if let Some((_, base, _)) = vanilla {
+            let mut changed: Vec<&(usize, T, String)> = Vec::new();
+            for v in &mods {
+                if v.1 != *base && !changed.iter().any(|c| c.1 == v.1) {
+                    changed.push(v);
+                }
+            }
+            if changed.len() == 1 {
+                let (winner, value, _) = changed[0];
+                self.entries
+                    .push(record(AdbEntryStatus::AutoTaken(*winner)));
+                return value.clone();
+            }
+        }
+        self.entries.push(record(AdbEntryStatus::Conflict));
         self.conflicts.push(Conflict {
             key,
             kind: ConflictKind::Adb,
             title: title.to_owned(),
             context: format!("{} (smart .adb merge)", self.dest_s),
-            candidates: vals
+            candidates: mods
                 .iter()
                 .map(|(m, _, summary)| Candidate {
                     mod_index: *m,
@@ -1445,10 +1689,10 @@ impl<S: std::hash::BuildHasher> AdbMerge<'_, S> {
         first
     }
 
-    /// Merge attribute sets by name. An attribute only some
-    /// mods carry unions in; differing values for the same
-    /// name conflict. `known` names are emitted by the caller
-    /// from the returned map, the rest stay extra attrs.
+    /// Merge attribute sets by name, 3-way like [`Self::pick`]:
+    /// absence is a value here (an attribute one mod removed
+    /// and another kept at the vanilla value auto-removes;
+    /// without vanilla, absence unions in as before).
     fn attrs(
         &mut self,
         subkey: &str,
@@ -1463,26 +1707,58 @@ impl<S: std::hash::BuildHasher> AdbMerge<'_, S> {
                 }
             }
         }
+        // One row per source (vanilla included), first wins
+        // when a mod carries the parent entry twice.
+        let mut sources: Vec<usize> = Vec::new();
+        for (mi, _) in per_mod {
+            if !sources.contains(mi) {
+                sources.push(*mi);
+            }
+        }
+        let has_vanilla = sources.contains(&VANILLA);
         let mut out = Vec::new();
         for name in order {
-            let vals: Vec<(usize, Option<String>, String)> = per_mod
+            let vals: Vec<(usize, Option<String>, String)> = sources
                 .iter()
-                .filter_map(|(mi, attrs)| {
-                    attrs
+                .map(|mi| {
+                    let value = per_mod
                         .iter()
-                        .find(|(n, _)| *n == name)
-                        .map(|(_, v)| (*mi, v.clone(), v.clone().unwrap_or_default()))
+                        .find(|(m, _)| m == mi)
+                        .and_then(|(_, attrs)| {
+                            attrs
+                                .iter()
+                                .find(|(n, _)| *n == name)
+                                .map(|(_, v)| v.clone())
+                        })
+                        .flatten();
+                    let summary = value.clone().unwrap_or_else(|| "(absent)".to_owned());
+                    (*mi, value, summary)
                 })
                 .collect();
-            // Present in one mod only, or identical: union.
-            let value = if vals.len() == 1 {
-                vals[0].1.clone()
+            let present: Vec<&(usize, Option<String>, String)> = vals
+                .iter()
+                .filter(|(m, v, _)| *m != VANILLA && v.is_some())
+                .collect();
+            let value = if present.len() <= 1 && !has_vanilla {
+                // No vanilla base: union, as before.
+                present.first().and_then(|v| v.1.clone())
             } else {
-                self.pick(
+                // Mark removals in the diff sides.
+                let picked = self.pick(
                     &format!("{subkey}@{name}"),
                     &format!("{title} @{name}"),
                     &vals,
-                )
+                );
+                if let Some(entry) = self.entries.last_mut()
+                    && entry.title == format!("{title} @{name}")
+                {
+                    for side in &mut entry.sides {
+                        if side.summary == "(absent)" && side.change == AdbChange::Changed {
+                            side.change = AdbChange::Removed;
+                        }
+                    }
+                }
+                picked
             };
             out.push((name, value));
         }
@@ -1534,29 +1810,82 @@ fn fragment_key(fragment: &Fragment) -> String {
     }
 }
 
+/// Token summary of a fragment for conflict candidates and
+/// the side-by-side diff (` · `-joined; the UI highlights
+/// tokens that differ from vanilla). Capped so a huge
+/// fragment cannot flood the merge page.
 fn fragment_summary(fragment: &Fragment) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(tags) = &fragment.tags {
-        parts.push(format!("Tags={tags}"));
-    }
-    if let Some(tags) = &fragment.frag_tags {
-        parts.push(format!("FragTags={tags}"));
+    let mut attr = |name: &str, value: &Option<String>| {
+        if let Some(value) = value {
+            parts.push(format!("{name}={value}"));
+        }
+    };
+    attr("Tags", &fragment.tags);
+    attr("FragTags", &fragment.frag_tags);
+    attr("BlendOutDuration", &fragment.blend_out_duration);
+    attr("selectTime", &fragment.select_time);
+    attr("startTime", &fragment.start_time);
+    attr("enterTime", &fragment.enter_time);
+    for (name, value) in &fragment.extra_attrs {
+        parts.push(format!("{name}={value}"));
     }
     for layer in &fragment.layers {
         match layer {
             Layer::Anim(layer) => {
                 for entry in &layer.entries {
-                    if let crate::adb::AnimEntry::Animation(animation) = entry {
-                        parts.push(animation.name.clone());
+                    match entry {
+                        crate::adb::AnimEntry::Animation(animation) => {
+                            let mut token = animation.name.clone();
+                            if let Some(flags) = &animation.flags {
+                                token.push_str(" flags=");
+                                token.push_str(flags);
+                            }
+                            for (name, value) in &animation.extra_attrs {
+                                token.push(' ');
+                                token.push_str(name);
+                                token.push('=');
+                                token.push_str(value);
+                            }
+                            parts.push(token);
+                        }
+                        crate::adb::AnimEntry::Blend(blend) => {
+                            parts.push(blend_summary(blend));
+                        }
+                        crate::adb::AnimEntry::Unknown(_) => {}
                     }
                 }
             }
             Layer::Proc(layer) => {
                 for entry in &layer.entries {
-                    if let crate::adb::ProcEntry::Procedural(procedural) = entry
-                        && !procedural.kind.is_empty()
-                    {
-                        parts.push(format!("proc:{}", procedural.kind));
+                    match entry {
+                        crate::adb::ProcEntry::Procedural(procedural)
+                            if !procedural.kind.is_empty() =>
+                        {
+                            let params: Vec<String> = procedural
+                                .params
+                                .iter()
+                                .map(|param| {
+                                    param.value.as_ref().map_or_else(
+                                        || param.name.clone(),
+                                        |v| format!("{}={v}", param.name),
+                                    )
+                                })
+                                .collect();
+                            if params.is_empty() {
+                                parts.push(format!("proc:{}", procedural.kind));
+                            } else {
+                                parts.push(format!(
+                                    "proc:{}({})",
+                                    procedural.kind,
+                                    params.join(", ")
+                                ));
+                            }
+                        }
+                        crate::adb::ProcEntry::Blend(blend) => {
+                            parts.push(blend_summary(blend));
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1564,10 +1893,33 @@ fn fragment_summary(fragment: &Fragment) -> String {
         }
     }
     if parts.is_empty() {
-        "(empty fragment)".to_owned()
-    } else {
-        parts.join(" · ")
+        return "(empty fragment)".to_owned();
     }
+    const MAX_TOKENS: usize = 14;
+    if parts.len() > MAX_TOKENS {
+        let extra = parts.len() - MAX_TOKENS;
+        parts.truncate(MAX_TOKENS);
+        parts.push(format!("+{extra} more"));
+    }
+    parts.join(" · ")
+}
+
+fn blend_summary(blend: &crate::adb::BlendTiming) -> String {
+    let mut token = "blend".to_owned();
+    for (name, value) in [
+        ("ExitTime", &blend.exit_time),
+        ("StartTime", &blend.start_time),
+        ("Duration", &blend.duration),
+        ("terminal", &blend.terminal),
+    ] {
+        if let Some(value) = value {
+            token.push(' ');
+            token.push_str(name);
+            token.push('=');
+            token.push_str(value);
+        }
+    }
+    token
 }
 
 /// Keyed fragment merge for one container (group or variant).
@@ -1860,14 +2212,27 @@ fn merge_adb<S: std::hash::BuildHasher>(
     dest_key: &str,
     dest_s: &str,
     dbs: &[(usize, AnimDb)],
+    vanilla: Option<&AnimDb>,
     choices: &HashMap<ConflictKey, Choice, S>,
     conflicts: &mut Vec<Conflict>,
-) -> (AnimDb, usize, usize, usize) {
+) -> (AnimDb, usize, usize, usize, AdbFileDiff) {
+    // Vanilla first, as the base pseudo-mod (see VANILLA):
+    // section/group order follows vanilla, mod additions
+    // append, vanilla-only entries union in.
+    let mut all_dbs: Vec<(usize, &AnimDb)> = Vec::with_capacity(dbs.len() + 1);
+    if let Some(vanilla) = vanilla {
+        all_dbs.push((VANILLA, vanilla));
+    }
+    all_dbs.extend(dbs.iter().map(|(mi, db)| (*mi, db)));
+    let dbs = &all_dbs;
     let mut ctx = AdbMerge {
         dest_key,
         dest_s,
         choices,
         conflicts: Vec::new(),
+        entries: Vec::new(),
+        agreed: 0,
+        vanilla_found: vanilla.is_some(),
     };
     // Root attributes.
     let root_sets: AttrSets = dbs
@@ -2101,7 +2466,14 @@ fn merge_adb<S: std::hash::BuildHasher>(
         }
     }
     conflicts.append(&mut ctx.conflicts);
-    (out, n_groups, n_fragments, n_blends)
+    let diff = AdbFileDiff {
+        dest: dest_s.to_owned(),
+        vanilla_found: vanilla.is_some(),
+        entries: ctx.entries,
+        agreed: ctx.agreed,
+        identical_to_vanilla: vanilla.is_some_and(|v| *v == out),
+    };
+    (out, n_groups, n_fragments, n_blends, diff)
 }
 
 fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
@@ -2201,6 +2573,7 @@ pub fn plan_with(mods: &[&ModData], game_dir: &str, options: MergeOptions) -> Mo
     }
     ModMergePlan {
         conflicts: r.conflicts,
+        adb_diffs: r.adb_diffs,
         warnings,
         stats: r.stats,
         empty_mods,

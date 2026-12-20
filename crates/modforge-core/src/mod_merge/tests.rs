@@ -767,3 +767,159 @@ fn smart_adb_unparseable_falls_back_to_file_conflict() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn adb_three_way_vanilla_base_auto_and_conflict() {
+    // Vanilla in a game pak; a = vanilla + one change,
+    // b = vanilla + a different fragment change, c = vanilla
+    // verbatim. Changed-by-one auto-takes (no conflict),
+    // identical-to-vanilla never conflicts, vanilla-only
+    // entries survive, and both-changed conflicts.
+    let dir = crate::util::temp_dir("merge-adb-3way");
+    let game = dir.to_string_lossy().into_owned();
+    let frag = |guid: &str, anim: &str| {
+        format!(
+            r#"<Fragment GUID="{guid}"><AnimLayer><Animation name="{anim}"/></AnimLayer></Fragment>"#
+        )
+    };
+    let db = |f1: &str, f2: &str, f3: &str| {
+        format!(
+            "<AnimDB FragDef=\"f.xml\" TagDef=\"t.xml\"><FragmentList><Door>{}{}{}</Door></FragmentList></AnimDB>",
+            frag("{1}", f1),
+            frag("{2}", f2),
+            frag("{3}", f3)
+        )
+    };
+    let vanilla = db("vanilla_one", "vanilla_two", "vanilla_only");
+    std::fs::create_dir_all(dir.join("Data")).unwrap();
+    crate::pak::write_pak(
+        &dir.join("Data/Animations.pak"),
+        &[("Animations/db.adb".into(), vanilla.into_bytes())],
+    )
+    .unwrap();
+    // a changes {1}; b changes {2} and also {1} differently
+    // from a only in the second scenario below. Here b keeps
+    // {1} vanilla, so both changes auto-take.
+    let (a, b, c) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/Animations/db.adb",
+                db("a_one", "vanilla_two", "vanilla_only").as_bytes(),
+            ),
+            (
+                "b",
+                "Data/Animations/db.adb",
+                db("vanilla_one", "b_two", "vanilla_only").as_bytes(),
+            ),
+            (
+                "c",
+                "Data/Animations/db.adb",
+                db("vanilla_one", "vanilla_two", "vanilla_only").as_bytes(),
+            ),
+        ],
+    );
+    let mods = [&a, &b, &c];
+    let p = plan(&mods, &game);
+    assert!(
+        p.conflicts.is_empty(),
+        "auto 3-way: {:?}",
+        p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    assert_eq!(p.adb_diffs.len(), 1);
+    let diff = &p.adb_diffs[0];
+    assert!(diff.vanilla_found);
+    assert_eq!(diff.auto_count(), 2, "{diff:?}");
+    assert_eq!(diff.conflict_count(), 0);
+    assert!(!diff.identical_to_vanilla);
+    // Sides classified vs vanilla.
+    let e1 = diff
+        .entries
+        .iter()
+        .find(|e| e.title.contains("{1}"))
+        .unwrap();
+    assert_eq!(e1.vanilla.as_deref(), Some("vanilla_one"));
+    assert_eq!(e1.sides[0].change, AdbChange::Changed);
+    assert_eq!(e1.sides[1].change, AdbChange::Unchanged);
+    let out = build(&mods, &game, &HashMap::new(), &meta()).unwrap();
+    let folder = dir.join("Mods/merged");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    let text = std::fs::read_to_string(folder.join("Data/Animations/db.adb")).unwrap();
+    for want in ["a_one", "b_two", "vanilla_only"] {
+        assert!(text.contains(want), "missing {want}: {text}");
+    }
+    // Overriding an auto-take with the vanilla-keeping mod works.
+    let mut ch = HashMap::new();
+    ch.insert(e1.key.clone(), Choice::Mod(1));
+    let out = build(&mods, &game, &ch, &meta()).unwrap();
+    let folder2 = dir.join("Mods/merged2");
+    std::fs::create_dir_all(&folder2).unwrap();
+    apply_copies(&folder2, &out.copies, &out.provenance).unwrap();
+    let text = std::fs::read_to_string(folder2.join("Data/Animations/db.adb")).unwrap();
+    assert!(
+        text.contains("\"vanilla_one\"") && !text.contains("\"a_one\""),
+        "{text}"
+    );
+
+    // Both changed {1} differently: one conflict, vanilla shown.
+    let (a, b, c) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/Animations/db.adb",
+                db("a_one", "vanilla_two", "vanilla_only").as_bytes(),
+            ),
+            (
+                "b",
+                "Data/Animations/db.adb",
+                db("b_one", "vanilla_two", "vanilla_only").as_bytes(),
+            ),
+            (
+                "c",
+                "Data/Animations/db.adb",
+                db("vanilla_one", "vanilla_two", "vanilla_only").as_bytes(),
+            ),
+        ],
+    );
+    let mods = [&a, &b, &c];
+    let p = plan(&mods, &game);
+    assert_eq!(
+        p.conflicts.len(),
+        1,
+        "{:?}",
+        p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    let diff = &p.adb_diffs[0];
+    assert_eq!(diff.conflict_count(), 1);
+    assert_eq!(diff.entries[0].vanilla.as_deref(), Some("vanilla_one"));
+    assert!(diff.entries[0]
+        .sides
+        .iter()
+        .all(|s| s.change != AdbChange::Unknown));
+
+    // All mods identical to vanilla: no conflicts, warning
+    // that the merged file changes nothing.
+    let same = db("vanilla_one", "vanilla_two", "vanilla_only");
+    let (a, b, _) = loose_mods(
+        &dir,
+        &[
+            ("a", "Data/Animations/db.adb", same.as_bytes()),
+            ("b", "Data/Animations/db.adb", same.as_bytes()),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert!(p.conflicts.is_empty());
+    assert!(p.adb_diffs[0].identical_to_vanilla, "{:?}", p.adb_diffs[0]);
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("identical to the base-game")),
+        "{:?}",
+        p.warnings
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
