@@ -813,6 +813,140 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The shipped fast-forward mod shape: digit modid, a
+    /// `Data/*.pak` holding only a keybind profile + startup
+    /// Lua (nothing the model represents), and a localization
+    /// pak. Exporting it left an empty `Data/` — the manifest
+    /// write created `Data/` unconditionally and a stale
+    /// exported-paks record from the old split-into-`_dup2`
+    /// export made the pak a prune candidate. Load -> export
+    /// (the GUI sequence: manifest first) must keep the pak
+    /// byte-identical and leave no empty directory anywhere
+    /// in the mod folder, on repeat exports too. A
+    /// localization-only mod must not grow a `Data/` at all,
+    /// and pruning the last stale pak must not leave an
+    /// empty `Data/` behind.
+    #[test]
+    fn export_fast_forward_shape_keeps_pak_and_no_empty_dirs() {
+        let (dir, game) = game_fixture("export-fast-forward");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/zfast_forward_r3");
+        std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("Localization")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>zfast_forward_r3</name><modid>zfast_forward_r3</modid><version>1.1</version></info></kcd_mod>",
+        )
+        .unwrap();
+        let profile = br#"<profile version="0"><actionmap name="fast_forward"><action consoleCmd="1" name="FastForwardStart" keyboard="y"/><action consoleCmd="1" name="FastForwardStop" keyboard="y"/></actionmap></profile>"#.to_vec();
+        let lua =
+            b"ActionMapManager.LoadFromXML(\"Data/Libs/Config/fastForwardProfile.xml\")\n".to_vec();
+        crate::pak::write_pak(
+            &mod_dir.join("Data/zfast_forward_r3.pak"),
+            &[
+                ("Scripts/Startup/fastforward.lua".into(), lua),
+                ("Libs/Config/fastForwardProfile.xml".into(), profile),
+            ],
+        )
+        .unwrap();
+        crate::pak::write_pak(
+            &mod_dir.join("Localization/English_xml.pak"),
+            &[(
+                "text_fastforward.xml".into(),
+                b"<Table><Row><Cell>ui_fast_forward_start</Cell><Cell>Fast-forwarding time</Cell><Cell>Fast-forwarding time</Cell></Row></Table>".to_vec(),
+            )],
+        )
+        .unwrap();
+        // Record left by the old buggy export that split the
+        // keybind actions into a `_dup2` pak.
+        std::fs::create_dir_all(config.join("exported-paks")).unwrap();
+        std::fs::write(
+            config.join("exported-paks/zfast_forward_r3.txt"),
+            "Data/zfast_forward_r3.pak\nData/zfast_forward_r3_dup2.pak\nLocalization/English_xml.pak",
+        )
+        .unwrap();
+        let pak_before = std::fs::read(mod_dir.join("Data/zfast_forward_r3.pak")).unwrap();
+        let empty_dirs = |root: &PathBuf| {
+            let mut found = Vec::new();
+            let mut stack = vec![root.clone()];
+            while let Some(d) = stack.pop() {
+                let entries: Vec<PathBuf> = std::fs::read_dir(&d)
+                    .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+                    .unwrap_or_default();
+                let is_empty = entries.is_empty() && d != *root;
+                stack.extend(entries.into_iter().filter(|p| p.is_dir()));
+                if is_empty {
+                    found.push(d);
+                }
+            }
+            found
+        };
+        for _ in 0..2 {
+            let m = load_mod(&mod_dir).unwrap();
+            assert!(m.items.is_empty(), "profile/Lua are not items");
+            // GUI export sequence: manifest write, then export.
+            write_manifest(game.to_str().unwrap(), &m).unwrap();
+            export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+            assert_eq!(
+                std::fs::read(mod_dir.join("Data/zfast_forward_r3.pak")).unwrap(),
+                pak_before,
+                "unrepresented pak must survive export byte-identical"
+            );
+            let entries = read_entries(&mod_dir.join("Data/zfast_forward_r3.pak")).unwrap();
+            assert_eq!(entries.len(), 2, "{entries:?}");
+            assert!(
+                !mod_dir.join("Data/zfast_forward_r3_dup2.pak").exists(),
+                "no dup pak recreated"
+            );
+            assert!(
+                empty_dirs(&mod_dir).is_empty(),
+                "empty dirs left: {:?}",
+                empty_dirs(&mod_dir)
+            );
+        }
+        // Localization-only mod: no Data/ is created.
+        let loc_only = game.join("Mods/loc_only");
+        std::fs::create_dir_all(loc_only.join("Localization")).unwrap();
+        std::fs::write(
+            loc_only.join("mod.manifest"),
+            "<kcd_mod><info><name>Loc</name><modid>loc_only</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        let mut m = ModData::new("loc_only", "Loc", "", "me", "1.0", "2026-01-01");
+        let mut lang = IndexMap::new();
+        lang.insert("xx_a".to_owned(), "A".to_owned());
+        m.localizations.insert(Language::ENGLISH, lang);
+        write_manifest(game.to_str().unwrap(), &m).unwrap();
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        assert!(
+            !loc_only.join("Data").exists(),
+            "localization-only export created an empty Data/"
+        );
+        assert!(empty_dirs(&loc_only).is_empty());
+        // Pruning the last stale pak removes the emptied Data/.
+        let stale_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(stale_dir.join("Data")).unwrap();
+        crate::pak::write_pak(
+            &stale_dir.join("Data/Tables.pak"),
+            &[(
+                "Libs/Tables/rpg/perk__my_mod.xml".into(),
+                br#"<database><perks version="1"><perk perk_id="p1"/></perks></database>"#.to_vec(),
+            )],
+        )
+        .unwrap();
+        std::fs::write(config.join("exported-paks/my_mod.txt"), "Data/Tables.pak").unwrap();
+        export_mod(&my_mod(), game.to_str().unwrap(), &config).unwrap();
+        assert!(
+            !stale_dir.join("Data/Tables.pak").exists(),
+            "stale pak pruned"
+        );
+        assert!(
+            !stale_dir.join("Data").exists(),
+            "empty Data/ left after pruning the last pak"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Load -> export must not lose anything the model does
     /// not represent: split DDS, audio, .mtl/.adb/.ent/.lua,
     /// unknown entries in a staged pak, other localization

@@ -850,6 +850,13 @@ pub fn export_mod_with_options(
         }
         return Err(e);
     }
+    // No empty dirs left behind: pruning the last stale pak,
+    // packing loose files, or removing generated localization
+    // folders can empty `Data/`/`Localization/` (or a subdir),
+    // and an empty `Data/` reads as "export ate my pak".
+    // Success only — a failed export must not tidy away the
+    // evidence (e.g. a folder blocking a pak destination).
+    prune_empty_export_dirs(&folder);
     Ok(ExportOutcome {
         backup_warning,
         lossy_warnings,
@@ -1345,13 +1352,30 @@ fn pack_loose_data(
     Ok(())
 }
 
+/// Remove empty plain directories under `dir`, bottom-up.
+/// Symlinked dirs are never entered or removed: their target
+/// may live outside the mod folder.
 fn prune_empty_dirs(dir: &Path) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.filter_map(|e| e.ok().map(|e| e.path())) {
-            if entry.is_dir() {
+            if is_plain_dir(&entry) {
                 prune_empty_dirs(&entry);
                 let _ = std::fs::remove_dir(&entry);
             }
+        }
+    }
+}
+
+/// Empty `Data/`/`Localization/` trees (either casing — a
+/// canonical empty `Data/` beside a shipped lowercase
+/// `data/` is exactly the confusing leftover) go away after
+/// a successful export. The mod folder itself stays.
+fn prune_empty_export_dirs(folder: &Path) {
+    for name in ["Data", "data", "Localization", "localization"] {
+        let root = folder.join(name);
+        if is_plain_dir(&root) {
+            prune_empty_dirs(&root);
+            let _ = std::fs::remove_dir(&root);
         }
     }
 }

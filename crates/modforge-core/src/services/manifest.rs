@@ -240,7 +240,12 @@ pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String
     }
 }
 
-/// Write `mod.manifest` (and create Data/). An existing
+/// Write `mod.manifest`. No `Data/` is created here: a mod
+/// whose content is localization-only (or whose pak entries
+/// are all unrepresented, like a keybind profile + startup
+/// Lua) would otherwise grow an empty `Data/` on every
+/// save/export; export creates it only when a pak actually
+/// lands there. An existing
 /// manifest whose fields already match the model is left
 /// byte-for-byte alone; otherwise known fields are patched
 /// in place so unknown fields/elements survive. An existing
@@ -251,7 +256,6 @@ pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String
 pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>> {
     let warnings = manifest_lossy_warnings(game_dir, mod_data);
     let folder = mod_folder(game_dir, &mod_data.id);
-    std::fs::create_dir_all(existing_child_ci(&folder, "Data"))?;
     let manifest = existing_child_ci(&folder, "mod.manifest");
     if let Ok(bytes) = std::fs::read(&manifest) {
         if let Some(existing) = parse_manifest(&bytes) {
