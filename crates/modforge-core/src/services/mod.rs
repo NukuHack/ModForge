@@ -739,6 +739,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A keybind profile (`Libs/Config/*.xml`, root
+    /// `profile`) is not a table: its `<action>` rows share
+    /// `consoleCmd="1"`, so classifying them as generic
+    /// items made export regenerate the file as a
+    /// `database` patch under a `__<mod>` name and split
+    /// the second action into a `_dup2` pak — the Lua that
+    /// loads the profile by its exact path then failed.
+    /// Non-table XML (profile, UI layout) and the startup
+    /// Lua carry verbatim in the same single pak, even
+    /// when a real table in that pak forces a rewrite.
+    #[test]
+    fn export_carries_keybind_profile_and_lua_verbatim() {
+        let (dir, game) = game_fixture("export-profile");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid></info></kcd_mod>",
+        )
+        .unwrap();
+        let profile = br#"<profile version="0"><actionmap name="fast_forward" priority="platform_interrupt_active" exclusivity="0"><action consoleCmd="1" name="FastForwardStart" onHold="1" keyboard="y"/><action consoleCmd="1" name="FastForwardStop" onRelease="1" keyboard="y"/></actionmap></profile>"#.to_vec();
+        let lua =
+            b"ActionMapManager.LoadFromXML(\"Data/Libs/Config/fastForwardProfile.xml\")\n".to_vec();
+        let ui =
+            br#"<UI><elements><element name="a"/><element name="b"/></elements></UI>"#.to_vec();
+        crate::pak::write_pak(
+            &mod_dir.join("Data/my_mod.pak"),
+            &[
+                (
+                    "Libs/Tables/rpg/perk.xml".into(),
+                    br#"<database><perks version="1"><perk perk_id="p1"/></perks></database>"#
+                        .to_vec(),
+                ),
+                ("Libs/Config/fastForwardProfile.xml".into(), profile.clone()),
+                ("Scripts/Startup/fastforward.lua".into(), lua.clone()),
+                ("Libs/UI/layout.xml".into(), ui.clone()),
+            ],
+        )
+        .unwrap();
+        let m = load_mod(&mod_dir).unwrap();
+        assert_eq!(
+            m.items.len(),
+            1,
+            "only the perk row is an item: {:?}",
+            m.items.len()
+        );
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        assert!(
+            !mod_dir.join("Data/my_mod_dup2.pak").exists(),
+            "keybind actions split into a dup pak"
+        );
+        let entries = read_entries(&mod_dir.join("Data/my_mod.pak")).unwrap();
+        let by_name: std::collections::BTreeMap<&str, &[u8]> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.data.as_slice()))
+            .collect();
+        assert_eq!(
+            by_name.get("Libs/Config/fastForwardProfile.xml"),
+            Some(&profile.as_slice()),
+            "{by_name:?}"
+        );
+        assert_eq!(
+            by_name.get("Scripts/Startup/fastforward.lua"),
+            Some(&lua.as_slice())
+        );
+        assert_eq!(by_name.get("Libs/UI/layout.xml"), Some(&ui.as_slice()));
+        assert!(
+            by_name.contains_key("Libs/Tables/rpg/perk__my_mod.xml"),
+            "{by_name:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Load -> export must not lose anything the model does
     /// not represent: split DDS, audio, .mtl/.adb/.ent/.lua,
     /// unknown entries in a staged pak, other localization

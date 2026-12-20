@@ -10,12 +10,17 @@ use std::path::{Path, PathBuf};
 
 // ── ModIds ────────────────────────────────────────────────────────────────
 
-/// Game rule: `^[a-z][a-z_]{0,63}$` — lowercase letters + underscore, no digits.
+/// `^[a-z][a-z0-9_]{0,63}$` — lowercase letters, digits and
+/// underscore. Digits were once refused, but shipped mods
+/// use them (`zfast_forward_r3`) and the game loads those
+/// fine; refusing made such a mod unexportable here.
 #[must_use]
 pub fn mod_id_valid(id: &str) -> bool {
     id.len() <= 64
         && id.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && id.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Shape of one manifest `<supports><version>` entry, as
@@ -794,7 +799,9 @@ mod tests {
     #[test]
     fn ids() {
         assert!(mod_id_valid("my_mod"));
-        assert!(!mod_id_valid("my_mod2"));
+        // Shipped mods carry digits (zfast_forward_r3).
+        assert!(mod_id_valid("my_mod2"));
+        assert!(!mod_id_valid("2mod"));
         assert!(!mod_id_valid("My_mod"));
         assert!(!mod_id_valid("_mod"));
         assert_eq!(slugify("My Cool Mod!"), "my_cool_mod");

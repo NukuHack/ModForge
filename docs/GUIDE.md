@@ -831,7 +831,7 @@ Exit codes for the headless commands are listed under
   limit (>64 MiB expanding at >100:1, per entry where the format reports it and
   for the archive as a whole), symlink/hardlink/non-regular entries skipped,
   temp-file + atomic rename per extracted entry, path-escape protection,
-  mod-id rule (`^[a-z][a-z_]{0,63}$`) enforced before the game can ignore your mod.
+  mod-id rule (`^[a-z][a-z0-9_]{0,63}$`) enforced before the game can ignore your mod.
 - **Update check / network:** see [README.md](README.md#security-and-privacy). Local/dev
   builds never nag.
 

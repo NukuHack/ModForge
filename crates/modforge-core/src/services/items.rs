@@ -280,6 +280,27 @@ pub(super) fn read_items_from_root(
         sink.push(item);
         return;
     }
+    // Only table-shaped documents become rows on the mod
+    // load: a `database` root, or XML under Libs/Tables /
+    // Libs/Storm. Everything else — actionmap profiles
+    // (Libs/Config), UI layouts, Skald/prefab documents —
+    // is a file the game loads by exact path and root, not
+    // a table: treating its elements as generic rows made
+    // export regenerate it as a `database` patch file under
+    // a `__<mod>` name (splitting duplicate-looking ids
+    // into `_dup` paks), so e.g. a keybind profile vanished
+    // from the path its Lua loads it from. Such files stay
+    // unrepresented and export carries them verbatim.
+    // The base-game load (Skip) keeps registered rows
+    // wherever they live; generic rows are already skipped
+    // there.
+    if generic == GenericItems::Include
+        && root.tag != "database"
+        && !crate::util::contains_ignore_case(source_path.inner(), "libs/tables/")
+        && !crate::util::contains_ignore_case(source_path.inner(), "libs/storm/")
+    {
+        return;
+    }
     let file_stem = source_path
         .inner()
         .rsplit('/')
