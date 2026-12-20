@@ -912,6 +912,14 @@ impl App {
         let Some(mod_index) = self.item_source else {
             return;
         };
+        let Some(mod_id) = self
+            .forge
+            .as_ref()
+            .and_then(|f| f.mods.get(mod_index))
+            .map(|m| m.id.clone())
+        else {
+            return;
+        };
         let Some(icon_id) = item.icon_id() else {
             return;
         };
@@ -946,7 +954,7 @@ impl App {
                 }
             })();
             let _ = tx.send(JobMsg::IconReplaced {
-                mod_index,
+                mod_id,
                 icon_id,
                 result,
             });

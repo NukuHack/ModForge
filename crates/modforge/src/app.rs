@@ -412,7 +412,10 @@ pub enum PendingDiscard {
     OpenItemEditor(ModItem, Option<usize>),
     OpenLangEditorItem(ModItem),
     OpenLangEditorStandalone(String, String),
-    OpenScript(usize),
+    /// (index, expected inner path — verified on confirm:
+    /// a load landing behind the modal must not open a
+    /// different script than the one clicked)
+    OpenScript(usize, String),
     ReloadScripts,
     OpenModEdit(usize),
     OpenSettings,
@@ -421,8 +424,9 @@ pub enum PendingDiscard {
     /// (path, label, textures-state target)
     LoadFiles(PathBuf, String, bool),
     LoadAdb(PathBuf, String),
-    /// (index, textures-state target)
-    OpenFile(usize, bool),
+    /// (index, textures-state target, expected source,
+    /// expected inner path — verified on confirm, as above)
+    OpenFile(usize, bool, String, String),
 }
 
 /// Window-close lifecycle: unsaved-changes guard, then confirmed close.
@@ -1725,6 +1729,19 @@ impl App {
 
     /// After the mod list is rebuilt (scan/reload), remap every stored
     /// index by mod id so state can't silently point at a different mod.
+    // Index audit (Tier 6): every stored mod index goes
+    // through here — edit/clone/source/loaded/pending per
+    // kind, editors, modals, pending discard, saved Browser
+    // states. Generation-keyed caches (filter/bundle/lang/
+    // detail/relation) are safe because callers bump
+    // `items_generation` + clear `icon_cache` before remap.
+    // Merge-plan indices are into the selected-mods slice and
+    // invalidated by id-set change; loadouts/unexported/nav
+    // are by id; entry selections (files/scripts/materials/
+    // adb/audio/config/storm rules) are not mod indices and
+    // are cleared/recomputed on their own loads. Worker
+    // results that land later carry mod ids and verify the
+    // target before any success toast (IconReplaced).
     pub fn remap_after_rescan(&mut self, old_ids: &[String]) {
         let new_ids = self.mod_ids();
         let remap = |idx: Option<usize>| -> Option<usize> {
@@ -1802,18 +1819,29 @@ impl App {
         if let Some(e) = &mut self.storm_editor {
             e.target_mod = remap(e.target_mod);
         }
-        if let Some(Modal::Confirm { action, .. }) = &mut self.modal {
-            let index = match action {
-                ConfirmAction::DeleteMod(i)
-                | ConfirmAction::ExportAnyway { index: i, .. }
-                | ConfirmAction::DeleteItem { mod_index: i, .. } => Some(i),
-                _ => None,
-            };
-            if let Some(i) = index {
-                match remap(Some(*i)) {
-                    Some(n) => *i = n,
-                    None => self.modal = None,
+        // Every modal carrying a mod index remaps; a vanished
+        // target closes the modal (plain usize, no None state)
+        // instead of acting on whichever mod took its place.
+        let modal_index = match &mut self.modal {
+            Some(
+                Modal::Confirm {
+                    action:
+                        ConfirmAction::DeleteMod(i)
+                        | ConfirmAction::ExportAnyway { index: i, .. }
+                        | ConfirmAction::DeleteItem { mod_index: i, .. },
+                    ..
                 }
+                | Modal::AddToMod { selected: i, .. }
+                | Modal::AddBundleToMod { selected: i, .. }
+                | Modal::ExportCheck { mod_index: i, .. }
+                | Modal::ExportPreview { mod_index: i, .. },
+            ) => Some(i),
+            _ => None,
+        };
+        if let Some(i) = modal_index {
+            match remap(Some(*i)) {
+                Some(n) => *i = n,
+                None => self.modal = None,
             }
         }
         match &mut self.pending_discard {
@@ -2070,11 +2098,18 @@ impl App {
                                 &[&id, &target.display().to_string()],
                             );
                         }
+                        // Removing a mod shifts every stored
+                        // index after it: remap by id exactly
+                        // like a rescan (was: indices silently
+                        // pointed at different mods, caches
+                        // kept serving the trashed mod's data).
+                        let old_ids = self.mod_ids();
                         if let Some(forge) = &mut self.forge {
                             forge.mods.retain(|m| m.id != id);
                         }
                         self.unexported.remove(&id);
-                        self.edit_mod = None;
+                        self.invalidate_previews();
+                        self.remap_after_rescan(&old_ids);
                         self.navigate(Page::Mods);
                     }
                     Err(e) => self.error_key("ui_delete_failed", &[&e.to_string()]),
@@ -2385,12 +2420,21 @@ impl App {
                     Err(e) => self.error_core(&e),
                 },
                 JobMsg::IconReplaced {
-                    mod_index,
+                    mod_id,
                     icon_id,
                     result,
                 } => match result {
                     Ok(dds) => {
-                        if let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index))
+                        // Verify the target by id before applying
+                        // or toasting success: the mod list may
+                        // have been rescanned/trashed mid-job.
+                        let found = self
+                            .forge
+                            .as_ref()
+                            .and_then(|f| f.mods.iter().position(|m| m.id == mod_id));
+                        if let Some(mod_index) = found
+                            && let Some(m) =
+                                self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index))
                         {
                             let path = modforge_core::model::ItemPath::new(
                                 Some(&format!("{}.pak", m.id)),
@@ -2404,6 +2448,10 @@ impl App {
                             }
                             self.mark_unexported(mod_index);
                             self.success_key("ui_icon_replaced", &[&icon_id]);
+                        } else {
+                            self.error(format!(
+                                "icon target mod {mod_id} is no longer loaded; icon not applied"
+                            ));
                         }
                     }
                     Err(e) => self.error_core(&e),
@@ -3380,6 +3428,85 @@ mod smoke_tests {
                 assert!(app.dirty_sources().contains(source), "kept: {source:?}");
             }
         }
+    }
+
+    #[test]
+    fn remap_covers_modals_and_icon_target_verified_by_id() {
+        let mut app = test_app();
+        app.forge.as_mut().expect("forge").mods = vec![
+            ModData::new("a_mod", "A", "", "", "1.0", ""),
+            ModData::new("b_mod", "B", "", "", "1.0", ""),
+            ModData::new("c_mod", "C", "", "", "1.0", ""),
+        ];
+        app.modal = Some(Modal::ExportPreview {
+            mod_index: 2,
+            body: String::new(),
+        });
+        app.edit_mod = Some(1);
+        // Reorder + drop b_mod: modal follows c_mod, edit clears.
+        let old_ids = app.mod_ids();
+        app.forge.as_mut().expect("forge").mods = vec![
+            ModData::new("c_mod", "C", "", "", "1.0", ""),
+            ModData::new("a_mod", "A", "", "", "1.0", ""),
+        ];
+        app.remap_after_rescan(&old_ids);
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ExportPreview { mod_index: 0, .. })
+        ));
+        assert_eq!(app.edit_mod, None);
+        // Target vanishes: modal closes instead of retargeting.
+        let old_ids = app.mod_ids();
+        app.forge.as_mut().expect("forge").mods =
+            vec![ModData::new("a_mod", "A", "", "", "1.0", "")];
+        app.remap_after_rescan(&old_ids);
+        assert!(app.modal.is_none());
+
+        // IconReplaced lands on the id-matched mod after a
+        // reorder, and nowhere (no success state) when gone.
+        app.forge.as_mut().expect("forge").mods = vec![
+            ModData::new("x_mod", "X", "", "", "1.0", ""),
+            ModData::new("y_mod", "Y", "", "", "1.0", ""),
+        ];
+        let ctx = egui::Context::default();
+        app.tx
+            .send(JobMsg::IconReplaced {
+                mod_id: "y_mod".to_owned(),
+                icon_id: "apple".to_owned(),
+                result: Ok(b"DDS".to_vec()),
+            })
+            .expect("send icon");
+        app.poll_jobs(&ctx);
+        let forge = app.forge.as_ref().expect("forge");
+        assert!(forge.mods[0].icons.is_empty());
+        assert_eq!(forge.mods[1].icons.len(), 1);
+        assert!(app.unexported.contains_key("y_mod"));
+        app.tx
+            .send(JobMsg::IconReplaced {
+                mod_id: "gone_mod".to_owned(),
+                icon_id: "apple".to_owned(),
+                result: Ok(b"DDS".to_vec()),
+            })
+            .expect("send icon");
+        app.poll_jobs(&ctx);
+        assert!(!app.unexported.contains_key("gone_mod"));
+        assert_eq!(
+            app.forge.as_ref().expect("forge").mods[1].icons.len(),
+            1,
+            "gone target: nothing applied"
+        );
+
+        // Trash landing remaps indices instead of shifting them.
+        app.edit_mod = Some(1);
+        app.tx
+            .send(JobMsg::ModTrashed {
+                id: "x_mod".to_owned(),
+                result: Ok(None),
+            })
+            .expect("send trashed");
+        app.poll_jobs(&ctx);
+        assert_eq!(app.mod_ids(), vec!["y_mod".to_owned()]);
+        assert_eq!(app.edit_mod, Some(0), "edit follows y_mod");
     }
 
     #[test]

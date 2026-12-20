@@ -136,7 +136,9 @@ pub enum JobMsg {
     /// Items page: icon image read + BC7 conversion done;
     /// Ok = DDS bytes to store on the mod.
     IconReplaced {
-        mod_index: usize,
+        // By id, not index: a rescan/trash while the worker
+        // runs must not land the icon on a different mod.
+        mod_id: String,
         icon_id: String,
         result: Result<Vec<u8>, Error>,
     },

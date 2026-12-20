@@ -348,8 +348,21 @@ impl App {
                     Some(PendingDiscard::OpenLangEditorStandalone(key, value)) => {
                         self.open_lang_editor_standalone(key, value);
                     }
-                    Some(PendingDiscard::OpenScript(index)) => {
-                        self.scripts_open(index);
+                    Some(PendingDiscard::OpenScript(index, expected)) => {
+                        // Verify the clicked script is still at
+                        // that index (a load may have landed
+                        // behind the modal); dirty work stays
+                        // protected on mismatch.
+                        if self
+                            .scripts
+                            .scripts
+                            .get(index)
+                            .is_some_and(|script| script.inner == expected)
+                        {
+                            self.scripts_open(index);
+                        } else {
+                            self.error(format!("script list changed; {expected} not opened"));
+                        }
                     }
                     Some(PendingDiscard::ReloadScripts) => {
                         self.scripts_reload();
@@ -378,13 +391,20 @@ impl App {
                     Some(PendingDiscard::LoadAdb(path, label)) => {
                         self.load_adb_from(path, label);
                     }
-                    Some(PendingDiscard::OpenFile(index, textures)) => {
-                        if textures {
-                            self.with_textures_state(|app| {
+                    Some(PendingDiscard::OpenFile(index, textures, source, inner)) => {
+                        let open = |app: &mut Self| {
+                            if app.files.entries.get(index).is_some_and(|entry| {
+                                entry.source.as_ref() == source && entry.inner == inner
+                            }) {
                                 app.open_file(index);
-                            });
+                            } else {
+                                app.error(format!("file list changed; {inner} not opened"));
+                            }
+                        };
+                        if textures {
+                            self.with_textures_state(|app| open(app));
                         } else {
-                            self.open_file(index);
+                            open(self);
                         }
                     }
                     None => {}

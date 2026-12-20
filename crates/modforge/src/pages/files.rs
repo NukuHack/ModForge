@@ -785,9 +785,17 @@ impl App {
         // No same-target exemption: re-opening the selected
         // file discards its Generic edits just like switching.
         if self.files.dirty() && !self.discard_confirmed {
+            let (source, inner) = self
+                .files
+                .entries
+                .get(index)
+                .map(|entry| (entry.source.to_string(), entry.inner.clone()))
+                .unwrap_or_default();
             self.confirm_discard(crate::app::PendingDiscard::OpenFile(
                 index,
                 self.files_target_textures,
+                source,
+                inner,
             ));
             return;
         }

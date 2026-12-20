@@ -1215,7 +1215,13 @@ impl App {
         // No same-target exemption: re-opening the selected
         // script discards its edits just like switching.
         if self.scripts.dirty && !self.discard_confirmed {
-            self.confirm_discard(crate::app::PendingDiscard::OpenScript(index));
+            let expected = self
+                .scripts
+                .scripts
+                .get(index)
+                .map(|script| script.inner.clone())
+                .unwrap_or_default();
+            self.confirm_discard(crate::app::PendingDiscard::OpenScript(index, expected));
             return;
         }
         let Some(result) = self
