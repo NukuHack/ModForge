@@ -37,30 +37,9 @@ All docs: [docs/](docs/README.md).
 
 ## Command line
 
-The same binary is a texture converter CLI:
-
-```sh
-ModForge tex convert path/to/Textures -r -o out/   # --png for PNG
-ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursive)
-                                         # + loose files; per pak: parsed count,
-                                         # items extracted, unparseable file names
-                                         # filters: --summary --failed-only
-                                         # --hide-skipped --grep TEXT --ext EXT --skip-ext EXT
-                                         # --limit N (see --scan-paks --help)
-ModForge --export-plan <mod-id>          # dry-run: what exporting would write/prune
-ModForge --list-mods [--json]            # mods in the configured game dir
-ModForge --conflicts [--json]            # files shipped by >1 mod (exit 1 if any)
-ModForge --validate <mod-folder> [--json]  # manifest + PTF/table checks (exit 1 on errors)
-ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
-                                         # later: --diff snap.json (exit 1 on
-                                         # new parse failures)
-ModForge --scan-paks --audit-unused      # accepted-but-unused data, grouped
-                                         # by shape: XML with no typed items,
-                                         # unknown table rows, all JSON, novel
-                                         # .adb/.mtl shapes (--json for JSON)
-ModForge tex import path/to/Edited -r -o out/
-ModForge tex info rock_dif.dds
-```
+The same binary is a headless CLI (texture conversion, pak scanning/audit,
+mod list/conflicts/validate, export dry-run):
+[docs/GUIDE.md](docs/GUIDE.md#command-line).
 
 ## Privacy
 
@@ -70,9 +49,14 @@ No telemetry, no accounts, no tracking; two optional network calls
 
 ## Where ModForge keeps its files
 
-Windows `%APPDATA%\ModForge` · macOS `~/Library/Application Support/ModForge` ·
-Linux `~/.config/modforge` (or `$XDG_CONFIG_HOME/modforge`) — settings, loadouts,
-whitelist, `Trash/` and `Backups/`.
+| Where | What | When |
+| --- | --- | --- |
+| Windows `%APPDATA%\ModForge` · macOS `~/Library/Application Support/ModForge` · Linux `~/.config/modforge` (or `$XDG_CONFIG_HOME/modforge`) | ModForge's own folder (everything below lives here) | Created on first start |
+| `userconfig.json` | Settings (game folder, language, startup loads, …) | Saved from Settings / `--set` |
+| `loadouts.properties` | Saved loadouts | Saving a loadout |
+| `Trash/` | Deleted mods, restorable | Deleting a mod |
+| `Backups/` | Rollback copies of exported mods | Every export |
+| `modforge.log` | App log | Every run |
 
 ## Build from source
 

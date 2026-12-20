@@ -735,6 +735,37 @@ commands: 0 clean or warnings/info only, 1 on any error finding (or
 an unscannable folder), 2 on usage errors. `--json` prints the same
 findings machine-readably (severity, kind, path, origin, message).
 
+## Command line
+
+The same binary is a texture converter CLI:
+
+```sh
+ModForge tex convert path/to/Textures -r -o out/   # --png for PNG
+ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursive)
+                                         # + loose files; per pak: parsed count,
+                                         # items extracted, unparseable file names
+                                         # filters: --summary --failed-only
+                                         # --hide-skipped --grep TEXT --ext EXT --skip-ext EXT
+                                         # --limit N (see --scan-paks --help)
+ModForge --export-plan <mod-id>          # dry-run: what exporting would write/prune
+ModForge --list-mods [--json]            # mods in the configured game dir
+ModForge --conflicts [--json]            # files shipped by >1 mod (exit 1 if any)
+ModForge --validate <mod-folder> [--json]  # manifest + PTF/table checks (exit 1 on errors)
+ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
+                                         # later: --diff snap.json (exit 1 on
+                                         # new parse failures)
+ModForge --scan-paks --audit-unused      # accepted-but-unused data, grouped
+                                         # by shape: XML with no typed items,
+                                         # unknown table rows, all JSON, novel
+                                         # .adb/.mtl shapes (--json for JSON)
+ModForge tex import path/to/Edited -r -o out/
+ModForge tex info rock_dif.dds
+```
+
+Exit codes for the headless commands are listed under
+[Verification status](#verification-status); `--validate` in detail above,
+`--settings`/`--set` under Settings.
+
 ## Things that are true everywhere
 
 - **Pages use the window.** Main lists (Browser kinds, Config, Loadouts,
