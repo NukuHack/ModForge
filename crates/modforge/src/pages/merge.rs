@@ -3,7 +3,8 @@
 use super::{
     card, cfg_badge, filled_frame, generate_mod_id, muted_label, muted_small, page_header,
     pick_folder, primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg,
-    MergeState, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TITLEBAR, WARNING,
+    MergeState, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR,
+    WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
@@ -16,6 +17,127 @@ fn mod_title(m: &ModData) -> String {
     } else {
         m.name.clone()
     }
+}
+
+/// Readable fixed column width for a side that actually
+/// changed something. Columns never divide the available
+/// width (that squished 3+ mods into unreadable slivers);
+/// overflow goes to horizontal scrolling instead.
+const ADB_COL_W: f32 = 320.0;
+/// Narrow column for a side identical to vanilla in every
+/// entry of the file: header + "= vanilla" is all it shows.
+const ADB_COL_NARROW_W: f32 = 168.0;
+const ADB_COL_GAP: f32 = 10.0;
+
+/// One column of the `.adb` side-by-side view. `mod_index`
+/// `None` is the vanilla column. A mod that does not ship
+/// the file at all gets no column.
+struct AdbColumn {
+    mod_index: Option<usize>,
+    width: f32,
+}
+
+fn adb_columns(diff: &mm::AdbFileDiff, label_count: usize) -> Vec<AdbColumn> {
+    let mut columns = vec![AdbColumn {
+        mod_index: None,
+        width: if diff.vanilla_found {
+            ADB_COL_W
+        } else {
+            ADB_COL_NARROW_W
+        },
+    }];
+    for mi in 0..label_count {
+        let mut present = false;
+        let mut changed = false;
+        for entry in &diff.entries {
+            for side in &entry.sides {
+                if side.mod_index == mi {
+                    present = true;
+                    changed |= side.change != AdbChange::Unchanged;
+                }
+            }
+        }
+        if present {
+            columns.push(AdbColumn {
+                mod_index: Some(mi),
+                width: if changed { ADB_COL_W } else { ADB_COL_NARROW_W },
+            });
+        }
+    }
+    columns
+}
+
+/// Wrapped lines a token summary needs in a column of
+/// `width` at 13px monospace (~7.9px per char), with slack
+/// for wrapping at token boundaries instead of mid-token.
+fn adb_token_lines(summary: &str, width: f32) -> usize {
+    let chars_per_line = ((width - 20.0) / 7.9).floor().max(12.0) as usize;
+    let chars = summary.chars().count();
+    chars.div_ceil(chars_per_line) + 1
+}
+
+/// Estimated row height for variable-height virtualization:
+/// title + tallest column cell + separator. Generous, so
+/// rendered content does not overflow into the next row.
+fn adb_entry_height(entry: &mm::AdbEntryDiff, columns: &[AdbColumn]) -> f32 {
+    const LINE: f32 = 19.0;
+    let mut tallest = 0.0f32;
+    for column in columns {
+        // Header line (name + change badge).
+        let mut cell = 26.0;
+        match column.mod_index {
+            None => {
+                cell += match &entry.vanilla {
+                    Some(summary) => adb_token_lines(summary, column.width) as f32 * LINE,
+                    None => LINE,
+                };
+            }
+            Some(mi) => match entry.sides.iter().find(|side| side.mod_index == mi) {
+                None => cell += LINE,
+                Some(side) if side.change == AdbChange::Unchanged => {
+                    // Keep radio + collapsed "= same as vanilla".
+                    cell += 24.0 + LINE;
+                }
+                Some(side) => {
+                    cell += 24.0 + adb_token_lines(&side.summary, column.width) as f32 * LINE;
+                }
+            },
+        }
+        tallest = tallest.max(cell);
+    }
+    // Title row + cell frame padding + separator.
+    (30.0 + tallest + 22.0).max(118.0)
+}
+
+/// Token summary as one wrapping text job: tokens that
+/// differ from vanilla green, removed red, shared muted.
+/// One job wraps at token boundaries and breaks over-long
+/// tokens, instead of a row of tiny labels.
+fn adb_token_job(
+    summary: &str,
+    vanilla_tokens: &[&str],
+    removed: bool,
+    width: f32,
+) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let font = egui::FontId::monospace(13.0);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = (width - 20.0).max(60.0);
+    job.wrap.break_anywhere = true;
+    for (n, token) in summary.split(" · ").enumerate() {
+        if n > 0 {
+            job.append(" · ", 0.0, TextFormat::simple(font.clone(), MUTED));
+        }
+        let color = if removed {
+            CFG_RED
+        } else if vanilla_tokens.contains(&token) {
+            MUTED
+        } else {
+            SUCCESS
+        };
+        job.append(token, 0.0, TextFormat::simple(font.clone(), color));
+    }
+    job
 }
 
 struct ModRow {
@@ -582,15 +704,17 @@ impl App {
                     cfg_badge(ui, "identical to vanilla — changes nothing", WARNING);
                 }
             });
-            muted_small(
+            muted_label(
                 ui,
                 if diff.vanilla_found {
                     "Vanilla is the base: entries identical to it never conflict, a change \
                      only one mod made is auto-taken, distinct changes from several mods \
-                     need a pick. Green tokens differ from vanilla."
+                     need a pick. Green tokens differ from vanilla. \
+                     Shift+scroll (or the bottom scrollbar) moves sideways."
                 } else {
                     "No vanilla copy in the game Data folder/paks, so entries compare \
-                     mod against mod only. Set the game folder to get the 3-way view."
+                     mod against mod only. Set the game folder to get the 3-way view. \
+                     Shift+scroll (or the bottom scrollbar) moves sideways."
                 },
             );
             ui.horizontal_wrapped(|ui| {
@@ -640,20 +764,78 @@ impl App {
                 .map(|(i, _)| i)
                 .collect();
             if shown.is_empty() {
-                muted_small(
+                muted_label(
                     ui,
                     "Nothing to pick here — every differing entry auto-merged against vanilla.",
                 );
                 return;
             }
-            // Virtualized: a full database can differ in
-            // hundreds of entries; only visible rows render.
-            egui::ScrollArea::vertical()
+            // Columns are fixed readable widths; a mod that
+            // does not ship this file has no column, and one
+            // identical to vanilla throughout is narrow.
+            // Overflow scrolls sideways (shift+scroll or the
+            // bottom scrollbar) instead of squishing.
+            let columns = adb_columns(diff, labels.len());
+            let total_width: f32 = columns.iter().map(|c| c.width).sum::<f32>()
+                + ADB_COL_GAP * columns.len().saturating_sub(1) as f32;
+            // Variable-height virtualization: a full database
+            // can differ in hundreds of entries; only rows in
+            // the viewport render, at their estimated height.
+            let heights: Vec<f32> = shown
+                .iter()
+                .map(|&i| adb_entry_height(&diff.entries[i], &columns))
+                .collect();
+            let mut offsets = Vec::with_capacity(heights.len() + 1);
+            offsets.push(0.0f32);
+            for h in &heights {
+                offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
+            }
+            let total_height = offsets.last().copied().unwrap_or(0.0);
+            // Force a usable viewport height: nested inside
+            // the page scroll, a plain max_height shrank to
+            // the remaining visible sliver (a 2-line box).
+            // Few entries shrink to fit; many get a tall box.
+            let viewport_height = total_height.min((self.page_height * 0.62).clamp(440.0, 680.0));
+            egui::ScrollArea::both()
                 .id_salt(format!("adb_diff_{}", diff.dest))
-                .max_height(self.page_list_height(520.0).min(420.0))
-                .show_rows(ui, 118.0, shown.len(), |ui, range| {
-                    for &i in &shown[range] {
-                        self.merge_adb_entry_row(ui, &diff.entries[i], diff.vanilla_found, labels);
+                .auto_shrink([false, false])
+                .min_scrolled_height(viewport_height)
+                .max_height(viewport_height)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show_viewport(ui, |ui, viewport| {
+                    ui.set_width(total_width);
+                    ui.set_height(total_height);
+                    let first = offsets
+                        .partition_point(|&y| y < viewport.min.y)
+                        .saturating_sub(1)
+                        .min(shown.len());
+                    let last = offsets
+                        .partition_point(|&y| y < viewport.max.y)
+                        .min(shown.len());
+                    if first > 0 {
+                        ui.allocate_space(egui::vec2(total_width, offsets[first]));
+                    }
+                    // Stable widget ids per entry as the
+                    // rendered window slides (like show_rows).
+                    ui.skip_ahead_auto_ids(first);
+                    for row in first..last {
+                        let entry = &diff.entries[shown[row]];
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(total_width, heights[row]),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                self.merge_adb_entry_row(
+                                    ui,
+                                    entry,
+                                    diff.vanilla_found,
+                                    labels,
+                                    &columns,
+                                );
+                            },
+                        );
+                    }
+                    if last < shown.len() {
+                        ui.allocate_space(egui::vec2(total_width, total_height - offsets[last]));
                     }
                 });
         });
@@ -665,6 +847,7 @@ impl App {
         entry: &mm::AdbEntryDiff,
         vanilla_found: bool,
         labels: &[String],
+        columns: &[AdbColumn],
     ) {
         let choice = self.merge.mod_choices.get(&entry.key).cloned();
         ui.horizontal_wrapped(|ui| {
@@ -686,103 +869,144 @@ impl App {
                     .strong()
                     .color(ACCENT)
                     .monospace()
-                    .small(),
+                    .size(14.0),
             );
         });
-        let columns = labels.len() + 1;
-        let col_w = (ui.available_width() / columns as f32 - 6.0).max(120.0);
         let vanilla_tokens: Vec<&str> = entry
             .vanilla
             .as_deref()
             .map(|v| v.split(" · ").collect())
             .unwrap_or_default();
         ui.horizontal_top(|ui| {
-            // Vanilla column.
-            ui.vertical(|ui| {
-                ui.set_width(col_w);
-                ui.label(
-                    egui::RichText::new(if vanilla_found {
-                        "Vanilla (base game)"
-                    } else {
-                        "Vanilla — not found"
-                    })
-                    .strong()
-                    .small()
-                    .color(MUTED),
-                );
-                match &entry.vanilla {
-                    Some(summary) => {
-                        ui.label(
-                            egui::RichText::new(summary)
-                                .monospace()
-                                .small()
-                                .color(MUTED),
-                        );
-                    }
-                    None => muted_small(
-                        ui,
-                        if vanilla_found {
-                            "(not in vanilla)"
-                        } else {
-                            "(no vanilla copy)"
-                        },
-                    ),
-                }
-            });
-            // One column per mod, aligned across rows.
-            for (mi, label) in labels.iter().enumerate() {
-                ui.vertical(|ui| {
-                    ui.set_width(col_w);
-                    let side = entry.sides.iter().find(|side| side.mod_index == mi);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new(label).strong().small());
-                        if let Some(side) = side {
-                            let color = match side.change {
-                                AdbChange::Unchanged => MUTED,
-                                AdbChange::Changed | AdbChange::Added => SUCCESS,
-                                AdbChange::Removed => CFG_RED,
-                                AdbChange::Unknown => WARNING,
-                            };
-                            cfg_badge(ui, side.change.label(), color);
-                        }
-                    });
-                    match side {
-                        None => muted_small(ui, "— not in this mod (kept)"),
-                        Some(side) => {
-                            let selected = choice == Some(Choice::Mod(mi))
-                                || (choice.is_none()
-                                    && entry.status == AdbEntryStatus::AutoTaken(mi));
-                            if ui.radio(selected, "Keep").clicked() {
-                                self.merge
-                                    .mod_choices
-                                    .insert(entry.key.clone(), Choice::Mod(mi));
-                            }
-                            // Token diff vs vanilla: new/changed
-                            // tokens green, removed red.
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                for (n, token) in side.summary.split(" · ").enumerate() {
-                                    if n > 0 {
-                                        ui.label(egui::RichText::new("·").small().color(MUTED));
-                                    }
-                                    let color = if side.change == AdbChange::Removed {
-                                        CFG_RED
-                                    } else if vanilla_tokens.contains(&token) {
-                                        MUTED
-                                    } else {
-                                        SUCCESS
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(token).monospace().small().color(color),
-                                    );
-                                }
-                            });
-                        }
-                    }
+            ui.spacing_mut().item_spacing.x = ADB_COL_GAP;
+            for column in columns {
+                // Selected side gets a green tint + stroke so
+                // the current pick reads at a glance.
+                let selected = column.mod_index.is_some_and(|mi| {
+                    choice == Some(Choice::Mod(mi))
+                        || (choice.is_none() && entry.status == AdbEntryStatus::AutoTaken(mi))
                 });
+                let (fill, stroke) = if selected {
+                    (
+                        egui::Color32::from_rgba_unmultiplied(80, 220, 120, 22),
+                        egui::Stroke::new(1.0, SUCCESS),
+                    )
+                } else {
+                    (
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 8),
+                        egui::Stroke::NONE,
+                    )
+                };
+                egui::Frame::new()
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(column.width - 16.0);
+                        ui.set_max_width(column.width - 16.0);
+                        self.merge_adb_cell(
+                            ui,
+                            entry,
+                            vanilla_found,
+                            labels,
+                            column,
+                            &vanilla_tokens,
+                            choice.as_ref(),
+                        );
+                    });
             }
         });
         ui.separator();
+    }
+
+    /// One cell of the `.adb` side-by-side row: vanilla or
+    /// one mod's side of the entry.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "cell rendering needs the whole row context"
+    )]
+    fn merge_adb_cell(
+        &mut self,
+        ui: &mut egui::Ui,
+        entry: &mm::AdbEntryDiff,
+        vanilla_found: bool,
+        labels: &[String],
+        column: &AdbColumn,
+        vanilla_tokens: &[&str],
+        choice: Option<&Choice>,
+    ) {
+        let Some(mi) = column.mod_index else {
+            // Vanilla column.
+            ui.label(
+                egui::RichText::new(if vanilla_found {
+                    "Vanilla (base game)"
+                } else {
+                    "Vanilla — not found"
+                })
+                .strong()
+                .size(14.0)
+                .color(MUTED),
+            );
+            match &entry.vanilla {
+                Some(summary) => {
+                    // Every vanilla token is "shared", so the
+                    // whole column renders muted.
+                    let own: Vec<&str> = summary.split(" · ").collect();
+                    ui.label(adb_token_job(summary, &own, false, column.width));
+                }
+                None => muted_label(
+                    ui,
+                    if vanilla_found {
+                        "(not in vanilla)"
+                    } else {
+                        "(no vanilla copy)"
+                    },
+                ),
+            }
+            return;
+        };
+        let label = labels.get(mi).map_or("?", String::as_str);
+        let side = entry.sides.iter().find(|side| side.mod_index == mi);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(label).strong().size(14.0).color(TEXT));
+            if let Some(side) = side {
+                let color = match side.change {
+                    AdbChange::Unchanged => MUTED,
+                    AdbChange::Changed | AdbChange::Added => SUCCESS,
+                    AdbChange::Removed => CFG_RED,
+                    AdbChange::Unknown => WARNING,
+                };
+                cfg_badge(ui, side.change.label(), color);
+            }
+        });
+        let Some(side) = side else {
+            muted_label(ui, "— not in this mod (kept)");
+            return;
+        };
+        let selected = choice == Some(&Choice::Mod(mi))
+            || (choice.is_none() && entry.status == AdbEntryStatus::AutoTaken(mi));
+        if ui
+            .radio(selected, egui::RichText::new("Keep").size(14.0))
+            .clicked()
+        {
+            self.merge
+                .mod_choices
+                .insert(entry.key.clone(), Choice::Mod(mi));
+        }
+        if side.change == AdbChange::Unchanged {
+            // Collapsed: repeating the vanilla tokens in
+            // every unchanged column was the squish. The
+            // vanilla column already shows them.
+            muted_label(ui, "= same as vanilla");
+            return;
+        }
+        ui.label(adb_token_job(
+            &side.summary,
+            vanilla_tokens,
+            side.change == AdbChange::Removed,
+            column.width,
+        ));
     }
 
     fn merge_conflict_hunk(&mut self, ui: &mut egui::Ui, c: &mm::Conflict, labels: &[String]) {
@@ -1072,5 +1296,64 @@ impl App {
             );
         }
         self.merge.plan = Some(plan);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use modforge_core::mod_merge::{AdbEntryDiff, AdbFileDiff, AdbSide, ConflictKey};
+
+    fn entry(sides: Vec<(usize, AdbChange, &str)>) -> AdbEntryDiff {
+        AdbEntryDiff {
+            key: ConflictKey::Adb("test".into()),
+            title: "fragment".into(),
+            status: AdbEntryStatus::Conflict,
+            vanilla: Some("guid=abc · speed=1".into()),
+            sides: sides
+                .into_iter()
+                .map(|(mod_index, change, summary)| AdbSide {
+                    mod_index,
+                    summary: summary.into(),
+                    change,
+                })
+                .collect(),
+        }
+    }
+
+    fn diff(entries: Vec<AdbEntryDiff>) -> AdbFileDiff {
+        AdbFileDiff {
+            dest: "Animations/Mannequin/ADB/test.adb".into(),
+            vanilla_found: true,
+            entries,
+            agreed: 0,
+            identical_to_vanilla: false,
+        }
+    }
+
+    #[test]
+    fn adb_columns_skip_absent_and_narrow_unchanged() {
+        // Mod 0 changed, mod 1 identical to vanilla, mod 2
+        // does not ship the file at all.
+        let d = diff(vec![entry(vec![
+            (0, AdbChange::Changed, "guid=abc · speed=2"),
+            (1, AdbChange::Unchanged, "guid=abc · speed=1"),
+        ])]);
+        let columns = adb_columns(&d, 3);
+        assert_eq!(columns.len(), 3, "vanilla + 2 present mods, absent skipped");
+        assert_eq!(columns[0].mod_index, None);
+        assert_eq!(columns[0].width, ADB_COL_W);
+        assert_eq!(columns[1].width, ADB_COL_W);
+        assert_eq!(columns[2].width, ADB_COL_NARROW_W);
+    }
+
+    #[test]
+    fn adb_entry_height_grows_with_summary() {
+        let short = entry(vec![(0, AdbChange::Changed, "speed=2")]);
+        let long_summary = "token=value · ".repeat(40);
+        let long = entry(vec![(0, AdbChange::Changed, &long_summary)]);
+        let columns = adb_columns(&diff(vec![short.clone()]), 1);
+        assert!(adb_entry_height(&long, &columns) > adb_entry_height(&short, &columns));
+        assert!(adb_entry_height(&short, &columns) >= 118.0);
     }
 }

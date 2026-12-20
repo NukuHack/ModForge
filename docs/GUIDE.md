@@ -566,7 +566,12 @@ per-fragment conflicts (bulk "take everything from" works too).
 The merge is 3-way against vanilla: the base-game copy is read
 from the game `Data/` folder/paks and shown side by side
 (vanilla | each mod) per differing fragment/attribute, with
-tokens that differ from vanilla highlighted. Entries identical
+tokens that differ from vanilla highlighted. Columns are a
+fixed readable width and scroll sideways (shift+scroll or the
+bottom scrollbar) instead of squishing when many mods merge;
+a mod that does not ship the file gets no column, and one
+identical to vanilla throughout gets a narrow column (its
+entries collapse to "= same as vanilla"). Entries identical
 to vanilla never conflict and are never carried as changes —
 the merged file is vanilla plus only the mods' real changes; a
 change only one mod made auto-takes (still overridable per
