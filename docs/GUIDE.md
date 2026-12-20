@@ -333,7 +333,9 @@ assembled from the indexed parts (pak or loose) exactly as the
 Exporter does, dimensions and part count are noted, and an alpha
 companion is reported (the colour main is previewed; an alpha-only set
 previews the alpha). **Save as PNG…** converts the assembled texture.
-Clone into mod / Extract carry the whole split set as one unit, and
+Clone into mod / Extract carry the whole split set as one unit
+(every target is checked before the first file writes, so a blocked
+member cannot leave a half-cloned set), and
 the hex preview below still shows the raw selected part. For
 TIFF/PNG ⇄ split-DDS conversion with format profiles, gloss
 split/merge and batch mode, use the KCD Texture Exporter/Importer
@@ -406,7 +408,9 @@ outside the known registry are flagged, never rejected. Round-trip is
 semantic (comments and mixed text may move), like the other typed parsers.
 Loose files save in place (Ctrl+S); pak entries **Save as…** or **Clone
 into mod**, which copies to `<mod>/Data/<inner path>` (edited XML clones
-the edited text; patch-table XML then gets its 0-byte `.tbl` shadow on
+the edited text — only for the file the edits belong to; cloning a
+different file while edits are unsaved copies that file as-is and
+warns; patch-table XML then gets its 0-byte `.tbl` shadow on
 export, vanilla-named table XML packs XML-only).
 **Extract to…** writes any file to a folder preserving its inner path.
 Both confirm before overwriting. **Load files at startup** in Settings

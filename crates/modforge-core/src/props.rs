@@ -135,6 +135,19 @@ impl Properties {
 }
 
 pub fn replace_file(tmp: &Path, target: &Path) -> Result<()> {
+    // A folder at the target is never replaceable by a file.
+    // Without this, the Windows fallback below moved the whole
+    // folder aside and put the file in its place (found by
+    // fault injection: save-as onto a folder "succeeded").
+    if target
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    {
+        return Err(crate::error::Error::msg(format!(
+            "cannot write {}: a folder is in the way",
+            target.display()
+        )));
+    }
     let aside = target.with_extension("bak.tmp");
     recover_stale_aside(&aside, target);
     if std::fs::rename(tmp, target).is_err() {

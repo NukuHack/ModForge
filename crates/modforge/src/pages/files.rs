@@ -522,11 +522,20 @@ impl App {
             Some(FileAction::Save) => self.save_file_xml_entry(&entry),
             Some(FileAction::SaveAs) => self.save_file_xml_as_entry(&entry),
             Some(FileAction::CopyXml) => {
-                if let Some(text) = self
+                // Only the detail's own entry: copying another
+                // kind's Generic XML under this file's name
+                // would misattribute it.
+                let detail_is_entry = self
                     .files
-                    .detail
+                    .detail_entry
                     .as_ref()
-                    .and_then(|d| d.xml.as_ref().map(GenericXml::serialize))
+                    .is_some_and(|d| d.same_location(&entry));
+                if detail_is_entry
+                    && let Some(text) = self
+                        .files
+                        .detail
+                        .as_ref()
+                        .and_then(|d| d.xml.as_ref().map(GenericXml::serialize))
                 {
                     ui.ctx().copy_text(text);
                     self.success("XML copied.".to_owned());
@@ -870,6 +879,16 @@ impl App {
     }
 
     fn save_file_xml_as_entry(&mut self, entry: &IndexedFile) {
+        // Same guard as Save: the detail text belongs to
+        // detail_entry, never to a different pane entry.
+        if !self
+            .files
+            .detail_entry
+            .as_ref()
+            .is_some_and(|d| d.same_location(entry))
+        {
+            return;
+        }
         let entry = entry.clone();
         let file_name = entry
             .inner
@@ -886,7 +905,17 @@ impl App {
         let Some(text) = detail.xml.as_ref().map(GenericXml::serialize) else {
             return;
         };
-        match modforge_core::util::write_xml(&text, &path) {
+        // Unedited: raw bytes verbatim, no reserialize (a
+        // reserialize drops comments/layout silently).
+        let written = if detail.dirty {
+            modforge_core::util::write_xml(&text, &path)
+        } else {
+            match read_indexed(&entry) {
+                Ok(bytes) => modforge_core::util::write_atomic(&path, &bytes),
+                Err(e) => Err(e),
+            }
+        };
+        match written {
             Ok(()) => {
                 detail.saved_text = Some(text);
                 detail.dirty = false;
@@ -896,15 +925,35 @@ impl App {
         }
     }
 
-    /// Bytes a clone/extract writes: edited XML when dirty,
-    /// else the file's raw bytes.
-    fn entry_bytes(&mut self, entry: &IndexedFile) -> Option<(IndexedFile, Vec<u8>)> {
+    /// Bytes a clone/extract writes: edited XML when the
+    /// dirty detail belongs to this entry, else the file's
+    /// raw bytes. The Generic detail is shared across kinds,
+    /// so a dirty detail for file A must never clone/extract
+    /// into file B's inner path (it did: no location check).
+    pub(crate) fn entry_bytes(&mut self, entry: &IndexedFile) -> Option<(IndexedFile, Vec<u8>)> {
         let entry = entry.clone();
+        let detail_is_entry = self
+            .files
+            .detail_entry
+            .as_ref()
+            .is_some_and(|d| d.same_location(&entry));
         if let Some(detail) = &self.files.detail
             && detail.dirty
             && let Some(xml) = &detail.xml
         {
-            return Some((entry, xml.serialize().into_bytes()));
+            if detail_is_entry {
+                return Some((entry, xml.serialize().into_bytes()));
+            }
+            let other = self
+                .files
+                .detail_entry
+                .as_ref()
+                .map_or("<unknown>", |d| d.inner.as_str())
+                .to_owned();
+            self.warn(format!(
+                "Unsaved XML edits for {other} were not included — cloning {} as-is",
+                entry.inner
+            ));
         }
         match read_indexed(&entry) {
             Ok(bytes) => Some((entry, bytes)),

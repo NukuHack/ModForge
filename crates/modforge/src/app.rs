@@ -3110,6 +3110,52 @@ mod smoke_tests {
     }
 
     #[test]
+    fn dirty_generic_xml_clones_only_for_its_own_entry() {
+        // The Generic detail is shared across kinds: dirty
+        // edits for file A must clone/extract as A's edited
+        // text, but file B clones as B's raw bytes — never
+        // A's XML under B's inner path.
+        let mut app = test_app();
+        let dir = std::env::temp_dir().join(format!("modforge-dirty-clone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.xml"), "<root a=\"1\"/>").unwrap();
+        std::fs::write(dir.join("b.xml"), "<root b=\"2\"/>").unwrap();
+        let entry_a = modforge_core::files::IndexedFile::from_parts(
+            None,
+            "loose".to_owned(),
+            "a.xml".to_owned(),
+            13,
+            Some(dir.join("a.xml")),
+        );
+        let entry_b = modforge_core::files::IndexedFile::from_parts(
+            None,
+            "loose".to_owned(),
+            "b.xml".to_owned(),
+            13,
+            Some(dir.join("b.xml")),
+        );
+        app.files.detail_entry = Some(entry_a.clone());
+        app.files.detail = Some(crate::pages::FileDetail {
+            preview: crate::pages::FilePreview::Note("x".to_owned()),
+            xml: modforge_core::files::GenericXml::parse_str("<root a=\"edited\"/>"),
+            novel: Vec::new(),
+            saved_text: Some("<root a=\"1\"/>".to_owned()),
+            dirty: true,
+            show_raw: false,
+        });
+        let (_, bytes_a) = app.entry_bytes(&entry_a).expect("a bytes");
+        assert!(
+            String::from_utf8_lossy(&bytes_a).contains("edited"),
+            "own entry clones edited XML"
+        );
+        let (_, bytes_b) = app.entry_bytes(&entry_b).expect("b bytes");
+        assert_eq!(bytes_b, b"<root b=\"2\"/>", "other entry clones raw");
+        assert!(app.files.dirty(), "edits kept, not consumed by B's clone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn scripts_load_applies_and_rebuilds_filter() {
         // Regression: Load scripts froze, then showed nothing —
         // the pre-load empty filtered indices were restored

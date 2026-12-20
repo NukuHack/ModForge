@@ -949,6 +949,93 @@ mod tests {
     }
 
     #[test]
+    fn export_mid_sequence_failure_records_written_paks() {
+        // Fault injection: rows from two vanilla origin paks stage into
+        // Animations.pak + Tables.pak; a folder where
+        // Tables.pak must land fails the second pack, after
+        // Animations.pak was written.
+        // The written pak must be recorded (else it is never
+        // pruned and keeps loading), the previous record must
+        // survive (no prune on failure), and no temp files or
+        // half-written Tables.pak may remain.
+        let (dir, game) = game_fixture("export-mid-fail");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Data/Tables.pak")).unwrap();
+        std::fs::create_dir_all(config.join("exported-paks")).unwrap();
+        std::fs::write(config.join("exported-paks/my_mod.txt"), "Data/previous.pak").unwrap();
+        std::fs::write(mod_dir.join("Data/previous.pak"), b"previous").unwrap();
+        let mut m = my_mod();
+        m.items.push(perk_item("p1", "Animations.pak"));
+        m.items.push(perk_item("p2", "Tables.pak"));
+        let err = export_mod(&m, game.to_str().unwrap(), &config)
+            .unwrap_err()
+            .to_string();
+        assert!(!err.is_empty());
+        assert!(
+            mod_dir.join("Data/Animations.pak").is_file(),
+            "first pak written before the failure"
+        );
+        assert!(
+            mod_dir.join("Data/Tables.pak").is_dir(),
+            "blocker untouched"
+        );
+        assert!(
+            mod_dir.join("Data/previous.pak").exists(),
+            "failure must not prune previous paks"
+        );
+        let record = std::fs::read_to_string(config.join("exported-paks/my_mod.txt")).unwrap();
+        assert!(
+            record.contains("Data/Animations.pak"),
+            "written pak recorded: {record}"
+        );
+        assert!(
+            record.contains("Data/previous.pak"),
+            "previous record kept: {record}"
+        );
+        let leftovers: Vec<String> = std::fs::read_dir(mod_dir.join("Data"))
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .filter(|n| n.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp leftovers: {leftovers:?}");
+        // Removing the blocker lets the same export succeed and
+        // prune the now-stale previous pak.
+        std::fs::remove_dir(mod_dir.join("Data/Tables.pak")).unwrap();
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+        assert!(mod_dir.join("Data/Tables.pak").is_file());
+        assert!(
+            !mod_dir.join("Data/previous.pak").exists(),
+            "recorded stale pak pruned on success"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_localization_failure_records_table_pak() {
+        // Fault injection one step later: table pak packs, then
+        // localization packing fails (folder where the
+        // English_xml.pak must land). Same recording contract.
+        let (dir, game) = game_fixture("export-loc-fail");
+        let config = dir.join("config");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(mod_dir.join("Localization/English_xml.pak")).unwrap();
+        let mut m = my_mod();
+        m.items.push(perk_item("p1", "Tables.pak"));
+        let mut lang = IndexMap::new();
+        lang.insert("xx_p1".to_owned(), "Perk".to_owned());
+        m.localizations.insert(Language::ENGLISH, lang);
+        export_mod(&m, game.to_str().unwrap(), &config).unwrap_err();
+        assert!(mod_dir.join("Data/Tables.pak").is_file());
+        let record = std::fs::read_to_string(config.join("exported-paks/my_mod.txt")).unwrap();
+        assert!(
+            record.contains("Data/Tables.pak"),
+            "table pak recorded despite later failure: {record}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn crafted_export_record_cannot_delete_outside_mod() {
         let (dir, game) = game_fixture("prune");
         let config = dir.join("config");

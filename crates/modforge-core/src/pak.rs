@@ -432,6 +432,16 @@ pub fn write_file_under(base: &Path, inner: &str, bytes: &[u8], overwrite: bool)
             name: inner.to_owned(),
         });
     };
+    if target.is_dir() {
+        // A directory at the target can never be overwritten
+        // by a file: error now instead of Ok(false), which the
+        // GUI would turn into an overwrite confirm that then
+        // fails anyway.
+        return Err(Error::msg(format!(
+            "cannot write {}: a folder is in the way",
+            target.display()
+        )));
+    }
     if target.exists() && !overwrite {
         return Ok(false);
     }
@@ -443,6 +453,47 @@ pub fn write_file_under(base: &Path, inner: &str, bytes: &[u8], overwrite: bool)
     ensure_parent(&target)?;
     crate::util::write_atomic(&target, bytes)?;
     Ok(true)
+}
+
+/// Validate one `write_file_under` target without writing:
+/// safe path, no symlink component, target not a folder, and
+/// no existing file where a parent directory must be created.
+/// Set writes preflight every member first, so a doomed member
+/// (split-DDS clone onto a folder, say) fails before the first
+/// file lands instead of leaving a half-written set.
+pub fn check_write_under(base: &Path, inner: &str) -> Result<PathBuf> {
+    let Some(target) = safe_join(base, inner) else {
+        return Err(Error::UnsafePath {
+            name: inner.to_owned(),
+        });
+    };
+    if target.is_dir() {
+        return Err(Error::msg(format!(
+            "cannot write {}: a folder is in the way",
+            target.display()
+        )));
+    }
+    if has_symlink_component(base, &target) {
+        return Err(Error::UnsafePath {
+            name: target.display().to_string(),
+        });
+    }
+    let mut cur = base.to_path_buf();
+    if let Ok(rel) = target.strip_prefix(base)
+        && let Some(parent) = rel.parent()
+    {
+        for part in parent.components() {
+            cur.push(part);
+            if cur.exists() && !cur.is_dir() {
+                return Err(Error::msg(format!(
+                    "cannot write {}: {} is a file, not a folder",
+                    target.display(),
+                    cur.display()
+                )));
+            }
+        }
+    }
+    Ok(target)
 }
 
 /// Entry names only (conflict scanning).

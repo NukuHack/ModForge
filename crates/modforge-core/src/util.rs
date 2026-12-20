@@ -630,6 +630,33 @@ mod tests {
     }
 
     #[test]
+    fn write_atomic_failure_leaves_no_temp_and_keeps_target() {
+        // Fault injection: destination is a folder, and a
+        // destination whose parent is a file. Both must error
+        // without temp leftovers; an existing target file must
+        // keep its bytes when the write fails before rename.
+        let dir = temp_dir("write-atomic-fail");
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("folder/keep.txt"), b"keep").unwrap();
+        write_atomic(&dir.join("folder"), b"x").unwrap_err();
+        assert_eq!(
+            std::fs::read(dir.join("folder/keep.txt")).unwrap(),
+            b"keep",
+            "folder target must not be moved aside or replaced"
+        );
+        assert!(!dir.join("folder.bak.tmp").exists(), "no aside left behind");
+        std::fs::write(dir.join("blocker"), b"file").unwrap();
+        write_atomic(&dir.join("blocker/inner.txt"), b"x").unwrap_err();
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .filter(|n| n.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp leftovers: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn helpers() {
         assert_eq!(stem_of("a/b/icon.dds"), "icon");
         assert_eq!(stem_of(".hidden"), ".hidden");

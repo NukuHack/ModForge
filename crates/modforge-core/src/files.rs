@@ -510,6 +510,29 @@ pub fn write_preserving(base: &Path, inner: &str, bytes: &[u8], overwrite: bool)
     )
 }
 
+/// Write a set (split-DDS clone/extract) preserving inner
+/// paths: every target is preflighted before the first write,
+/// so a member blocked by a folder/file/symlink fails the set
+/// with nothing written. `Ok(false)` = a target exists and
+/// `overwrite` is false (nothing written; GUI confirms first).
+pub fn write_preserving_set(
+    base: &Path,
+    files: &[(String, Vec<u8>)],
+    overwrite: bool,
+) -> Result<bool> {
+    for (inner, _) in files {
+        let target =
+            crate::pak::check_write_under(base, &crate::paths::canonical_inner_path(inner))?;
+        if !overwrite && target.exists() {
+            return Ok(false);
+        }
+    }
+    for (inner, bytes) in files {
+        write_preserving(base, inner, bytes, overwrite)?;
+    }
+    Ok(true)
+}
+
 /// Generic XML document for the Files editor: any well-formed
 /// XML, verbatim attributes, unknown elements preserved.
 /// Round-trip is semantic (mixed text/comments can move or
@@ -636,6 +659,52 @@ mod tests {
         assert!(write_preserving(&data, "Libs/Tables/rpg/perk.xml", b"two", true).unwrap());
         assert_eq!(std::fs::read(&target).unwrap(), b"two");
         write_preserving(&data, "../escape.xml", b"x", true).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_set_preflight_blocks_half_written_clone() {
+        // Fault injection: second set member's target is a
+        // folder. The set must fail before the first member
+        // lands (half-cloned split-DDS), and a folder target is
+        // an error even without overwrite (not an overwrite
+        // prompt that then fails).
+        let dir = fixture("write-set");
+        let base = dir.join("Data");
+        std::fs::create_dir_all(base.join("tex/x.dds.1")).unwrap();
+        let set = vec![
+            ("tex/x.dds".to_owned(), b"main".to_vec()),
+            ("tex/x.dds.1".to_owned(), b"part".to_vec()),
+        ];
+        let err = write_preserving_set(&base, &set, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("folder is in the way"), "{err}");
+        assert!(
+            !base.join("tex/x.dds").exists(),
+            "first member must not land when a later one is blocked"
+        );
+        // Parent component is a file: same preflight.
+        std::fs::write(base.join("blocker"), b"file").unwrap();
+        let err = write_preserving_set(
+            &base,
+            &[("blocker/inner.xml".to_owned(), b"x".to_vec())],
+            true,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("not a folder"), "{err}");
+        // Single write onto a folder errors, never Ok(false).
+        write_preserving(&base, "tex/x.dds.1", b"x", false).unwrap_err();
+        // Existing member + no overwrite: nothing written.
+        std::fs::write(base.join("tex/exists.dds"), b"old").unwrap();
+        let set = vec![
+            ("tex/new.dds".to_owned(), b"new".to_vec()),
+            ("tex/exists.dds".to_owned(), b"clobber".to_vec()),
+        ];
+        assert!(!write_preserving_set(&base, &set, false).unwrap());
+        assert!(!base.join("tex/new.dds").exists());
+        assert_eq!(std::fs::read(base.join("tex/exists.dds")).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

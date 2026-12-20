@@ -521,25 +521,49 @@ fn install_inner(
         return Err(e);
     }
 
-    // Swap all in, keeping every replaced folder as a backup
-    // until the last swap lands. A mid-swap failure rolls the
-    // already-swapped mods back; if rollback itself fails the
-    // error names what was installed, what was restored, and
-    // where the leftover backup is.
+    // Swap all in (see swap_planned): mid-swap failure rolls
+    // the already-swapped mods back.
+    swap_planned(&plans, &staged, mods_dir, &mut |from, to| {
+        std::fs::rename(from, to)
+    })?;
+
+    let placed: Vec<String> = plans.iter().map(|plan| plan.folder.clone()).collect();
+    let mut warnings = Vec::new();
+    for name in &placed {
+        if let Err(e) = crate::mods::enable_in_mod_order(mods_dir, name) {
+            warnings.push(format!("{name} installed but not enabled: {e}"));
+        }
+    }
+    Ok(InstallOutcome { placed, warnings })
+}
+
+/// Swap every staged fresh copy into its destination, keeping
+/// each replaced folder as a `.install-old-*` backup until the
+/// last swap lands. A mid-swap failure rolls the already-
+/// swapped mods back (and restores the half-swapped one); if
+/// rollback itself fails the error names the mod and where its
+/// backup was left. `rename` is a seam for fault-injection
+/// tests: real renames within one directory almost never fail
+/// on demand, which is exactly why the rollback needs tests.
+fn swap_planned(
+    plans: &[PlannedInstall],
+    staged: &[PathBuf],
+    mods_dir: &Path,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
     let mut backups: Vec<Option<PathBuf>> = vec![None; plans.len()];
     let mut swapped = 0usize;
     let mut swap_error: Option<Error> = None;
     for (i, plan) in plans.iter().enumerate() {
         let backup = mods_dir.join(format!(".install-old-{}", random_string(12)));
-        let had_dest = plan.dest.exists();
-        if had_dest {
-            if let Err(e) = std::fs::rename(&plan.dest, &backup) {
+        if plan.dest.exists() {
+            if let Err(e) = rename(&plan.dest, &backup) {
                 swap_error = Some(e.into());
                 break;
             }
             backups[i] = Some(backup);
         }
-        match std::fs::rename(&staged[i], &plan.dest) {
+        match rename(&staged[i], &plan.dest) {
             Ok(()) => swapped += 1,
             Err(e) => {
                 swap_error = Some(e.into());
@@ -559,7 +583,7 @@ fn install_inner(
                 delete_tree_quiet(&plan.dest);
             }
             if let Some(backup) = &backups[i]
-                && std::fs::rename(backup, &plan.dest).is_err()
+                && rename(backup, &plan.dest).is_err()
             {
                 use std::fmt::Write as _;
                 let _ = write!(
@@ -570,7 +594,7 @@ fn install_inner(
                 );
             }
         }
-        for fresh in &staged {
+        for fresh in staged {
             delete_tree_quiet(fresh);
         }
         return Err(Error::msg(report));
@@ -578,15 +602,7 @@ fn install_inner(
     for backup in backups.into_iter().flatten() {
         delete_tree_quiet(&backup);
     }
-
-    let placed: Vec<String> = plans.iter().map(|plan| plan.folder.clone()).collect();
-    let mut warnings = Vec::new();
-    for name in &placed {
-        if let Err(e) = crate::mods::enable_in_mod_order(mods_dir, name) {
-            warnings.push(format!("{name} installed but not enabled: {e}"));
-        }
-    }
-    Ok(InstallOutcome { placed, warnings })
+    Ok(())
 }
 
 fn find_mod_roots(staging: &Path) -> Vec<PathBuf> {
@@ -1018,6 +1034,110 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with(".install")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_swap_rollback_at_every_rename() {
+        // Fault injection through the rename seam: two mods,
+        // both replacing existing installs. Rename sequence:
+        // dest_a->backup, staged_a->dest_a, dest_b->backup,
+        // staged_b->dest_b, then rollback renames. Failing any
+        // swap rename must restore both previous installs and
+        // leave no staged/backup dirs behind.
+        for fail_at in 1..=4usize {
+            let dir = temp(&format!("archive-swap-fail-{fail_at}"));
+            let mods = dir.join("Mods");
+            let mut plans = Vec::new();
+            let mut staged = Vec::new();
+            for name in ["mod_a", "mod_b"] {
+                std::fs::create_dir_all(mods.join(name)).unwrap();
+                std::fs::write(mods.join(name).join("version.txt"), "old").unwrap();
+                let fresh = mods.join(format!(".install-new-{name}"));
+                std::fs::create_dir_all(&fresh).unwrap();
+                std::fs::write(fresh.join("version.txt"), "new").unwrap();
+                plans.push(PlannedInstall {
+                    root: fresh.clone(),
+                    folder: name.to_owned(),
+                    dest: mods.join(name),
+                    manifest_path: None,
+                });
+                staged.push(fresh);
+            }
+            let mut calls = 0usize;
+            let err = swap_planned(&plans, &staged, &mods, &mut |from, to| {
+                calls += 1;
+                if calls == fail_at {
+                    return Err(std::io::Error::other("injected rename failure"));
+                }
+                std::fs::rename(from, to)
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("install failed while placing"), "{err}");
+            for name in ["mod_a", "mod_b"] {
+                assert_eq!(
+                    std::fs::read_to_string(mods.join(name).join("version.txt")).unwrap(),
+                    "old",
+                    "fail_at={fail_at}: {name} previous install restored"
+                );
+            }
+            let leftovers: Vec<String> = std::fs::read_dir(&mods)
+                .unwrap()
+                .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+                .filter(|n| n.starts_with(".install"))
+                .collect();
+            assert!(leftovers.is_empty(), "fail_at={fail_at}: {leftovers:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn install_swap_rollback_failure_names_backup() {
+        // The swap fails AND the rollback rename fails: the
+        // error must name where the previous install's backup
+        // was left, and that backup must actually be there.
+        let dir = temp("archive-swap-rollback-fail");
+        let mods = dir.join("Mods");
+        std::fs::create_dir_all(mods.join("mod_a")).unwrap();
+        std::fs::write(mods.join("mod_a/version.txt"), "old").unwrap();
+        let fresh = mods.join(".install-new-a");
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::write(fresh.join("version.txt"), "new").unwrap();
+        let plans = vec![PlannedInstall {
+            root: fresh.clone(),
+            folder: "mod_a".to_owned(),
+            dest: mods.join("mod_a"),
+            manifest_path: None,
+        }];
+        let mut calls = 0usize;
+        let err = swap_planned(&plans, &[fresh], &mods, &mut |from, to| {
+            calls += 1;
+            // 1: dest->backup ok, 2: staged->dest fails,
+            // 3: rollback backup->dest fails too.
+            if calls >= 2 {
+                return Err(std::io::Error::other("injected rename failure"));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("could not restore previous mod_a"), "{err}");
+        assert!(err.contains("backup left at"), "{err}");
+        let backups: Vec<_> = std::fs::read_dir(&mods)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(".install-old-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert_eq!(
+            std::fs::read_to_string(backups[0].join("version.txt")).unwrap(),
+            "old",
+            "backup holds the previous install"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

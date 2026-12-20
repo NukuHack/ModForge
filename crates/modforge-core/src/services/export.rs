@@ -738,37 +738,41 @@ pub fn export_mod_with_options(
     let backup_warning = export_backup(&folder, &config_dir.join("Backups"), &mod_data.id, 5)
         .err()
         .map(|e| format!("rollback backup failed (export continued): {e}"));
-    write_mod_items(mod_data, game_dir)?;
-    starting_inventory_write_table(
-        &mod_staging(game_dir, &mod_data.id).join(&mod_data.id),
-        &mod_data.id,
-        &sources.starting_inventory,
-    )?;
-    write_mod_icons(mod_data, game_dir)?;
-    // Localization paks whose content already matches the
-    // model are preserved byte-for-byte, not regenerated
-    // (detected in the shared discovery).
-    let preserved_loc = sources.preserved_loc();
-    write_mod_localization(mod_data, game_dir, &sources.localization)?;
-    // Destination/entry collisions abort before any pak is
-    // written (existing paks and loose sources stay untouched).
-    check_export_collisions(mod_data, game_dir, &sources)?;
-    let mut exported = create_mod_paks(mod_data, game_dir)?;
-    exported.extend(preserved_loc.iter().map(|(_, pak)| pak.clone()));
-    // A mid-sequence failure must still record the paks already
+    // Every pak written lands in `exported` as it is written
+    // (the pack steps take the accumulator): a mid-sequence
+    // failure at any step must still record the paks already
     // written, or they are never pruned later and keep loading.
-    let finish = |exported: &mut Vec<PathBuf>| -> Result<()> {
-        exported.extend(pack_localization(
-            mod_data,
-            game_dir,
-            &sources.localization,
-        )?);
-        exported.extend(pack_voiceovers(&sources.voiceovers)?);
-        exported.extend(pack_loose_data(mod_data, game_dir, &sources.loose)?);
+    // (create_mod_paks/pack_* used to return their list only on
+    // success, so a failure inside one lost its earlier paks.)
+    let mut exported: Vec<PathBuf> = Vec::new();
+    let sequence = |exported: &mut Vec<PathBuf>| -> Result<()> {
+        write_mod_items(mod_data, game_dir)?;
+        starting_inventory_write_table(
+            &mod_staging(game_dir, &mod_data.id).join(&mod_data.id),
+            &mod_data.id,
+            &sources.starting_inventory,
+        )?;
+        write_mod_icons(mod_data, game_dir)?;
+        // Localization paks whose content already matches the
+        // model are preserved byte-for-byte, not regenerated
+        // (detected in the shared discovery). Recorded up
+        // front: they are exported paks even if a later step
+        // fails.
+        exported.extend(sources.preserved_loc().into_iter().map(|(_, pak)| pak));
+        write_mod_localization(mod_data, game_dir, &sources.localization)?;
+        // Destination/entry collisions abort before any pak is
+        // written (existing paks and loose sources stay untouched).
+        check_export_collisions(mod_data, game_dir, &sources)?;
+        create_mod_paks(mod_data, game_dir, exported)?;
+        pack_localization(mod_data, game_dir, &sources.localization, exported)?;
+        pack_voiceovers(&sources.voiceovers, exported)?;
+        pack_loose_data(mod_data, game_dir, &sources.loose, exported)?;
         prune_stale_exported_paks(mod_data, game_dir, config_dir, exported)
     };
-    if let Err(e) = finish(&mut exported) {
-        let _ = record_exported_paks(mod_data, game_dir, config_dir, &exported);
+    if let Err(e) = sequence(&mut exported) {
+        if !exported.is_empty() {
+            let _ = record_exported_paks(mod_data, game_dir, config_dir, &exported);
+        }
         return Err(e);
     }
     Ok(ExportOutcome { backup_warning })
@@ -991,8 +995,7 @@ fn write_mod_localization(
     Ok(())
 }
 
-fn create_mod_paks(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
-    let mut exported = Vec::new();
+fn create_mod_paks(mod_data: &ModData, game_dir: &str, exported: &mut Vec<PathBuf>) -> Result<()> {
     let stage_root = mod_staging(game_dir, &mod_data.id);
     // Staging is ModForge-owned: a symlinked stage dir is never a
     // legitimate setup, and packing through it would pull outside
@@ -1017,7 +1020,7 @@ fn create_mod_paks(mod_data: &ModData, game_dir: &str) -> Result<Vec<PathBuf>> {
     // Best-effort staging cleanup; a leftover stage dir is cleared
     // at the start of the next export.
     let _ = delete_recursively(&stage_root);
-    Ok(exported)
+    Ok(())
 }
 
 /// Any file under `dir` (recursive) matching `pred`.
@@ -1031,8 +1034,8 @@ fn pack_localization(
     mod_data: &ModData,
     game_dir: &str,
     localization: &[LocSource],
-) -> Result<Vec<PathBuf>> {
-    let mut exported = Vec::new();
+    exported: &mut Vec<PathBuf>,
+) -> Result<()> {
     let local = mod_local_dir(game_dir, &mod_data.id);
     // only languages this mod actually has entries for (the
     // shared discovery); other Localization/<Lang>_xml
@@ -1068,7 +1071,7 @@ fn pack_localization(
             }
         }
     }
-    Ok(exported)
+    Ok(())
 }
 
 /// Voiceover sources: `Localization/<Language>/Dialog/`
@@ -1111,8 +1114,7 @@ fn voiceover_sources(local: &Path) -> Vec<(Language, PathBuf)> {
 /// `Localization/<Language>.pak` (text goes to `<Language>_xml.pak`).
 /// Packed entries with no loose counterpart (other voice
 /// lines, non-ogg files) carry forward instead of being lost.
-fn pack_voiceovers(voiceovers: &[VoiceSource]) -> Result<Vec<PathBuf>> {
-    let mut exported = Vec::new();
+fn pack_voiceovers(voiceovers: &[VoiceSource], exported: &mut Vec<PathBuf>) -> Result<()> {
     for voice in voiceovers {
         // All folders for the language in one write (bare
         // Dialog/ + <Language>/Dialog/): identical duplicates
@@ -1132,7 +1134,7 @@ fn pack_voiceovers(voiceovers: &[VoiceSource]) -> Result<Vec<PathBuf>> {
         }
         exported.push(write_pak_carrying(&voice.dest, entries, &|_, _| false)?);
     }
-    Ok(exported)
+    Ok(())
 }
 
 /// Loose files under the mod's `Data/` pack into `Data/data.pak`
@@ -1163,15 +1165,23 @@ fn loose_data_included(data: &Path, rel: &str) -> bool {
     true
 }
 
-fn pack_loose_data(mod_data: &ModData, game_dir: &str, loose: &LooseData) -> Result<Vec<PathBuf>> {
+fn pack_loose_data(
+    mod_data: &ModData,
+    game_dir: &str,
+    loose: &LooseData,
+    exported: &mut Vec<PathBuf>,
+) -> Result<()> {
     let data = mod_data_dir(game_dir, &mod_data.id);
     let (dest, files) = match loose {
-        LooseData::None => return Ok(Vec::new()),
+        LooseData::None => return Ok(()),
         // Already packed by an earlier export (loose sources are
         // removed after packing): carry the existing data pak
         // (any casing, unrenamed) so stale-prune does not
         // delete the mod's only copy.
-        LooseData::Carry(pak) => return Ok(vec![pak.clone()]),
+        LooseData::Carry(pak) => {
+            exported.push(pak.clone());
+            return Ok(());
+        }
         LooseData::Pack { dest, files } => (dest.clone(), files),
     };
     // Collect entries ourselves so each loose patch-table XML
@@ -1253,7 +1263,8 @@ fn pack_loose_data(mod_data: &ModData, game_dir: &str, loose: &LooseData) -> Res
         }
     }
     prune_empty_dirs(&data);
-    Ok(vec![dest])
+    exported.push(dest);
+    Ok(())
 }
 
 fn prune_empty_dirs(dir: &Path) {
