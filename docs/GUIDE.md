@@ -740,7 +740,10 @@ findings machine-readably (severity, kind, path, origin, message).
   `<modid>.pak` — the game allows hundreds of paks per mod, and origin names make
   conflicts readable. Source-mod paks from a merge consolidate into
   `<modid>.pak`. Use Merge Paks if you need the Workshop form.
-- **Safety caps:** archive entry count/size limits, path-escape protection,
+- **Safety caps:** archive entry count/size limits, a zip-bomb compression-ratio
+  limit (>64 MiB expanding at >100:1, per entry where the format reports it and
+  for the archive as a whole), symlink/hardlink/non-regular entries skipped,
+  temp-file + atomic rename per extracted entry, path-escape protection,
   mod-id rule (`^[a-z][a-z_]{0,63}$`) enforced before the game can ignore your mod.
 - **Update check / network:** see [README.md](README.md#security-and-privacy). Local/dev
   builds never nag.
@@ -755,7 +758,7 @@ tried by hand; the logic underneath is tested.
 | Feature | Status |
 |---|---|
 | Create / edit / import / delete mods, `mod.manifest`, export `.pak` | Tested (services), Manual (pages) |
-| Install from `.zip .tar .tar.gz .tgz .gz` | Tested (incl. real GNU tar output, path traversal, truncated files) |
+| Install from `.zip .tar .tar.gz .tgz .gz` | Tested (incl. real GNU tar output, path traversal, truncated files, zip-bomb ratio, symlink-dir containment, atomic entry writes) |
 | Install from `.7z` / `.rar` | Tested (7z archives, RAR caps/symlink rules; extraction caps, collisions, symlink skips) |
 | Drag & drop archives onto the mod list | Manual |
 | Delete → Trash, restore from Trash | Tested (logic), Manual (pages) |

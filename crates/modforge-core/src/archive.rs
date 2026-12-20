@@ -17,6 +17,19 @@ const MAX_EXPANDED: u64 = 8 * 1024 * 1024 * 1024;
 /// particular a RAR entry whose header understates its size, see
 /// `extract_rar`) may legitimately expand to.
 const MAX_ENTRY_EXPANDED: u64 = 4 * 1024 * 1024 * 1024;
+/// Compression-ratio (zip-bomb) guard: an entry — or the whole
+/// archive — expanding past this size at more than
+/// `MAX_RATIO`:1 is rejected even when the absolute caps and
+/// free space would allow it. Legit mods are mostly `.pak`
+/// (already deflated, ratio near 1) and XML/text (rarely past
+/// ~50:1); 64 MiB of >100:1 content is a bomb shape, not a mod.
+const MAX_RATIO: u64 = 100;
+const RATIO_MIN_EXPANDED: u64 = 64 * 1024 * 1024;
+
+/// Ratio verdict shared by per-entry and whole-archive checks.
+const fn ratio_exceeded(expanded: u64, compressed: u64) -> bool {
+    expanded > RATIO_MIN_EXPANDED && expanded > compressed.saturating_mul(MAX_RATIO)
+}
 
 #[derive(Default)]
 struct Guard {
@@ -42,6 +55,16 @@ struct Guard {
 /// high half of windows_attributes, RAR file_attr on Unix hosts).
 const fn mode_is_symlink(mode: u32) -> bool {
     mode & 0o170_000 == 0o120_000
+}
+
+/// Unix mode type bits present and neither regular file nor
+/// directory (FIFO/device/socket; symlink handled separately):
+/// skipped like tar's non-regular entries instead of becoming
+/// a regular file with the entry's payload text. Type 0 =
+/// unknown (Windows-created archives) stays a regular file.
+const fn mode_is_nonregular(mode: u32) -> bool {
+    let kind = mode & 0o170_000;
+    kind != 0 && kind != 0o100_000 && kind != 0o040_000
 }
 
 /// Windows `FILE_ATTRIBUTE_REPARSE_POINT`.
@@ -158,6 +181,18 @@ impl Guard {
         }
         self.check_space(declared)
     }
+    /// Per-entry compression-ratio check where the format
+    /// reports a trustworthy compressed size (zip). 7z solid
+    /// blocks and RAR do not, so those rely on the
+    /// whole-archive ratio check in `extract`.
+    fn check_ratio(declared: u64, compressed: u64) -> Result<()> {
+        if ratio_exceeded(declared, compressed) {
+            return Err(Error::LimitExceeded {
+                detail: "Archive entry expands at a zip-bomb compression ratio".to_owned(),
+            });
+        }
+        Ok(())
+    }
     /// Free-space precheck for the next `needed` declared bytes:
     /// error before writing when they plainly do not fit, rather
     /// than filling the disk mid-extraction. Cached budget (see
@@ -208,6 +243,26 @@ impl Guard {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        // Temp file in the same directory + rename: a failed
+        // or capped entry never leaves a partial file at the
+        // target path (the install swap already made the
+        // user-visible destination atomic; this closes the
+        // staging-internal window too).
+        let parent = target.parent().unwrap_or_else(|| Path::new("."));
+        let temp = parent.join(format!(".modforge-part-{}", random_string(12)));
+        let result = self.write_reader_to(&temp, reader);
+        match result {
+            Ok(()) => std::fs::rename(&temp, target).map_err(|e| {
+                let _ = std::fs::remove_file(&temp);
+                e.into()
+            }),
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp);
+                Err(e)
+            }
+        }
+    }
+    fn write_reader_to(&mut self, target: &Path, reader: &mut dyn Read) -> Result<()> {
         let mut file = std::fs::File::create(target)?;
         let mut buf = vec![0u8; 64 * 1024];
         let mut entry_bytes: u64 = 0;
@@ -218,18 +273,14 @@ impl Guard {
             }
             entry_bytes = entry_bytes.saturating_add(n as u64);
             self.bytes = self.bytes.saturating_add(n as u64);
-            // Abort before writing the chunk that busts a cap, and
-            // remove the partial file.
+            // Abort before writing the chunk that busts a cap;
+            // the caller removes the temp file.
             if entry_bytes > MAX_ENTRY_EXPANDED {
-                drop(file);
-                let _ = std::fs::remove_file(target);
                 return Err(Error::LimitExceeded {
                     detail: "Archive entry expands beyond the allowed size".to_owned(),
                 });
             }
             if self.bytes > MAX_EXPANDED {
-                drop(file);
-                let _ = std::fs::remove_file(target);
                 return Err(Error::LimitExceeded {
                     detail: "Archive expands beyond the allowed size".to_owned(),
                 });
@@ -308,11 +359,45 @@ pub fn install_archive_with(
     rar: &RarExtractor,
 ) -> Result<InstallOutcome> {
     std::fs::create_dir_all(mods_dir)?;
+    cleanup_stale_install_dirs(mods_dir, std::time::Duration::from_secs(24 * 60 * 60));
     let staging = mods_dir.join(format!(".install-{}", random_string(12)));
     std::fs::create_dir_all(&staging)?;
     let result = install_inner(archive, mods_dir, &staging, rar);
     delete_tree_quiet(&staging);
     result
+}
+
+/// Remove crash-orphaned staging/fresh-copy dirs older than
+/// `max_age` (a live install's dirs are minutes old; another
+/// instance mid-install is likewise far under a day).
+/// `.install-old-*` backups are never auto-deleted: after a
+/// crash mid-swap one may hold the only copy of a previous
+/// mod version, and only the user can judge that.
+fn cleanup_stale_install_dirs(mods_dir: &Path, max_age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(mods_dir) else {
+        return;
+    };
+    for entry in entries.filter_map(std::result::Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(".install-") || name.starts_with(".install-old-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if stale {
+            delete_tree_quiet(&path);
+        }
+    }
 }
 
 /// One mod root resolved to its destination, validated before
@@ -606,7 +691,7 @@ fn extract(archive: &Path, staging: &Path, rar: &RarExtractor) -> Result<()> {
         staging: staging.to_path_buf(),
         ..Guard::default()
     };
-    match ArchiveFormat::sniff(&head[..head_len]) {
+    let result = match ArchiveFormat::sniff(&head[..head_len]) {
         Some(ArchiveFormat::Zip) => extract_zip(archive, staging, &mut guard),
         Some(ArchiveFormat::Gzip) => extract_gzip(archive, staging, &mut guard),
         Some(ArchiveFormat::SevenZip) => extract_7z(archive, staging, &mut guard),
@@ -622,7 +707,30 @@ fn extract(archive: &Path, staging: &Path, rar: &RarExtractor) -> Result<()> {
             "Unsupported or corrupt archive (not zip/tar/gz/7z/rar): {}",
             os_string(archive.file_name())
         ))),
+    };
+    result?;
+    // Whole-archive compression ratio: covers formats whose
+    // per-entry compressed sizes are untrustworthy (7z solid
+    // blocks, RAR, gzip/tar.gz). The RAR subprocess path has
+    // no in-process guard count, so measure the staging tree.
+    let expanded = if guard.bytes > 0 {
+        guard.bytes
+    } else {
+        let mut files = Vec::new();
+        crate::pak::collect_files(staging, &mut files);
+        files
+            .iter()
+            .filter_map(|f| std::fs::metadata(f).ok())
+            .map(|m| m.len())
+            .sum()
+    };
+    let compressed = std::fs::metadata(archive).map_or(0, |m| m.len());
+    if ratio_exceeded(expanded, compressed) {
+        return Err(Error::LimitExceeded {
+            detail: "Archive expands at a zip-bomb compression ratio".to_owned(),
+        });
     }
+    Ok(())
 }
 
 fn extract_zip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
@@ -640,7 +748,11 @@ fn extract_zip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         if entry.is_symlink() {
             continue;
         }
+        if entry.unix_mode().is_some_and(mode_is_nonregular) {
+            continue;
+        }
         guard.check_declared(entry.size())?;
+        Guard::check_ratio(entry.size(), entry.compressed_size())?;
         let name = entry.name()?.to_string();
         if let Some(target) = guard.entry(&name, staging)? {
             guard.write_reader(&target, &mut entry)?;
@@ -704,6 +816,9 @@ fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
         }
         // Symlink entries are skipped, never materialized as links.
         if sevenz_is_symlink(entry.windows_attributes) {
+            return Ok(true);
+        }
+        if mode_is_nonregular(entry.windows_attributes >> 16) {
             return Ok(true);
         }
         if let Err(e) = guard.check_declared(entry.size) {
@@ -805,7 +920,10 @@ fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         let entry = header.entry();
         let name = entry.filename.to_string_lossy().into_owned();
         // Symlink entries are skipped, never materialized as links.
-        if entry.is_directory() || rar_is_symlink(entry.file_attr) {
+        if entry.is_directory()
+            || rar_is_symlink(entry.file_attr)
+            || mode_is_nonregular(entry.file_attr)
+        {
             open = header.skip().map_err(rar_err)?;
             continue;
         }
@@ -1085,7 +1203,7 @@ mod tests {
         let dir = temp("archive-symlink");
         let mods = dir.join("Mods");
         let zip_path = dir.join("link.zip");
-        {
+        let _zip_file = {
             let file = std::fs::File::create(&zip_path).unwrap();
             let mut zip = zip::ZipWriter::new(file);
             let opts = zip::write::SimpleFileOptions::default();
@@ -1415,6 +1533,132 @@ mod tests {
         let err = install_archive(&path, &mods).unwrap_err().to_string();
         assert!(err.contains("colliding"), "{err}");
         assert!(!mods.join("cool_mod").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ratio_guard_boundaries_and_zip_bomb_rejected() {
+        assert!(!ratio_exceeded(RATIO_MIN_EXPANDED, 1), "at floor: allowed");
+        assert!(ratio_exceeded(RATIO_MIN_EXPANDED + 1, 1));
+        assert!(
+            !ratio_exceeded(100 * 1024 * 1024, 2 * 1024 * 1024),
+            "50:1 legit"
+        );
+        assert!(ratio_exceeded(100 * 1024 * 1024, 512 * 1024), "200:1 bomb");
+        // Real zip: 70 MiB of zeros deflates to ~70 KiB.
+        let dir = temp("archive-bomb");
+        let mods = dir.join("Mods");
+        let zip_path = dir.join("bomb.zip");
+        let _zip_file = {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zip.start_file("cool_mod/mod.manifest", opts).unwrap();
+            zip.write_all(MANIFEST.as_bytes()).unwrap();
+            zip.start_file("cool_mod/Data/big.bin", opts).unwrap();
+            let zeros = vec![0u8; 1024 * 1024];
+            for _ in 0..70 {
+                zip.write_all(&zeros).unwrap();
+            }
+            zip.finish().unwrap()
+        };
+        let err = install_archive(&zip_path, &mods).unwrap_err().to_string();
+        assert!(err.contains("zip-bomb"), "{err}");
+        assert!(!mods.join("cool_mod").exists(), "nothing placed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn symlink_dir_then_file_stays_contained() {
+        // A symlink dir entry followed by a file under it: the
+        // link is skipped, the file lands in a real directory.
+        let dir = temp("archive-linkdir");
+        let mods = dir.join("Mods");
+        let zip_path = dir.join("link.zip");
+        let _zip_file = {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.add_symlink("cool_mod/Data/link", "/etc", opts).unwrap();
+            zip.start_file("cool_mod/mod.manifest", opts).unwrap();
+            zip.write_all(MANIFEST.as_bytes()).unwrap();
+            zip.start_file("cool_mod/Data/link/evil.txt", opts).unwrap();
+            zip.write_all(b"contained").unwrap();
+            zip.finish().unwrap()
+        };
+        assert_eq!(
+            install_archive(&zip_path, &mods).unwrap().placed,
+            ["cool_mod"]
+        );
+        let link = mods.join("cool_mod/Data/link");
+        assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(link.join("evil.txt")).unwrap(),
+            "contained"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_reader_is_atomic_on_failure() {
+        struct FailAfter(usize);
+        impl Read for FailAfter {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(std::io::Error::other("boom"));
+                }
+                let n = self.0.min(buf.len());
+                buf[..n].fill(b'x');
+                self.0 -= n;
+                Ok(n)
+            }
+        }
+        let dir = temp("archive-atomic");
+        let target = dir.join("sub/file.bin");
+        let mut guard = Guard::default();
+        guard.write_reader(&target, &mut FailAfter(10)).unwrap_err();
+        assert!(!target.exists(), "no partial target");
+        assert!(
+            !std::fs::read_dir(dir.join("sub")).unwrap().any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("modforge-part")),
+            "no temp leftover"
+        );
+        guard
+            .write_reader(&target, &mut std::io::Cursor::new(b"done".to_vec()))
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"done");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_install_dirs_cleaned_backups_kept() {
+        let dir = temp("archive-orphans");
+        for name in [
+            ".install-aaa",
+            ".install-new-bbb",
+            ".install-old-ccc",
+            "cool_mod",
+        ] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        // Fresh dirs survive a day threshold; a zero threshold
+        // (everything stale) still keeps backups and real mods.
+        cleanup_stale_install_dirs(&dir, std::time::Duration::from_secs(24 * 60 * 60));
+        assert!(dir.join(".install-aaa").exists());
+        cleanup_stale_install_dirs(&dir, std::time::Duration::ZERO);
+        assert!(!dir.join(".install-aaa").exists());
+        assert!(!dir.join(".install-new-bbb").exists());
+        assert!(dir.join(".install-old-ccc").exists(), "backup kept");
+        assert!(dir.join("cool_mod").exists());
+        assert!(mode_is_nonregular(0o010_644), "FIFO");
+        assert!(mode_is_nonregular(0o020_644), "char device");
+        assert!(!mode_is_nonregular(0o100_644), "regular");
+        assert!(!mode_is_nonregular(0o040_755), "dir");
+        assert!(!mode_is_nonregular(0), "unknown stays regular");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

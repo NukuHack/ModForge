@@ -382,11 +382,10 @@ the current path hurts, then a before/after number.
 
 | Item | Effort | Notes |
 |---|---|---|
-| Simplification, big: page list/detail scaffold; settings rows as table; CLI/GUI shared conflict/export logic | M–L | Landed since measured 2026-12-17: PageSource + `Custom(PathBuf)` source resolution, `EntryState<T>` twin-state unification, Browser kind collectors in core; remaining toolbar/detail patterns per page |
+| Simplification, big: page list/detail scaffold; CLI/GUI shared conflict/export logic | M–L | Landed since measured 2026-12-17: PageSource + `Custom(PathBuf)` source resolution, `EntryState<T>` twin-state unification, Browser kind collectors in core; remaining toolbar/detail patterns per page |
 
 | Item | Effort | Notes |
 |---|---|---|
-| Archive-extraction hardening review: tar/7z symlink/hardlink containment, zip-bomb ratio limits, temp-dir + atomic move | M | Security-relevant; regression test per case. Highest in this tier |
 | Perfect round-trip for everything parseable: Lua, `.ent`, `.mtl`, `.adb`, Prefab, `.cdf`, blend spaces, command lists, animation JSON, Skald, GameXml registry, cfg, localization XML, manifest, table XML (detail below) | L | Parse→serialize→parse identity everywhere; byte-level fidelity where feasible. Editors flag lossy shapes until then |
 | Per-page state structs (`PageCtx`); split giant page functions and `scan_paks` CLI module, one page at a time behind egui_kittest smoke tests | M | Pure refactor; do opportunistically when touching a page |
 | Split largest files (`app.rs`, config page, `cfg.rs`, `adb.rs`, `editors.rs`, `scan.rs`) into module directories | M | Pure moves; same opportunistic rule |
