@@ -504,6 +504,16 @@ impl App {
                 "Supported version '{v}' claims every future game version and might cause issues on untested ones (saving anyway)"
             ));
         }
+        // Digits in the modid: allowed (shipped mods use
+        // them), only warn — never block saving/exporting.
+        if modforge_core::mods::classify_mod_id(&self.mod_form.id)
+            == modforge_core::mods::ModIdShape::Digits
+        {
+            self.warn(format!(
+                "Mod id '{}' contains digits; lowercase letters and underscore are preferred (saving anyway)",
+                self.mod_form.id
+            ));
+        }
         true
     }
 

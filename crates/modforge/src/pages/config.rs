@@ -232,6 +232,12 @@ impl App {
         self.config_cache.entries = entries;
     }
 
+    /// `system.cfg` is parsed read-only: view/search cvars,
+    /// no edit/save (the game owns it; tweaks go in user.cfg).
+    pub(super) fn config_readonly(&self) -> bool {
+        self.config_path.as_deref().is_some_and(cfg::is_system_cfg)
+    }
+
     pub(super) fn config_page(&mut self, ui: &mut egui::Ui) {
         page_header(
             ui,
@@ -239,11 +245,20 @@ impl App {
             "Edit game and mod .cfg files; button edits are undoable.",
         );
         ui.horizontal_wrapped(|ui| {
-            for name in ["user.cfg", "autoexec.cfg"] {
-                if ui.button(format!("Game {name}")).clicked() {
+            for name in ["user.cfg", "autoexec.cfg", "system.cfg"] {
+                let label = if name == "system.cfg" {
+                    format!("Game {name} (read-only)")
+                } else {
+                    format!("Game {name}")
+                };
+                if ui.button(label).clicked() {
                     let path = self.forge.as_ref().and_then(|f| {
-                        (!f.user_config.game_dir.trim().is_empty())
-                            .then(|| PathBuf::from(&f.user_config.game_dir).join(name))
+                        (!f.user_config.game_dir.trim().is_empty()).then(|| {
+                            modforge_core::paths::existing_child_ci(
+                                &PathBuf::from(&f.user_config.game_dir),
+                                name,
+                            )
+                        })
                     });
                     match path {
                         Some(path) => self.open_config(path),
@@ -310,7 +325,7 @@ impl App {
                     }
                 }
             }
-            if self.config_doc.is_some() {
+            if self.config_doc.is_some() && !self.config_readonly() {
                 if primary_button(ui, "Save").clicked() {
                     self.save_config();
                 }
@@ -333,6 +348,8 @@ impl App {
                         self.config_reset_selection();
                     }
                 }
+            }
+            if self.config_doc.is_some() {
                 let reload_label = if self.config_dirty {
                     "Reload / discard"
                 } else {
@@ -368,13 +385,21 @@ impl App {
                 self.config_path
                     .as_ref()
                     .map_or_else(|| "<no file>".to_owned(), |p| p.display().to_string()),
-                if self.config_dirty { "  (unsaved)" } else { "" }
+                if self.config_readonly() {
+                    "  (read-only — view/search only; put tweaks in user.cfg)"
+                } else if self.config_dirty {
+                    "  (unsaved)"
+                } else {
+                    ""
+                }
             ))
             .color(if self.config_dirty { WARNING } else { MUTED })
             .size(12.0),
         );
         if let Some(doc) = &self.config_doc {
-            warning_line(ui, "Edited save", &doc.lossy_warnings());
+            if !self.config_readonly() {
+                warning_line(ui, "Edited save", &doc.lossy_warnings());
+            }
         } else {
             return;
         }
@@ -396,7 +421,8 @@ impl App {
                     ),
                     CFG_RED,
                 );
-                if ui
+                if !self.config_readonly()
+                    && ui
                     .button(if self.config_merge_open {
                         "Hide duplicate merge"
                     } else {
@@ -409,7 +435,8 @@ impl App {
                 {
                     self.config_merge_open = !self.config_merge_open;
                 }
-                if ui
+                if !self.config_readonly()
+                    && ui
                     .button("Clear duplicates (keep last)")
                     .on_hover_text(
                         "Remove every earlier duplicate assignment. The last assignment is the effective one.",
@@ -444,7 +471,7 @@ impl App {
                 );
             }
         });
-        if self.config_merge_open {
+        if self.config_merge_open && !self.config_readonly() {
             // Take the groups out: merge needs &mut self, so a plain
             // borrow of the cache cannot span it. Restored unless a
             // doc edit refreshed the cache in the meantime (snapshot
@@ -470,10 +497,12 @@ impl App {
             );
             ui.checkbox(&mut self.config_issues_only, "Issues only");
             ui.checkbox(&mut self.config_duplicates_only, "Duplicates only");
-            ui.checkbox(
-                &mut self.config_add_comments,
-                "Add explanation comments from catalog",
-            );
+            if !self.config_readonly() {
+                ui.checkbox(
+                    &mut self.config_add_comments,
+                    "Add explanation comments from catalog",
+                );
+            }
         });
 
         self.ensure_config_filtered();
@@ -496,6 +525,7 @@ impl App {
         let mut action: Option<RowAction> = None;
         let mut changed = false;
         let selected = self.config_selected;
+        let editable = !self.config_readonly();
         let config_list_height = self.page_list_height(330.0);
         if let Some(doc) = &mut self.config_doc {
             vscroll_min("config_lines", 320.0, config_list_height)
@@ -551,19 +581,19 @@ impl App {
                                             } else {
                                                 TEXT
                                             };
-                                            if cfg_text_field(ui, key, widths.key, key_color) {
+                                            if cfg_text_field(ui, key, widths.key, key_color, editable) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
                                             ui.add_sized([12.0, 20.0], egui::Label::new("="));
                                             let value_color =
                                                 if a.empty_value { WARNING } else { TEXT };
-                                            if cfg_text_field(ui, value, widths.value, value_color)
+                                            if cfg_text_field(ui, value, widths.value, value_color, editable)
                                             {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            if cfg_comment_field(ui, comment, widths.comment) {
+                                            if cfg_comment_field(ui, comment, widths.comment, editable) {
                                                 changed = true;
                                             }
                                         }
@@ -572,18 +602,18 @@ impl App {
                                             command,
                                             comment,
                                         } => {
-                                            if cfg_text_field(ui, key, widths.key, TEXT) {
+                                            if cfg_text_field(ui, key, widths.key, TEXT, editable) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
                                             // Command takes the value +
                                             // "=" span; comment column
                                             // stays aligned.
-                                            if cfg_text_field(ui, command, widths.command, TEXT) {
+                                            if cfg_text_field(ui, command, widths.command, TEXT, editable) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
-                                            if cfg_comment_field(ui, comment, widths.comment) {
+                                            if cfg_comment_field(ui, comment, widths.comment, editable) {
                                                 changed = true;
                                             }
                                         }
@@ -596,7 +626,7 @@ impl App {
                                             // Raw/commented lines span
                                             // the whole field area, no
                                             // longer than a setting row.
-                                            if cfg_text_field(ui, text, widths.fields, color) {
+                                            if cfg_text_field(ui, text, widths.fields, color, editable) {
                                                 changed = true;
                                                 action = Some(RowAction::Select(i));
                                             }
@@ -609,18 +639,19 @@ impl App {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.set_width(widths.actions);
-                                        if small_hover_button(ui, "✕", "Delete line") {
+                                        if editable && small_hover_button(ui, "✕", "Delete line") {
                                             action = Some(RowAction::Remove(i));
                                         }
                                         match line {
                                             cfg::CfgLine::Setting { .. }
                                             | cfg::CfgLine::Bind { .. } => {
-                                                if small_hover_button(ui, ";", "Comment out") {
+                                                if editable && small_hover_button(ui, ";", "Comment out") {
                                                     action = Some(RowAction::CommentOut(i));
                                                 }
                                             }
                                             cfg::CfgLine::Raw(_) => {
-                                                if a.commented_key.is_some()
+                                                if editable
+                                                    && a.commented_key.is_some()
                                                     && small_hover_button(ui, "Enable", "Enable this setting (block-commented lines get an active copy after the block)")
                                                 {
                                                     action = Some(RowAction::Enable(i));
@@ -682,25 +713,27 @@ impl App {
             }
             Some(RowAction::Enable(_)) | None => {}
         }
-        ui.horizontal(|ui| {
-            if ui.button("＋ Setting").clicked() {
-                self.config_push_line(cfg::CfgLine::Setting {
-                    key: "new_cvar".to_owned(),
-                    value: String::new(),
-                    comment: None,
-                });
-            }
-            if ui.button("＋ Bind").clicked() {
-                self.config_push_line(cfg::CfgLine::Bind {
-                    key: "f9".to_owned(),
-                    command: "t_scale 1".to_owned(),
-                    comment: None,
-                });
-            }
-            if ui.button("＋ Comment").clicked() {
-                self.config_push_line(cfg::CfgLine::Raw("; comment".to_owned()));
-            }
-        });
+        if editable {
+            ui.horizontal(|ui| {
+                if ui.button("＋ Setting").clicked() {
+                    self.config_push_line(cfg::CfgLine::Setting {
+                        key: "new_cvar".to_owned(),
+                        value: String::new(),
+                        comment: None,
+                    });
+                }
+                if ui.button("＋ Bind").clicked() {
+                    self.config_push_line(cfg::CfgLine::Bind {
+                        key: "f9".to_owned(),
+                        command: "t_scale 1".to_owned(),
+                        comment: None,
+                    });
+                }
+                if ui.button("＋ Comment").clicked() {
+                    self.config_push_line(cfg::CfgLine::Raw("; comment".to_owned()));
+                }
+            });
+        }
         self.config_details(ui);
         self.config_catalog(ui);
     }
@@ -1214,7 +1247,7 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     copy_button(ui, "Copy bind", &format!("bind {key} {command}"));
-                    if ui.button("Comment out").clicked() {
+                    if !self.config_readonly() && ui.button("Comment out").clicked() {
                         self.config_edit(|doc| doc.comment_out(index));
                     }
                 });
@@ -1222,12 +1255,14 @@ impl App {
             cfg::CfgLine::Raw(text) => {
                 if let Some(key) = &a.commented_key {
                     self.config_cvar_details(ui, key, Some((index, "", a)), None);
-                    if ui.button("Enable commented setting").clicked() {
+                    if !self.config_readonly() && ui.button("Enable commented setting").clicked() {
                         self.config_edit(|doc| doc.enable_commented(index));
                     }
                 } else {
                     muted_label(ui, text.as_str());
-                    ui.label("Comment/raw line. It is preserved exactly on save.");
+                    if !self.config_readonly() {
+                        ui.label("Comment/raw line. It is preserved exactly on save.");
+                    }
                 }
             }
         });
@@ -1344,56 +1379,59 @@ impl App {
                             .color(WARNING),
                     );
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(info) = info {
-                        for choice in info
-                            .documented_values
-                            .iter()
-                            .chain(info.suggested_values.iter())
-                        {
-                            let selected = choice.value.eq_ignore_ascii_case(value);
-                            if ui
-                                .selectable_label(
-                                    selected,
-                                    format!("{} = {}", choice.value, choice.meaning),
-                                )
-                                .clicked()
+                ui.add_enabled_ui(!self.config_readonly(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(info) = info {
+                            for choice in info
+                                .documented_values
+                                .iter()
+                                .chain(info.suggested_values.iter())
                             {
-                                self.config_set_line_value(index, &choice.value);
+                                let selected = choice.value.eq_ignore_ascii_case(value);
+                                if ui
+                                    .selectable_label(
+                                        selected,
+                                        format!("{} = {}", choice.value, choice.meaning),
+                                    )
+                                    .clicked()
+                                {
+                                    self.config_set_line_value(index, &choice.value);
+                                }
+                            }
+                            if let Some(default) = &info.default_value
+                                && ui.button(format!("Default ({default})")).clicked()
+                            {
+                                self.config_set_line_value(index, default);
+                            }
+                            if let Some(example) = &info.example {
+                                let first = example.split(" / ").next().unwrap_or(example);
+                                if ui.button(format!("Example ({first})")).clicked() {
+                                    self.config_set_line_value(index, first);
+                                }
                             }
                         }
-                        if let Some(default) = &info.default_value
-                            && ui.button(format!("Default ({default})")).clicked()
-                        {
-                            self.config_set_line_value(index, default);
-                        }
-                        if let Some(example) = &info.example {
-                            let first = example.split(" / ").next().unwrap_or(example);
-                            if ui.button(format!("Example ({first})")).clicked() {
-                                self.config_set_line_value(index, first);
+                        if let Ok(n) = value.trim().parse::<f64>() {
+                            let step = cfg_numeric_step(value);
+                            if ui.button(format!("−{}", cfg_format_number(step))).clicked() {
+                                self.config_set_line_value(index, &cfg_format_number(n - step));
+                            }
+                            if ui.button(format!("+{}", cfg_format_number(step))).clicked() {
+                                self.config_set_line_value(index, &cfg_format_number(n + step));
                             }
                         }
-                    }
-                    if let Ok(n) = value.trim().parse::<f64>() {
-                        let step = cfg_numeric_step(value);
-                        if ui.button(format!("−{}", cfg_format_number(step))).clicked() {
-                            self.config_set_line_value(index, &cfg_format_number(n - step));
-                        }
-                        if ui.button(format!("+{}", cfg_format_number(step))).clicked() {
-                            self.config_set_line_value(index, &cfg_format_number(n + step));
-                        }
-                    }
+                    });
                 });
                 ui.horizontal_wrapped(|ui| {
                     copy_button(ui, "Copy key", key);
                     copy_button(ui, "Copy value", value);
                     copy_button(ui, "Copy line", &format!("{key}={value}"));
-                    if a.duplicate.is_duplicate()
+                    if !self.config_readonly()
+                        && a.duplicate.is_duplicate()
                         && ui.button("Clear duplicates for this key").clicked()
                     {
                         self.config_clear_duplicates();
                     }
-                    if ui.button("Comment out").clicked() {
+                    if !self.config_readonly() && ui.button("Comment out").clicked() {
                         self.config_edit(|doc| doc.comment_out(index));
                     }
                 });
@@ -1410,7 +1448,7 @@ impl App {
                     if ui.button("Jump to commented line").clicked() {
                         self.config_jump_to_key(key);
                     }
-                } else if ui.button("Add to file").clicked() {
+                } else if !self.config_readonly() && ui.button("Add to file").clicked() {
                     self.config_add_catalog_entry(key);
                 }
                 copy_button(ui, "Copy key", key);
@@ -1462,6 +1500,9 @@ impl App {
     }
 
     pub(super) fn config_add_catalog_entry(&mut self, key: &str) {
+        if self.config_readonly() {
+            return;
+        }
         let info = cfg::cvar_info(key);
         let dump = self
             .config_dump_entry(key)
@@ -1638,11 +1679,13 @@ impl App {
                                     action =
                                         Some(CatalogAction::Jump(entry.key.clone().into_owned()));
                                 }
-                                if ui.small_button("Add active").clicked() {
+                                if !self.config_readonly()
+                                    && ui.small_button("Add active").clicked()
+                                {
                                     action =
                                         Some(CatalogAction::Add(entry.key.clone().into_owned()));
                                 }
-                            } else if self.config_doc.is_some() {
+                            } else if self.config_doc.is_some() && !self.config_readonly() {
                                 let label = if entry.is_command {
                                     "Add command"
                                 } else {
@@ -1698,6 +1741,9 @@ impl App {
     /// delete/comment-out/add were not undoable. `force` is
     /// for structural/button edits; text typing coalesces.
     pub(super) fn config_checkpoint(&mut self, force: bool) {
+        if self.config_readonly() {
+            return;
+        }
         if let Some(doc) = &self.config_doc {
             let snapshot = doc.clone();
             self.config_history
@@ -1710,6 +1756,9 @@ impl App {
     /// reports it changed something, checkpoint it as one
     /// undo step and return true.
     pub(crate) fn config_edit(&mut self, edit: impl FnOnce(&mut cfg::CfgDocument) -> bool) -> bool {
+        if self.config_readonly() {
+            return false;
+        }
         let changed = self.config_doc.as_mut().is_some_and(edit);
         if changed {
             self.config_checkpoint(true);
@@ -1747,6 +1796,12 @@ impl App {
     }
 
     pub(crate) fn save_config(&mut self) {
+        if self.config_readonly() {
+            self.warn(
+                "system.cfg is read-only in ModForge; put tweaks in user.cfg instead.".to_owned(),
+            );
+            return;
+        }
         let (Some(doc), Some(path)) = (&self.config_doc, &self.config_path) else {
             return;
         };

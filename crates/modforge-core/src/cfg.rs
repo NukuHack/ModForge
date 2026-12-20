@@ -348,6 +348,18 @@ pub fn parse_config(text: &str) -> Config {
     map
 }
 
+/// The game's own `system.cfg` (engine defaults shipped
+/// with the install): the cfg editor parses it read-only —
+/// view/search cvars, no edit/save — since the game
+/// rewrites/owns it and user tweaks belong in `user.cfg`.
+/// Matched by file name, case-insensitive like the game FS,
+/// so opening it via the file picker is read-only too.
+#[must_use]
+pub fn is_system_cfg(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("system.cfg"))
+}
+
 #[must_use]
 pub fn load_config_file(path: &Path) -> Config {
     // Lossy decode: a non-UTF8 cfg (legacy codepage comment)
@@ -456,6 +468,20 @@ pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_cfg_is_readonly_by_name() {
+        for (path, want) in [
+            ("system.cfg", true),
+            ("C:/Games/KCD2/System.CFG", true),
+            ("user.cfg", false),
+            ("autoexec.cfg", false),
+            ("my_system.cfg", false),
+            ("system.cfg.bak", false),
+        ] {
+            assert_eq!(is_system_cfg(Path::new(path)), want, "{path}");
+        }
+    }
 
     #[test]
     fn syntax_problems_are_conservative() {

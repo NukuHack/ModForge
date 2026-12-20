@@ -508,11 +508,14 @@ pub(in crate::pages) fn cfg_text_field(
     text: &mut String,
     width: f32,
     color: egui::Color32,
+    editable: bool,
 ) -> bool {
+    // Read-only (system.cfg): selectable/copyable, not editable.
     ui.add(
         egui::TextEdit::singleline(text)
             .desired_width(width)
-            .text_color(color),
+            .text_color(color)
+            .interactive(editable),
     )
     .changed()
 }
@@ -521,6 +524,7 @@ pub(in crate::pages) fn cfg_comment_field(
     ui: &mut egui::Ui,
     comment: &mut Option<String>,
     width: f32,
+    editable: bool,
 ) -> bool {
     // Edit in place (cloning the comment per visible row per frame
     // was pure waste); an empty result collapses back to None.
@@ -530,7 +534,8 @@ pub(in crate::pages) fn cfg_comment_field(
         .add(
             egui::TextEdit::singleline(c)
                 .hint_text("; comment")
-                .desired_width(width),
+                .desired_width(width)
+                .interactive(editable),
         )
         .changed();
     if (was_none || changed) && comment.as_deref().is_some_and(|c| c.trim().is_empty()) {

@@ -93,6 +93,23 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
     // (1.*, *) claims the mod works on game versions it was
     // never tested on; that is how the anyperk repackage
     // enabled a crasher on 1.5.6. Warn before export.
+    // Digits in the modid: allowed (shipped mods use them,
+    // the game loads them), but outside the preferred
+    // letters-and-underscore rule — warn, never block.
+    if crate::mods::classify_mod_id(&mod_data.id) == crate::mods::ModIdShape::Digits {
+        findings.push(Finding {
+            item_id: None,
+            issue: Issue {
+                severity: Severity::Warning,
+                check: Check::Manifest,
+                message: format!(
+                    "modid '{}' contains digits; lowercase letters and underscore are preferred (warning only, export is not blocked)",
+                    mod_data.id
+                ),
+                attribute: None,
+            },
+        });
+    }
     for version in &mod_data.supports_game_versions {
         let v = version.trim();
         if crate::mods::classify_supports_version(v) == crate::mods::SupportsVersion::Broad {
@@ -273,6 +290,22 @@ mod tests {
             let findings = check_mod_items(&m, "/nonexistent-game-dir");
             let warned = findings.iter().any(|f| f.issue.check == Check::Manifest);
             assert_eq!(warned, warns, "{supports:?}");
+        }
+    }
+    #[test]
+    fn digit_modid_warns_never_errors() {
+        for (id, warns) in [("my_mod", false), ("zfast_forward_r3", true)] {
+            let m = ModData::new(id, "My Mod", "", "tester", "1.0", "2026");
+            let findings = check_mod_items(&m, "/nonexistent-game-dir");
+            let digit: Vec<_> = findings
+                .iter()
+                .filter(|f| f.issue.message.contains("contains digits"))
+                .collect();
+            assert_eq!(!digit.is_empty(), warns, "{id}");
+            assert!(
+                digit.iter().all(|f| f.issue.severity == Severity::Warning),
+                "{id}"
+            );
         }
     }
 }

@@ -131,6 +131,10 @@ pub enum FindingKind {
     /// Manifest modid outside ModForge's id rule (kept verbatim;
     /// imported mods in the wild do this).
     InvalidModId,
+    /// Manifest modid carries digits: allowed (shipped mods
+    /// do, the game loads them), outside the preferred
+    /// letters-and-underscore rule. Warning, never error.
+    DigitModId,
     /// Manifest supports claims every future game version
     /// (`*`, `1.*`): allowed by the game, might cause
     /// issues on untested versions. Warning, never error.
@@ -160,6 +164,7 @@ impl FindingKind {
             | Self::VanillaTableOverride
             | Self::DummyEmptyIdRow
             | Self::InvalidModId
+            | Self::DigitModId
             | Self::BroadSupportsVersion
             | Self::MissingLangKey => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
@@ -179,6 +184,7 @@ impl FindingKind {
             Self::MissingManifest => "missing-manifest",
             Self::MalformedManifest => "malformed-manifest",
             Self::InvalidModId => "invalid-mod-id",
+            Self::DigitModId => "digit-mod-id",
             Self::BroadSupportsVersion => "broad-supports-version",
             Self::UnreadablePak => "unreadable-pak",
             Self::MissingLangKey => "missing-lang-key",
@@ -205,7 +211,10 @@ impl FindingKind {
             Self::MissingManifest => "no mod.manifest; the game will not load this mod",
             Self::MalformedManifest => "mod.manifest does not parse or has a blank modid",
             Self::InvalidModId => {
-                "manifest modid is outside the lowercase-letters-and-underscore rule (kept verbatim)"
+                "manifest modid is outside the modid rule (kept verbatim)"
+            }
+            Self::DigitModId => {
+                "manifest modid contains digits; lowercase letters and underscore are preferred (kept verbatim)"
             }
             Self::BroadSupportsVersion => {
                 "manifest supports claims every future game version and might cause issues on untested ones (kept verbatim; pin e.g. 1.5.* if it was only tested there)"
@@ -676,13 +685,20 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             .and_then(|b| crate::services::parse_manifest(&b))
         {
             Some(m) if !m.id.trim().is_empty() => {
-                if !crate::mods::mod_id_valid(&m.id) {
-                    collector.push(
+                match crate::mods::classify_mod_id(&m.id) {
+                    crate::mods::ModIdShape::Preferred => {}
+                    crate::mods::ModIdShape::Digits => collector.push(
+                        FindingKind::DigitModId,
+                        "mod.manifest".to_owned(),
+                        Origin::Loose,
+                        m.id.clone(),
+                    ),
+                    crate::mods::ModIdShape::Invalid => collector.push(
                         FindingKind::InvalidModId,
                         "mod.manifest".to_owned(),
                         Origin::Loose,
                         m.id.clone(),
-                    );
+                    ),
                 }
                 for version in &m.supports_game_versions {
                     if crate::mods::classify_supports_version(version)
@@ -1027,6 +1043,23 @@ mod tests {
                 report.findings
             );
             assert_eq!(report.count(Severity::Error), 0, "{supports}");
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn validate_digit_modid_warns_never_errors() {
+        for (id, digit) in [("my_mod", false), ("zfast_forward_r3", true)] {
+            let dir = temp("validate-digit-modid").join("m");
+            manifest(&dir, id);
+            let report = validate_mod_folder(&dir).unwrap();
+            assert_eq!(
+                kinds(&report).contains(&FindingKind::DigitModId),
+                digit,
+                "{id}: {:?}",
+                report.findings
+            );
+            assert_eq!(report.count(Severity::Error), 0, "{id}");
             let _ = std::fs::remove_dir_all(dir.parent().unwrap());
         }
     }

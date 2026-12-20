@@ -640,7 +640,11 @@ size + FNV-1a hash; output sorted, first source's casing kept.
 ### Config (.cfg)
 
 Edit the game's `user.cfg`/`autoexec.cfg`, any `.cfg`, or the current mod's
-`mod.cfg`, with comments, blank lines, binds and order preserved. The page
+`mod.cfg`, with comments, blank lines, binds and order preserved. The game's
+own `system.cfg` opens **read-only** (button in the page, or any file named
+`system.cfg`): parsed like the rest so cvars can be viewed/searched/copied
+with catalog details, but no edit, add, delete, comment-out or save — the
+game owns it, so tweaks belong in `user.cfg`. The page
 searches/filters the file, virtualizes long configs, and shows English details
 for the selected setting. Bundled details cover every configurable key in
 `cleanup.cfg` plus modding cvars such as `wh_sys_PreferredDB`,
@@ -742,7 +746,7 @@ that does not parse and unreadable `Data/*.pak` files (errors), and as
 warnings a non-empty `.tbl` (export does not pack loose binary
 tables), a vanilla-named table XML that overrides the whole vanilla
 table instead of patching it (`__<mod>` suffix), dummy rows with an
-empty `id`, and a manifest modid outside the id rule (kept verbatim).
+empty `id`, a manifest modid outside the id rule (kept verbatim), and a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked.
 Localisation keys are checked too: keys referenced from table XML
 (`UIName`/`UIDesc`/`UIInfo` and similar, plus `StringName`) that the
 mod's own localisation does not define are a warning per referencing

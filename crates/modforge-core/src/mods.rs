@@ -10,17 +10,43 @@ use std::path::{Path, PathBuf};
 
 // ── ModIds ────────────────────────────────────────────────────────────────
 
-/// `^[a-z][a-z0-9_]{0,63}$` — lowercase letters, digits and
-/// underscore. Digits were once refused, but shipped mods
-/// use them (`zfast_forward_r3`) and the game loads those
-/// fine; refusing made such a mod unexportable here.
+/// Shape of a modid, as ModForge treats it. Preferred is
+/// lowercase letters + underscore. Digits are allowed —
+/// shipped mods use them (`zfast_forward_r3`) and the game
+/// loads those fine; refusing made such a mod unexportable
+/// here — but they warn everywhere (editor, export checks,
+/// `--validate`), like a broad supports version: kept
+/// verbatim, never blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModIdShape {
+    /// `^[a-z][a-z_]{0,63}$` — the preferred rule.
+    Preferred,
+    /// Valid shape, but carries a digit: warn, never block.
+    Digits,
+    /// Outside `^[a-z][a-z0-9_]{0,63}$` entirely.
+    Invalid,
+}
+
 #[must_use]
-pub fn mod_id_valid(id: &str) -> bool {
-    id.len() <= 64
+pub fn classify_mod_id(id: &str) -> ModIdShape {
+    let valid = id.len() <= 64
         && id.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && id
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !valid {
+        ModIdShape::Invalid
+    } else if id.chars().any(|c| c.is_ascii_digit()) {
+        ModIdShape::Digits
+    } else {
+        ModIdShape::Preferred
+    }
+}
+
+/// Allowed at all (preferred or digits); digits only warn.
+#[must_use]
+pub fn mod_id_valid(id: &str) -> bool {
+    classify_mod_id(id) != ModIdShape::Invalid
 }
 
 /// Shape of one manifest `<supports><version>` entry, as
@@ -799,8 +825,13 @@ mod tests {
     #[test]
     fn ids() {
         assert!(mod_id_valid("my_mod"));
-        // Shipped mods carry digits (zfast_forward_r3).
+        // Shipped mods carry digits (zfast_forward_r3):
+        // allowed, but classified for the warning.
         assert!(mod_id_valid("my_mod2"));
+        assert_eq!(classify_mod_id("my_mod"), ModIdShape::Preferred);
+        assert_eq!(classify_mod_id("zfast_forward_r3"), ModIdShape::Digits);
+        assert_eq!(classify_mod_id("2mod"), ModIdShape::Invalid);
+        assert_eq!(classify_mod_id("My_mod"), ModIdShape::Invalid);
         assert!(!mod_id_valid("2mod"));
         assert!(!mod_id_valid("My_mod"));
         assert!(!mod_id_valid("_mod"));
