@@ -8,6 +8,7 @@
 //!  * Alpha companion (`.a`): merged into the alpha channel, or written to `<stem>_alpha.tif`.
 use crate::tex::kcd::{self, header_len, suffixed, KcdTexture};
 use crate::tex::{Result, TexError};
+use crate::util::same_path;
 use rusty_dds::{Dds, DecodeContent, SubresourceId};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -107,13 +108,6 @@ fn output_dir(opts: &Options, input: &Path) -> PathBuf {
     anchor
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => a == b,
-    }
 }
 
 /// Red channel of an alpha/gloss texture as 8-bit, resampled (nearest) to `w`x`h` if needed.

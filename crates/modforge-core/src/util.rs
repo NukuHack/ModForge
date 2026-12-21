@@ -12,6 +12,20 @@ pub type FastSet<T> = std::collections::HashSet<T, rustc_hash::FxBuildHasher>;
 pub type FastIndexMap<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
 pub type FastIndexSet<T> = indexmap::IndexSet<T, rustc_hash::FxBuildHasher>;
 
+/// Same file by spelling or by canonical path (symlinks,
+/// `.`/`..`, case-variant folders on case-insensitive
+/// filesystems). Exact spelling short-circuits: no syscall.
+/// One home — export and tex each had a copy, and the tex
+/// copy canonicalized even for identical spellings.
+#[must_use]
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || a.canonicalize()
+            .ok()
+            .zip(b.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+}
+
 /// Membership in a sorted known-shape table (the `KNOWN_*`
 /// registries are kept sorted; module tests assert it).
 /// Linear `contains` over e.g. the 306-entry public-params
@@ -915,6 +929,21 @@ mod tests {
         ));
         assert_eq!(lowercase_cow("Scripts/A.lua"), "scripts/a.lua");
         assert_eq!(lowercase_cow("ČEŠTINA"), "čeština");
+    }
+
+    #[test]
+    fn same_path_spelling_and_canonical() {
+        let dir = temp_dir("same-path");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(same_path(&file, &file));
+        // Different spelling, same file.
+        assert!(same_path(&dir.join("./a.txt"), &file));
+        assert!(!same_path(&file, &dir.join("b.txt")));
+        // Nonexistent: only exact spelling counts.
+        assert!(same_path(&dir.join("nope"), &dir.join("nope")));
+        assert!(!same_path(&dir.join("nope"), &file));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

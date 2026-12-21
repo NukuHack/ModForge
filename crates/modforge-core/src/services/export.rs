@@ -8,7 +8,7 @@ use crate::pak::{delete_recursively, is_plain_dir, read_entries, safe_join, writ
 use crate::paths::{
     canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner, is_stage_rel,
 };
-use crate::util::os_string;
+use crate::util::{os_string, same_path};
 use crate::validate::is_patch_table_name;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -88,14 +88,6 @@ fn source_folder(mod_data: &ModData, game_dir: &str) -> PathBuf {
         Some(folder) if folder.is_dir() => folder.clone(),
         _ => mod_data.folder_in(game_dir),
     }
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    a == b
-        || a.canonicalize()
-            .ok()
-            .zip(b.canonicalize().ok())
-            .is_some_and(|(a, b)| a == b)
 }
 
 /// Top-level `.pak` files in `dir`, sorted.
@@ -1013,12 +1005,23 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
             data_roots.push((dir, false));
         }
     }
+    // Accepted loose files by raw + canonical spelling:
+    // the pairwise `same_path` scan was O(n^2) with two
+    // canonicalize syscalls per pair (2000 loose files:
+    // ~45 s of export-plan in a debug build). Only accepted
+    // files enter the sets, exactly as the scan only saw
+    // `loose_files`.
+    let mut loose_seen: crate::util::FastSet<PathBuf> = crate::util::FastSet::default();
+    let mut loose_seen_canon: crate::util::FastSet<PathBuf> = crate::util::FastSet::default();
     for (root, is_dest) in &data_roots {
         let mut files = Vec::new();
         crate::pak::collect_files(root, &mut files);
         files.sort();
         for file in files {
-            if loose_files.iter().any(|f| same_path(&f.file, &file)) {
+            let canon = file.canonicalize().ok();
+            if loose_seen.contains(&file)
+                || canon.as_ref().is_some_and(|c| loose_seen_canon.contains(c))
+            {
                 continue;
             }
             let loose = LooseFile {
@@ -1037,6 +1040,10 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
             if !is_dest && generated.contains(&canonical_inner_path(&rel).to_lowercase()) {
                 loose_conflicts.push((loose.file, PathBuf::from("Data").join(&rel)));
                 continue;
+            }
+            loose_seen.insert(loose.file.clone());
+            if let Some(canon) = canon {
+                loose_seen_canon.insert(canon);
             }
             loose_files.push(loose);
         }
