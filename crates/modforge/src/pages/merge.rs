@@ -1292,6 +1292,24 @@ impl App {
                         }
                     }
                 }
+                if small_hover_button(ui, "Collapse all", "Collapse every file/conflict entry") {
+                    for c in &plan.conflicts {
+                        self.merge.collapsed.insert(format!("{:?}", c.key));
+                    }
+                    for diff in plan
+                        .adb_diffs
+                        .iter()
+                        .chain(plan.xml_diffs.iter())
+                        .chain(plan.lua_diffs.iter())
+                    {
+                        self.merge.collapsed.insert(format!("diff:{}", diff.dest));
+                    }
+                    self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
+                }
+                if small_hover_button(ui, "Expand all", "Expand every file/conflict entry") {
+                    self.merge.collapsed.clear();
+                    self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
+                }
                 if small_hover_button(ui, "Reset", "Forget all picks") {
                     self.clear_mod_choices();
                     self.merge.mod_custom.clear();
