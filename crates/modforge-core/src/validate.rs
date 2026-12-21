@@ -40,6 +40,13 @@
 //! framework is installed is the user's install, not this
 //! mod's defect.
 //!
+//! Main `.dds` textures are header-checked too (magic, header
+//! sizes, non-zero dimensions, a mip count the dimensions can
+//! hold, DX10 extension present): only the first 148 bytes are
+//! read, loose or pak, never the whole texture. Split parts
+//! (`.dds.1`, `.dds.a`, …) are payload and are not checked —
+//! the alpha companion's header deliberately has no magic.
+//!
 //! Nothing is rewritten: the checker only reports (an
 //! in-place fix offer is roadmap).
 //! The table classification itself ([`classify_table_entry`],
@@ -108,7 +115,86 @@ pub fn classify_table_entry(inner: &str, size: u64) -> Option<FindingKind> {
 /// main on purpose — neither is flagged.
 #[must_use]
 pub fn classify_texture_entry(inner: &str, size: u64) -> Option<FindingKind> {
-    (ends_with_ignore_case(inner, ".dds") && size < 128).then_some(FindingKind::TruncatedDds)
+    (is_main_dds(inner) && size < DDS_HEADER_BYTES).then_some(FindingKind::TruncatedDds)
+}
+
+/// Magic (4) + DDS_HEADER (124); a DX10 header adds 20 more.
+const DDS_HEADER_BYTES: u64 = 128;
+const DDS_DX10_HEADER_BYTES: u64 = 148;
+
+/// The main `.dds` of a texture (split parts end `.dds.1`,
+/// `.dds.a`, … and are payload, not headers).
+#[must_use]
+pub fn is_main_dds(inner: &str) -> bool {
+    ends_with_ignore_case(inner, ".dds")
+}
+
+/// Problems in a main `.dds` header, joined for the finding
+/// detail; `None` = nothing to flag. `bytes` is the first
+/// [`DDS_DX10_HEADER_BYTES`] bytes (or the whole file when
+/// shorter — under a header is [`FindingKind::TruncatedDds`]'s
+/// call, reported by name+size, so this stays silent there),
+/// `total_size` the entry's full size. Only shapes that cannot
+/// be a texture are flagged — magic, the two fixed header
+/// sizes, zero dimensions, a mip count larger than the
+/// dimensions can hold (or zero while the mip flag claims
+/// one), a FourCC pixel format with no FourCC, a DX10 FourCC
+/// whose extension header is cut off or names no format.
+/// Non-power-of-two dimensions and unusual formats are the
+/// mod's business (UI textures are legitimately NPOT) and
+/// pass.
+#[must_use]
+pub fn dds_header_problems(bytes: &[u8], total_size: u64) -> Option<String> {
+    if bytes.len() < DDS_HEADER_BYTES as usize {
+        return None;
+    }
+    let u32_at = |off: usize| {
+        u32::from_le_bytes(
+            bytes[off..off + 4]
+                .try_into()
+                .expect("header slice checked"),
+        )
+    };
+    let mut problems: Vec<String> = Vec::new();
+    if &bytes[..4] != b"DDS " {
+        problems.push("bad magic (not \"DDS \")".to_owned());
+    }
+    if u32_at(4) != 124 {
+        problems.push(format!("header size {} (want 124)", u32_at(4)));
+    }
+    let (height, width) = (u32_at(12), u32_at(16));
+    if width == 0 || height == 0 {
+        problems.push(format!("zero dimension ({width}x{height})"));
+    } else {
+        // Levels in a full chain down to 1x1; more mips than
+        // that is a lying header no loader can honour.
+        let max_mips = 32 - width.max(height).leading_zeros();
+        let mips = u32_at(28);
+        if mips > max_mips {
+            problems.push(format!(
+                "mip count {mips} exceeds the {max_mips} levels {width}x{height} can hold"
+            ));
+        } else if mips == 0 && u32_at(8) & 0x2_0000 != 0 {
+            problems.push("mip flag set but mip count is 0".to_owned());
+        }
+    }
+    if u32_at(76) != 32 {
+        problems.push(format!("pixel-format size {} (want 32)", u32_at(76)));
+    }
+    let four_cc = &bytes[84..88];
+    if u32_at(80) & 0x4 != 0 && four_cc == [0, 0, 0, 0] {
+        problems.push("FourCC pixel format with no FourCC".to_owned());
+    }
+    if four_cc == b"DX10" {
+        if total_size < DDS_DX10_HEADER_BYTES {
+            problems.push(format!(
+                "DX10 header cut off ({total_size} bytes, want at least {DDS_DX10_HEADER_BYTES})"
+            ));
+        } else if bytes.len() >= 132 && u32_at(128) == 0 {
+            problems.push("DX10 header names no DXGI format".to_owned());
+        }
+    }
+    (!problems.is_empty()).then(|| problems.join("; "))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -174,6 +260,10 @@ pub enum FindingKind {
     /// the header). Split parts (`.dds.1`, `.dds.a`, …) are
     /// payload and are not size-checked.
     TruncatedDds,
+    /// Main `.dds` whose header cannot describe a texture
+    /// (see [`dds_header_problems`]). Warning: the game may
+    /// still refuse it, and only the first 148 bytes were read.
+    InvalidDdsHeader,
 }
 
 impl FindingKind {
@@ -192,7 +282,8 @@ impl FindingKind {
             | Self::DigitModId
             | Self::BroadSupportsVersion
             | Self::MissingLangKey
-            | Self::TruncatedDds => Severity::Warning,
+            | Self::TruncatedDds
+            | Self::InvalidDdsHeader => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
     }
@@ -216,6 +307,7 @@ impl FindingKind {
             Self::MissingLangKey => "missing-lang-key",
             Self::UnusedLangKey => "unused-lang-key",
             Self::TruncatedDds => "truncated-dds",
+            Self::InvalidDdsHeader => "invalid-dds-header",
         }
     }
 
@@ -257,6 +349,10 @@ impl FindingKind {
             }
             Self::TruncatedDds => {
                 "main .dds is shorter than a DDS header (128 bytes); it cannot load as a texture \
+                 (split parts .dds.1/.dds.a are payload and are not checked)"
+            }
+            Self::InvalidDdsHeader => {
+                "main .dds header is invalid; it may not load as a texture \
                  (split parts .dds.1/.dds.a are payload and are not checked)"
             }
         }
@@ -966,6 +1062,9 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         {
             collector.push(kind, rel.clone(), Origin::Loose, String::new());
         }
+        if is_main_dds(inner) && size >= DDS_HEADER_BYTES {
+            check_dds_header(&mut collector, file, size, rel.clone(), Origin::Loose);
+        }
         if is_table_xml(inner) {
             match std::fs::read(file) {
                 Ok(bytes) => check_table_xml(
@@ -1010,6 +1109,36 @@ fn strip_data_prefix(rel: &str) -> Option<&str> {
         .map(|_| &rel[5..])
 }
 
+/// Header-check one loose main `.dds`: first 148 bytes only,
+/// never the whole texture. An unreadable header is the same
+/// warning class (the texture cannot be vetted), with the
+/// read error as detail.
+fn check_dds_header(
+    collector: &mut Collector,
+    file: &Path,
+    size: u64,
+    path: String,
+    origin: Origin,
+) {
+    use std::io::Read as _;
+    let mut bytes = Vec::with_capacity(DDS_DX10_HEADER_BYTES as usize);
+    let read = std::fs::File::open(file)
+        .and_then(|f| f.take(DDS_DX10_HEADER_BYTES).read_to_end(&mut bytes));
+    match read {
+        Ok(_) => {
+            if let Some(problems) = dds_header_problems(&bytes, size) {
+                collector.push(FindingKind::InvalidDdsHeader, path, origin, problems);
+            }
+        }
+        Err(e) => collector.push(
+            FindingKind::InvalidDdsHeader,
+            path,
+            origin,
+            format!("header unreadable: {e}"),
+        ),
+    }
+}
+
 fn check_pak(
     collector: &mut Collector,
     report: &mut ValidationReport,
@@ -1049,26 +1178,48 @@ fn check_pak(
             );
         }
     }
-    // Decompress table XML only; everything else stayed
-    // central-directory data.
-    match crate::pak::read_entries_filtered(pak_path, is_table_xml) {
-        Ok(xml_entries) => {
-            for entry in xml_entries {
-                check_table_xml(
-                    collector,
-                    report,
-                    lang,
-                    entry.name,
-                    Origin::Pak(pak_rel.to_owned()),
-                    &entry.data,
-                );
+    // Decompress table XML whole and main-.dds headers as a
+    // 148-byte prefix, in one pak pass; everything else stayed
+    // central-directory data. A truncated .dds (<128 B) was
+    // already flagged from the index and its prefix is the
+    // whole entry, which dds_header_problems stays silent on.
+    let keep = |name: &str| is_table_xml(name) || is_main_dds(name);
+    let limit = |name: &str| is_main_dds(name).then_some(DDS_DX10_HEADER_BYTES);
+    match crate::pak::read_entries_filtered_limited(pak_path, keep, limit) {
+        Ok(entries) => {
+            for entry in entries {
+                if is_main_dds(&entry.name) {
+                    // Prefix length stands in for total size:
+                    // under 148 it is the whole entry, at 148
+                    // the entry is at least that long — exactly
+                    // what the DX10 cut-off check needs.
+                    if let Some(problems) =
+                        dds_header_problems(&entry.data, entry.data.len() as u64)
+                    {
+                        collector.push(
+                            FindingKind::InvalidDdsHeader,
+                            entry.name,
+                            Origin::Pak(pak_rel.to_owned()),
+                            problems,
+                        );
+                    }
+                } else {
+                    check_table_xml(
+                        collector,
+                        report,
+                        lang,
+                        entry.name,
+                        Origin::Pak(pak_rel.to_owned()),
+                        &entry.data,
+                    );
+                }
             }
         }
         Err(e) => collector.push(
             FindingKind::UnreadablePak,
             pak_rel.to_owned(),
             Origin::Loose,
-            format!("table XML entries unreadable: {e}"),
+            format!("checked entries unreadable: {e}"),
         ),
     }
 }
@@ -1578,7 +1729,7 @@ mod tests {
             &dir.join("Data/texmod.pak"),
             &[
                 ("Libs/UI/packed.dds".to_owned(), vec![0u8; 64]),
-                ("Libs/UI/whole.dds".to_owned(), vec![0u8; 128]),
+                ("Libs/UI/whole.dds".to_owned(), dds_header(0)),
             ],
         )
         .unwrap();
@@ -1591,6 +1742,93 @@ mod tests {
             .collect();
         assert_eq!(truncated, ["Data/Libs/UI/loose.dds", "Libs/UI/packed.dds"]);
         assert!(!report.has_errors(), "warning only: {:?}", report.findings);
+    }
+
+    /// A minimal valid main-.dds header (64x64 DXT1, full mip
+    /// chain) plus `payload` bytes after it.
+    fn dds_header(payload: usize) -> Vec<u8> {
+        let mut b = vec![0u8; 128 + payload];
+        b[..4].copy_from_slice(b"DDS ");
+        let put = |b: &mut [u8], off: usize, v: u32| {
+            b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        put(&mut b, 4, 124); // header size
+        put(&mut b, 8, 0x2_0000); // DDSD_MIPMAPCOUNT
+        put(&mut b, 12, 64); // height
+        put(&mut b, 16, 64); // width
+        put(&mut b, 28, 7); // mips: 64..1
+        put(&mut b, 76, 32); // pixel-format size
+        put(&mut b, 80, 0x4); // DDPF_FOURCC
+        b[84..88].copy_from_slice(b"DXT1");
+        b
+    }
+
+    #[test]
+    fn validate_flags_invalid_dds_headers_loose_and_pak() {
+        // Unit shapes first: valid + NPOT pass, each lying
+        // field is named, under-a-header stays silent (the
+        // truncated finding owns it).
+        let valid = dds_header(64);
+        assert_eq!(dds_header_problems(&valid, valid.len() as u64), None);
+        let mut npot = dds_header(0);
+        npot[12..16].copy_from_slice(&100u32.to_le_bytes());
+        npot[16..20].copy_from_slice(&37u32.to_le_bytes());
+        npot[28..32].copy_from_slice(&7u32.to_le_bytes());
+        assert_eq!(dds_header_problems(&npot, 128), None, "NPOT is legal");
+        assert_eq!(dds_header_problems(b"DDS ", 4), None);
+        let mut bad = dds_header(0);
+        bad[..4].copy_from_slice(b"PNG ");
+        bad[28..32].copy_from_slice(&99u32.to_le_bytes());
+        let problems = dds_header_problems(&bad, 128).unwrap();
+        assert!(problems.contains("bad magic"), "{problems}");
+        assert!(problems.contains("mip count 99"), "{problems}");
+        let mut dx10 = dds_header(0);
+        dx10[84..88].copy_from_slice(b"DX10");
+        assert!(dds_header_problems(&dx10, 128)
+            .unwrap()
+            .contains("DX10 header cut off"));
+        let mut dx10_full = dds_header(20);
+        dx10_full[84..88].copy_from_slice(b"DX10");
+        dx10_full[128..132].copy_from_slice(&71u32.to_le_bytes());
+        assert_eq!(dds_header_problems(&dx10_full, 148), None);
+
+        // Loose + pak through the folder scan; split parts with
+        // garbage are payload and stay silent, a valid packed
+        // texture (payload beyond the prefix) is silent too.
+        let dir = temp("validate-dds-header").join("texmod");
+        manifest(&dir, "texmod");
+        let mut loose_bad = dds_header(0);
+        loose_bad[16..20].copy_from_slice(&0u32.to_le_bytes());
+        write(&dir.join("Data/Libs/UI/loose_bad.dds"), &loose_bad);
+        write(&dir.join("Data/Libs/UI/good.dds"), &dds_header(4096));
+        write(&dir.join("Data/Libs/UI/good.dds.a"), &[0u8; 200]);
+        let mut packed_bad = dds_header(0);
+        packed_bad[76..80].copy_from_slice(&16u32.to_le_bytes());
+        write_pak(
+            &dir.join("Data/texmod.pak"),
+            &[
+                ("Libs/UI/packed_bad.dds".to_owned(), packed_bad),
+                ("Libs/UI/packed_good.dds".to_owned(), dds_header(8192)),
+                ("Libs/UI/packed_part.dds.1".to_owned(), vec![0u8; 200]),
+            ],
+        )
+        .unwrap();
+        let report = validate_mod_folder(&dir).unwrap();
+        let invalid: Vec<(&str, &str)> = report
+            .findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::InvalidDdsHeader)
+            .map(|f| (f.path.as_str(), f.detail.as_str()))
+            .collect();
+        assert_eq!(invalid.len(), 2, "{:?}", report.findings);
+        assert!(invalid
+            .iter()
+            .any(|(p, d)| p.ends_with("loose_bad.dds") && d.contains("zero dimension")));
+        assert!(invalid
+            .iter()
+            .any(|(p, d)| *p == "Libs/UI/packed_bad.dds" && d.contains("pixel-format size 16")));
+        assert!(!report.has_errors(), "warning only: {:?}", report.findings);
+        assert!(report.to_json().contains("invalid-dds-header"));
     }
 
     #[test]

@@ -149,12 +149,18 @@ first two before the page so preview/validation share them):
   it, complete mip chain down to 1×1 (or the game's floor),
   alpha companion present when profile expects gloss/alpha,
   warnings surfaced in page + `--validate` instead of
-  failing silently in game. First DDS finding shipped
-  2026-12-21: main `.dds` shorter than a header (128 B) warns in
-  `--validate`/Check mod folder, loose + pak, from name+size
-  alone; split parts and parts-only mip overrides are not
-  flagged. The dimension/mip/alpha checks above need header
-  reads per texture and stay open.
+  failing silently in game. Shipped 2026-12-21: main `.dds`
+  shorter than a header (128 B) warns in `--validate`/Check
+  mod folder, loose + pak, from name+size alone; header checks
+  followed the same day (magic, header/pixel-format sizes,
+  zero dimensions, mip count beyond what the dimensions can
+  hold, FourCC-less FourCC format, DX10 extension cut off or
+  format-less) reading only a 148-byte prefix per texture,
+  loose + pak in one filtered pass. Split parts and
+  parts-only mip overrides are not flagged; NPOT passes.
+  Remaining: power-of-two where a profile requires it,
+  complete-chain/alpha-companion checks (need the split set
+  assembled, not just the main header).
 - Open format questions stay gated: BC5 `_ddna` UNORM vs SNORM
   (GUIDE) needs a real file/`tex info`; BC4/BC7 encode quality
   vs `rc.exe` output is 🎮 in-game comparison before claiming

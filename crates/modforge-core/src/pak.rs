@@ -179,13 +179,26 @@ pub fn hash_entry(path: &Path, inner: &str) -> Result<Option<(u64, u64)>> {
 }
 
 pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
+    read_entries_filtered_limited(path, keep, |_| None)
+}
+
+/// [`read_entries_filtered`] where `limit` caps how many bytes
+/// of each kept entry are decompressed (`None` = whole entry):
+/// a header check over every texture in a pak must not inflate
+/// every texture to read its first 148 bytes. One pak open for
+/// the whole filtered set, unlike per-entry prefix reads.
+pub fn read_entries_filtered_limited(
+    path: &Path,
+    keep: impl Fn(&str) -> bool,
+    limit: impl Fn(&str) -> Option<u64>,
+) -> Result<Vec<PakEntry>> {
     let mut zip = open_pak(path)?;
     // Two phases: scan names via by_index_data (central directory only; by_index_raw would seek to every local header
     // only, no seek per entry), then read just the wanted
     // entries. by_index on every entry seeks to each local
     // header — over a 65k-entry Textures pak that walk, repeated
     // per pak, dominated filtered loads.
-    let mut wanted: Vec<(usize, String)> = Vec::new();
+    let mut wanted: Vec<(usize, String, Option<u64>)> = Vec::new();
     for i in 0..zip.len() {
         let Ok(entry) = zip.by_index_data(i) else {
             continue;
@@ -198,14 +211,15 @@ pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result
         };
         let name = normalized(&raw_name);
         if keep(&name) {
-            wanted.push((i, name.into_owned()));
+            let cap = limit(&name);
+            wanted.push((i, name.into_owned(), cap));
         }
     }
     let mut out = Vec::with_capacity(wanted.len());
     let mut total: u64 = 0;
-    for (i, name) in wanted {
+    for (i, name, cap) in wanted {
         let mut entry = zip.by_index(i)?;
-        let Some(data) = read_capped(&mut entry)? else {
+        let Some(data) = read_capped_limit(&mut entry, cap)? else {
             return Err(Error::LimitExceeded {
                 detail: format!("pak entry too large: {name}"),
             });

@@ -209,6 +209,35 @@ fn benches(c: &mut Criterion) {
         });
     });
 
+    // Validate header-checks every shipped main .dds from a
+    // 148-byte prefix; a valid header must stay alloc-free.
+    let mut dds = vec![0u8; 148];
+    dds[..4].copy_from_slice(b"DDS ");
+    for (off, v) in [
+        (4, 124u32),
+        (12, 512),
+        (16, 512),
+        (28, 10),
+        (76, 32),
+        (80, 4),
+    ] {
+        dds[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    dds[84..88].copy_from_slice(b"DXT5");
+    c.bench_function("dds_header_check_50k", |b| {
+        b.iter(|| {
+            (0..50_000)
+                .filter(|_| {
+                    modforge_core::validate::dds_header_problems(
+                        black_box(&dds),
+                        black_box(1 << 20),
+                    )
+                    .is_some()
+                })
+                .count()
+        });
+    });
+
     c.bench_function("parse_table_10k_rows", |b| {
         b.iter(|| {
             let mut sink = Vec::new();
