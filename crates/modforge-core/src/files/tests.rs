@@ -344,3 +344,17 @@ fn generic_xml_edits_and_novel_shapes() {
     assert_eq!(unknown.novel_shapes().len(), 1);
     assert!(GenericXml::parse_str("not xml").is_none());
 }
+
+#[test]
+fn generic_xml_parse_str_detailed_errors() {
+    let doc = GenericXml::parse_str_detailed("<root a=\"1\"><child>text</child></root>").unwrap();
+    assert_eq!(doc.root.tag, "root");
+    let back = GenericXml::parse_str_detailed(&doc.serialize()).unwrap();
+    assert_eq!(doc.root, back.root);
+
+    let err = GenericXml::parse_str_detailed("<root>\n<child>").unwrap_err();
+    assert!(err.message.contains("unclosed"), "{err}");
+    assert_eq!(err.line, 2, "{err}");
+    let _ = GenericXml::parse_str_detailed("").unwrap_err();
+    let _ = GenericXml::parse_str_detailed("<a/><b/>").unwrap_err();
+}

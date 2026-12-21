@@ -70,3 +70,34 @@ fn ui_strings_bundled() {
     lazy.ensure(de);
     assert!(lazy.keys(de) > 200);
 }
+
+#[test]
+fn table_entries_text_round_trip_and_errors() {
+    let entries = [("b_key", "two"), ("a_key", "one & <two>")];
+    let text = render_table_entries(entries);
+    let (back, warnings) = parse_table_entries_detailed(&text).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        back,
+        vec![
+            ("b_key".to_owned(), "two".to_owned()),
+            ("a_key".to_owned(), "one & <two>".to_owned())
+        ]
+    );
+    for (bad, needle) in [
+        ("<Rows/>", "expected root element <Table>"),
+        ("<Table><Row><Cell>k</Cell></Row></Table>", "three <Cell>"),
+        (
+            "<Table><Row><Cell></Cell><Cell/><Cell>v</Cell></Row></Table>",
+            "must not be empty",
+        ),
+        (
+            "<Table><Row><Cell>k</Cell><Cell/><Cell>1</Cell></Row>\
+             <Row><Cell>k</Cell><Cell/><Cell>2</Cell></Row></Table>",
+            "duplicate localization key",
+        ),
+    ] {
+        let err = parse_table_entries_detailed(bad).unwrap_err();
+        assert!(err.message.contains(needle), "{bad} -> {err}");
+    }
+}

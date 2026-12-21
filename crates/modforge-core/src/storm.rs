@@ -69,6 +69,27 @@ impl Storm {
         parse(bytes).map_or_else(Storm::default, |root| Self::from_root(&root))
     }
 
+    /// Text-editor parse: detailed errors (line/column),
+    /// wrong-root named, lossy shapes as warnings. Unlike
+    /// [`Self::parse_bytes`] malformed text is an error,
+    /// never an empty storm.
+    pub fn parse_str_detailed(
+        text: &str,
+    ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
+        let root = crate::xml::parse_str_detailed(text)?;
+        if !root.tag.eq_ignore_ascii_case("storm") {
+            return Err(crate::xml::XmlParseError::at_root(
+                text,
+                format!("expected root element <storm>, found <{}>", root.tag),
+            ));
+        }
+        let mut warnings = crate::xml::text_edit_warnings(text);
+        if let Some(warning) = crate::xml::root_text_warning(&root) {
+            warnings.push(warning);
+        }
+        Ok((Self::from_root(&root), warnings))
+    }
+
     pub fn from_root(root: &XmlNode) -> Storm {
         let mut storm = Storm {
             category: root

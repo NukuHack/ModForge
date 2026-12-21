@@ -106,3 +106,27 @@ fn novel_shapes_and_rejection() {
     assert!(MaterialFile::parse_str("<Material>").is_none());
     assert!(MaterialFile::parse(b"not xml").is_none());
 }
+
+#[test]
+fn parse_str_detailed_round_trip_and_errors() {
+    let text = r#"<?xml version="1.0" encoding="us-ascii"?>
+<Material Name="m" Shader="Illum" CustomAttr="keep">
+  <Textures><Texture Map="Diffuse" File="a.dds"/></Textures>
+  <UnknownThing foo="bar"/>
+</Material>
+"#;
+    let (file, warnings) = MaterialFile::parse_str_detailed(text).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (back, _) = MaterialFile::parse_str_detailed(&file.serialize()).unwrap();
+    assert_eq!(file, back);
+    assert!(file.serialize().contains("CustomAttr=\"keep\""));
+    assert!(file.serialize().contains("UnknownThing"));
+
+    let err = MaterialFile::parse_str_detailed("<AnimDB/>").unwrap_err();
+    assert!(
+        err.message.contains("expected root element <Material>"),
+        "{err}"
+    );
+    let err = MaterialFile::parse_str_detailed("<Material>\n<Textures>").unwrap_err();
+    assert!(err.message.contains("unclosed"), "{err}");
+}

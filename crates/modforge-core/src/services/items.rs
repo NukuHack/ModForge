@@ -53,6 +53,130 @@ fn item_from_element(
     ModItem::with_attributes(entry, entry.id_of(element), *source_path, attributes)
 }
 
+/// One item as editable XML text: the single row element
+/// (file-handler items: the whole document root), or the
+/// STORM document for storm items. The path prefix is not
+/// part of the row XML and stays owned by the form field.
+#[must_use]
+pub fn item_to_xml_text(item: &ModItem) -> String {
+    if let Some(storm) = item.storm() {
+        return storm.serialize();
+    }
+    let mut text = item_element(item).render(0);
+    text.push('\n');
+    text
+}
+
+/// Successful text-mode parse: the item plus lossy-shape
+/// warnings to show before the user switches back/saves
+/// (comments, mixed text, root text — never silent).
+#[derive(Debug)]
+pub struct ItemTextParse {
+    pub item: ModItem,
+    pub warnings: Vec<String>,
+}
+
+/// Why text-mode XML cannot become this item. The message
+/// is display-ready (line/column included for parse
+/// failures); the editor keeps the text intact on error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemTextError(pub String);
+
+impl std::fmt::Display for ItemTextError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ItemTextError {}
+
+/// Parse text-mode XML back into an item of `template`'s
+/// kind, keeping its entry and path (prefix included).
+/// The id comes from the XML id attribute(s) — editing it
+/// in text renames the row. Root tag must stay the entry's
+/// `xml_obj_name`: export renders that name regardless, so
+/// a renamed root would silently vanish.
+pub fn item_from_xml_text(
+    text: &str,
+    template: &ModItem,
+) -> std::result::Result<ItemTextParse, ItemTextError> {
+    let root = crate::xml::parse_str_detailed(text).map_err(|e| ItemTextError(e.to_string()))?;
+    let mut warnings = crate::xml::text_edit_warnings(text);
+    if let Some(warning) = crate::xml::root_text_warning(&root) {
+        warnings.push(warning);
+    }
+    if template.is_storm() {
+        if !root.tag.eq_ignore_ascii_case("storm") {
+            return Err(ItemTextError(
+                crate::xml::XmlParseError::at_root(
+                    text,
+                    format!("expected root element <storm>, found <{}>", root.tag),
+                )
+                .to_string(),
+            ));
+        }
+        let mut item = template.clone();
+        item.body = crate::model::ItemBody::Storm(Storm::from_root(&root));
+        return Ok(ItemTextParse { item, warnings });
+    }
+    if root.tag != template.entry.xml_obj_name {
+        return Err(ItemTextError(
+            crate::xml::XmlParseError::at_root(
+                text,
+                format!(
+                    "expected root element <{}>, found <{}>",
+                    template.entry.xml_obj_name, root.tag
+                ),
+            )
+            .to_string(),
+        ));
+    }
+    for key in template.entry.id_keys() {
+        match root.attr(key) {
+            None => {
+                return Err(ItemTextError(
+                    crate::xml::XmlParseError::at_root(
+                        text,
+                        format!("missing id attribute `{key}` on <{}>", root.tag),
+                    )
+                    .to_string(),
+                ));
+            }
+            Some(value) if value.trim().is_empty() => {
+                return Err(ItemTextError(
+                    crate::xml::XmlParseError::at_root(
+                        text,
+                        format!("id attribute `{key}` must not be empty"),
+                    )
+                    .to_string(),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    // Trim layout whitespace from text nodes like the
+    // streaming load does, or every indented child would
+    // read as changed (same_content) after a mode switch.
+    let root = crate::xml::clean_node(&root);
+    // preserve_children: unknown children of a flat row are
+    // data the user just typed — carry them like the mod
+    // load does, never drop them at the mode switch.
+    let mut item = item_from_element(&root, template.entry, &template.path, true);
+    // Id from the typed attributes (trimmed/re-typed like
+    // every other value), so item.id and the XML id cannot
+    // desync on whitespace or numeric spelling.
+    item.id = template
+        .entry
+        .id_keys()
+        .map(|key| {
+            item.find_attr_exact(key)
+                .map_or_else(String::new, Attribute::serialize)
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+    Ok(ItemTextParse { item, warnings })
+}
+
 /// Child names with `[i]` suffixes on duplicate sibling tags.
 fn indexed_child_names(children: &[XmlNode]) -> Vec<String> {
     // Small sibling lists (the common case) count linearly instead

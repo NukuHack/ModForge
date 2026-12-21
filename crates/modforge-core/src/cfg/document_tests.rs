@@ -330,3 +330,16 @@ fn cvar_dump_parsing() {
         .iter()
         .any(|d| d.name == "wh_cheat_money" && d.is_command()));
 }
+
+#[test]
+fn replace_text_keeps_original_snapshot() {
+    let mut doc = CfgDocument::parse("r_Width=1920\r\n; note\r\n");
+    assert!(doc.is_unedited());
+    doc.replace_text("r_Width = 1280\n; note\n");
+    assert!(!doc.is_unedited());
+    assert_eq!(doc.get("r_width"), Some("1280"));
+    // Typing back to the original lines restores the
+    // byte-exact unedited state.
+    doc.replace_text("r_Width=1920\n; note\n");
+    assert!(doc.is_unedited());
+}

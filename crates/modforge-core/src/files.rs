@@ -575,6 +575,17 @@ impl GenericXml {
         })
     }
 
+    /// Text-editor parse: detailed errors (line/column)
+    /// instead of the loader's bare `None`.
+    pub fn parse_str_detailed(text: &str) -> std::result::Result<Self, crate::xml::XmlParseError> {
+        let root = crate::xml::parse_str_detailed(text)?;
+        Ok(GenericXml {
+            has_declaration: crate::xml::has_declaration(text),
+            root: crate::xml::clean_node(&root),
+            lossy: crate::xml::text_edit_warnings(text),
+        })
+    }
+
     #[must_use]
     pub fn serialize(&self) -> String {
         crate::formats::serialize_root(&self.root, self.has_declaration)

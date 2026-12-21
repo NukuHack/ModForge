@@ -2019,3 +2019,127 @@ fn crafted_export_record_cannot_delete_outside_mod() {
     assert_eq!(written, "Data/keep.pak");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn item_xml_text_round_trip_flat_deep_and_unknown() {
+    // Flat Buff-like row.
+    let mut items = Vec::new();
+    read_items_from_xml(
+        br#"<database><buffs version="1"><buff buff_id="b1" buff_params="strength+5" duration="30"/></buffs></database>"#,
+        "Tables.pak:Libs/Tables/buff.xml",
+        &mut items,
+    );
+    let buff = items.into_iter().next().unwrap();
+    let text = item_to_xml_text(&buff);
+    assert!(text.starts_with("<buff "), "{text}");
+    let back = item_from_xml_text(&text, &buff).unwrap();
+    assert!(back.item.same_content(&buff), "{text}");
+    assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+
+    // Deep InventoryPreset-like tree: duplicate sibling
+    // tags, unknown child/attribute, text nodes.
+    let xml = r#"<database><InventoryPresets version="2">
+      <InventoryPreset Name="guard" CustomAttr="keep-me">
+        <Item Id="sword" Count="1"/>
+        <Item Id="shield" Count="1"/>
+        <Bag><Item Id="potion" Count="3"/><Note>deep text</Note></Bag>
+        <UnknownThing foo="bar"><Nested x="1"/></UnknownThing>
+      </InventoryPreset>
+    </InventoryPresets></database>"#;
+    let mut items = Vec::new();
+    read_items_from_xml(
+        xml.as_bytes(),
+        "Tables.pak:Libs/Tables/InventoryPreset.xml",
+        &mut items,
+    );
+    let preset = items
+        .into_iter()
+        .find(|i| i.entry.class == "InventoryPreset")
+        .unwrap();
+    let text = item_to_xml_text(&preset);
+    let back = item_from_xml_text(&text, &preset).unwrap();
+    assert!(back.item.same_content(&preset), "{text}");
+    // And once more: indexed duplicate names regenerate.
+    let text2 = item_to_xml_text(&back.item);
+    assert_eq!(text, text2);
+    assert!(text.contains("CustomAttr=\"keep-me\""), "{text}");
+    assert!(text.contains("deep text"), "{text}");
+
+    // Editing in text: add a whole nested structure, rename id.
+    let edited = text
+        .replace("Name=\"guard\"", "Name=\"guard_captain\"")
+        .replace(
+            "</InventoryPreset>",
+            "<Item Id=\"helmet\" Count=\"1\"/></InventoryPreset>",
+        );
+    let parsed = item_from_xml_text(&edited, &preset).unwrap();
+    assert_eq!(parsed.item.id, "guard_captain");
+    assert!(item_to_xml_text(&parsed.item).contains("helmet"));
+    // Path (incl. prefix) is the template's, not the text's.
+    assert_eq!(parsed.item.path, preset.path);
+}
+
+#[test]
+fn item_xml_text_errors_and_warnings() {
+    let mut items = Vec::new();
+    read_items_from_xml(
+        br#"<database><perks version="1"><perk perk_id="p1"/></perks></database>"#,
+        "Tables.pak:Libs/Tables/perk.xml",
+        &mut items,
+    );
+    let perk = items.into_iter().next().unwrap();
+
+    for (text, needle) in [
+        ("", "empty document"),
+        ("<perk perk_id=\"p1\"><unclosed>", "unclosed"),
+        (
+            "<perk perk_id=\"p1\"/><perk perk_id=\"p2\"/>",
+            "second root",
+        ),
+        ("<perk perk_id=\"p1\"/> junk", "outside the root"),
+        ("<buff buff_id=\"b1\"/>", "expected root element <perk>"),
+        ("<perk/>", "missing id attribute `perk_id`"),
+        ("<perk perk_id=\"\"/>", "must not be empty"),
+        (
+            "<perk perk_id=\"p1\" perk_id=\"p2\"/>",
+            "duplicate attribute",
+        ),
+    ] {
+        let err = item_from_xml_text(text, &perk).unwrap_err();
+        assert!(err.0.contains(needle), "{text:?} -> {err}");
+    }
+
+    // Composite id: every part required.
+    let mut items = Vec::new();
+    read_items_from_xml(
+        br#"<database><perk_buffs version="1"><perk_buff perk_id="p1" buff_id="b1"/></perk_buffs></database>"#,
+        "Tables.pak:Libs/Tables/perk_buff.xml",
+        &mut items,
+    );
+    let join = items
+        .into_iter()
+        .next()
+        .expect("composite perk_buff row loads");
+    let err = item_from_xml_text("<perk_buff perk_id=\"p1\"/>", &join).unwrap_err();
+    assert!(err.0.contains("buff_id"), "{err}");
+    let ok = item_from_xml_text("<perk_buff perk_id=\"p2\" buff_id=\"b2\"/>", &join).unwrap();
+    assert_eq!(ok.item.id, "p2+b2");
+
+    // Comments / root text: parsed, but warned — not silent.
+    let parsed =
+        item_from_xml_text("<!-- note --><perk perk_id=\"p9\">loose text</perk>", &perk).unwrap();
+    assert_eq!(parsed.item.id, "p9");
+    assert!(
+        parsed.warnings.iter().any(|w| w.contains("comment")),
+        "{:?}",
+        parsed.warnings
+    );
+    assert!(
+        parsed
+            .warnings
+            .iter()
+            .any(|w| w.contains("directly inside <perk>")),
+        "{:?}",
+        parsed.warnings
+    );
+}

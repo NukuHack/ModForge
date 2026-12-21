@@ -275,6 +275,26 @@ impl AnimDb {
         Self::from_root(&crate::xml::parse_str(text)?)
     }
 
+    /// Text-editor parse: detailed errors (line/column),
+    /// wrong-root named, lossy shapes as warnings.
+    pub fn parse_str_detailed(
+        text: &str,
+    ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
+        let root = crate::xml::parse_str_detailed(text)?;
+        let mut warnings = crate::xml::text_edit_warnings(text);
+        if let Some(warning) = crate::xml::root_text_warning(&root) {
+            warnings.push(warning);
+        }
+        Self::from_root(&root)
+            .map(|db| (db, warnings))
+            .ok_or_else(|| {
+                crate::xml::XmlParseError::at_root(
+                    text,
+                    format!("expected root element <AnimDB>, found <{}>", root.tag),
+                )
+            })
+    }
+
     /// Build from an already-parsed XML root.
     #[must_use]
     pub fn from_root(root: &XmlNode) -> Option<Self> {

@@ -125,6 +125,82 @@ pub fn render_table(entries: &IndexMap<String, String>) -> String {
     out
 }
 
+/// Entries as editable table XML, in entry order (the
+/// Lang editor's text mode; `render_table` sorts for
+/// export, an editor buffer must not reorder under the
+/// user's cursor).
+#[must_use]
+pub fn render_table_entries<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let mut out = String::from("<Table>\n");
+    for (key, value) in entries {
+        let _ = write!(
+            out,
+            "  <Row>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n  </Row>\n",
+            escape_xml(key),
+            escape_xml(key),
+            escape_xml(value)
+        );
+    }
+    out.push_str("</Table>\n");
+    out
+}
+
+/// Text-editor parse of table XML back into ordered
+/// entries: detailed errors, wrong root/row shape named,
+/// duplicate or empty keys rejected (export dedupes by
+/// key, so a duplicate typed here would silently lose
+/// one value), lossy shapes as warnings.
+pub type TableEntriesParse =
+    Result<(Vec<(String, String)>, Vec<String>), crate::xml::XmlParseError>;
+
+pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
+    let root = crate::xml::parse_str_detailed(text)?;
+    if root.tag != "Table" {
+        return Err(crate::xml::XmlParseError::at_root(
+            text,
+            format!("expected root element <Table>, found <{}>", root.tag),
+        ));
+    }
+    // Layout whitespace between Row/Cell elements is not
+    // a loss here: cell values keep their exact text.
+    let warnings: Vec<String> = crate::xml::text_edit_warnings(text)
+        .into_iter()
+        .filter(|w| !w.contains("text whitespace"))
+        .collect();
+    let mut entries: Vec<(String, String)> = Vec::with_capacity(root.children.len());
+    for row in &root.children {
+        if row.tag != "Row" {
+            return Err(crate::xml::XmlParseError::at_root(
+                text,
+                format!("expected <Row> inside <Table>, found <{}>", row.tag),
+            ));
+        }
+        let cells: Vec<&crate::xml::XmlNode> =
+            row.children.iter().filter(|c| c.tag == "Cell").collect();
+        if cells.len() != 3 || row.children.len() != 3 {
+            return Err(crate::xml::XmlParseError::at_root(
+                text,
+                "each <Row> needs exactly three <Cell> elements (key, key, value)".to_owned(),
+            ));
+        }
+        let key = cells[0].text.trim().to_owned();
+        if key.is_empty() {
+            return Err(crate::xml::XmlParseError::at_root(
+                text,
+                "localization key must not be empty".to_owned(),
+            ));
+        }
+        if entries.iter().any(|(k, _)| *k == key) {
+            return Err(crate::xml::XmlParseError::at_root(
+                text,
+                format!("duplicate localization key `{key}`"),
+            ));
+        }
+        entries.push((key, cells[2].text.clone()));
+    }
+    Ok((entries, warnings))
+}
+
 pub fn write_table(entries: &IndexMap<String, String>, path: &Path) -> crate::error::Result<()> {
     write_xml(&render_table(entries), path)
 }

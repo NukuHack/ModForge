@@ -24,7 +24,8 @@ pub use icons::{
     icon_rgba_by_id, index_icons_from_pak_mode, load_mod_icons_mode, IconLoading, FALLBACK_ICON_ID,
 };
 pub use items::{
-    deep_copy_item, load_items, load_items_counted, read_items_from_xml, write_mod_items,
+    deep_copy_item, item_from_xml_text, item_to_xml_text, load_items, load_items_counted,
+    read_items_from_xml, write_mod_items, ItemTextError, ItemTextParse,
 };
 pub use manifest::{
     load_mod, load_mod_manifest, load_mod_with_icon_loading, manifest_lossy_warnings,

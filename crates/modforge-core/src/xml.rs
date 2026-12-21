@@ -262,75 +262,251 @@ pub fn parse(bytes: &[u8]) -> Option<XmlNode> {
 
 #[must_use]
 pub fn parse_str(text: &str) -> Option<XmlNode> {
+    parse_str_impl(text, false).ok()
+}
+
+/// A parse failure with a human message and 1-based
+/// line/column, for text editors that must show *where*
+/// the XML broke instead of a bare "does not parse".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmlParseError {
+    pub message: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+impl std::fmt::Display for XmlParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "line {}, column {}: {}",
+            self.line, self.column, self.message
+        )
+    }
+}
+
+impl std::error::Error for XmlParseError {}
+
+impl XmlParseError {
+    /// Error at a byte offset in `text` (root-tag mismatches
+    /// and other checks above the parser itself).
+    #[must_use]
+    pub fn at(text: &str, byte_pos: usize, message: String) -> Self {
+        parse_error(text, byte_pos, message)
+    }
+
+    /// Error pointing at the root element's start tag.
+    #[must_use]
+    pub fn at_root(text: &str, message: String) -> Self {
+        let at = text.find('<').unwrap_or(0);
+        parse_error(text, at, message)
+    }
+}
+
+/// Warnings a text editor shows live for shapes the typed
+/// model drops/moves on the way back to form (comments,
+/// PIs, mixed text, …). BOM/CRLF are excluded: the editor
+/// buffer is LF text, pasting CRLF is not a loss to warn
+/// about per keystroke.
+#[must_use]
+pub fn text_edit_warnings(text: &str) -> Vec<String> {
+    lossy_shapes(text.as_bytes())
+        .into_iter()
+        .filter(|shape| !matches!(shape, LossyShape::Bom | LossyShape::Crlf))
+        .map(|shape| shape.describe())
+        .collect()
+}
+
+/// Warning when the root carries direct text the row/file
+/// model has no slot for (it would vanish on switch back).
+#[must_use]
+pub fn root_text_warning(root: &XmlNode) -> Option<String> {
+    (!root.text.trim().is_empty()).then(|| {
+        format!(
+            "text directly inside <{}> is not part of the model and will be dropped",
+            root.tag
+        )
+    })
+}
+
+fn line_col(text: &str, byte_pos: usize) -> (usize, usize) {
+    let mut end = byte_pos.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let before = &text[..end];
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(1, |last| last.chars().count() + 1);
+    (line, column)
+}
+
+fn parse_error(text: &str, byte_pos: usize, message: String) -> XmlParseError {
+    let (line, column) = line_col(text, byte_pos);
+    XmlParseError {
+        message,
+        line,
+        column,
+    }
+}
+
+/// Strict variant of [`parse_str`] for hand-edited text:
+/// same tree, but failures carry line/column and shapes
+/// the forgiving loader tolerates (text outside the root,
+/// a second root, mismatched close tags) are errors —
+/// in an editor those are the user's typo, not data to
+/// silently drop.
+pub fn parse_str_detailed(text: &str) -> Result<XmlNode, XmlParseError> {
+    parse_str_impl(text, true)
+}
+
+fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(text);
     reader.config_mut().trim_text(false);
     let mut stack: Vec<XmlNode> = Vec::new();
     let mut root: Option<XmlNode> = None;
+    let pos = |reader: &quick_xml::Reader<&[u8]>| {
+        usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX)
+    };
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 if stack.is_empty() && root.is_some() {
-                    return None; // second root: not one document
+                    return Err(parse_error(
+                        text,
+                        pos(&reader),
+                        format!(
+                            "second root element <{}>: expected exactly one root",
+                            e.name().as_ref()
+                        ),
+                    ));
                 }
                 if stack.len() > 256 {
-                    return None; // render/clone/drop are recursive
+                    return Err(parse_error(
+                        text,
+                        pos(&reader),
+                        "element nesting deeper than 256 levels".to_owned(),
+                    ));
                 }
-                stack.push(node_from(&e)?);
+                let node =
+                    node_from_detailed(&e).map_err(|m| parse_error(text, pos(&reader), m))?;
+                stack.push(node);
             }
             Ok(Event::Empty(e)) => {
                 if stack.is_empty() && root.is_some() {
-                    return None;
+                    return Err(parse_error(
+                        text,
+                        pos(&reader),
+                        format!(
+                            "second root element <{}>: expected exactly one root",
+                            e.name().as_ref()
+                        ),
+                    ));
                 }
-                let node = node_from(&e)?;
+                let node =
+                    node_from_detailed(&e).map_err(|m| parse_error(text, pos(&reader), m))?;
                 attach(&mut stack, &mut root, node);
             }
-            Ok(Event::End(_)) => {
-                let node = stack.pop()?;
+            Ok(Event::End(e)) => {
+                let Some(node) = stack.pop() else {
+                    return Err(parse_error(
+                        text,
+                        pos(&reader),
+                        format!("closing tag </{}> with no open element", e.name().as_ref()),
+                    ));
+                };
+                if strict && node.tag != e.name().as_ref() {
+                    return Err(parse_error(
+                        text,
+                        pos(&reader),
+                        format!(
+                            "mismatched closing tag </{}>: expected </{}>",
+                            e.name().as_ref(),
+                            node.tag
+                        ),
+                    ));
+                }
                 attach(&mut stack, &mut root, node);
             }
             Ok(Event::Text(e)) => {
+                let content = e.xml_content(quick_xml::XmlVersion::Implicit1_0);
                 if let Some(top) = stack.last_mut() {
-                    top.text
-                        .push_str(&e.xml_content(quick_xml::XmlVersion::Implicit1_0));
+                    top.text.push_str(&content);
+                } else if strict && !content.trim().is_empty() {
+                    return Err(parse_error(
+                        text,
+                        pos(&reader),
+                        "text outside the root element".to_owned(),
+                    ));
                 }
             }
             Ok(Event::GeneralRef(e)) => {
+                // quick-xml splits &lt; etc. into separate events
+                let name: &str = &e;
+                const ENTITIES: &[(&str, char)] = &[
+                    ("lt", '<'),
+                    ("gt", '>'),
+                    ("amp", '&'),
+                    ("quot", '"'),
+                    ("apos", '\''),
+                    ("nbsp", ' '),
+                ];
+                let ch = ENTITIES
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, ch)| *ch)
+                    .or_else(|| e.resolve_char_ref().ok().flatten());
                 if let Some(top) = stack.last_mut() {
-                    // quick-xml splits &lt; etc. into separate events
-                    let name: &str = &e;
-                    const ENTITIES: &[(&str, char)] = &[
-                        ("lt", '<'),
-                        ("gt", '>'),
-                        ("amp", '&'),
-                        ("quot", '"'),
-                        ("apos", '\''),
-                        ("nbsp", ' '),
-                    ];
-                    let ch = ENTITIES
-                        .iter()
-                        .find(|(n, _)| *n == name)
-                        .map(|(_, ch)| *ch)
-                        .or_else(|| e.resolve_char_ref().ok().flatten());
                     match ch {
                         Some(ch) => top.text.push(ch),
                         None => {
                             let _ = write!(top.text, "&{name};");
                         }
                     }
+                } else if strict {
+                    return Err(parse_error(
+                        text,
+                        pos(&reader),
+                        "text outside the root element".to_owned(),
+                    ));
                 }
             }
             Ok(Event::CData(e)) => {
                 if let Some(top) = stack.last_mut() {
                     top.text.push_str(e.as_ref());
+                } else if strict && !e.as_ref().trim().is_empty() {
+                    return Err(parse_error(
+                        text,
+                        pos(&reader),
+                        "text outside the root element".to_owned(),
+                    ));
                 }
             }
             Ok(Event::Eof) => break,
             Ok(_) => {}
-            Err(_) => return None,
+            Err(e) => {
+                let at = usize::try_from(reader.error_position()).unwrap_or(usize::MAX);
+                return Err(parse_error(text, at, e.to_string()));
+            }
         }
     }
-    stack.is_empty().then_some(root).flatten()
+    if let Some(open) = stack.last() {
+        return Err(parse_error(
+            text,
+            text.len(),
+            format!("unclosed element <{}>: missing </{}>", open.tag, open.tag),
+        ));
+    }
+    root.ok_or_else(|| {
+        parse_error(
+            text,
+            0,
+            "empty document: expected one root element".to_owned(),
+        )
+    })
 }
 
 /// One shape of the original document that a parse ->
@@ -619,22 +795,30 @@ fn attach(stack: &mut [XmlNode], root: &mut Option<XmlNode>, node: XmlNode) {
     }
 }
 
-fn node_from(e: &quick_xml::events::BytesStart) -> Option<XmlNode> {
+fn node_from_detailed(e: &quick_xml::events::BytesStart) -> Result<XmlNode, String> {
     let mut node = XmlNode::new(e.name().as_ref().to_owned());
     // Rough attribute count from the raw tag (`=` per attribute,
     // plus any inside values): avoids Vec regrowth on wide rows.
     node.attrs
         .reserve(e.bytes().filter(|b| *b == b'=').count().min(64));
-    for attr in e.attributes() {
-        let attr = attr.ok()?;
+    for attr in e.attributes().with_checks(false) {
+        let attr = attr.map_err(|err| {
+            let err = err
+                .to_string()
+                .replace("duplicated attribute", "duplicate attribute");
+            format!("bad attribute on <{}>: {err}", node.tag)
+        })?;
         let name = attr.key.as_ref().to_owned();
+        if node.attrs.iter().any(|(n, _)| *n == name) {
+            return Err(format!("duplicate attribute `{name}` on <{}>", node.tag));
+        }
         let value = attr
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            .ok()?
+            .map_err(|err| format!("bad value for attribute `{name}`: {err}"))?
             .into_owned();
         node.attrs.push((name, value));
     }
-    Some(node)
+    Ok(node)
 }
 
 /// Tab-indented rendering matching the vanilla files, shared by

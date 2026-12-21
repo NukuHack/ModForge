@@ -123,3 +123,42 @@ fn summary_keeps_small_nodes_readable() {
         "Fur_dog_black [longswordTraining (Amount=1)]"
     );
 }
+
+#[test]
+fn parse_str_detailed_reports_line_column_and_reason() {
+    // Valid document parses identically to the forgiving path.
+    let doc = parse_str_detailed("<a x=\"1\">\n  <b>hi</b>\n</a>").unwrap();
+    assert_eq!(doc, parse_str("<a x=\"1\">\n  <b>hi</b>\n</a>").unwrap());
+
+    let err = parse_str_detailed("").unwrap_err();
+    assert!(err.message.contains("empty document"), "{err}");
+    assert_eq!((err.line, err.column), (1, 1));
+
+    let err = parse_str_detailed("<a>\n<b>\n</a>").unwrap_err();
+    assert!(err.message.contains("</b>"), "{err}");
+    assert_eq!(err.line, 3, "{err}");
+
+    let err = parse_str_detailed("<a>\n  <b>").unwrap_err();
+    assert!(err.message.contains("unclosed element <b>"), "{err}");
+    assert_eq!(err.line, 2, "{err}");
+
+    let err = parse_str_detailed("<a/><b/>").unwrap_err();
+    assert!(err.message.contains("second root element <b>"), "{err}");
+
+    let err = parse_str_detailed("<a/> trailing").unwrap_err();
+    assert!(err.message.contains("outside the root"), "{err}");
+    // The forgiving loader keeps tolerating trailing junk.
+    assert!(parse_str("<a/> trailing").is_some());
+
+    let err = parse_str_detailed("<a x=\"1\" x=\"2\"/>").unwrap_err();
+    assert!(err.message.contains("duplicate attribute `x`"), "{err}");
+
+    let err = parse_str_detailed("</a>").unwrap_err();
+    assert!(!err.message.is_empty(), "{err}");
+
+    // Depth cap is an error, not a panic/stack overflow.
+    let deep = "<a>".repeat(300);
+    let err = parse_str_detailed(&deep).unwrap_err();
+    assert!(err.message.contains("256"), "{err}");
+    assert!(parse_str(&deep).is_none());
+}

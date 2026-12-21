@@ -51,3 +51,20 @@ fn unknown_nodes_survive_round_trip() {
     let again = Storm::parse_bytes(out.as_bytes());
     assert_eq!(again.serialize(), out);
 }
+
+#[test]
+fn parse_str_detailed_round_trip_and_errors() {
+    let xml = r#"<storm category="clothes"><rules><rule name="r1"><conditions><hasName name="n"/></conditions><operations><setUnderwear name="u"/></operations></rule></rules><customThing x="1"/></storm>"#;
+    let (storm, warnings) = Storm::parse_str_detailed(xml).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (back, _) = Storm::parse_str_detailed(&storm.serialize()).unwrap();
+    assert_eq!(storm.serialize(), back.serialize());
+
+    let err = Storm::parse_str_detailed("<perk/>").unwrap_err();
+    assert!(
+        err.message.contains("expected root element <storm>"),
+        "{err}"
+    );
+    // Malformed is an error here, never an empty storm.
+    let _ = Storm::parse_str_detailed("<storm><rules>").unwrap_err();
+}

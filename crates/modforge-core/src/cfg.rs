@@ -773,6 +773,14 @@ impl CfgDocument {
             })
         });
     }
+    /// Replace the lines from edited text (Config page
+    /// text mode), keeping the original-bytes snapshot:
+    /// typing back to the original lines restores the
+    /// byte-exact unedited save, and the non-UTF8 edited
+    /// save refusal still applies.
+    pub fn replace_text(&mut self, text: &str) {
+        self.lines = CfgDocument::parse(text).lines;
+    }
     /// True when the lines still match the parsed snapshot:
     /// [`Self::save`] is then byte-exact.
     #[must_use]

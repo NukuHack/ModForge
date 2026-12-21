@@ -223,3 +223,32 @@ fn collect_loose_and_pak_adbs() {
     assert_eq!((one.len(), skipped), (1, 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn parse_str_detailed_round_trip_and_errors() {
+    let (db, warnings) = AnimDb::parse_str_detailed(SAMPLE).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (back, _) = AnimDb::parse_str_detailed(&db.serialize()).unwrap();
+    assert_eq!(db, back);
+
+    let err = AnimDb::parse_str_detailed("<Material/>").unwrap_err();
+    assert!(
+        err.message.contains("expected root element <AnimDB>"),
+        "{err}"
+    );
+    let err = AnimDb::parse_str_detailed("<AnimDB>\n<FragmentList>").unwrap_err();
+    assert!(err.message.contains("unclosed"), "{err}");
+    assert_eq!(err.line, 2, "{err}");
+
+    let (_, warnings) = AnimDb::parse_str_detailed("<!-- c --><AnimDB>loose</AnimDB>").unwrap();
+    assert!(
+        warnings.iter().any(|w| w.contains("comment")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("directly inside <AnimDB>")),
+        "{warnings:?}"
+    );
+}
