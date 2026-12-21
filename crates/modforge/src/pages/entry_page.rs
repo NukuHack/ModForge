@@ -9,9 +9,10 @@
 //! keep their own page and reuse the same helper pieces.
 
 use super::{
-    detail_column_ui, ensure_filtered, kind_count, kind_status_line, list_column_ui,
-    list_selectable, list_width, muted_label, vscroll_rows, App, BrowserKind, EntryDoc, EntryPane,
-    EntrySave, EntryState, JobMsg, KindToolbar, PageSource, PathBuf, LOAD_NOTE, MUTED, WARNING,
+    detail_column_ui, ensure_filtered, form_text_toggle, kind_count, kind_status_line,
+    list_column_ui, list_selectable, list_width, muted_label, muted_small, text_buffer_ui,
+    vscroll_rows, warning_line, App, BrowserKind, EntryDoc, EntryPane, EntrySave, EntryState,
+    JobMsg, KindToolbar, PageSource, PathBuf, TextBuffer, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::pak::Collected as _;
 
@@ -122,6 +123,14 @@ pub(super) trait EntryKind {
         let Some(selected) = app.selected_index(Self::KIND) else {
             return;
         };
+        if let Some(error) = Self::pane(app)
+            .entries
+            .get(selected)
+            .and_then(|e| e.text_error().map(str::to_owned))
+        {
+            app.error(error);
+            return;
+        }
         if let Some(entry) = Self::pane(app).entries.get(selected) {
             let file = entry.collected.indexed_file();
             if app.raw_dirty_for(&file) {
@@ -150,6 +159,14 @@ pub(super) trait EntryKind {
         let Some(selected) = app.selected_index(Self::KIND) else {
             return;
         };
+        if let Some(error) = Self::pane(app)
+            .entries
+            .get(selected)
+            .and_then(|e| e.text_error().map(str::to_owned))
+        {
+            app.error(error);
+            return;
+        }
         let Some(entry) = Self::pane_mut(app).entries.get_mut(selected) else {
             return;
         };
@@ -183,6 +200,95 @@ pub(super) trait EntryKind {
     /// Extra reset when the selection moves (Materials resets
     /// the sub-material index).
     fn on_select(_app: &mut App) {}
+
+    /// Form | Text toggle + text body at the top of the
+    /// detail pane. Returns true when text mode owns the
+    /// detail (caller skips the typed form and raw
+    /// section — one text owner, no parallel buffers).
+    /// Entering text is blocked while raw-section edits
+    /// for the same file are unsaved (the typed document
+    /// would be stale); leaving is blocked while the
+    /// text does not parse, error inline + toast.
+    fn text_mode_ui(app: &mut App, ui: &mut egui::Ui, selected: usize) -> bool {
+        let (form_label, text_label) = (app.t("ui_edit_form"), app.t("ui_edit_text"));
+        let text_mode = Self::pane(app)
+            .entries
+            .get(selected)
+            .is_some_and(|e| e.text.is_some());
+        if let Some(to_text) = form_text_toggle(ui, text_mode, &form_label, &text_label) {
+            if to_text {
+                let raw_dirty = Self::pane(app).entries.get(selected).is_some_and(|e| {
+                    let file = e.collected.indexed_file();
+                    app.raw_dirty_for(&file)
+                });
+                if raw_dirty {
+                    app.warn(Self::RAW_DIRTY_WARN.to_owned());
+                } else if let Some(entry) = Self::pane_mut(app).entries.get_mut(selected) {
+                    entry.ensure_saved_text();
+                    let text = entry.collected.serialize_doc();
+                    entry.text = Some(TextBuffer::new(text));
+                }
+            } else if let Some(error) = Self::pane(app)
+                .entries
+                .get(selected)
+                .and_then(|e| e.text_error().map(str::to_owned))
+            {
+                app.error(error);
+            } else if let Some(entry) = Self::pane_mut(app).entries.get_mut(selected) {
+                entry.text = None;
+            }
+        }
+        let Some(entry) = Self::pane_mut(app).entries.get_mut(selected) else {
+            return false;
+        };
+        if entry.text.is_none() {
+            return false;
+        }
+        entry.ensure_saved_text();
+        ui.label(
+            egui::RichText::new(entry.collected.location())
+                .strong()
+                .color(ACCENT),
+        );
+        muted_small(
+            ui,
+            if entry.collected.loose().is_some() {
+                "loose file — Save writes in place"
+            } else {
+                "inside a pak — Save as… writes a loose copy"
+            },
+        );
+        warning_line(ui, "Novel shapes", entry.novel_shapes());
+        let text_changed = entry
+            .text
+            .as_mut()
+            .is_some_and(|buffer| text_buffer_ui(ui, buffer, (Self::DETAIL_ID, selected), 36));
+        if text_changed {
+            let entry = &mut Self::pane_mut(app).entries[selected];
+            let text = entry
+                .text
+                .as_ref()
+                .map(|b| b.text.clone())
+                .unwrap_or_default();
+            match entry.collected.replace_from_text(&text) {
+                Ok(warnings) => {
+                    if let Some(buffer) = &mut entry.text {
+                        buffer.error = None;
+                        buffer.warnings = warnings;
+                    }
+                    entry.novel = None;
+                }
+                Err(e) => {
+                    if let Some(buffer) = &mut entry.text {
+                        buffer.error = Some(e);
+                        buffer.warnings.clear();
+                    }
+                }
+            }
+            Self::pane_mut(app).mark_changed(selected);
+        }
+        true
+    }
 }
 
 pub(super) fn entry_page<K: EntryKind>(app: &mut App, ui: &mut egui::Ui) {
@@ -209,8 +315,12 @@ pub(super) fn entry_page<K: EntryKind>(app: &mut App, ui: &mut egui::Ui) {
             .clicked()
             && let Some(entry) = selected.and_then(|i| K::pane(app).entries.get(i))
         {
-            ui.ctx().copy_text(entry.collected.serialize_doc());
-            app.success(K::COPY_DONE.to_owned());
+            if let Some(error) = entry.text_error().map(str::to_owned) {
+                app.error(error);
+            } else {
+                ui.ctx().copy_text(entry.collected.serialize_doc());
+                app.success(K::COPY_DONE.to_owned());
+            }
         }
     });
     if let Some(path) = open {

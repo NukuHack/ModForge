@@ -261,6 +261,7 @@ mod smoke_tests {
             saved_text: Some("<root a=\"1\"/>".to_owned()),
             dirty: true,
             show_raw: false,
+            text: None,
             hex_only: false,
         });
         let (_, bytes_a) = app
@@ -503,6 +504,7 @@ mod smoke_tests {
             saved_text: None,
             dirty: true,
             show_raw: false,
+            text: None,
             hex_only: false,
         };
         app.files.detail = Some(dirty_detail());
@@ -609,6 +611,7 @@ mod smoke_tests {
             saved_text: None,
             dirty: true,
             show_raw: false,
+            text: None,
             hex_only: false,
         };
         type MakeDirty = Box<dyn Fn(&mut App)>;
@@ -1022,6 +1025,7 @@ mod smoke_tests {
             saved_text: Some("<database/>".to_owned()),
             dirty: true,
             show_raw: false,
+            text: None,
             hex_only: false,
         });
         if let Some(state) = &mut app.browser.row_raw {
@@ -1093,6 +1097,7 @@ mod smoke_tests {
                 saved_text: Some("<database/>".to_owned()),
                 dirty: true,
                 show_raw: false,
+                text: None,
                 hex_only: false,
             });
             app.save_file_xml(FilesTarget::Shared);
@@ -1170,6 +1175,7 @@ mod smoke_tests {
             saved_text: Some("<Table/>".to_owned()),
             dirty: true,
             show_raw: false,
+            text: None,
             hex_only: false,
         });
         app.save_file_xml(FilesTarget::Shared);
@@ -1523,6 +1529,7 @@ mod smoke_tests {
             saved_text: Some("<root a=\"1\"/>".to_owned()),
             dirty: true,
             show_raw: false,
+            text: None,
             hex_only: false,
         };
         app.files.detail = Some(dirty_detail());

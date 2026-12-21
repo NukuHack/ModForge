@@ -1405,4 +1405,14 @@
 		<Cell/>
 		<Cell>確認するMODが読み込まれていません。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_edit_form</Cell>
+		<Cell/>
+		<Cell>フォーム</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_text</Cell>
+		<Cell/>
+		<Cell>テキスト</Cell>
+	</Row>
 </Table>

@@ -103,6 +103,9 @@ impl App {
         if selected >= self.materials.entries.len() {
             return;
         }
+        if <MaterialsKind as super::entry_page::EntryKind>::text_mode_ui(self, ui, selected) {
+            return;
+        }
         // Drafts are taken out so the entry can be borrowed mutably.
         let mut new_attr_name = std::mem::take(&mut self.materials.new_attr_name);
         let mut new_attr_value = std::mem::take(&mut self.materials.new_attr_value);

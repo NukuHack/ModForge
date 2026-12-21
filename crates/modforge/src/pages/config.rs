@@ -3,11 +3,11 @@
 use super::{
     card, cfg, cfg_badge, cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge,
     cfg_format_number, cfg_line_has_issue, cfg_line_matches, cfg_numeric_step, cfg_text_field,
-    combo_value, copy_button, filled_frame, fnv_hash, mod_folder, muted_label, muted_small,
-    page_header, pick_file, primary_button, radio_pair, search_field, small_hover_button,
-    undo_redo_buttons, vscroll, vscroll_min, warning_line, App, ConfigCache, ConfigCatalogEntry,
-    ConfigDuplicateDecision, ConfigPresence, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT,
-    TITLEBAR, WARNING,
+    combo_value, copy_button, filled_frame, fnv_hash, form_text_toggle, mod_folder, muted_label,
+    muted_small, page_header, pick_file, primary_button, radio_pair, search_field,
+    small_hover_button, text_buffer_ui, undo_redo_buttons, vscroll, vscroll_min, warning_line, App,
+    ConfigCache, ConfigCatalogEntry, ConfigDuplicateDecision, ConfigPresence, PathBuf, TextBuffer,
+    ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -350,8 +350,14 @@ impl App {
                 if do_undo || do_redo {
                     let state = self.config_history.step(do_undo);
                     if let Some(doc) = state {
+                        self.config_dirty = self
+                            .config_saved_text
+                            .as_ref()
+                            .is_none_or(|saved| doc.to_string() != *saved);
+                        if self.config_text.is_some() {
+                            self.config_text = Some(TextBuffer::new(doc.to_string()));
+                        }
                         self.config_doc = Some(doc);
-                        self.config_dirty = true;
                         self.config_reset_selection();
                     }
                 }
@@ -368,6 +374,8 @@ impl App {
                     self.config_doc = Some(cfg::CfgDocument::load(&path));
                     self.config_path = Some(path);
                     self.config_dirty = false;
+                    self.config_text = None;
+                    self.config_saved_text = self.config_doc.as_ref().map(ToString::to_string);
                     if let Some(doc) = &self.config_doc {
                         self.config_history = crate::editors::History::new(doc.clone());
                     }
@@ -408,6 +416,49 @@ impl App {
                 warning_line(ui, "Edited save", &doc.lossy_warnings());
             }
         } else {
+            return;
+        }
+        // Form | Text: whole-cfg text editing. cfg text
+        // always parses (unknown lines stay raw), the
+        // original-bytes snapshot survives, and
+        // system.cfg stays read-only in both modes.
+        let (form_label, text_label) = (self.t("ui_edit_form"), self.t("ui_edit_text"));
+        if let Some(to_text) =
+            form_text_toggle(ui, self.config_text.is_some(), &form_label, &text_label)
+        {
+            if to_text {
+                if let Some(doc) = &self.config_doc {
+                    self.config_text = Some(TextBuffer::new(doc.to_string()));
+                }
+            } else {
+                self.config_text = None;
+            }
+        }
+        if self.config_text.is_some() {
+            let readonly = self.config_readonly();
+            let mut text_changed = false;
+            ui.add_enabled_ui(!readonly, |ui| {
+                if let Some(buffer) = &mut self.config_text {
+                    text_changed = text_buffer_ui(ui, buffer, "config_text", 36);
+                }
+            });
+            if text_changed {
+                let text = self
+                    .config_text
+                    .as_ref()
+                    .map(|b| b.text.clone())
+                    .unwrap_or_default();
+                if let Some(doc) = &mut self.config_doc {
+                    doc.replace_text(&text);
+                    self.config_dirty = self
+                        .config_saved_text
+                        .as_ref()
+                        .is_none_or(|saved| doc.to_string() != *saved);
+                    let snapshot = doc.clone();
+                    self.config_history
+                        .checkpoint(&snapshot, false, |a, b| a == b);
+                }
+            }
             return;
         }
         self.config_snapshot();
@@ -1798,6 +1849,8 @@ impl App {
         self.config_doc = Some(cfg::CfgDocument::load(&path));
         self.config_path = Some(path);
         self.config_dirty = false;
+        self.config_text = None;
+        self.config_saved_text = self.config_doc.as_ref().map(ToString::to_string);
         if let Some(doc) = &self.config_doc {
             self.config_history = crate::editors::History::new(doc.clone());
         }
@@ -1822,6 +1875,7 @@ impl App {
         match doc.save(path) {
             Ok(()) => {
                 self.config_dirty = false;
+                self.config_saved_text = Some(doc.to_string());
                 self.success(super::EntrySave::saved_message(path, &lossy));
             }
             Err(e) => self.error(format!("Save failed: {e}")),

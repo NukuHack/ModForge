@@ -8,11 +8,11 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_rows, detail_column_ui, kind_count, kind_status_line, list_column_ui, list_selectable,
-    list_width, loading_placeholder, mod_folder, muted_label, muted_small, pick_folder,
-    search_field, truncated_label, vscroll_rows, warning_line, App, BrowserKind, FileDetail,
-    FilePreview, FilesTarget, JobMsg, PageSource, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE,
-    MUTED, WARNING,
+    attr_rows, detail_column_ui, form_text_toggle, kind_count, kind_status_line, list_column_ui,
+    list_selectable, list_width, loading_placeholder, mod_folder, muted_label, muted_small,
+    pick_folder, search_field, text_buffer_ui, truncated_label, vscroll_rows, warning_line, App,
+    BrowserKind, FileDetail, FilePreview, FilesTarget, JobMsg, PageSource, PathBuf,
+    PendingFileWrite, TextBuffer, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -1196,9 +1196,6 @@ impl App {
             if extract.clicked() {
                 action = Some(FileAction::Extract);
             }
-            if has_xml && let Some(detail) = &mut self.files_state_mut(target).detail {
-                ui.checkbox(&mut detail.show_raw, "Raw XML");
-            }
         });
         action
     }
@@ -1219,6 +1216,10 @@ impl App {
             Some(FileAction::Save) => self.save_file_xml_entry(target, entry),
             Some(FileAction::SaveAs) => self.save_file_xml_as_entry(target, entry),
             Some(FileAction::CopyXml) => {
+                if let Some(error) = self.raw_text_error(target, entry) {
+                    self.error(error);
+                    return;
+                }
                 // Only the detail's own entry: copying another
                 // kind's raw XML under this file's name
                 // would misattribute it.
@@ -1287,6 +1288,38 @@ impl App {
     }
 
     fn file_detail_body(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
+        // Form (XML tree) | Text toggle for XML files: the
+        // same pattern as every typed editor. Text mode
+        // edits the whole file as XML text with live
+        // validation; leaving is blocked while invalid.
+        let (form_label, text_label) = (self.t("ui_edit_form"), self.t("ui_edit_text"));
+        let has_xml = self
+            .files_state(target)
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.xml.is_some());
+        if has_xml {
+            let text_mode = self
+                .files_state(target)
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.show_raw);
+            if let Some(to_text) = form_text_toggle(ui, text_mode, &form_label, &text_label) {
+                if to_text {
+                    if let Some(detail) = &mut self.files_state_mut(target).detail
+                        && let Some(xml) = &detail.xml
+                    {
+                        detail.text = Some(TextBuffer::new(xml.serialize()));
+                        detail.show_raw = true;
+                    }
+                } else if let Some(error) = self.raw_text_error(target, entry) {
+                    self.error(error);
+                } else if let Some(detail) = &mut self.files_state_mut(target).detail {
+                    detail.show_raw = false;
+                    detail.text = None;
+                }
+            }
+        }
         // Row anchor for this file, when a row kind's raw
         // section resolved it: highlight + scroll to the
         // row element. Taken out as clones so the detail
@@ -1310,6 +1343,65 @@ impl App {
         let Some(detail) = &mut state.detail else {
             return;
         };
+        if detail.show_raw && detail.text.is_some() {
+            let text_changed = detail
+                .text
+                .as_mut()
+                .is_some_and(|buffer| text_buffer_ui(ui, buffer, ("raw_text", &entry.inner), 36));
+            if text_changed {
+                let text = detail
+                    .text
+                    .as_ref()
+                    .map(|b| b.text.clone())
+                    .unwrap_or_default();
+                match GenericXml::parse_str_detailed(&text) {
+                    Ok(xml) => {
+                        if let Some(buffer) = &mut detail.text {
+                            buffer.error = None;
+                            buffer.warnings.clone_from(&xml.lossy);
+                        }
+                        detail.novel = xml.novel_shapes();
+                        detail.preview = FilePreview::Text {
+                            text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
+                            truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
+                        };
+                        let serialized = xml.serialize();
+                        detail.dirty = detail
+                            .saved_text
+                            .as_ref()
+                            .is_some_and(|saved| serialized != *saved);
+                        detail.xml = Some(xml);
+                    }
+                    Err(e) => {
+                        if let Some(buffer) = &mut detail.text {
+                            buffer.error = Some(e.to_string());
+                            buffer.warnings.clear();
+                        }
+                        detail.dirty = true;
+                    }
+                }
+                // Anchor re-check against the last valid
+                // document, like a tree edit.
+                let edited_check = match (&anchor, &detail.xml) {
+                    (Some(anchor), Some(xml)) => {
+                        Some((anchor.check_in(&xml.root), anchor.find_in(&xml.root)))
+                    }
+                    _ => None,
+                };
+                if let Some(row_state) = &mut self.browser.row_raw
+                    && row_state
+                        .entry()
+                        .is_some_and(|resolved| resolved.same_location(entry))
+                {
+                    row_state.scroll_pending = scroll_pending;
+                    if let Some((check, path)) = edited_check {
+                        row_state.check = Some(check);
+                        row_state.anchor_path = path;
+                    }
+                }
+            }
+            return;
+        }
         if let Some(xml) = &mut detail.xml
             && !detail.show_raw
         {
@@ -1660,6 +1752,23 @@ impl App {
         }
     }
 
+    /// Blocking raw text-mode parse error for this entry.
+    fn raw_text_error(&self, target: FilesTarget, entry: &IndexedFile) -> Option<String> {
+        let state = self.files_state(target);
+        if !state
+            .detail_entry
+            .as_ref()
+            .is_some_and(|d| d.same_location(entry))
+        {
+            return None;
+        }
+        state
+            .detail
+            .as_ref()
+            .and_then(|d| d.text.as_ref())
+            .and_then(|b| b.error.clone())
+    }
+
     /// Ctrl+S / Save: write edited XML back to its loose file.
     pub fn save_file_xml(&mut self, target: FilesTarget) {
         // The detail's own entry, not the Files selection:
@@ -1681,6 +1790,10 @@ impl App {
             .as_ref()
             .is_some_and(|d| d.same_location(entry))
         {
+            return;
+        }
+        if let Some(error) = self.raw_text_error(target, entry) {
+            self.error(error);
             return;
         }
         if self.typed_dirty_for(entry) {
@@ -1978,6 +2091,10 @@ impl App {
     }
 
     fn save_file_xml_as_entry(&mut self, target: FilesTarget, entry: &IndexedFile) {
+        if let Some(error) = self.raw_text_error(target, entry) {
+            self.error(error);
+            return;
+        }
         // Same guard as Save: the detail text belongs to
         // detail_entry, never to a different pane entry.
         if !self
@@ -2122,6 +2239,10 @@ impl App {
     }
 
     fn clone_file_entry(&mut self, target: FilesTarget, entry: &IndexedFile) {
+        if let Some(error) = self.raw_text_error(target, entry) {
+            self.error(error);
+            return;
+        }
         let Some(mod_index) = self.files_state(target).clone_mod else {
             return;
         };
@@ -2156,6 +2277,10 @@ impl App {
     }
 
     fn extract_file_entry(&mut self, target: FilesTarget, entry: &IndexedFile) {
+        if let Some(error) = self.raw_text_error(target, entry) {
+            self.error(error);
+            return;
+        }
         let Some((entry, files)) = self.entry_set_bytes(target, entry) else {
             return;
         };
@@ -2181,6 +2306,7 @@ fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
         saved_text: None,
         dirty: false,
         show_raw: false,
+        text: None,
         hex_only,
     };
     if hex_only {
@@ -2259,6 +2385,7 @@ fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
                 saved_text,
                 dirty: false,
                 show_raw: false,
+                text: None,
                 hex_only,
             }
         }

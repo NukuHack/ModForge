@@ -412,6 +412,17 @@ Opened from the Browser Items/Storm/Localization kinds. Typed attribute editing:
 declared game values, buff parameters become key/operator/value rows, fields get
 friendly labels, groups and help. STORM gets a rule/task/selector/operation editor.
 
+Each of these editors has a **Form | Text** toggle at the top. Text mode edits
+the same thing as XML text — the single row element for an item (deep
+structures like a whole InventoryPreset are easier typed than clicked), the
+whole STORM document, or the table-row XML for the localisation entries being
+edited — with live validation: parse errors show inline with line/column and
+block switching back, saving and adding to a mod until fixed, with the text
+kept intact; shapes the model drops/moves (comments, mixed text, …) warn
+instead of vanishing. The root tag and id attribute(s) must stay valid (the
+id is edited in the XML in text mode; the path prefix stays a form field).
+Undo/redo work across both modes, and switching modes alone never dirties.
+
 *Technical:* attribute values are typed on load (`Bool`, `Double`, `Enum`, `List`,
 `BuffParams`, `Str`, `Uuid`, `XmlNode`) and serialize back to the game's format —
 including quirks like buff operators where `*` means "add relative to base" and
@@ -488,7 +499,10 @@ its paks) — list + detail pane like Items; or open a folder /
 single pak / file. Picking a source does not load it: click **Load
 materials** where the list would be (same on the Files, Scripts and
 Localization kinds). Search matches path, shader, surface type, sub-material
-names and texture files. The detail pane edits material attributes, texture
+names and texture files. The detail pane has a **Form | Text** toggle at the
+top: Text edits the whole `.mtl` as XML with live validation (errors inline
+with line/column, blocking switch-back/save/save-as/copy until fixed; lossy
+shapes warn). The detail pane edits material attributes, texture
 `Map`/`File` and `TexMod` rows, and `PublicParams` — including sub-materials
 of multi-materials. Pak entries are read-only in place: **Save as…** writes a
 loose `.mtl` copy for your mod; loose files save in place (Ctrl+S).
@@ -515,8 +529,14 @@ collapsible **Raw file** section under it reads the file itself
 text for XML/JSON/Lua/text, a hex dump for binary — **Load next
 [N] KB** pages more binary bytes into the dump (the KB amount is
 remembered; the button disappears at EOF). XML files — the generic game-XML registry roots and
-any other well-formed XML — get a structured tree editor: expand elements,
-edit attributes and text, add/remove attributes and elements; shapes
+any other well-formed XML — get a **Form | Text** toggle: Form is the
+structured tree editor (expand elements,
+edit attributes and text, add/remove attributes and elements), Text edits the
+whole file as XML text with live validation (errors inline with line/column,
+blocking switch-back/save/save-as/clone/extract/copy until fixed). This is
+also the whole-file text view under the Items/Storm/Localization row kinds
+and the Entities tab (`.ent` XML); Lua and cfg are already text editors, and
+Textures/Audio are binary. Shapes
 outside the known registry are flagged, never rejected. Round-trip is
 semantic, like the other typed parsers — but never silent: when the
 original has shapes a reserialize drops or moves (comments, processing
@@ -553,7 +573,10 @@ selector picks base game Data (every `.adb` in the game paks, collected
 in parallel across paks) or one mod's folder, or open a folder / single
 pak / file. Picking a source loads nothing — click **Load adb** where
 the list would be. Search matches path, fragment-group ids and
-animation names. The detail pane shows FragDef/TagDef, group/fragment/
+animation names. The detail pane has a **Form | Text** toggle at the top:
+Text edits the whole `.adb` as XML with live validation (errors inline with
+line/column, blocking switch-back/save/save-as/copy until fixed; lossy shapes
+warn). The detail pane shows FragDef/TagDef, group/fragment/
 blend counts and novel-shape warnings, and edits attributes throughout:
 AnimDB root, fragment groups and fragments, AnimLayer/ProcLayer
 entries (blend timings, animations, procedurals and their params), and
@@ -803,7 +826,9 @@ own `system.cfg` opens **read-only** (button in the page, or any file named
 with catalog details, but no edit, add, delete, comment-out or save — the
 game owns it, so tweaks belong in `user.cfg`. The page
 searches/filters the file, virtualizes long configs, and shows English details
-for the selected setting. Bundled details cover every configurable key in
+for the selected setting. A **Form | Text** toggle at the top of the open
+file edits the whole cfg as text (unknown lines stay raw, comments/binds
+preserved, undo/redo across both modes, `system.cfg` read-only in both). Bundled details cover every configurable key in
 `cleanup.cfg` plus modding cvars such as `wh_sys_PreferredDB`,
 `sys_pakPriority` and `sys_languages`; load a `DumpCommandsVars`
 `consolecommandsandvars.txt` dump to add every cvar/command and flag from your

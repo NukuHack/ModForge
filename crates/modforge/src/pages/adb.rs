@@ -481,6 +481,9 @@ impl App {
         if selected >= self.adb.entries.len() {
             return;
         }
+        if <AdbKind as super::entry_page::EntryKind>::text_mode_ui(self, ui, selected) {
+            return;
+        }
         // Clone row (needs &mut self for the selector).
         let mut clone_clicked = false;
         ui.horizontal(|ui| {

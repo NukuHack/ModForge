@@ -7,8 +7,8 @@
 
 use crate::app::{App, BrowserKind, ConfirmAction, Page, ACCENT, MUTED, SUCCESS, WARNING};
 use crate::pages::{
-    card, danger_button, header, language_selector, primary_button, removable_list, section_label,
-    undo_redo_buttons, vscroll_min,
+    card, danger_button, form_text_toggle, header, language_selector, primary_button,
+    removable_list, section_label, text_buffer_ui, undo_redo_buttons, vscroll_min, TextBuffer,
 };
 use indexmap::IndexMap;
 use modforge_core::catalog::field_info;
@@ -139,6 +139,46 @@ pub struct ItemEditor {
     /// Cached details() preview; invalidated on change/undo so
     /// an unchanged editor does not re-serialize every frame.
     pub preview: Option<String>,
+    /// Text mode buffer; `Some` = text mode (form hidden,
+    /// `item` holds the last valid parse). Invalid text
+    /// blocks switch-back/save/add with the text intact.
+    pub text: Option<TextBuffer>,
+}
+
+impl ItemEditor {
+    /// Re-parse the text buffer into `item` after an edit.
+    /// Valid: item/dirty/history follow the parsed row.
+    /// Invalid: item keeps the last valid parse, dirty is
+    /// set (unsaved work exists), error shows inline.
+    fn sync_from_text(&mut self) {
+        let Some(buffer) = &mut self.text else {
+            return;
+        };
+        match modforge_core::services::item_from_xml_text(&buffer.text, &self.item) {
+            Ok(parsed) => {
+                buffer.error = None;
+                buffer.warnings = parsed.warnings;
+                if !parsed.item.same_content(&self.item) {
+                    self.item = parsed.item;
+                    self.preview = None;
+                    let snapshot = self.item.clone();
+                    self.history
+                        .checkpoint(&snapshot, false, ModItem::same_content);
+                }
+                self.dirty = !self.item.same_content(&self.original);
+            }
+            Err(e) => {
+                buffer.error = Some(e.0);
+                buffer.warnings.clear();
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// The blocking error when text mode holds invalid XML.
+    fn text_error(&self) -> Option<&str> {
+        self.text.as_ref().and_then(|b| b.error.as_deref())
+    }
 }
 
 pub struct LangEditor {
@@ -147,6 +187,53 @@ pub struct LangEditor {
     pub target_mod: Option<usize>,
     pub dirty: bool,
     pub history: History<Vec<LangEntry>>,
+    /// Entries as loaded/last saved, for derived dirty.
+    pub original: Vec<LangEntry>,
+    /// Text mode buffer (table-row XML for these entries).
+    pub text: Option<TextBuffer>,
+}
+
+impl LangEditor {
+    fn sync_from_text(&mut self) {
+        let Some(buffer) = &mut self.text else {
+            return;
+        };
+        match modforge_core::localization::parse_table_entries_detailed(&buffer.text) {
+            Ok((rows, warnings)) => {
+                buffer.error = None;
+                buffer.warnings = warnings;
+                // Keep each surviving key's attribute link;
+                // new keys are plain entries, removed keys go.
+                let entries: Vec<LangEntry> = rows
+                    .into_iter()
+                    .map(|(key, value)| LangEntry {
+                        attr: self
+                            .entries
+                            .iter()
+                            .find(|e| e.key == key)
+                            .and_then(|e| e.attr.clone()),
+                        key,
+                        value,
+                    })
+                    .collect();
+                if entries != self.entries {
+                    self.entries = entries;
+                    let snapshot = self.entries.clone();
+                    self.history.checkpoint(&snapshot, false, |a, b| a == b);
+                }
+                self.dirty = self.entries != self.original;
+            }
+            Err(e) => {
+                buffer.error = Some(e.to_string());
+                buffer.warnings.clear();
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn text_error(&self) -> Option<&str> {
+        self.text.as_ref().and_then(|b| b.error.as_deref())
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -165,6 +252,10 @@ pub struct StormEditor {
     pub history: History<ModItem>,
     /// Cached serialize() XML preview, as ItemEditor::preview.
     pub preview: Option<String>,
+    /// Item as loaded/last saved, for derived dirty.
+    pub original: ModItem,
+    /// Text mode buffer (whole storm XML).
+    pub text: Option<TextBuffer>,
 }
 
 impl StormEditor {
@@ -180,6 +271,37 @@ impl StormEditor {
         self.item
             .storm_mut()
             .expect("StormEditor is only built from a storm item")
+    }
+
+    fn sync_from_text(&mut self) {
+        let Some(buffer) = &mut self.text else {
+            return;
+        };
+        match modforge_core::services::item_from_xml_text(&buffer.text, &self.item) {
+            Ok(parsed) => {
+                buffer.error = None;
+                buffer.warnings = parsed.warnings;
+                if !parsed.item.same_content(&self.item) {
+                    self.item = parsed.item;
+                    self.preview = None;
+                    let rules = self.storm().rules.len();
+                    self.selected = self.selected.filter(|i| *i < rules);
+                    let snapshot = self.item.clone();
+                    self.history
+                        .checkpoint(&snapshot, false, ModItem::same_content);
+                }
+                self.dirty = !self.item.same_content(&self.original);
+            }
+            Err(e) => {
+                buffer.error = Some(e.0);
+                buffer.warnings.clear();
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn text_error(&self) -> Option<&str> {
+        self.text.as_ref().and_then(|b| b.error.as_deref())
     }
 }
 
@@ -255,6 +377,8 @@ impl App {
             self.storm_editor = Some(StormEditor {
                 preview: None,
                 history: History::new(item.clone()),
+                original: item.clone(),
+                text: None,
                 item,
                 target_mod: source,
                 selected: Some(0),
@@ -264,6 +388,7 @@ impl App {
             return;
         }
         self.item_editor = Some(ItemEditor {
+            text: None,
             preview: None,
             history: History::new(item.clone()),
             prefix_draft: item.path_prefix().unwrap_or_default().to_owned(),
@@ -296,6 +421,8 @@ impl App {
             .collect();
         self.lang_editor = Some(LangEditor {
             history: History::new(entries.clone()),
+            original: entries.clone(),
+            text: None,
             entries,
             language,
             target_mod: self.lang_source().or_else(|| self.item_source()),
@@ -318,6 +445,8 @@ impl App {
         }];
         self.lang_editor = Some(LangEditor {
             history: History::new(entries.clone()),
+            original: entries.clone(),
+            text: None,
             entries,
             language: self.lang_choice(),
             target_mod: self.lang_source(),
@@ -383,6 +512,30 @@ impl App {
             self.item_editor_add_to_mod();
         }
         ui.add_space(8.0);
+        // Form | Text toggle at the top: text mode edits
+        // the row element as XML (deep structures are
+        // easier typed than clicked); switching back is
+        // blocked while the text does not parse, with the
+        // error shown inline and the text kept intact.
+        let (form_label, text_label) = (self.t("ui_edit_form"), self.t("ui_edit_text"));
+        let text_mode = self.item_editor.as_ref().is_some_and(|e| e.text.is_some());
+        if let Some(to_text) = form_text_toggle(ui, text_mode, &form_label, &text_label) {
+            if to_text {
+                if let Some(editor) = &mut self.item_editor {
+                    let text = modforge_core::services::item_to_xml_text(&editor.item);
+                    editor.text = Some(TextBuffer::new(text));
+                }
+            } else if let Some(error) = self
+                .item_editor
+                .as_ref()
+                .and_then(|e| e.text_error().map(str::to_owned))
+            {
+                self.error(error);
+            } else if let Some(editor) = &mut self.item_editor {
+                editor.text = None;
+                editor.preview = None;
+            }
+        }
 
         let lang = self.ui_language();
         let labels = [
@@ -442,8 +595,17 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label(format!("{} ({})", labels[3], editor.item.entry.id_key));
-                changed |= ui.text_edit_singleline(&mut editor.item.id).changed();
-                if ui.button(labels[4].as_ref()).clicked() {
+                // In text mode the XML id attribute owns the
+                // id; the field shows it read-only so the
+                // two cannot desync.
+                let in_text = editor.text.is_some();
+                changed |= ui
+                    .add_enabled(!in_text, egui::TextEdit::singleline(&mut editor.item.id))
+                    .changed();
+                if ui
+                    .add_enabled(!in_text, egui::Button::new(labels[4].as_ref()))
+                    .clicked()
+                {
                     editor.item.id = modforge_core::util::new_uuid();
                     changed = true;
                 }
@@ -476,45 +638,58 @@ impl App {
         // huge tree opens them all. `original.id` is stable while the
         // id field itself is being edited.
         let editor_scope = format!("{}:{}", editor.item.path, editor.original.id);
-        card(ui, labels[6].as_ref(), |ui| {
-            let mut remove_attr: Option<usize> = None;
-            for (i, attr) in editor
-                .item
-                .attributes_mut()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                if ui
-                    .push_id((&editor_scope, i), |ui| attribute_editor(ui, attr))
-                    .inner
+        if editor.text.is_some() {
+            let mut text_changed = false;
+            card(ui, labels[6].as_ref(), |ui| {
+                if let Some(buffer) = &mut editor.text {
+                    text_changed = text_buffer_ui(ui, buffer, ("item_text", &editor_scope), 28);
+                }
+            });
+            if text_changed {
+                editor.sync_from_text();
+            }
+        } else {
+            card(ui, labels[6].as_ref(), |ui| {
+                let mut remove_attr: Option<usize> = None;
+                for (i, attr) in editor
+                    .item
+                    .attributes_mut()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
                 {
+                    if ui
+                        .push_id((&editor_scope, i), |ui| attribute_editor(ui, attr))
+                        .inner
+                    {
+                        changed = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if remove_button(ui) {
+                            remove_attr = Some(i);
+                        }
+                    });
+                    ui.separator();
+                }
+                if let Some(i) = remove_attr {
+                    if let Some(attrs) = editor.item.attributes_mut() {
+                        attrs.remove(i);
+                    }
                     changed = true;
                 }
                 ui.horizontal(|ui| {
-                    if remove_button(ui) {
-                        remove_attr = Some(i);
+                    if ui.button(format!("＋ {}", labels[7])).clicked() {
+                        if let Some(attrs) = editor.item.attributes_mut() {
+                            attrs.push(Attribute::string("new_attribute", ""));
+                        }
+                        changed = true;
                     }
                 });
-                ui.separator();
-            }
-            if let Some(i) = remove_attr {
-                if let Some(attrs) = editor.item.attributes_mut() {
-                    attrs.remove(i);
-                }
-                changed = true;
-            }
-            ui.horizontal(|ui| {
-                if ui.button(format!("＋ {}", labels[7])).clicked() {
-                    if let Some(attrs) = editor.item.attributes_mut() {
-                        attrs.push(Attribute::string("new_attribute", ""));
-                    }
-                    changed = true;
-                }
             });
-        });
+        }
         if changed {
-            editor.dirty = !editor.item.same_content(&editor.original);
+            editor.dirty =
+                !editor.item.same_content(&editor.original) || editor.text_error().is_some();
             editor.preview = None;
             let snapshot = editor.item.clone();
             editor
@@ -529,14 +704,17 @@ impl App {
             editor.preview = Some(editor.item.details());
         }
 
-        // live preview
-        card(ui, labels[8].as_ref(), |ui| {
-            ui.label(
-                egui::RichText::new(editor.preview.as_deref().unwrap_or_default())
-                    .monospace()
-                    .size(12.0),
-            );
-        });
+        // Live preview (form mode; in text mode the XML
+        // itself is the preview, never a stale card).
+        if editor.text.is_none() {
+            card(ui, labels[8].as_ref(), |ui| {
+                ui.label(
+                    egui::RichText::new(editor.preview.as_deref().unwrap_or_default())
+                        .monospace()
+                        .size(12.0),
+                );
+            });
+        }
 
         self.edit_status_and_buttons(ui, EditorKind::Item);
     }
@@ -557,12 +735,18 @@ impl App {
         });
         // Undo/redo: buttons always; Ctrl+Z/Y only when no text
         // field has focus (focused fields keep egui's own undo).
+        // History buttons are blocked while text mode holds
+        // invalid text: history only contains valid parses,
+        // stepping would discard the broken text. The text
+        // field's own Ctrl+Z still works while focused.
         let (can_undo, can_redo) = match kind {
             EditorKind::Item => self.item_editor.as_ref().map_or((false, false), |e| {
-                (e.history.can_undo(), e.history.can_redo())
+                let ok = e.text_error().is_none();
+                (ok && e.history.can_undo(), ok && e.history.can_redo())
             }),
             EditorKind::Lang => self.lang_editor.as_ref().map_or((false, false), |e| {
-                (e.history.can_undo(), e.history.can_redo())
+                let ok = e.text_error().is_none();
+                (ok && e.history.can_undo(), ok && e.history.can_redo())
             }),
         };
         let (undo_label, redo_label, hint) = (
@@ -591,6 +775,12 @@ impl App {
                             editor.item = item;
                             editor.preview = None;
                             editor.dirty = !editor.item.same_content(&editor.original);
+                            editor.prefix_draft =
+                                editor.item.path_prefix().unwrap_or_default().to_owned();
+                            if editor.text.is_some() {
+                                let text = modforge_core::services::item_to_xml_text(&editor.item);
+                                editor.text = Some(TextBuffer::new(text));
+                            }
                         }
                     }
                 }
@@ -599,7 +789,16 @@ impl App {
                         let state = editor.history.step(do_undo);
                         if let Some(entries) = state {
                             editor.entries = entries;
-                            editor.dirty = true;
+                            editor.dirty = editor.entries != editor.original;
+                            if editor.text.is_some() {
+                                let text = modforge_core::localization::render_table_entries(
+                                    editor
+                                        .entries
+                                        .iter()
+                                        .map(|e| (e.key.as_str(), e.value.as_str())),
+                                );
+                                editor.text = Some(TextBuffer::new(text));
+                            }
                         }
                     }
                 }
@@ -637,6 +836,10 @@ impl App {
         let Some(editor) = &self.item_editor else {
             return;
         };
+        if let Some(error) = editor.text_error().map(str::to_owned) {
+            self.error(error);
+            return;
+        }
         let source = editor.source;
         if let Err(msg) = self.validate_editor_item(&editor.item) {
             self.error(msg.to_string());
@@ -667,6 +870,14 @@ impl App {
     }
 
     fn item_editor_add_to_mod(&mut self) {
+        if let Some(error) = self
+            .item_editor
+            .as_ref()
+            .and_then(|e| e.text_error().map(str::to_owned))
+        {
+            self.error(error);
+            return;
+        }
         let Some(mut editor) = self.item_editor.take() else {
             return;
         };
@@ -720,6 +931,9 @@ impl App {
                         for (entry, value) in editor.entries.iter_mut().zip(values) {
                             entry.value = value;
                         }
+                        editor.original.clone_from(&editor.entries);
+                        editor.text = None;
+                        editor.history = History::new(editor.entries.clone());
                     }
                     self.set_lang_choice(chosen);
                 }
@@ -736,10 +950,36 @@ impl App {
             self.save_lang_editor();
         }
         ui.add_space(8.0);
+        // Form | Text: text mode is the table-row XML for
+        // exactly these entries (whole-file text lives in
+        // the Localization raw section).
+        let (form_label, text_label) = (self.t("ui_edit_form"), self.t("ui_edit_text"));
+        let text_mode = self.lang_editor.as_ref().is_some_and(|e| e.text.is_some());
+        if let Some(to_text) = form_text_toggle(ui, text_mode, &form_label, &text_label) {
+            if to_text {
+                if let Some(editor) = &mut self.lang_editor {
+                    let text = modforge_core::localization::render_table_entries(
+                        editor
+                            .entries
+                            .iter()
+                            .map(|e| (e.key.as_str(), e.value.as_str())),
+                    );
+                    editor.text = Some(TextBuffer::new(text));
+                }
+            } else if let Some(error) = self
+                .lang_editor
+                .as_ref()
+                .and_then(|e| e.text_error().map(str::to_owned))
+            {
+                self.error(error);
+            } else if let Some(editor) = &mut self.lang_editor {
+                editor.text = None;
+            }
+        }
         if self
             .lang_editor
             .as_ref()
-            .is_some_and(|e| e.entries.is_empty())
+            .is_some_and(|e| e.entries.is_empty() && e.text.is_none())
         {
             ui.label(self.t("ui_local_not_found"));
         }
@@ -747,6 +987,19 @@ impl App {
         let Some(editor) = self.lang_editor.as_mut() else {
             return;
         };
+        if editor.text.is_some() {
+            let mut text_changed = false;
+            card(ui, "", |ui| {
+                if let Some(buffer) = &mut editor.text {
+                    text_changed = text_buffer_ui(ui, buffer, "lang_text", 24);
+                }
+            });
+            if text_changed {
+                editor.sync_from_text();
+            }
+            self.edit_status_and_buttons(ui, EditorKind::Lang);
+            return;
+        }
         for entry in &mut editor.entries {
             card(ui, "", |ui| {
                 if let Some(attr) = &entry.attr {
@@ -768,7 +1021,7 @@ impl App {
             });
         }
         if changed && let Some(editor) = &mut self.lang_editor {
-            editor.dirty = true;
+            editor.dirty = editor.entries != editor.original;
             let snapshot = editor.entries.clone();
             editor.history.checkpoint(&snapshot, false, |a, b| a == b);
         }
@@ -779,6 +1032,10 @@ impl App {
         let Some(editor) = &self.lang_editor else {
             return;
         };
+        if let Some(error) = editor.text_error().map(str::to_owned) {
+            self.error(error);
+            return;
+        }
         if editor.entries.is_empty() {
             self.warn_key("ui_no_entries_to_add", &[]);
             return;
@@ -801,6 +1058,7 @@ impl App {
         m.add_local(language, entries);
         if let Some(e) = &mut self.lang_editor {
             e.dirty = false;
+            e.original.clone_from(&e.entries);
         }
         self.mark_unexported(target);
         self.success_key("ui_entries_added", &[&count.to_string()]);
@@ -834,7 +1092,12 @@ impl App {
                 ))
                 .color(MUTED),
             );
-            if ui.button(format!("＋ {}", self.t("ui_rule_new"))).clicked()
+            if ui
+                .add_enabled(
+                    editor.text.is_none(),
+                    egui::Button::new(format!("＋ {}", self.t("ui_rule_new"))),
+                )
+                .clicked()
                 && let Some(editor) = &mut self.storm_editor
             {
                 let mut rule = StormRule::default();
@@ -858,7 +1121,8 @@ impl App {
             }
             save = clicked;
             let (can_undo, can_redo) = self.storm_editor.as_ref().map_or((false, false), |e| {
-                (e.history.can_undo(), e.history.can_redo())
+                let ok = e.text_error().is_none();
+                (ok && e.history.can_undo(), ok && e.history.can_redo())
             });
             let (undo_label, redo_label) = (self.tr("ui_undo"), self.tr("ui_redo"));
             let (do_undo, do_redo) =
@@ -870,9 +1134,13 @@ impl App {
                 if let Some(item) = state {
                     editor.item = item;
                     editor.preview = None;
-                    editor.dirty = true;
+                    editor.dirty = !editor.item.same_content(&editor.original);
                     let rules = editor.storm().rules.len();
                     editor.selected = editor.selected.filter(|i| *i < rules);
+                    if editor.text.is_some() {
+                        let text = modforge_core::services::item_to_xml_text(&editor.item);
+                        editor.text = Some(TextBuffer::new(text));
+                    }
                 }
             }
             if danger_button(ui, &self.t("ui_back")).clicked() {
@@ -883,6 +1151,39 @@ impl App {
             self.save_storm_editor();
         }
         ui.add_space(8.0);
+        let (form_label, text_label) = (self.t("ui_edit_form"), self.t("ui_edit_text"));
+        let text_mode = self.storm_editor.as_ref().is_some_and(|e| e.text.is_some());
+        if let Some(to_text) = form_text_toggle(ui, text_mode, &form_label, &text_label) {
+            if to_text {
+                if let Some(editor) = &mut self.storm_editor {
+                    let text = modforge_core::services::item_to_xml_text(&editor.item);
+                    editor.text = Some(TextBuffer::new(text));
+                }
+            } else if let Some(error) = self
+                .storm_editor
+                .as_ref()
+                .and_then(|e| e.text_error().map(str::to_owned))
+            {
+                self.error(error);
+            } else if let Some(editor) = &mut self.storm_editor {
+                editor.text = None;
+                editor.preview = None;
+            }
+        }
+        if self.storm_editor.as_ref().is_some_and(|e| e.text.is_some()) {
+            let mut text_changed = false;
+            if let Some(editor) = &mut self.storm_editor {
+                card(ui, "XML", |ui| {
+                    if let Some(buffer) = &mut editor.text {
+                        text_changed = text_buffer_ui(ui, buffer, "storm_text", 32);
+                    }
+                });
+                if text_changed {
+                    editor.sync_from_text();
+                }
+            }
+            return;
+        }
 
         // category + common sources
         let mut changed = false;
@@ -962,7 +1263,7 @@ impl App {
             });
         });
         if changed && let Some(editor) = &mut self.storm_editor {
-            editor.dirty = true;
+            editor.dirty = !editor.item.same_content(&editor.original);
             editor.preview = None;
             let snapshot = editor.item.clone();
             editor
@@ -1082,6 +1383,10 @@ impl App {
         let Some(editor) = &self.storm_editor else {
             return;
         };
+        if let Some(error) = editor.text_error().map(str::to_owned) {
+            self.error(error);
+            return;
+        }
         // validate + normalize rule names like the Java wizard
         let mut storm = editor.storm().clone();
         for rule in &mut storm.rules {
@@ -1106,6 +1411,14 @@ impl App {
         if let Some(e) = &mut self.storm_editor {
             *e.storm_mut() = storm;
             e.dirty = false;
+            e.original.clone_from(&e.item);
+            e.preview = None;
+            // Save normalizes rule names; resync the text
+            // buffer so it cannot reintroduce the old ones.
+            if e.text.is_some() {
+                let text = modforge_core::services::item_to_xml_text(&e.item);
+                e.text = Some(TextBuffer::new(text));
+            }
         }
         let Some(item) = self.storm_editor.as_ref().map(|e| e.item.clone()) else {
             return;

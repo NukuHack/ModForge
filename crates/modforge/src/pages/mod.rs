@@ -45,14 +45,15 @@ use files::{RawActions, RawSection, RowRawRequest, RowResolve};
 
 pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, cumulative_offsets, danger_button, detail_column_ui,
-    ensure_filtered, entity_form, flattened_rows, form_row, grid_row, header, kind_controls,
-    kind_count, kind_status_line, kind_warning_line, language_selector, list_column_ui, list_key,
-    list_selectable, list_selectable_font, list_width, load_prompt, loading_placeholder,
-    loading_prompt, muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
-    path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
-    removable_list, search_field, section_label, stepped_pos, truncate_ellipsis, truncated_label,
-    undo_redo_buttons, vscroll, vscroll_min, vscroll_rows, warning_line, wide_text, ListKey,
-    PathPick, CFG_RED, LOAD_NOTE,
+    ensure_filtered, entity_form, flattened_rows, form_row, form_text_toggle, grid_row, header,
+    kind_controls, kind_count, kind_status_line, kind_warning_line, language_selector,
+    list_column_ui, list_key, list_selectable, list_selectable_font, list_width, load_prompt,
+    loading_placeholder, loading_prompt, muted_label, muted_small, page_header,
+    page_header_with_action, path_edit_row, path_pick_button, pick_file, pick_folder,
+    primary_button, primary_button_sized, related_row, removable_list, search_field, section_label,
+    stepped_pos, text_buffer_ui, truncate_ellipsis, truncated_label, undo_redo_buttons, vscroll,
+    vscroll_min, vscroll_rows, warning_line, wide_text, ListKey, PathPick, TextBuffer, CFG_RED,
+    LOAD_NOTE,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -403,6 +404,10 @@ pub trait EntryDoc: modforge_core::pak::Collected {
     /// `EntryState` (detail panes used to re-walk the whole
     /// tree every frame); refreshed on save.
     fn novel_shapes(&self) -> Vec<String>;
+    /// Replace the typed document from text-mode XML.
+    /// Ok = lossy-shape warnings; Err = display-ready
+    /// parse error (document untouched).
+    fn replace_from_text(&mut self, text: &str) -> Result<Vec<String>, String>;
     /// Alloc-free search match; runs only on search change
     /// (filtered indices are cached).
     fn matches_search(&self, needle: &str) -> bool;
@@ -424,6 +429,13 @@ impl EntryDoc for modforge_core::material::CollectedMaterial {
     }
     fn novel_shapes(&self) -> Vec<String> {
         self.file.novel_shapes()
+    }
+    fn replace_from_text(&mut self, text: &str) -> Result<Vec<String>, String> {
+        let (file, warnings) = modforge_core::material::MaterialFile::parse_str_detailed(text)
+            .map_err(|e| e.to_string())?;
+        self.file = file;
+        self.lossy.clone_from(&warnings);
+        Ok(warnings)
     }
     fn matches_search(&self, needle: &str) -> bool {
         use modforge_core::util::contains_ignore_case;
@@ -462,6 +474,13 @@ impl EntryDoc for modforge_core::adb::CollectedAdb {
     fn novel_shapes(&self) -> Vec<String> {
         self.db.novel_shapes()
     }
+    fn replace_from_text(&mut self, text: &str) -> Result<Vec<String>, String> {
+        let (db, warnings) =
+            modforge_core::adb::AnimDb::parse_str_detailed(text).map_err(|e| e.to_string())?;
+        self.db = db;
+        self.lossy.clone_from(&warnings);
+        Ok(warnings)
+    }
     fn matches_search(&self, needle: &str) -> bool {
         use modforge_core::util::contains_ignore_case;
         needle.is_empty()
@@ -482,6 +501,11 @@ pub struct EntryState<T: EntryDoc> {
     pub collected: T,
     pub saved_text: Option<String>,
     pub cached_dirty: bool,
+    /// Text-mode buffer for this entry; `Some` = text
+    /// mode (typed form hidden, document holds the last
+    /// valid parse). Per entry, so switching selection
+    /// keeps each entry's mode/text where it was.
+    pub text: Option<TextBuffer>,
     /// Novel shapes, computed on first detail view (and
     /// dropped after a save so the next view recomputes):
     /// loading thousands of entries must not serialize and
@@ -500,6 +524,7 @@ impl<T: EntryDoc> EntryState<T> {
             collected,
             saved_text: None,
             cached_dirty: false,
+            text: None,
             novel: None,
         }
     }
@@ -526,7 +551,12 @@ impl<T: EntryDoc> EntryState<T> {
         self.cached_dirty = self
             .saved_text
             .as_ref()
-            .is_some_and(|saved| self.collected.serialize_doc() != *saved);
+            .is_some_and(|saved| self.collected.serialize_doc() != *saved)
+            || self.text_error().is_some();
+    }
+    /// Blocking text-mode parse error, when present.
+    pub fn text_error(&self) -> Option<&str> {
+        self.text.as_ref().and_then(|b| b.error.as_deref())
     }
 }
 
@@ -583,7 +613,13 @@ impl<Doc: EntryDoc> EntryPane<Doc> {
             .entries
             .iter()
             .filter(|e| e.cached_dirty)
-            .map(|e| format!("{prefix}:\0{}", e.collected.serialize_doc()))
+            .map(|e| {
+                format!(
+                    "{prefix}:\0{}\0{}",
+                    e.collected.serialize_doc(),
+                    e.text.as_ref().map_or("", |b| b.text.as_str())
+                )
+            })
             .collect();
         if let Some(detail) = files.dirty_fingerprint() {
             parts.push(detail);
@@ -813,6 +849,10 @@ pub struct FileDetail {
     pub saved_text: Option<String>,
     pub dirty: bool,
     pub show_raw: bool,
+    /// Raw-section text-mode buffer (`show_raw` = text
+    /// mode); `xml` holds the last valid parse while the
+    /// buffer is invalid, and save/clone/extract block.
+    pub text: Option<TextBuffer>,
     /// Hex-only raw section (Lua script: the text editor
     /// above is the text view, so raw is hex). A detail
     /// built hex-only must not serve a normal raw section

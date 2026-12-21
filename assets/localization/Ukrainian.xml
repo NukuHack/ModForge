@@ -1405,4 +1405,14 @@
 		<Cell/>
 		<Cell>Немає завантажених модів для перевірки.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_edit_form</Cell>
+		<Cell/>
+		<Cell>Форма</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_text</Cell>
+		<Cell/>
+		<Cell>Текст</Cell>
+	</Row>
 </Table>

@@ -1405,4 +1405,14 @@
 		<Cell/>
 		<Cell>확인할 로드된 모드가 없습니다.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_edit_form</Cell>
+		<Cell/>
+		<Cell>양식</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_text</Cell>
+		<Cell/>
+		<Cell>텍스트</Cell>
+	</Row>
 </Table>

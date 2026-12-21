@@ -201,6 +201,12 @@ pub struct App {
     pub config_doc: Option<modforge_core::cfg::CfgDocument>,
     pub config_path: Option<PathBuf>,
     pub config_dirty: bool,
+    /// Config text-mode buffer; cfg text always parses
+    /// (unknown lines stay raw), so no error state.
+    pub config_text: Option<crate::pages::TextBuffer>,
+    /// Rendered cfg as loaded/last saved, for text-mode
+    /// derived dirty.
+    pub config_saved_text: Option<String>,
     pub config_history: crate::editors::History<modforge_core::cfg::CfgDocument>,
     pub config_search: String,
     pub config_catalog_search: String,
@@ -352,6 +358,8 @@ impl App {
             config_doc: None,
             config_path: None,
             config_dirty: false,
+            config_text: None,
+            config_saved_text: None,
             config_history: crate::editors::History::default(),
             config_search: String::new(),
             config_catalog_search: String::new(),

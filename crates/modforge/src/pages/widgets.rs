@@ -1265,3 +1265,80 @@ pub fn loading_prompt(ui: &mut egui::Ui, loading: &str, note: &str) {
 
 #[cfg(test)]
 mod pure_logic_tests;
+
+/// Text-mode buffer for a typed editor (Item/Storm/ADB/
+/// Materials/raw XML/Config): the text being edited, the
+/// live parse error when it does not parse back into the
+/// model, and lossy-shape warnings when it does. One
+/// owner at a time — while a buffer exists the form is
+/// hidden and the model holds the last valid parse, so
+/// typed and text dirty state can never race.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextBuffer {
+    pub text: String,
+    pub error: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+impl TextBuffer {
+    pub const fn new(text: String) -> Self {
+        TextBuffer {
+            text,
+            error: None,
+            warnings: Vec::new(),
+        }
+    }
+}
+
+/// Form | Text segmented toggle at the top of an editor.
+/// Returns the clicked mode (`true` = Text) when it
+/// differs from the current one; the caller owns the
+/// switch (serialize on the way in, parse + block on
+/// error on the way out).
+pub fn form_text_toggle(
+    ui: &mut egui::Ui,
+    text_mode: bool,
+    form_label: &str,
+    text_label: &str,
+) -> Option<bool> {
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        if ui.selectable_label(!text_mode, form_label).clicked() && text_mode {
+            clicked = Some(false);
+        }
+        if ui.selectable_label(text_mode, text_label).clicked() && !text_mode {
+            clicked = Some(true);
+        }
+    });
+    clicked
+}
+
+/// The shared text-mode editor: monospace code editor
+/// (same shape as Scripts/merge manual editor), error in
+/// red and lossy warnings in amber directly under it.
+/// Returns true when the text changed this frame; the
+/// caller re-parses and updates `buffer.error/warnings`.
+/// The editor scrolls with the page/detail scroll — no
+/// nested vertical scroll trap; long lines extend and
+/// the detail column clips/scrolls as elsewhere.
+pub fn text_buffer_ui(
+    ui: &mut egui::Ui,
+    buffer: &mut TextBuffer,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    rows: usize,
+) -> bool {
+    let resp = ui.add(
+        egui::TextEdit::multiline(&mut buffer.text)
+            .id_salt(id_salt)
+            .code_editor()
+            .desired_rows(rows)
+            .desired_width(f32::INFINITY),
+    );
+    if let Some(error) = &buffer.error {
+        ui.label(egui::RichText::new(error).color(DANGER).size(12.0));
+    }
+    for warning in &buffer.warnings {
+        ui.label(egui::RichText::new(warning).color(WARNING).size(12.0));
+    }
+    resp.changed()
+}

@@ -1405,4 +1405,14 @@
 		<Cell/>
 		<Cell>Sem mods carregados para verificar.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_edit_form</Cell>
+		<Cell/>
+		<Cell>Formulário</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_edit_text</Cell>
+		<Cell/>
+		<Cell>Texto</Cell>
+	</Row>
 </Table>
