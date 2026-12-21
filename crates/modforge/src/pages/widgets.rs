@@ -581,6 +581,35 @@ pub fn vscroll_min(id_salt: &'static str, min_height: f32, max_height: f32) -> e
     vscroll(id_salt, max_height).min_scrolled_height(min_height.min(max_height))
 }
 
+/// Virtualized list rows with the shared scroll-restore
+/// offset: only visible rows exist as widgets, and the
+/// visible range is recorded for keyboard scrolling.
+/// `row_count` is 0 while not loaded (prompt shows instead).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per scroll-area input; a struct would just rename them"
+)]
+pub fn vscroll_rows(
+    ui: &mut egui::Ui,
+    id_salt: &'static str,
+    height: f32,
+    scroll: Option<f32>,
+    row_height: f32,
+    row_count: usize,
+    visible: &mut std::ops::Range<usize>,
+    rows: impl FnMut(&mut egui::Ui, std::ops::Range<usize>),
+) {
+    let mut area = vscroll_min(id_salt, 320.0, height);
+    if let Some(offset) = scroll {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let mut rows = rows;
+    area.show_rows(ui, row_height, row_count, |ui, range| {
+        *visible = range.clone();
+        rows(ui, range);
+    });
+}
+
 /// Truncate to `keep` chars + '…' when longer than `limit`
 /// chars. Takes/returns `Cow`: borrowed row labels that fit
 /// (the common case) allocate nothing — callers used to clone

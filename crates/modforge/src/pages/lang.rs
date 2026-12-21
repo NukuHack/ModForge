@@ -3,7 +3,7 @@
 use super::{
     combo_value, detail_column_ui, kind_controls, kind_count, kind_status_line, language_selector,
     list_column_ui, list_selectable_font, list_width, load_prompt, loading_prompt, muted_label,
-    related_row, related_section, search_field, vscroll_min, App, BrowserKind, LangTypeFilter,
+    related_row, related_section, search_field, vscroll_rows, App, BrowserKind, LangTypeFilter,
     ListKey, RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
 };
 
@@ -136,31 +136,35 @@ impl App {
                 // frame made this page run at ~2fps. Only the visible
                 // rows exist as widgets now.
                 let mut clicked: Option<usize> = None;
-                let mut area = vscroll_min("lang_list", 320.0, self.browser_list_height());
-                if let Some(offset) = scroll {
-                    area = area.vertical_scroll_offset(offset);
-                }
-                area.show_rows(ui, 22.0, filtered.len(), |ui, range| {
-                    visible = range.clone();
-                    for pos in range {
-                        let idx = filtered[pos];
-                        let (key, _value, _related) = &entries[idx];
-                        let selected = self.lang_selected().is_some_and(|(k, _, _)| k == key);
-                        if list_selectable_font(
-                            ui,
-                            selected,
-                            key,
-                            list_width - 24.0,
-                            egui::FontId::monospace(12.0),
-                            super::TEXT,
-                        )
-                        .on_hover_text(key.as_str())
-                        .clicked()
-                        {
-                            clicked = Some(idx);
+                vscroll_rows(
+                    ui,
+                    "lang_list",
+                    self.browser_list_height(),
+                    scroll,
+                    22.0,
+                    filtered.len(),
+                    &mut visible,
+                    |ui, range| {
+                        for pos in range {
+                            let idx = filtered[pos];
+                            let (key, _value, _related) = &entries[idx];
+                            let selected = self.lang_selected().is_some_and(|(k, _, _)| k == key);
+                            if list_selectable_font(
+                                ui,
+                                selected,
+                                key,
+                                list_width - 24.0,
+                                egui::FontId::monospace(12.0),
+                                super::TEXT,
+                            )
+                            .on_hover_text(key.as_str())
+                            .clicked()
+                            {
+                                clicked = Some(idx);
+                            }
                         }
-                    }
-                });
+                    },
+                );
                 if let Some(idx) = clicked {
                     self.set_lang_selected(Some(entries[idx].clone()));
                     self.record_nav();

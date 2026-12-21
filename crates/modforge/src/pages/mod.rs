@@ -27,6 +27,7 @@ mod audio;
 pub mod browser;
 mod config;
 mod conflicts;
+mod entry_page;
 mod files;
 mod items;
 mod lang;
@@ -50,8 +51,8 @@ pub use widgets::{
     muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
     path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
     removable_list, search_field, section_label, stepped_pos, truncate_ellipsis, truncated_label,
-    undo_redo_buttons, vscroll, vscroll_min, warning_line, wide_text, ListKey, PathPick, CFG_RED,
-    LOAD_NOTE,
+    undo_redo_buttons, vscroll, vscroll_min, vscroll_rows, warning_line, wide_text, ListKey,
+    PathPick, CFG_RED, LOAD_NOTE,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -441,6 +442,68 @@ impl<T: EntryDoc> EntryState<T> {
     }
 }
 
+/// The state every typed-entry Browser kind (Materials, ADB)
+/// shares: loaded entries, load gate, filter cache, dirty flag.
+/// Kind-specific extras (draft fields, clone target, sub-material
+/// index) stay on the kind's own state struct, which derefs to
+/// this so `state.entries` etc. keep working.
+pub struct EntryPane<Doc: EntryDoc> {
+    pub loaded_source: Option<PageSource>,
+    pub load_gate: LoadGate<PageSource>,
+    pub entries: Vec<EntryState<Doc>>,
+    pub filter_cache: Option<(String, IndexRows)>,
+    pub source_label: String,
+    /// Cached dirty flag (serializing every entry per frame to
+    /// derive it would tax the frame at base-game scale).
+    pub dirty: bool,
+}
+
+impl<Doc: EntryDoc> Default for EntryPane<Doc> {
+    fn default() -> Self {
+        Self {
+            loaded_source: None,
+            load_gate: LoadGate::default(),
+            entries: Vec::new(),
+            filter_cache: None,
+            source_label: String::new(),
+            dirty: false,
+        }
+    }
+}
+
+impl<Doc: EntryDoc> EntryPane<Doc> {
+    pub fn refresh_dirty(&mut self) {
+        self.dirty = self.entries.iter().any(|e| e.cached_dirty);
+    }
+    /// A typed edit landed on entry `selected`: recompute
+    /// its dirty flag, the pane flag, and drop the filter
+    /// cache (search haystacks may have changed).
+    pub fn mark_changed(&mut self, selected: usize) {
+        if let Some(entry) = self.entries.get_mut(selected) {
+            entry.recompute_dirty();
+        }
+        self.refresh_dirty();
+        self.filter_cache = None;
+    }
+    /// Fingerprint of the dirty state a load would discard
+    /// (dirty entries + the shared raw detail), captured
+    /// when the user confirms the discard: the landing load
+    /// applies only if this still matches, so edits made
+    /// while loading are kept. `None` = nothing dirty.
+    pub fn dirty_fingerprint(&self, prefix: &str, files: &FilesState) -> Option<String> {
+        let mut parts: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.cached_dirty)
+            .map(|e| format!("{prefix}:\0{}", e.collected.serialize_doc()))
+            .collect();
+        if let Some(detail) = files.dirty_fingerprint() {
+            parts.push(detail);
+        }
+        (!parts.is_empty()).then(|| parts.join("\0"))
+    }
+}
+
 /// Outcome of a Materials/ADB entry save, for the caller's
 /// toast + dirty refresh (the two pages' save/save-as were
 /// twins differing only in wording and dialog filter).
@@ -616,42 +679,29 @@ pub fn page_source_path(
 
 #[derive(Default)]
 pub struct MaterialsState {
-    pub loaded_source: Option<PageSource>,
-    pub load_gate: LoadGate<PageSource>,
-    pub entries: Vec<MaterialEntryState>,
+    pub pane: EntryPane<modforge_core::material::CollectedMaterial>,
     /// 0 = root material, 1.. = sub-materials.
     pub material_index: usize,
-    pub filter_cache: Option<(String, IndexRows)>,
-    pub source_label: String,
     pub new_attr_name: String,
     pub new_attr_value: String,
     pub new_param_name: String,
     pub new_param_value: String,
-    /// Cached dirty flag (serializing every entry per frame to
-    /// derive it would tax the frame at base-game scale).
-    pub dirty: bool,
 }
 
-impl MaterialsState {
-    pub fn refresh_dirty(&mut self) {
-        self.dirty = self.entries.iter().any(|e| e.cached_dirty);
+impl std::ops::Deref for MaterialsState {
+    type Target = EntryPane<modforge_core::material::CollectedMaterial>;
+    fn deref(&self) -> &Self::Target {
+        &self.pane
     }
-    /// Fingerprint of the dirty state a load would discard
-    /// (dirty entries + the shared raw detail), captured
-    /// when the user confirms the discard: the landing load
-    /// applies only if this still matches, so edits made
-    /// while loading are kept. `None` = nothing dirty.
+}
+impl std::ops::DerefMut for MaterialsState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.pane
+    }
+}
+impl MaterialsState {
     pub fn dirty_fingerprint(&self, files: &FilesState) -> Option<String> {
-        let mut parts: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|e| e.cached_dirty)
-            .map(|e| format!("material:\0{}", e.collected.serialize_doc()))
-            .collect();
-        if let Some(detail) = files.dirty_fingerprint() {
-            parts.push(detail);
-        }
-        (!parts.is_empty()).then(|| parts.join("\0"))
+        self.pane.dirty_fingerprint("material", files)
     }
 }
 
@@ -968,34 +1018,27 @@ impl FilesState {
 
 #[derive(Default)]
 pub struct AdbState {
-    pub loaded_source: Option<PageSource>,
-    pub load_gate: LoadGate<PageSource>,
-    pub entries: Vec<AdbEntryState>,
-    pub filter_cache: Option<(String, IndexRows)>,
-    pub source_label: String,
+    pub pane: EntryPane<modforge_core::adb::CollectedAdb>,
     pub new_attr_name: String,
     pub new_attr_value: String,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
-    pub dirty: bool,
 }
 
-impl AdbState {
-    pub fn refresh_dirty(&mut self) {
-        self.dirty = self.entries.iter().any(|e| e.cached_dirty);
+impl std::ops::Deref for AdbState {
+    type Target = EntryPane<modforge_core::adb::CollectedAdb>;
+    fn deref(&self) -> &Self::Target {
+        &self.pane
     }
-    /// See `MaterialsState::dirty_fingerprint`.
+}
+impl std::ops::DerefMut for AdbState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.pane
+    }
+}
+impl AdbState {
     pub fn dirty_fingerprint(&self, files: &FilesState) -> Option<String> {
-        let mut parts: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|e| e.cached_dirty)
-            .map(|e| format!("adb:\0{}", e.collected.serialize_doc()))
-            .collect();
-        if let Some(detail) = files.dirty_fingerprint() {
-            parts.push(detail);
-        }
-        (!parts.is_empty()).then(|| parts.join("\0"))
+        self.pane.dirty_fingerprint("adb", files)
     }
 }
 

@@ -6,10 +6,8 @@
 //! source loads nothing, the Load button (or Settings) does.
 
 use super::{
-    attr_rows, detail_column_ui, ensure_filtered, kind_controls, kind_count, kind_status_line,
-    list_column_ui, list_selectable, list_width, load_prompt, loading_prompt, mod_folder,
-    muted_label, muted_small, vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg,
-    PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    attr_rows, mod_folder, muted_label, muted_small, warning_line, App, BrowserKind, EntryDoc as _,
+    JobMsg, PathBuf, PendingFileWrite, ACCENT, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
@@ -399,182 +397,80 @@ fn variant_ui(
     changed
 }
 
+struct AdbKind;
+
+impl super::entry_page::EntryKind for AdbKind {
+    type Doc = modforge_core::adb::CollectedAdb;
+    const KIND: BrowserKind = BrowserKind::Adb;
+    const TOOLBAR: super::KindToolbar<'static> = super::KindToolbar {
+        selector_id: "adb_mod",
+        search_hint: "filter path/group/animation",
+        search_width: 260.0,
+        search_id: "adb_search",
+        file_filter: ("Animation databases", &["pak", "adb", "zip"]),
+    };
+    const LIST_ID: &'static str = "adb_list";
+    const DETAIL_ID: &'static str = "adb_detail_scroll";
+    const NOUN: &'static str = ".adb files";
+    const LOAD_LABEL: &'static str = "Load adb";
+    const EMPTY_DETAIL: &'static str = "Select an .adb file to inspect it.";
+    const COPY_DONE: &'static str = "ADB XML copied.";
+    const RAW_DIRTY_WARN: &'static str =
+        "Unsaved raw XML edits for this .adb — save or discard them first.";
+    const PAK_WARN: &'static str = "This .adb is inside a pak — use Save as… or Clone into mod.";
+    const SAVE_AS_FILTER: (&'static str, &'static [&'static str]) =
+        ("Animation database", &["adb"]);
+    const SAVE_AS_DEFAULT_NAME: &'static str = "database.adb";
+    const FINGERPRINT_PREFIX: &'static str = "adb";
+    const RAW_ACTIONS: super::RawActions = super::RawActions::ExtractCopyOnly;
+
+    fn pane(app: &App) -> &super::EntryPane<Self::Doc> {
+        &app.adb.pane
+    }
+    fn pane_mut(app: &mut App) -> &mut super::EntryPane<Self::Doc> {
+        &mut app.adb.pane
+    }
+    fn badge(entry: &super::EntryState<Self::Doc>) -> Option<String> {
+        Some(format!("{} frag", entry.collected.db.fragment_count()))
+    }
+    fn collect(path: &std::path::Path) -> (Vec<super::EntryState<Self::Doc>>, usize) {
+        let (entries, skipped) = modforge_core::adb::collect_adbs(path);
+        (
+            entries.into_iter().map(super::AdbEntryState::new).collect(),
+            skipped,
+        )
+    }
+    fn loaded_msg(
+        token: super::LoadToken<super::PageSource>,
+        label: String,
+        entries: Vec<super::EntryState<Self::Doc>>,
+        skipped: usize,
+        discard_fingerprint: Option<String>,
+    ) -> JobMsg {
+        JobMsg::AdbLoaded(token, label, entries, skipped, discard_fingerprint)
+    }
+    fn pending_discard(path: PathBuf, label: String) -> crate::app::PendingDiscard {
+        crate::app::PendingDiscard::LoadAdb(path, label)
+    }
+    fn detail(app: &mut App, ui: &mut egui::Ui, height: f32) {
+        app.adb_detail(ui, height);
+    }
+}
+
 impl App {
     pub(super) fn adb_page(&mut self, ui: &mut egui::Ui) {
-        let key = self.list_keyboard(ui, BrowserKind::Adb);
-        kind_controls(ui, |ui| {
-            let mods: &[modforge_core::model::ModData] =
-                self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-            let labels = super::ModSelectorLabels {
-                mod_label: self.t("ui_mod"),
-                base_game: self.t("ui_base_game"),
-                not_found: self.t("ui_mods_not_Found"),
-            };
-            let list = &mut self.browser.kinds[BrowserKind::Adb].list;
-            let open = super::kind_toolbar(
-                ui,
-                mods,
-                &labels,
-                &mut list.pointed,
-                &mut list.pending_source,
-                &mut list.search,
-                &super::KindToolbar {
-                    selector_id: "adb_mod",
-                    search_hint: "filter path/group/animation",
-                    search_width: 260.0,
-                    search_id: "adb_search",
-                    file_filter: ("Animation databases", &["pak", "adb", "zip"]),
-                },
-            );
-            let selected = self.selected_index(BrowserKind::Adb);
-            let can_save = selected
-                .and_then(|i| self.adb.entries.get(i))
-                .is_some_and(|e| e.collected.loose.is_some() && e.dirty());
-            if ui
-                .add_enabled(can_save, egui::Button::new("Save"))
-                .clicked()
-            {
-                self.save_adb();
-            }
-            if ui
-                .add_enabled(selected.is_some(), egui::Button::new("Save as…"))
-                .clicked()
-            {
-                self.save_adb_as();
-            }
-            if ui
-                .add_enabled(selected.is_some(), egui::Button::new("Copy XML"))
-                .clicked()
-                && let Some(entry) = selected.and_then(|i| self.adb.entries.get(i))
-            {
-                ui.ctx().copy_text(entry.collected.db.serialize());
-                self.success("ADB XML copied.".to_owned());
-            }
-            if let Some(path) = open {
-                let label = path.display().to_string();
-                self.load_adb_from(path, label);
-            }
-        });
-        ensure_filtered(
-            &mut self.adb.filter_cache,
-            &self.browser.kinds[BrowserKind::Adb].list.search,
-            &self.adb.entries,
-            super::EntryState::matches_search,
-        );
+        super::entry_page::entry_page::<AdbKind>(self, ui);
+    }
 
-        let list_height = self.browser_list_height();
-        let indices: super::IndexRows = self
-            .adb
-            .filter_cache
-            .as_ref()
-            .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
-        let loaded = self.kind_load_state(BrowserKind::Adb).is_loaded();
-        let pointed = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
-        let status = if loaded {
-            let label = if self.adb.source_label.is_empty() {
-                self.source_label_for(&pointed)
-            } else {
-                self.adb.source_label.clone()
-            };
-            format!(
-                "{} — {}{}",
-                label,
-                kind_count(indices.len(), self.adb.entries.len(), ".adb files"),
-                if self.adb.dirty {
-                    " · unsaved changes"
-                } else {
-                    ""
-                }
-            )
-        } else {
-            self.not_loaded_status(&pointed, self.adb.loaded_source.as_ref())
-        };
-        kind_status_line(ui, Some((status.as_str(), MUTED)));
-        let (mut select, enter) = if loaded {
-            let selected = self.selected_index(BrowserKind::Adb);
-            self.list_key_step(key, &indices, selected, "adb_list", 24.0, list_height)
-        } else {
-            (None, false)
-        };
-        let keyboard_select = select.is_some();
-        let mut load_clicked = false;
-        let scroll = self.take_list_scroll("adb_list");
-        let mut visible = 0..0;
-        ui.horizontal_top(|ui| {
-            let list_width = list_width(ui);
-            list_column_ui(ui, list_width, |ui| {
-                let entries = &self.adb.entries;
-                let selected = self.selected_index(BrowserKind::Adb);
-                let indices: &[usize] = &indices;
-                if !self.kind_load_state(BrowserKind::Adb).is_loaded() {
-                    if self.adb.load_gate.is_loading() || self.busy.is_some() {
-                        loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
-                    } else if load_prompt(ui, "Load adb", LOAD_NOTE) {
-                        load_clicked = true;
-                    }
-                } else if indices.is_empty() {
-                    self.empty_list_label(ui, self.adb.entries.len(), ".adb files");
-                }
-                let row_count = if self.kind_load_state(BrowserKind::Adb).is_loaded() {
-                    indices.len()
-                } else {
-                    0
-                };
-                let mut area = vscroll_min("adb_list", 320.0, list_height);
-                if let Some(offset) = scroll {
-                    area = area.vertical_scroll_offset(offset);
-                }
-                area.show_rows(ui, 24.0, row_count, |ui, range| {
-                    visible = range.clone();
-                    for &idx in &indices[range] {
-                        let entry = &entries[idx];
-                        ui.horizontal(|ui| {
-                            let full = &entry.collected.inner;
-                            if list_selectable(ui, selected == Some(idx), full, list_width - 90.0)
-                                .on_hover_text(full.as_str())
-                                .clicked()
-                            {
-                                select = Some(idx);
-                            }
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} frag",
-                                    entry.collected.db.fragment_count()
-                                ))
-                                .color(MUTED)
-                                .size(11.0),
-                            );
-                            if entry.dirty() {
-                                ui.label(egui::RichText::new("●").color(WARNING).size(11.0));
-                            }
-                        });
-                    }
-                });
-            });
-            ui.separator();
-            detail_column_ui(ui, "adb_detail_scroll", |ui| {
-                if self.kind_load_state(BrowserKind::Adb).is_loaded() {
-                    self.adb_detail(ui, list_height);
-                } else {
-                    muted_label(ui, "Select an .adb file to inspect it.");
-                }
-            });
-        });
-        self.note_list_visible("adb_list", visible);
-        if load_clicked {
-            let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
-            self.load_adb_source(&source);
-        }
-        if let Some(idx) = select {
-            self.select_kind_entry(BrowserKind::Adb, idx);
-            if !keyboard_select {
-                self.record_nav();
-            }
-        }
-        if enter && self.selected_index(BrowserKind::Adb).is_some() {
-            let expanded = self.browser.kinds[BrowserKind::Adb].raw_expanded;
-            self.browser.kinds[BrowserKind::Adb].raw_expanded = !expanded;
-        }
+    pub fn load_adb_source(&mut self, source: &super::PageSource) {
+        <AdbKind as super::entry_page::EntryKind>::load_source(self, source);
+    }
+    pub fn load_adb_from(&mut self, path: PathBuf, label: String) {
+        <AdbKind as super::entry_page::EntryKind>::load_from(self, path, label);
+    }
+    /// Ctrl+S / Save button: write the selected loose .adb.
+    pub fn save_adb(&mut self) {
+        <AdbKind as super::entry_page::EntryKind>::save(self);
     }
 
     fn adb_detail(&mut self, ui: &mut egui::Ui, height: f32) {
@@ -826,144 +722,10 @@ impl App {
             }
         }
         if changed {
-            if let Some(entry) = self.adb.entries.get_mut(selected) {
-                entry.recompute_dirty();
-            }
-            self.adb.refresh_dirty();
-            self.adb.filter_cache = None;
+            self.adb.mark_changed(selected);
         }
-        // Raw section: the .adb as a plain file under the
-        // typed form. Extract/copy/save-as only — clone
-        // stays the typed row above (edited bytes, Data/
-        // prefix stripped).
-        if let Some(entry) = self.adb.entries.get(selected) {
-            let c = &entry.collected;
-            let file = c.indexed_file();
-            let typed_dirty = entry.dirty();
-            self.raw_section_ui(
-                ui,
-                super::RawSection {
-                    kind: BrowserKind::Adb,
-                    height,
-                    hex_only: false,
-                    actions: super::RawActions::ExtractCopyOnly,
-                    typed_dirty,
-                },
-                &file,
-            );
-        }
-    }
-
-    /// Load .adb files for the selector source: base game
-    /// Data, or the selected mod's folder (loose + its paks).
-    pub fn load_adb_source(&mut self, source: &super::PageSource) {
-        self.browser.kinds[BrowserKind::Adb].list.pending_source = Some(source.clone());
-        if let Some((path, label)) = self.resolve_load_source(source) {
-            self.load_adb_from(path, label);
-        }
-    }
-
-    pub fn load_adb_from(&mut self, path: PathBuf, label: String) {
-        let list = &mut self.browser.kinds[BrowserKind::Adb].list;
-        super::take_pending_source(
-            &mut list.pending_source,
-            &mut list.pointed,
-            self.adb.dirty,
-            self.discard_confirmed,
-        );
-        if (self.adb.dirty || self.files.dirty()) && !self.discard_confirmed {
-            self.confirm_discard(crate::app::PendingDiscard::LoadAdb(path, label));
-            return;
-        }
-        // loaded_source is set when the result lands (payload
-        // carries the source): marking it here stranded the
-        // page loaded-but-empty when spawn was busy-refused.
-        let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
-        let discard_fingerprint = if self.discard_confirmed {
-            self.adb.dirty_fingerprint(&self.files)
-        } else {
-            None
-        };
-        crate::jobs::spawn_gated!(self, self.adb.load_gate, source, |token, tx| {
-            let (entries, skipped) = modforge_core::adb::collect_adbs(&path);
-            let entries = entries.into_iter().map(super::AdbEntryState::new).collect();
-            let _ = tx.send(JobMsg::AdbLoaded(
-                token,
-                label,
-                entries,
-                skipped,
-                discard_fingerprint,
-            ));
-        });
-    }
-
-    /// Ctrl+S / Save button: write the selected loose .adb.
-    pub fn save_adb(&mut self) {
-        let Some(selected) = self.selected_index(BrowserKind::Adb) else {
-            return;
-        };
-        if let Some(entry) = self.adb.entries.get(selected) {
-            let c = &entry.collected;
-            let file = c.indexed_file();
-            if self.raw_dirty_for(&file) {
-                self.warn(
-                    "Unsaved raw XML edits for this .adb — save or discard them first.".to_owned(),
-                );
-                return;
-            }
-        }
-        let Some(entry) = self.adb.entries.get_mut(selected) else {
-            return;
-        };
-        match entry.save_loose() {
-            super::EntrySave::Idle => {}
-            super::EntrySave::PakOnly => {
-                self.warn("This .adb is inside a pak — use Save as… or Clone into mod.".to_owned());
-            }
-            super::EntrySave::Saved { path, lossy } => {
-                self.adb.refresh_dirty();
-                self.invalidate_previews();
-                self.success(super::EntrySave::saved_message(&path, &lossy));
-            }
-            super::EntrySave::Failed(path, e) => {
-                self.error(format!("Cannot save {}: {e}", path.display()));
-            }
-        }
-    }
-
-    fn save_adb_as(&mut self) {
-        let Some(selected) = self.selected_index(BrowserKind::Adb) else {
-            return;
-        };
-        let Some(entry) = self.adb.entries.get_mut(selected) else {
-            return;
-        };
-        let file_name = entry
-            .collected
-            .inner_path()
-            .rsplit('/')
-            .next()
-            .unwrap_or("database.adb")
-            .to_owned();
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Animation database", &["adb"])
-            .set_file_name(&file_name)
-            .save_file()
-        else {
-            return;
-        };
-        // Unedited: raw bytes verbatim (EntryState::save_as).
-        match entry.save_as(path) {
-            super::EntrySave::Saved { path, lossy } => {
-                self.adb.refresh_dirty();
-                self.invalidate_previews();
-                self.success(super::EntrySave::saved_message(&path, &lossy));
-            }
-            super::EntrySave::Failed(path, e) => {
-                self.error(format!("Cannot save {}: {e}", path.display()));
-            }
-            super::EntrySave::Idle | super::EntrySave::PakOnly => {}
-        }
+        // Raw section under the typed form.
+        <AdbKind as super::entry_page::EntryKind>::raw_section(self, ui, height, selected);
     }
 
     fn clone_selected_adb(&mut self) {

@@ -4,10 +4,8 @@
 //! files save in place (Ctrl+S).
 
 use super::{
-    attr_rows, detail_column_ui, ensure_filtered, kind_controls, kind_count, kind_status_line,
-    list_column_ui, list_selectable, list_width, load_prompt, loading_prompt, muted_label,
-    muted_small, vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg, PathBuf,
-    ACCENT, LOAD_NOTE, MUTED, WARNING,
+    attr_rows, muted_label, muted_small, warning_line, App, BrowserKind, EntryDoc as _, JobMsg,
+    PathBuf, ACCENT, WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 use modforge_core::pak::Collected as _;
@@ -16,190 +14,85 @@ fn material_mut(file: &mut MaterialFile, index: usize) -> Option<&mut Material> 
     file.material_mut(index)
 }
 
+struct MaterialsKind;
+
+impl super::entry_page::EntryKind for MaterialsKind {
+    type Doc = modforge_core::material::CollectedMaterial;
+    const KIND: BrowserKind = BrowserKind::Materials;
+    const TOOLBAR: super::KindToolbar<'static> = super::KindToolbar {
+        selector_id: "materials_mod",
+        search_hint: "filter path/shader/surface/texture",
+        search_width: 260.0,
+        search_id: "materials_search",
+        file_filter: ("Materials", &["pak", "mtl", "zip"]),
+    };
+    const LIST_ID: &'static str = "materials_list";
+    const DETAIL_ID: &'static str = "materials_detail_scroll";
+    const NOUN: &'static str = "materials";
+    const LOAD_LABEL: &'static str = "Load materials";
+    const EMPTY_DETAIL: &'static str = "Select a material to inspect it.";
+    const COPY_DONE: &'static str = "Material XML copied.";
+    const RAW_DIRTY_WARN: &'static str =
+        "Unsaved raw XML edits for this material — save or discard them first.";
+    const PAK_WARN: &'static str = "This material is inside a pak — use Save as… for a loose copy.";
+    const SAVE_AS_FILTER: (&'static str, &'static [&'static str]) = ("Material", &["mtl"]);
+    const SAVE_AS_DEFAULT_NAME: &'static str = "material.mtl";
+    const FINGERPRINT_PREFIX: &'static str = "material";
+    const RAW_ACTIONS: super::RawActions = super::RawActions::Full;
+
+    fn pane(app: &App) -> &super::EntryPane<Self::Doc> {
+        &app.materials.pane
+    }
+    fn pane_mut(app: &mut App) -> &mut super::EntryPane<Self::Doc> {
+        &mut app.materials.pane
+    }
+    fn badge(entry: &super::EntryState<Self::Doc>) -> Option<String> {
+        entry.collected.file.root.shader().map(str::to_owned)
+    }
+    fn collect(path: &std::path::Path) -> (Vec<super::EntryState<Self::Doc>>, usize) {
+        let (entries, skipped) = modforge_core::material::collect_materials(path);
+        (
+            entries
+                .into_iter()
+                .map(super::MaterialEntryState::new)
+                .collect(),
+            skipped,
+        )
+    }
+    fn loaded_msg(
+        token: super::LoadToken<super::PageSource>,
+        label: String,
+        entries: Vec<super::EntryState<Self::Doc>>,
+        skipped: usize,
+        discard_fingerprint: Option<String>,
+    ) -> JobMsg {
+        JobMsg::MaterialsLoaded(token, label, entries, skipped, discard_fingerprint)
+    }
+    fn pending_discard(path: PathBuf, label: String) -> crate::app::PendingDiscard {
+        crate::app::PendingDiscard::LoadMaterials(path, label)
+    }
+    fn detail(app: &mut App, ui: &mut egui::Ui, height: f32) {
+        app.material_detail(ui, height);
+    }
+    fn on_select(app: &mut App) {
+        app.materials.material_index = 0;
+    }
+}
+
 impl App {
     pub(super) fn materials_page(&mut self, ui: &mut egui::Ui) {
-        let key = self.list_keyboard(ui, BrowserKind::Materials);
-        kind_controls(ui, |ui| {
-            let mods: &[modforge_core::model::ModData] =
-                self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-            let labels = super::ModSelectorLabels {
-                mod_label: self.t("ui_mod"),
-                base_game: self.t("ui_base_game"),
-                not_found: self.t("ui_mods_not_Found"),
-            };
-            let list = &mut self.browser.kinds[BrowserKind::Materials].list;
-            let open = super::kind_toolbar(
-                ui,
-                mods,
-                &labels,
-                &mut list.pointed,
-                &mut list.pending_source,
-                &mut list.search,
-                &super::KindToolbar {
-                    selector_id: "materials_mod",
-                    search_hint: "filter path/shader/surface/texture",
-                    search_width: 260.0,
-                    search_id: "materials_search",
-                    file_filter: ("Materials", &["pak", "mtl", "zip"]),
-                },
-            );
-            let selected = self.selected_index(BrowserKind::Materials);
-            let can_save = selected
-                .and_then(|i| self.materials.entries.get(i))
-                .is_some_and(|e| e.collected.loose.is_some() && e.dirty());
-            if ui
-                .add_enabled(can_save, egui::Button::new("Save"))
-                .clicked()
-            {
-                self.save_material();
-            }
-            if ui
-                .add_enabled(selected.is_some(), egui::Button::new("Save as…"))
-                .clicked()
-            {
-                self.save_material_as();
-            }
-            if ui
-                .add_enabled(selected.is_some(), egui::Button::new("Copy XML"))
-                .clicked()
-                && let Some(entry) = selected.and_then(|i| self.materials.entries.get(i))
-            {
-                ui.ctx().copy_text(entry.collected.file.serialize());
-                self.success("Material XML copied.".to_owned());
-            }
-            if let Some(path) = open {
-                let label = path.display().to_string();
-                self.load_materials_from(path, label);
-            }
-        });
-        ensure_filtered(
-            &mut self.materials.filter_cache,
-            &self.browser.kinds[BrowserKind::Materials].list.search,
-            &self.materials.entries,
-            super::EntryState::matches_search,
-        );
+        super::entry_page::entry_page::<MaterialsKind>(self, ui);
+    }
 
-        let list_height = self.browser_list_height();
-        let indices: super::IndexRows = self
-            .materials
-            .filter_cache
-            .as_ref()
-            .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
-        let loaded = self.kind_load_state(BrowserKind::Materials).is_loaded();
-        let pointed = self.browser.kinds[BrowserKind::Materials]
-            .list
-            .pointed
-            .clone();
-        let status = if loaded {
-            let label = if self.materials.source_label.is_empty() {
-                self.source_label_for(&pointed)
-            } else {
-                self.materials.source_label.clone()
-            };
-            format!(
-                "{} — {}{}",
-                label,
-                kind_count(indices.len(), self.materials.entries.len(), "materials"),
-                if self.materials.dirty {
-                    " · unsaved changes"
-                } else {
-                    ""
-                }
-            )
-        } else {
-            self.not_loaded_status(&pointed, self.materials.loaded_source.as_ref())
-        };
-        kind_status_line(ui, Some((status.as_str(), MUTED)));
-        let (mut select, enter) = if loaded {
-            let selected = self.selected_index(BrowserKind::Materials);
-            self.list_key_step(key, &indices, selected, "materials_list", 24.0, list_height)
-        } else {
-            (None, false)
-        };
-        let keyboard_select = select.is_some();
-        let mut load_clicked = false;
-        let scroll = self.take_list_scroll("materials_list");
-        let mut visible = 0..0;
-        ui.horizontal_top(|ui| {
-            // Same two-column layout as Items: list ~42% of the
-            // page, detail fills the rest. The old fixed 400px
-            // list + shrink-wrapped detail jumped around with
-            // label lengths and squeezed fields to a few chars.
-            let list_width = list_width(ui);
-            list_column_ui(ui, list_width, |ui| {
-                let entries = &self.materials.entries;
-                let selected = self.selected_index(BrowserKind::Materials);
-                let indices: &[usize] = &indices;
-                if !self.kind_load_state(BrowserKind::Materials).is_loaded() {
-                    if self.materials.load_gate.is_loading() || self.busy.is_some() {
-                        loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
-                    } else if load_prompt(ui, "Load materials", LOAD_NOTE) {
-                        load_clicked = true;
-                    }
-                } else if indices.is_empty() {
-                    self.empty_list_label(ui, self.materials.entries.len(), "materials");
-                }
-                let row_count = if self.kind_load_state(BrowserKind::Materials).is_loaded() {
-                    indices.len()
-                } else {
-                    0
-                };
-                let mut area = vscroll_min("materials_list", 320.0, list_height);
-                if let Some(offset) = scroll {
-                    area = area.vertical_scroll_offset(offset);
-                }
-                area.show_rows(ui, 24.0, row_count, |ui, range| {
-                    visible = range.clone();
-                    for &idx in &indices[range] {
-                        let entry = &entries[idx];
-                        ui.horizontal(|ui| {
-                            let full = &entry.collected.inner;
-                            if list_selectable(ui, selected == Some(idx), full, list_width - 90.0)
-                                .on_hover_text(full.as_str())
-                                .clicked()
-                            {
-                                select = Some(idx);
-                            }
-                            if let Some(shader) = entry.collected.file.root.shader() {
-                                ui.label(egui::RichText::new(shader).color(MUTED).size(11.0));
-                            }
-                            if entry.dirty() {
-                                ui.label(egui::RichText::new("●").color(WARNING).size(11.0));
-                            }
-                        });
-                    }
-                });
-            });
-            ui.separator();
-            detail_column_ui(ui, "materials_detail_scroll", |ui| {
-                if self.kind_load_state(BrowserKind::Materials).is_loaded() {
-                    self.material_detail(ui, list_height);
-                } else {
-                    muted_label(ui, "Select a material to inspect it.");
-                }
-            });
-        });
-        self.note_list_visible("materials_list", visible);
-        if load_clicked {
-            let source = self.browser.kinds[BrowserKind::Materials]
-                .list
-                .pointed
-                .clone();
-            self.load_materials_source(&source);
-        }
-        if let Some(idx) = select {
-            self.select_kind_entry(BrowserKind::Materials, idx);
-            self.materials.material_index = 0;
-            if !keyboard_select {
-                self.record_nav();
-            }
-        }
-        if enter && self.selected_index(BrowserKind::Materials).is_some() {
-            // Enter toggles the raw section (the typed
-            // editor is already the detail pane).
-            let expanded = self.browser.kinds[BrowserKind::Materials].raw_expanded;
-            self.browser.kinds[BrowserKind::Materials].raw_expanded = !expanded;
-        }
+    pub fn load_materials_source(&mut self, source: &super::PageSource) {
+        <MaterialsKind as super::entry_page::EntryKind>::load_source(self, source);
+    }
+    pub fn load_materials_from(&mut self, path: PathBuf, label: String) {
+        <MaterialsKind as super::entry_page::EntryKind>::load_from(self, path, label);
+    }
+    /// Ctrl+S / Save button: write the selected loose material.
+    pub fn save_material(&mut self) {
+        <MaterialsKind as super::entry_page::EntryKind>::save(self);
     }
 
     fn material_detail(&mut self, ui: &mut egui::Ui, height: f32) {
@@ -406,153 +299,9 @@ impl App {
             self.goto_relation(&super::AttrLink::Texture(file));
         }
         if changed {
-            if let Some(entry) = self.materials.entries.get_mut(selected) {
-                entry.recompute_dirty();
-            }
-            self.materials.refresh_dirty();
-            self.materials.filter_cache = None;
+            self.materials.mark_changed(selected);
         }
-        // Raw section: the .mtl as a plain file (XML tree /
-        // text / hex, clone/extract/copy path) under the
-        // typed form — same list, selection and search.
-        if let Some(entry) = self.materials.entries.get(selected) {
-            let c = &entry.collected;
-            let file = c.indexed_file();
-            let typed_dirty = entry.dirty();
-            self.raw_section_ui(
-                ui,
-                super::RawSection {
-                    kind: BrowserKind::Materials,
-                    height,
-                    hex_only: false,
-                    actions: super::RawActions::Full,
-                    typed_dirty,
-                },
-                &file,
-            );
-        }
-    }
-
-    /// Load materials for the mod-selector source: base game
-    /// Data, or the selected mod's folder (loose + its paks).
-    pub fn load_materials_source(&mut self, source: &super::PageSource) {
-        self.browser.kinds[BrowserKind::Materials]
-            .list
-            .pending_source = Some(source.clone());
-        if let Some((path, label)) = self.resolve_load_source(source) {
-            self.load_materials_from(path, label);
-        }
-    }
-
-    pub fn load_materials_from(&mut self, path: PathBuf, label: String) {
-        let list = &mut self.browser.kinds[BrowserKind::Materials].list;
-        super::take_pending_source(
-            &mut list.pending_source,
-            &mut list.pointed,
-            self.materials.dirty,
-            self.discard_confirmed,
-        );
-        if (self.materials.dirty || self.files.dirty()) && !self.discard_confirmed {
-            self.confirm_discard(crate::app::PendingDiscard::LoadMaterials(path, label));
-            return;
-        }
-        // loaded_source is set when the result lands (payload
-        // carries the source): marking it here stranded the
-        // page loaded-but-empty when spawn was busy-refused.
-        let source = self.browser.kinds[BrowserKind::Materials]
-            .list
-            .pointed
-            .clone();
-        let discard_fingerprint = if self.discard_confirmed {
-            self.materials.dirty_fingerprint(&self.files)
-        } else {
-            None
-        };
-        crate::jobs::spawn_gated!(self, self.materials.load_gate, source, |token, tx| {
-            let (entries, skipped) = modforge_core::material::collect_materials(&path);
-            // Search haystacks built here, not on the UI thread.
-            let entries = entries
-                .into_iter()
-                .map(super::MaterialEntryState::new)
-                .collect();
-            let _ = tx.send(JobMsg::MaterialsLoaded(
-                token,
-                label,
-                entries,
-                skipped,
-                discard_fingerprint,
-            ));
-        });
-    }
-
-    /// Ctrl+S / Save button: write the selected loose material.
-    pub fn save_material(&mut self) {
-        let Some(selected) = self.selected_index(BrowserKind::Materials) else {
-            return;
-        };
-        if let Some(entry) = self.materials.entries.get(selected) {
-            let c = &entry.collected;
-            let file = c.indexed_file();
-            if self.raw_dirty_for(&file) {
-                self.warn(
-                    "Unsaved raw XML edits for this material — save or discard them first."
-                        .to_owned(),
-                );
-                return;
-            }
-        }
-        let Some(entry) = self.materials.entries.get_mut(selected) else {
-            return;
-        };
-        match entry.save_loose() {
-            super::EntrySave::Idle => {}
-            super::EntrySave::PakOnly => {
-                self.warn(
-                    "This material is inside a pak — use Save as… for a loose copy.".to_owned(),
-                );
-            }
-            super::EntrySave::Saved { path, lossy } => {
-                self.materials.refresh_dirty();
-                self.invalidate_previews();
-                self.success(super::EntrySave::saved_message(&path, &lossy));
-            }
-            super::EntrySave::Failed(path, e) => {
-                self.error(format!("Cannot save {}: {e}", path.display()));
-            }
-        }
-    }
-
-    pub(super) fn save_material_as(&mut self) {
-        let Some(selected) = self.selected_index(BrowserKind::Materials) else {
-            return;
-        };
-        let Some(entry) = self.materials.entries.get_mut(selected) else {
-            return;
-        };
-        let file_name = entry
-            .collected
-            .inner_path()
-            .rsplit('/')
-            .next()
-            .unwrap_or("material.mtl")
-            .to_owned();
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Material", &["mtl"])
-            .set_file_name(&file_name)
-            .save_file()
-        else {
-            return;
-        };
-        match entry.save_as(path) {
-            super::EntrySave::Saved { path, lossy } => {
-                self.materials.refresh_dirty();
-                self.invalidate_previews();
-                self.success(super::EntrySave::saved_message(&path, &lossy));
-            }
-            super::EntrySave::Failed(path, e) => {
-                self.error(format!("Cannot save {}: {e}", path.display()));
-            }
-            super::EntrySave::Idle | super::EntrySave::PakOnly => {}
-        }
+        // Raw section under the typed form.
+        <MaterialsKind as super::entry_page::EntryKind>::raw_section(self, ui, height, selected);
     }
 }

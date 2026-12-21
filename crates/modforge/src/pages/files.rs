@@ -8,11 +8,11 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_rows, detail_column_ui, kind_controls, kind_count, kind_status_line, list_column_ui,
-    list_selectable, list_width, load_prompt, loading_placeholder, loading_prompt, mod_folder,
-    muted_label, muted_small, pick_folder, search_field, truncated_label, vscroll_min,
-    warning_line, App, BrowserKind, FileDetail, FilePreview, FilesTarget, JobMsg, PageSource,
-    PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    attr_rows, detail_column_ui, kind_count, kind_status_line, list_column_ui, list_selectable,
+    list_width, loading_placeholder, mod_folder, muted_label, muted_small, pick_folder,
+    search_field, truncated_label, vscroll_rows, warning_line, App, BrowserKind, FileDetail,
+    FilePreview, FilesTarget, JobMsg, PageSource, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE,
+    MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -108,42 +108,30 @@ impl App {
         textures: bool,
     ) {
         let key = self.list_keyboard(ui, kind);
-        kind_controls(ui, |ui| {
-            let mods: &[modforge_core::model::ModData] =
-                self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-            let labels = super::ModSelectorLabels {
-                mod_label: self.t("ui_mod"),
-                base_game: self.t("ui_base_game"),
-                not_found: self.t("ui_mods_not_Found"),
-            };
-            let list = &mut self.browser.kinds[kind].list;
-            let open = super::kind_toolbar(
-                ui,
-                mods,
-                &labels,
-                &mut list.pointed,
-                &mut list.pending_source,
-                &mut list.search,
-                &super::KindToolbar {
-                    selector_id: "files_mod",
-                    search_hint: "filter path",
-                    search_width: 240.0,
-                    search_id: "files_search",
-                    file_filter: ("Files", &["pak", "zip"]),
-                },
-            );
-            search_field(
-                ui,
-                &mut list.type_filter,
-                "type/ext (xml, dds, Lua…)",
-                150.0,
-                None,
-            );
-            if let Some(path) = open {
-                let label = path.display().to_string();
-                self.load_files_from(target, kind, path, label);
-            }
-        });
+        let open = self.kind_toolbar_row(
+            ui,
+            kind,
+            &super::KindToolbar {
+                selector_id: "files_mod",
+                search_hint: "filter path",
+                search_width: 240.0,
+                search_id: "files_search",
+                file_filter: ("Files", &["pak", "zip"]),
+            },
+            |app, ui| {
+                search_field(
+                    ui,
+                    &mut app.browser.kinds[kind].list.type_filter,
+                    "type/ext (xml, dds, Lua…)",
+                    150.0,
+                    None,
+                );
+            },
+        );
+        if let Some(path) = open {
+            let label = path.display().to_string();
+            self.load_files_from(target, kind, path, label);
+        }
         // Filtered indices cached by (search, type filter).
         // The type subset is cached separately: with the
         // Textures preset ("dds,dds.*,tif,tiff") search keystrokes scan
@@ -208,7 +196,6 @@ impl App {
         let pointed = self.browser.kinds[kind].list.pointed.clone();
         let loaded = self.index_load_state(target, &pointed).is_loaded();
         let loading = self.files_state(target).load_gate.is_loading() || self.busy.is_some();
-        let loading_label = self.t("ui_loading");
         let noun = if textures { "textures" } else { "files" };
         let indices: super::IndexRows = self
             .files_state(target)
@@ -220,25 +207,14 @@ impl App {
             .type_cache
             .as_ref()
             .map_or(0, |(_, subset)| subset.len());
-        let status = if loaded {
-            let label = if self.files_state(target).source_label.is_empty() {
-                self.source_label_for(&pointed)
-            } else {
-                self.files_state(target).source_label.clone()
-            };
-            format!(
-                "{} — {}{}",
-                label,
-                kind_count(indices.len(), total, noun),
-                if self.files_state(target).dirty() {
-                    " · unsaved changes"
-                } else {
-                    ""
-                }
-            )
-        } else {
-            self.not_loaded_status(&pointed, self.files_state(target).loaded_source.as_ref())
-        };
+        let status = self.kind_status_text(
+            loaded,
+            &pointed,
+            &self.files_state(target).source_label,
+            self.files_state(target).loaded_source.as_ref(),
+            &kind_count(indices.len(), total, noun),
+            self.files_state(target).dirty(),
+        );
         kind_status_line(ui, Some((status.as_str(), MUTED)));
         let (mut select, enter) = if loaded {
             let selected = self.selected_index(kind);
@@ -260,61 +236,64 @@ impl App {
                 let entries = &state.entries;
                 let selected = self.selected_index(kind);
                 let indices: &[usize] = &indices;
-                if !loaded {
-                    if loading {
-                        loading_prompt(ui, &loading_label, LOAD_NOTE);
-                    } else if load_prompt(
-                        ui,
-                        if textures {
-                            "Load textures"
-                        } else {
-                            "Load files"
-                        },
-                        LOAD_NOTE,
-                    ) {
-                        load_clicked = true;
-                    }
-                } else if indices.is_empty() {
-                    self.empty_list_label(ui, total, noun);
+                if self.list_load_prompt(
+                    ui,
+                    loaded,
+                    loading,
+                    if textures {
+                        "Load textures"
+                    } else {
+                        "Load files"
+                    },
+                    LOAD_NOTE,
+                    indices.is_empty(),
+                    total,
+                    noun,
+                ) {
+                    load_clicked = true;
                 }
                 let row_count = if loaded { indices.len() } else { 0 };
-                let mut area = vscroll_min("files_list", 320.0, list_height);
-                if let Some(offset) = scroll {
-                    area = area.vertical_scroll_offset(offset);
-                }
-                area.show_rows(ui, 24.0, row_count, |ui, range| {
-                    visible = range.clone();
-                    for &idx in &indices[range] {
-                        let entry = &entries[idx];
-                        ui.horizontal(|ui| {
-                            let full = entry.location();
-                            if list_selectable(
-                                ui,
-                                selected == Some(idx),
-                                &entry.inner,
-                                list_width - 150.0,
-                            )
-                            .on_hover_text(full)
-                            .clicked()
-                            {
-                                select = Some(idx);
-                            }
-                            let source = format!(
-                                "{} · {}",
-                                entry.source,
-                                modforge_core::util::human_bytes(entry.size)
-                            );
-                            truncated_label(
-                                ui,
-                                &source,
-                                142.0,
-                                egui::FontId::proportional(11.0),
-                                MUTED,
-                            )
-                            .on_hover_text(source);
-                        });
-                    }
-                });
+                vscroll_rows(
+                    ui,
+                    "files_list",
+                    list_height,
+                    scroll,
+                    24.0,
+                    row_count,
+                    &mut visible,
+                    |ui, range| {
+                        for &idx in &indices[range] {
+                            let entry = &entries[idx];
+                            ui.horizontal(|ui| {
+                                let full = entry.location();
+                                if list_selectable(
+                                    ui,
+                                    selected == Some(idx),
+                                    &entry.inner,
+                                    list_width - 150.0,
+                                )
+                                .on_hover_text(full)
+                                .clicked()
+                                {
+                                    select = Some(idx);
+                                }
+                                let source = format!(
+                                    "{} · {}",
+                                    entry.source,
+                                    modforge_core::util::human_bytes(entry.size)
+                                );
+                                truncated_label(
+                                    ui,
+                                    &source,
+                                    142.0,
+                                    egui::FontId::proportional(11.0),
+                                    MUTED,
+                                )
+                                .on_hover_text(source);
+                            });
+                        }
+                    },
+                );
             });
             ui.separator();
             detail_column_ui(ui, "files_detail_scroll", |ui| {

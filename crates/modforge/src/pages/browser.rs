@@ -13,8 +13,8 @@
 //! separate; Textures here is browse/preview/clone/PNG.
 
 use super::{
-    list_key, muted_label, page_header_with_action, stepped_pos, App, BrowserKind, FilesTarget,
-    ListKey,
+    kind_controls, list_key, load_prompt, loading_prompt, muted_label, page_header_with_action,
+    stepped_pos, App, BrowserKind, FilesTarget, ListKey,
 };
 use crate::app::{GotoIdentity, LoadPolicy, PendingSelection, SelectionId};
 
@@ -209,6 +209,153 @@ impl App {
         muted_label(ui, self.tf(key, &[noun]));
     }
 
+    /// The kind toolbar row: source selector + Open + search
+    /// (see `kind_toolbar`), then the kind's own controls in
+    /// the same row. Returns the opened folder/pak/file, if
+    /// any, for the caller to load.
+    pub(super) fn kind_toolbar_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        kind: BrowserKind,
+        spec: &super::KindToolbar<'_>,
+        mut extra: impl FnMut(&mut App, &mut egui::Ui),
+    ) -> Option<std::path::PathBuf> {
+        let mut open = None;
+        kind_controls(ui, |ui| {
+            let mods: &[modforge_core::model::ModData] =
+                self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
+            let labels = super::ModSelectorLabels {
+                mod_label: self.t("ui_mod"),
+                base_game: self.t("ui_base_game"),
+                not_found: self.t("ui_mods_not_Found"),
+            };
+            let list = &mut self.browser.kinds[kind].list;
+            open = super::kind_toolbar(
+                ui,
+                mods,
+                &labels,
+                &mut list.pointed,
+                &mut list.pending_source,
+                &mut list.search,
+                spec,
+            );
+            extra(self, ui);
+        });
+        open
+    }
+
+    /// Status line for a list kind: loaded source label +
+    /// count (+ unsaved marker), or the not-loaded wording.
+    /// `source_label` empty = derive from the pointed source;
+    /// `count` is the preformatted `kind_count` text.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per status-line input; a struct would just rename them"
+    )]
+    pub(super) fn kind_status_text(
+        &self,
+        loaded: bool,
+        pointed: &super::PageSource,
+        source_label: &str,
+        loaded_source: Option<&super::PageSource>,
+        count: &str,
+        dirty: bool,
+    ) -> String {
+        if loaded {
+            let label = if source_label.is_empty() {
+                self.source_label_for(pointed)
+            } else {
+                source_label.to_owned()
+            };
+            format!(
+                "{label} — {count}{}",
+                if dirty { " · unsaved changes" } else { "" }
+            )
+        } else {
+            self.not_loaded_status(pointed, loaded_source)
+        }
+    }
+
+    /// The list-column head every kind shares: Load prompt
+    /// (or loading spinner) when not loaded, empty-list
+    /// wording when loaded but filtered to nothing.
+    /// Returns true when Load was clicked.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per prompt input; a struct would just rename them"
+    )]
+    pub(super) fn list_load_prompt(
+        &self,
+        ui: &mut egui::Ui,
+        loaded: bool,
+        loading: bool,
+        load_label: &str,
+        note: &str,
+        filtered_empty: bool,
+        total: usize,
+        noun: &str,
+    ) -> bool {
+        if loaded {
+            if filtered_empty {
+                self.empty_list_label(ui, total, noun);
+            }
+            false
+        } else if loading {
+            loading_prompt(ui, &self.t("ui_loading"), note);
+            false
+        } else {
+            load_prompt(ui, load_label, note)
+        }
+    }
+
+    /// Drop one kind's filtered-row cache (the next frame
+    /// refilters). The one place that knows where each
+    /// kind's cache lives.
+    pub(super) fn invalidate_filter_cache(&mut self, kind: BrowserKind) {
+        match kind {
+            BrowserKind::Files => {
+                self.files.filter_cache = None;
+                self.files.type_cache = None;
+            }
+            BrowserKind::Textures => {
+                self.textures.filter_cache = None;
+                self.textures.type_cache = None;
+            }
+            BrowserKind::Audio => self.audio.filter_cache = None,
+            BrowserKind::Materials => self.materials.filter_cache = None,
+            BrowserKind::Adb => self.adb.filter_cache = None,
+            BrowserKind::Scripts => self.scripts.filtered_cache = None,
+            BrowserKind::Items | BrowserKind::Storm => self.filter_cache = None,
+            BrowserKind::Localization => self.lang_filtered = None,
+        }
+    }
+
+    /// Load one kind from `source` (the deliberate Load
+    /// action). Returns false for kinds with no source load
+    /// of their own (Items/Storm/Localization ride game
+    /// data / language loading; callers handle those).
+    pub(super) fn load_kind(&mut self, kind: BrowserKind, source: &super::PageSource) -> bool {
+        match kind {
+            BrowserKind::Files => {
+                self.load_files_source(FilesTarget::Shared, BrowserKind::Files, source);
+            }
+            BrowserKind::Textures => {
+                self.load_files_source(FilesTarget::Textures, BrowserKind::Textures, source);
+            }
+            BrowserKind::Audio => self.load_audio_source(source),
+            BrowserKind::Materials => self.load_materials_source(source),
+            BrowserKind::Adb => self.load_adb_source(source),
+            BrowserKind::Scripts => self.scripts_reload(),
+            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => return false,
+        }
+        true
+    }
+
+    /// The source a kind's selector currently points at.
+    pub(super) fn pointed_source(&self, kind: BrowserKind) -> super::PageSource {
+        self.browser.kinds[kind].list.pointed.clone()
+    }
+
     /// The one navigation funnel: every relation click,
     /// Files→editor jump, Show in Files and history restore
     /// lands through here. Presets the target kind's pointed
@@ -259,20 +406,9 @@ impl App {
                 _ => {}
             }
         }
+        self.invalidate_filter_cache(kind);
         match kind {
-            BrowserKind::Files => {
-                self.files.filter_cache = None;
-                self.files.type_cache = None;
-            }
-            BrowserKind::Textures => {
-                self.textures.filter_cache = None;
-                self.textures.type_cache = None;
-            }
-            BrowserKind::Audio => self.audio.filter_cache = None,
-            BrowserKind::Materials => self.materials.filter_cache = None,
-            BrowserKind::Adb => self.adb.filter_cache = None,
             BrowserKind::Scripts => {
-                self.scripts.filtered_cache = None;
                 let tab = if modforge_core::util::ends_with_ignore_case(identity.label(), ".ent") {
                     super::ScriptsTab::Entities
                 } else {
@@ -285,16 +421,13 @@ impl App {
                     *source_chosen = true;
                 }
             }
-            BrowserKind::Items | BrowserKind::Storm => self.filter_cache = None,
-            BrowserKind::Localization => {
-                self.lang_filtered = None;
+            BrowserKind::Localization if matches!(identity, GotoIdentity::LangKey(_)) => {
                 // A relation to a key starts from no selection;
                 // the pending selection re-selects it when the
                 // language is loaded (or lands after Load).
-                if matches!(identity, GotoIdentity::LangKey(_)) {
-                    self.set_lang_selected(None);
-                }
+                self.set_lang_selected(None);
             }
+            _ => {}
         }
         self.browser.pending_selection = Some(PendingSelection {
             kind,
@@ -302,18 +435,11 @@ impl App {
             source: source.clone(),
         });
         self.apply_pending_selection();
-        if self.browser.pending_selection.is_some() && policy == LoadPolicy::OnClick {
+        if self.browser.pending_selection.is_some()
+            && policy == LoadPolicy::OnClick
+            && !self.load_kind(kind, &source)
+        {
             match kind {
-                BrowserKind::Files => {
-                    self.load_files_source(FilesTarget::Shared, BrowserKind::Files, &source);
-                }
-                BrowserKind::Textures => {
-                    self.load_files_source(FilesTarget::Textures, BrowserKind::Textures, &source);
-                }
-                BrowserKind::Audio => self.load_audio_source(&source),
-                BrowserKind::Materials => self.load_materials_source(&source),
-                BrowserKind::Adb => self.load_adb_source(&source),
-                BrowserKind::Scripts => self.scripts_reload(),
                 BrowserKind::Localization
                     if source.mod_index().is_none() && !self.kind_load_state(kind).is_loaded() =>
                 {
@@ -758,17 +884,10 @@ impl App {
                 crate::app::KindExtra::None => {}
             }
         }
-        self.filter_cache = None;
         self.detail_cache = None;
-        self.lang_filtered = None;
-        for state in [&mut self.files, &mut self.textures] {
-            state.filter_cache = None;
-            state.type_cache = None;
+        for kind in BrowserKind::ALL {
+            self.invalidate_filter_cache(kind);
         }
-        self.audio.filter_cache = None;
-        self.materials.filter_cache = None;
-        self.adb.filter_cache = None;
-        self.scripts.filtered_cache = None;
         self.browser.pending_selection = None;
         self.invalidate_previews();
 

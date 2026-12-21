@@ -233,19 +233,16 @@ impl App {
                 self.rescan_mods_announcing(true);
             }
             Some(LoadAction::Load(LoadNow::Materials)) => {
-                let source = self.browser.kinds[BrowserKind::Materials]
-                    .list
-                    .pointed
-                    .clone();
-                self.load_materials_source(&source);
+                let source = self.pointed_source(BrowserKind::Materials);
+                self.load_kind(BrowserKind::Materials, &source);
             }
             Some(LoadAction::Load(LoadNow::Files)) => {
-                let source = self.browser.kinds[BrowserKind::Files].list.pointed.clone();
-                self.load_files_source(FilesTarget::Shared, BrowserKind::Files, &source);
+                let source = self.pointed_source(BrowserKind::Files);
+                self.load_kind(BrowserKind::Files, &source);
             }
             Some(LoadAction::Load(LoadNow::Adb)) => {
-                let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
-                self.load_adb_source(&source);
+                let source = self.pointed_source(BrowserKind::Adb);
+                self.load_kind(BrowserKind::Adb, &source);
             }
             Some(LoadAction::Load(LoadNow::Lua)) => {
                 if self.scripts.dirty {
@@ -258,18 +255,15 @@ impl App {
                 }
             }
             Some(LoadAction::Load(LoadNow::Audio)) => {
-                let source = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
-                self.load_audio_source(&source);
+                let source = self.pointed_source(BrowserKind::Audio);
+                self.load_kind(BrowserKind::Audio, &source);
             }
             Some(LoadAction::Load(LoadNow::Textures)) => {
                 // Textures' own index/state, independent of
                 // Files; its type filter is its saved state,
                 // not something Settings rewrites.
-                let source = self.browser.kinds[BrowserKind::Textures]
-                    .list
-                    .pointed
-                    .clone();
-                self.load_files_source(FilesTarget::Textures, BrowserKind::Textures, &source);
+                let source = self.pointed_source(BrowserKind::Textures);
+                self.load_kind(BrowserKind::Textures, &source);
             }
             Some(LoadAction::Unload(kind)) => self.unload_kind(match kind {
                 LoadNow::GameData => UnloadTarget::Game,

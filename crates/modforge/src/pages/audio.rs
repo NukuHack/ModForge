@@ -6,10 +6,10 @@
 //! are indexed by name+size only; bytes read on play/clone.
 
 use super::{
-    detail_column_ui, ensure_filtered, kind_controls, kind_count, kind_status_line, list_column_ui,
-    list_selectable, list_width, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
-    pick_folder, truncated_label, vscroll_min, App, BrowserKind, JobMsg, PageSource, PathBuf,
-    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
+    detail_column_ui, ensure_filtered, kind_count, kind_status_line, list_column_ui,
+    list_selectable, list_width, mod_folder, muted_label, muted_small, pick_folder,
+    truncated_label, vscroll_rows, App, BrowserKind, JobMsg, PageSource, PathBuf, PendingFileWrite,
+    ACCENT, LOAD_NOTE, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 use modforge_core::pak::Collected as _;
@@ -45,44 +45,32 @@ impl App {
         {
             self.space_toggle_audio();
         }
-        kind_controls(ui, |ui| {
-            let mods: &[modforge_core::model::ModData] =
-                self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
-            let labels = super::ModSelectorLabels {
-                mod_label: self.t("ui_mod"),
-                base_game: self.t("ui_base_game"),
-                not_found: self.t("ui_mods_not_Found"),
-            };
-            let list = &mut self.browser.kinds[BrowserKind::Audio].list;
-            let open = super::kind_toolbar(
-                ui,
-                mods,
-                &labels,
-                &mut list.pointed,
-                &mut list.pending_source,
-                &mut list.search,
-                &super::KindToolbar {
-                    selector_id: "audio_mod",
-                    search_hint: "filter path",
-                    search_width: 220.0,
-                    search_id: "audio_search",
-                    file_filter: ("Audio", &["pak", "ogg", "wav"]),
-                },
-            );
-            // Right of search, always allocated (disabled when
-            // idle) so the search field never moves.
-            let playing = self.audio.sink.as_ref().is_some_and(|s| !s.empty());
-            if ui
-                .add_enabled(playing, egui::Button::new("■ Stop"))
-                .clicked()
-            {
-                self.stop_audio();
-            }
-            if let Some(path) = open {
-                let label = path.display().to_string();
-                self.load_audio_from(path, label);
-            }
-        });
+        let open = self.kind_toolbar_row(
+            ui,
+            BrowserKind::Audio,
+            &super::KindToolbar {
+                selector_id: "audio_mod",
+                search_hint: "filter path",
+                search_width: 220.0,
+                search_id: "audio_search",
+                file_filter: ("Audio", &["pak", "ogg", "wav"]),
+            },
+            |app, ui| {
+                // Right of search, always allocated (disabled when
+                // idle) so the search field never moves.
+                let playing = app.audio.sink.as_ref().is_some_and(|s| !s.empty());
+                if ui
+                    .add_enabled(playing, egui::Button::new("■ Stop"))
+                    .clicked()
+                {
+                    app.stop_audio();
+                }
+            },
+        );
+        if let Some(path) = open {
+            let label = path.display().to_string();
+            self.load_audio_from(path, label);
+        }
         ensure_filtered(
             &mut self.audio.filter_cache,
             &self.browser.kinds[BrowserKind::Audio].list.search,
@@ -98,20 +86,14 @@ impl App {
             .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
         let loaded = self.kind_load_state(BrowserKind::Audio).is_loaded();
         let pointed = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
-        let status = if loaded {
-            let label = if self.audio.source_label.is_empty() {
-                self.source_label_for(&pointed)
-            } else {
-                self.audio.source_label.clone()
-            };
-            format!(
-                "{} — {}",
-                label,
-                kind_count(indices.len(), self.audio.entries.len(), "audio files")
-            )
-        } else {
-            self.not_loaded_status(&pointed, self.audio.loaded_source.as_ref())
-        };
+        let status = self.kind_status_text(
+            loaded,
+            &pointed,
+            &self.audio.source_label,
+            self.audio.loaded_source.as_ref(),
+            &kind_count(indices.len(), self.audio.entries.len(), "audio files"),
+            false,
+        );
         kind_status_line(ui, Some((status.as_str(), MUTED)));
         let (mut select, enter) = if loaded {
             let selected = self.selected_index(BrowserKind::Audio);
@@ -136,64 +118,71 @@ impl App {
                 let selected = self.selected_index(BrowserKind::Audio);
                 let playing = &self.audio.playing;
                 let indices: &[usize] = &indices;
-                if !self.kind_load_state(BrowserKind::Audio).is_loaded() {
-                    if self.audio.load_gate.is_loading() || self.busy.is_some() {
-                        loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
-                    } else if load_prompt(ui, "Load audio", LOAD_NOTE) {
-                        load_clicked = true;
-                    }
-                } else if indices.is_empty() {
-                    self.empty_list_label(ui, self.audio.entries.len(), "audio files");
+                if self.list_load_prompt(
+                    ui,
+                    self.kind_load_state(BrowserKind::Audio).is_loaded(),
+                    self.audio.load_gate.is_loading() || self.busy.is_some(),
+                    "Load audio",
+                    LOAD_NOTE,
+                    indices.is_empty(),
+                    self.audio.entries.len(),
+                    "audio files",
+                ) {
+                    load_clicked = true;
                 }
                 let row_count = if self.kind_load_state(BrowserKind::Audio).is_loaded() {
                     indices.len()
                 } else {
                     0
                 };
-                let mut area = vscroll_min("audio_list", 320.0, list_height);
-                if let Some(offset) = scroll {
-                    area = area.vertical_scroll_offset(offset);
-                }
-                area.show_rows(ui, 24.0, row_count, |ui, range| {
-                    visible = range.clone();
-                    for &idx in &indices[range] {
-                        let entry = &entries[idx];
-                        ui.horizontal(|ui| {
-                            // One location String per row, reused
-                            // for the playing check and the hover
-                            // (was formatted twice).
-                            let location = entry.location();
-                            let is_playing = playing.as_deref() == Some(location.as_str());
-                            if ui.button(if is_playing { "♪" } else { "▶" }).clicked() {
-                                play = Some(idx);
-                            }
-                            if list_selectable(
-                                ui,
-                                selected == Some(idx),
-                                &entry.inner,
-                                list_width - 190.0,
-                            )
-                            .on_hover_text(location)
-                            .clicked()
-                            {
-                                select = Some(idx);
-                            }
-                            let source = format!(
-                                "{} · {}",
-                                entry.source,
-                                modforge_core::util::human_bytes(entry.size)
-                            );
-                            truncated_label(
-                                ui,
-                                &source,
-                                150.0,
-                                egui::FontId::proportional(11.0),
-                                MUTED,
-                            )
-                            .on_hover_text(source);
-                        });
-                    }
-                });
+                vscroll_rows(
+                    ui,
+                    "audio_list",
+                    list_height,
+                    scroll,
+                    24.0,
+                    row_count,
+                    &mut visible,
+                    |ui, range| {
+                        for &idx in &indices[range] {
+                            let entry = &entries[idx];
+                            ui.horizontal(|ui| {
+                                // One location String per row, reused
+                                // for the playing check and the hover
+                                // (was formatted twice).
+                                let location = entry.location();
+                                let is_playing = playing.as_deref() == Some(location.as_str());
+                                if ui.button(if is_playing { "♪" } else { "▶" }).clicked() {
+                                    play = Some(idx);
+                                }
+                                if list_selectable(
+                                    ui,
+                                    selected == Some(idx),
+                                    &entry.inner,
+                                    list_width - 190.0,
+                                )
+                                .on_hover_text(location)
+                                .clicked()
+                                {
+                                    select = Some(idx);
+                                }
+                                let source = format!(
+                                    "{} · {}",
+                                    entry.source,
+                                    modforge_core::util::human_bytes(entry.size)
+                                );
+                                truncated_label(
+                                    ui,
+                                    &source,
+                                    150.0,
+                                    egui::FontId::proportional(11.0),
+                                    MUTED,
+                                )
+                                .on_hover_text(source);
+                            });
+                        }
+                    },
+                );
             });
             ui.separator();
             detail_column_ui(ui, "audio_detail_scroll", |ui| {

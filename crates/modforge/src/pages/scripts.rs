@@ -2,10 +2,10 @@
 
 use super::{
     combo_value, detail_column_ui, ensure_filtered, entity_form, kind_controls, kind_count,
-    kind_status_line, kind_warning_line, list_column_ui, list_selectable, list_width, load_prompt,
-    loading_prompt, mod_folder, muted_label, muted_small, primary_button, search_field,
-    truncate_ellipsis, vscroll_min, warning_line, App, BrowserKind, JobMsg, ListKey, PageSource,
-    PathBuf, ScriptsAfterLoad, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
+    kind_status_line, kind_warning_line, list_column_ui, list_selectable, list_width, mod_folder,
+    muted_label, muted_small, primary_button, search_field, truncate_ellipsis, vscroll_rows,
+    warning_line, App, BrowserKind, JobMsg, ListKey, PageSource, PathBuf, ScriptsAfterLoad,
+    ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -194,28 +194,24 @@ impl App {
                 // Load button in the list area, like
                 // Materials/Files/ADB/Audio — not spanning
                 // both columns.
-                if !self.scripts_loaded() {
-                    let note =
-                        "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.";
-                    if self.scripts.load_gate.is_loading() || self.busy.is_some() {
-                        loading_prompt(ui, &self.t("ui_loading"), note);
-                    } else if load_prompt(ui, "Load scripts", note) {
-                        load_clicked = true;
-                    }
-                } else if filtered.is_empty() {
-                    self.empty_list_label(ui, self.scripts.scripts.len(), "scripts");
+                if self.list_load_prompt(
+                    ui,
+                    self.scripts_loaded(),
+                    self.scripts.load_gate.is_loading() || self.busy.is_some(),
+                    "Load scripts",
+                    "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.",
+                    filtered.is_empty(),
+                    self.scripts.scripts.len(),
+                    "scripts",
+                ) {
+                    load_clicked = true;
                 }
                 let row_count = if self.scripts_loaded() {
                     filtered.len()
                 } else {
                     0
                 };
-                let mut area = vscroll_min("scripts_list", 320.0, self.browser_list_height());
-                if let Some(offset) = scroll {
-                    area = area.vertical_scroll_offset(offset);
-                }
-                area.show_rows(ui, 22.0, row_count, |ui, range| {
-                    visible = range.clone();
+                vscroll_rows(ui, "scripts_list", self.browser_list_height(), scroll, 22.0, row_count, &mut visible, |ui, range| {
                         for &i in &filtered[range] {
                             let Some(script) = self.scripts.scripts.get(i) else {
                                 continue;
@@ -725,13 +721,18 @@ impl App {
             let list_width = list_width(ui);
             let mut load_clicked = false;
             list_column_ui(ui, list_width, |ui| {
-                let note = "Nothing loads by itself — Load entities when ready.";
-                if self.scripts.entities_gate.is_loading()
-                    || self.scripts.load_gate.is_loading()
-                    || self.busy.is_some()
-                {
-                    loading_prompt(ui, &self.t("ui_loading"), note);
-                } else if load_prompt(ui, "Load entities", note) {
+                if self.list_load_prompt(
+                    ui,
+                    false,
+                    self.scripts.entities_gate.is_loading()
+                        || self.scripts.load_gate.is_loading()
+                        || self.busy.is_some(),
+                    "Load entities",
+                    "Nothing loads by itself — Load entities when ready.",
+                    false,
+                    0,
+                    "entities",
+                ) {
                     load_clicked = true;
                 }
             });
@@ -852,36 +853,40 @@ impl App {
                 if filtered.is_empty() {
                     muted_label(ui, &empty_text);
                 }
-                let mut area = vscroll_min("entities_list", 320.0, list_height);
-                if let Some(offset) = scroll {
-                    area = area.vertical_scroll_offset(offset);
-                }
-                area.show_rows(ui, 22.0, filtered.len(), |ui, range| {
-                    visible = range.clone();
-                    for &i in &filtered[range] {
-                        let ent = &entities[i];
-                        let tag = match &ent.script {
-                            None => " (no script)",
-                            Some(script)
-                                if !known.contains(
-                                    modforge_core::util::lowercase_cow(script).as_ref(),
-                                ) =>
+                vscroll_rows(
+                    ui,
+                    "entities_list",
+                    list_height,
+                    scroll,
+                    22.0,
+                    filtered.len(),
+                    &mut visible,
+                    |ui, range| {
+                        for &i in &filtered[range] {
+                            let ent = &entities[i];
+                            let tag = match &ent.script {
+                                None => " (no script)",
+                                Some(script)
+                                    if !known.contains(
+                                        modforge_core::util::lowercase_cow(script).as_ref(),
+                                    ) =>
+                                {
+                                    " (script missing)"
+                                }
+                                Some(_) if ent.loose.is_none() => " (pak)",
+                                Some(_) => "",
+                            };
+                            let selected = entity_selected == Some(i);
+                            let full = format!("{}{tag}", ent.name);
+                            if list_selectable(ui, selected, &full, list_width)
+                                .on_hover_text(format!("{}\n{}", ent.inner, full))
+                                .clicked()
                             {
-                                " (script missing)"
+                                select = Some(i);
                             }
-                            Some(_) if ent.loose.is_none() => " (pak)",
-                            Some(_) => "",
-                        };
-                        let selected = entity_selected == Some(i);
-                        let full = format!("{}{tag}", ent.name);
-                        if list_selectable(ui, selected, &full, list_width)
-                            .on_hover_text(format!("{}\n{}", ent.inner, full))
-                            .clicked()
-                        {
-                            select = Some(i);
                         }
-                    }
-                });
+                    },
+                );
             });
             ui.separator();
             detail_column_ui(ui, "entities_detail_scroll", |ui| {
