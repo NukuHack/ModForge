@@ -604,19 +604,11 @@ fn sum_by_content(
 /// alpha) is one texture and must merge as a unit: picking or
 /// renaming one part without the rest corrupts the texture.
 fn dds_part_suffix(dest: &std::path::Path) -> Option<String> {
-    let name = dest.file_name()?.to_str()?.to_ascii_lowercase();
-    let pos = name.rfind(".dds")?;
-    let suffix = &name[pos + 4..];
-    if suffix.is_empty() {
-        return Some(String::new());
-    }
-    let part = suffix.strip_prefix('.')?;
-    let digits = part.trim_end_matches('a');
-    let alpha = part.len() - digits.len();
-    (alpha <= 1
-        && (digits.is_empty() && alpha == 1
-            || !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())))
-    .then(|| suffix.to_owned())
+    // Membership/base from the one split-DDS home; the suffix
+    // is lowercased (`.1A` renames to `.1a`, as before).
+    let name = dest.file_name()?.to_str()?;
+    let base = crate::files::split_dds_base_ref(name)?;
+    Some(name[base.len()..].to_ascii_lowercase())
 }
 
 /// Base dest of a split-DDS part (`tex.dds.1` -> `tex.dds`).

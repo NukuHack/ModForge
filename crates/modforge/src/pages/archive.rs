@@ -71,9 +71,8 @@ impl App {
                     if compress {
                         if let Some(p) = PathPick::Save("PAK", &["pak", "zip"]).run() {
                             let mut path = p.display().to_string();
-                            let lo = path.to_lowercase();
-                            if !modforge_core::util::ends_with_ignore_case(&lo, ".pak")
-                                && !modforge_core::util::ends_with_ignore_case(&lo, ".zip")
+                            if !modforge_core::util::ends_with_ignore_case(&path, ".pak")
+                                && !modforge_core::util::ends_with_ignore_case(&path, ".zip")
                             {
                                 path.push_str(".pak");
                             }

@@ -1001,7 +1001,7 @@ impl App {
                 warning_line(ui, "Edited save will drop/move", &xml.lossy);
             }
         }
-        let is_dds = modforge_core::files::split_dds_base(&entry.inner).is_some();
+        let is_dds = modforge_core::files::is_split_dds_member(&entry.inner);
         if textures && is_dds {
             self.texture_preview_ui(ui, target, entry);
         } else if self.browser.kind == BrowserKind::Files {
@@ -1054,9 +1054,7 @@ impl App {
             return;
         };
         match kind {
-            BrowserKind::Textures
-                if modforge_core::files::split_dds_base(&entry.inner).is_some() =>
-            {
+            BrowserKind::Textures if modforge_core::files::is_split_dds_member(&entry.inner) => {
                 self.texture_preview_ui(ui, target, entry);
             }
             BrowserKind::Audio if modforge_core::audio::is_playable_audio(&entry.inner) => {

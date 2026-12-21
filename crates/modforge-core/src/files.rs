@@ -209,7 +209,10 @@ fn extension_of(inner: &str) -> &str {
 fn extension_span(inner: &str) -> (u32, bool) {
     let file_start = inner.rfind('/').map_or(0, |i| i + 1);
     let file = &inner[file_start..];
-    if crate::util::contains_ignore_case(file, ".dds.") {
+    // A real split part only (`x.dds.1`/`.a`/`.12a`): the old
+    // ".dds." substring test also claimed `x.dds.bak` and
+    // `x.dds.1.png` as textures in the type filter/kind.
+    if split_dds_base_ref(inner).is_some_and(|base| base.len() < inner.len()) {
         return (inner.len() as u32, true);
     }
     match file.rfind('.').filter(|&i| i > 0) {
@@ -450,26 +453,48 @@ pub fn read_indexed_prefix(file: &IndexedFile, limit: u64) -> Result<Vec<u8>> {
 /// Base inner path of a split-DDS set member: `x.dds`,
 /// `x.dds.1`, `x.dds.a`, `x.dds.12a` all map to `x.dds`
 /// (original casing kept). `None` for non-DDS files.
+/// Borrowed: clone_set runs this over every same-source entry
+/// and the owned form allocated a String per entry just to
+/// compare it. The one home for split-DDS membership —
+/// extension/kind classification, merge units and the GUI
+/// editor jump all derive from it.
+#[must_use]
+pub fn split_dds_base_ref(inner: &str) -> Option<&str> {
+    if crate::util::ends_with_ignore_case(inner, ".dds") {
+        return Some(inner);
+    }
+    // Parse the part suffix from the end (`.a`, `.12`, `.12a`):
+    // O(suffix), not a scan of the whole path, and ASCII-only
+    // slicing cannot mis-slice a length-changing lowercase.
+    let bytes = inner.as_bytes();
+    let mut end = bytes.len();
+    let alpha = end > 0 && matches!(bytes[end - 1], b'a' | b'A');
+    if alpha {
+        end -= 1;
+    }
+    let digits_end = end;
+    while end > 0 && bytes[end - 1].is_ascii_digit() {
+        end -= 1;
+    }
+    if digits_end == end && !alpha {
+        return None;
+    }
+    if end < 5 || !bytes[end - 5..end].eq_ignore_ascii_case(b".dds.") {
+        return None;
+    }
+    Some(&inner[..end - 1])
+}
+
+/// Owned [`split_dds_base_ref`].
 #[must_use]
 pub fn split_dds_base(inner: &str) -> Option<String> {
-    // ASCII byte scan: lowercasing the whole path allocated per
-    // call (clone_set runs it over every same-source entry) and
-    // a length-changing lowercase could mis-slice the original.
-    let bytes = inner.as_bytes();
-    let pos = bytes
-        .windows(4)
-        .rposition(|w| w.eq_ignore_ascii_case(b".dds"))?;
-    let suffix = &inner[pos + 4..];
-    if suffix.is_empty() {
-        return Some(inner.to_owned());
-    }
-    let part = suffix.strip_prefix('.')?;
-    let digits = part.trim_end_matches(['a', 'A']);
-    let alpha = part.len() - digits.len();
-    let is_part = alpha <= 1
-        && ((digits.is_empty() && alpha == 1)
-            || (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())));
-    is_part.then(|| inner[..pos + 4].to_owned())
+    split_dds_base_ref(inner).map(str::to_owned)
+}
+
+/// Whether `inner` is a split-DDS set member (main or part).
+#[must_use]
+pub fn is_split_dds_member(inner: &str) -> bool {
+    split_dds_base_ref(inner).is_some()
 }
 
 /// Files a clone/extract of `selected` must carry: a split
@@ -478,7 +503,7 @@ pub fn split_dds_base(inner: &str) -> Option<String> {
 /// anything else clones alone. Main `.dds` first.
 #[must_use]
 pub fn clone_set(entries: &[IndexedFile], selected: &IndexedFile) -> Vec<IndexedFile> {
-    let Some(base) = split_dds_base(&selected.inner) else {
+    let Some(base) = split_dds_base_ref(&selected.inner) else {
         return vec![selected.clone()];
     };
     let same_source = |e: &IndexedFile| match (&e.pak, &selected.pak) {
@@ -493,7 +518,7 @@ pub fn clone_set(entries: &[IndexedFile], selected: &IndexedFile) -> Vec<Indexed
         .iter()
         .filter(|e| {
             same_source(e)
-                && split_dds_base(&e.inner).is_some_and(|b| b.eq_ignore_ascii_case(&base))
+                && split_dds_base_ref(&e.inner).is_some_and(|b| b.eq_ignore_ascii_case(base))
         })
         .cloned()
         .collect();
@@ -747,6 +772,11 @@ mod tests {
         assert!(file("Objects/tex.dds.1").matches_type("dds,dds.*"));
         assert!(file("Objects/tex.dds.a").matches_type("dds,dds.*"));
         assert!(!file("Objects/tex.png").matches_type("dds,dds.*"));
+        // Not split parts: real extension/kind win (the old
+        // ".dds." substring test claimed these as textures).
+        assert!(!file("Objects/tex.dds.bak").matches_type("dds,dds.*"));
+        assert_eq!(file("Objects/tex.dds.bak").extension(), "bak");
+        assert_eq!(file("Objects/tex.dds.1.png").extension(), "png");
         // Single needle, kind match, blanks, case: unchanged.
         assert!(file("Libs/c.mtl").matches_type("xml"));
         assert!(file("Dialog/d.ogg").matches_type("Audio"));
@@ -901,6 +931,11 @@ mod tests {
             dir.join("my_mod/Data/Libs/UI/Textures/Icons/a.dds")
         );
         assert_eq!(split_dds_base("x.dds.12a").as_deref(), Some("x.dds"));
+        assert_eq!(split_dds_base_ref("x.dds.a"), Some("x.dds"));
+        assert_eq!(split_dds_base_ref("x.dds.1aa"), None);
+        assert_eq!(split_dds_base_ref("x.ddsa"), None);
+        assert_eq!(split_dds_base_ref("x.dds."), None);
+        assert_eq!(split_dds_base_ref("a.dds.1/b.png"), None);
         assert_eq!(split_dds_base("x.dds.bak"), None);
         assert_eq!(split_dds_base("x.png"), None);
         // length-changing lowercase (İ) before .dds must not mis-slice

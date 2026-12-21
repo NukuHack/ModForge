@@ -880,22 +880,42 @@ impl App {
 /// (for XML) location. `None` = the Files detail (preview +
 /// raw section) is its editor already.
 pub(super) fn editor_kind_for(inner: &str) -> Option<BrowserKind> {
-    let lower = inner.replace('\\', "/").to_lowercase();
-    if modforge_core::files::split_dds_base(&lower).is_some() {
+    // Alloc-free: this runs per frame in the Files detail
+    // (typed preview + Open-in-editor button); the old form
+    // replaced separators and lowercased the whole path twice
+    // a frame. `\` path variants match explicitly.
+    use modforge_core::util::contains_ignore_case;
+    if modforge_core::files::is_split_dds_member(inner) {
         return Some(BrowserKind::Textures);
     }
-    let ext = lower.rsplit('.').next().unwrap_or_default();
-    Some(match ext {
-        "lua" | "ent" => BrowserKind::Scripts,
-        "mtl" => BrowserKind::Materials,
-        "adb" => BrowserKind::Adb,
-        "ogg" | "wav" | "bank" | "fsb" | "mp3" => BrowserKind::Audio,
-        "xml" | "tbl" if lower.contains("localization/") || lower.contains("/lang/") => {
+    let ext = inner.rsplit('.').next().unwrap_or_default();
+    let ext_is = |want: &[&str]| want.iter().any(|w| ext.eq_ignore_ascii_case(w));
+    Some(if ext_is(&["lua", "ent"]) {
+        BrowserKind::Scripts
+    } else if ext_is(&["mtl"]) {
+        BrowserKind::Materials
+    } else if ext_is(&["adb"]) {
+        BrowserKind::Adb
+    } else if ext_is(&["ogg", "wav", "bank", "fsb", "mp3"]) {
+        BrowserKind::Audio
+    } else if ext_is(&["xml", "tbl"]) {
+        if contains_ignore_case(inner, "localization/")
+            || contains_ignore_case(inner, "localization\\")
+            || contains_ignore_case(inner, "/lang/")
+            || contains_ignore_case(inner, "\\lang\\")
+        {
             BrowserKind::Localization
+        } else if contains_ignore_case(inner, "storm") {
+            BrowserKind::Storm
+        } else if contains_ignore_case(inner, "libs/tables/")
+            || contains_ignore_case(inner, "libs\\tables\\")
+        {
+            BrowserKind::Items
+        } else {
+            return None;
         }
-        "xml" | "tbl" if lower.contains("storm") => BrowserKind::Storm,
-        "xml" | "tbl" if lower.contains("libs/tables/") => BrowserKind::Items,
-        _ => return None,
+    } else {
+        return None;
     })
 }
 
@@ -909,6 +929,11 @@ mod tests {
             ("Libs/UI/Textures/Icons/x.dds", Some(BrowserKind::Textures)),
             ("a/b.dds.1", Some(BrowserKind::Textures)),
             ("Scripts/Mods/m.lua", Some(BrowserKind::Scripts)),
+            (r"Libs\Tables\item\food.XML", Some(BrowserKind::Items)),
+            (
+                r"Localization\English\text.xml",
+                Some(BrowserKind::Localization),
+            ),
             ("Entities/e.ent", Some(BrowserKind::Scripts)),
             ("Objects/x.mtl", Some(BrowserKind::Materials)),
             ("Animations/x.adb", Some(BrowserKind::Adb)),

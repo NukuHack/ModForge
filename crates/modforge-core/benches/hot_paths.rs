@@ -238,6 +238,21 @@ fn benches(c: &mut Criterion) {
         });
     });
 
+    // Split-DDS membership: clone_set over a same-source index
+    // and extension classification at index time.
+    c.bench_function("split_dds_membership_50k", |b| {
+        b.iter(|| {
+            shipped
+                .iter()
+                .filter(|p| {
+                    modforge_core::files::split_dds_base_ref(black_box(p)).is_some_and(|base| {
+                        base.eq_ignore_ascii_case("Libs/UI/Textures/Icons/icon_0.dds")
+                    })
+                })
+                .count()
+        });
+    });
+
     c.bench_function("parse_table_10k_rows", |b| {
         b.iter(|| {
             let mut sink = Vec::new();

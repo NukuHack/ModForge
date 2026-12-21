@@ -349,7 +349,7 @@ fn batch_with(
         .min(inputs.len());
     // Each worker returns its own results through the join handle:
     // no Mutex around a shared Vec for disjoint work.
-    let mut v: Vec<(PathBuf, Result<Vec<PathBuf>>)> = std::thread::scope(|scope| {
+    let mut done: Vec<(usize, PathBuf, Result<Vec<PathBuf>>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| {
@@ -372,7 +372,7 @@ fn batch_with(
                             convert_one(file, &o)
                         }))
                         .unwrap_or_else(|_| Err(TexError::msg("internal error (panic)")));
-                        mine.push((file.clone(), r));
+                        mine.push((i, file.clone(), r));
                     }
                     mine
                 })
@@ -383,6 +383,27 @@ fn batch_with(
             .flat_map(|h| h.join().unwrap_or_default())
             .collect()
     });
+    // A worker panicking outside the per-file catch_unwind
+    // drops its unfinished inputs; report each missing input
+    // as an internal error instead of a silently short batch
+    // (the caller counts successes from this list).
+    if done.len() < inputs.len() {
+        let mut seen = vec![false; inputs.len()];
+        for (i, _, _) in &done {
+            seen[*i] = true;
+        }
+        for (i, file) in inputs.iter().enumerate() {
+            if !seen[i] {
+                done.push((
+                    i,
+                    file.clone(),
+                    Err(TexError::msg("internal error (worker panicked)")),
+                ));
+            }
+        }
+    }
+    let mut v: Vec<(PathBuf, Result<Vec<PathBuf>>)> =
+        done.into_iter().map(|(_, file, r)| (file, r)).collect();
     v.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(v)
 }

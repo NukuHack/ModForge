@@ -815,7 +815,11 @@ impl App {
                         let ent = &entities[i];
                         let tag = match &ent.script {
                             None => " (no script)",
-                            Some(script) if !known.contains(&script.to_lowercase()) => {
+                            Some(script)
+                                if !known.contains(
+                                    modforge_core::util::lowercase_cow(script).as_ref(),
+                                ) =>
+                            {
                                 " (script missing)"
                             }
                             Some(_) if ent.loose.is_none() => " (pak)",
@@ -867,7 +871,10 @@ impl App {
                         None => {
                             muted_label(ui, "No script — valid for area/volume-style entities.");
                         }
-                        Some(script) if known.contains(&script.to_lowercase()) => {
+                        Some(script)
+                            if known
+                                .contains(modforge_core::util::lowercase_cow(script).as_ref()) =>
+                        {
                             ui.colored_label(SUCCESS, "Script is in this mod.");
                         }
                         Some(_) => {
@@ -887,7 +894,7 @@ impl App {
                             save = true;
                         }
                         if let Some(script) = &script {
-                            if known.contains(&script.to_lowercase()) {
+                            if known.contains(modforge_core::util::lowercase_cow(script).as_ref()) {
                                 if ui.button("Open script").clicked() {
                                     open_script = true;
                                 }
