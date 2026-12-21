@@ -1372,3 +1372,46 @@ fn detailed_merge_no_vanilla_and_lua_overlap() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn detailed_xml_merge_unknown_and_duplicate_rows() {
+    let dir = crate::util::temp_dir("merge-xml-unknown");
+    let game = dir.to_string_lossy().into_owned();
+    std::fs::create_dir_all(dir.join("Data")).unwrap();
+    std::fs::write(
+        dir.join("Data/thing.xml"),
+        "<Root><Known id=\"a\"/><Weird custom=\"1\"><Deep x=\"y\"/></Weird>\
+         <Row id=\"dup\" v=\"1\"/><Row id=\"dup\" v=\"2\"/></Root>",
+    )
+    .unwrap();
+    // a tweaks Known; b tweaks second duplicate row only.
+    let (a, b, _c) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/thing.xml",
+                b"<Root><Known id=\"a\" extra=\"yes\"/><Weird custom=\"1\"><Deep x=\"y\"/></Weird><Row id=\"dup\" v=\"1\"/><Row id=\"dup\" v=\"2\"/></Root>",
+            ),
+            (
+                "b",
+                "Data/thing.xml",
+                b"<Root><Known id=\"a\"/><Weird custom=\"1\"><Deep x=\"y\"/></Weird><Row id=\"dup\" v=\"1\"/><Row id=\"dup\" v=\"3\"/></Root>",
+            ),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    let preview = p.xml_diffs[0].preview.as_deref().unwrap();
+    assert!(
+        preview.contains("Weird") && preview.contains("Deep"),
+        "{preview}"
+    );
+    assert!(preview.contains("extra=\"yes\""), "{preview}");
+    assert!(
+        preview.contains("v=\"1\"") && preview.contains("v=\"3\""),
+        "duplicate rows both carried: {preview}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
