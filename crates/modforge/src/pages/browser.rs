@@ -911,54 +911,25 @@ impl App {
         let scripts_token = scripts_gate.as_ref().map(|(token, _)| token.clone());
         let game_gate = load_game.then(|| self.game_gate.begin(game_dir.clone()));
         let game_token = game_gate.as_ref().map(|(token, _)| token.clone());
+        let collect = super::KindCollect {
+            root,
+            label,
+            files: Some(files_token),
+            textures: Some(textures_token),
+            materials: Some(materials_token),
+            adb: Some(adb_token),
+            audio: Some(audio_token),
+            scripts: match (scripts_folder, scripts_token) {
+                (Some(folder), Some(token)) => Some((token, folder, mod_id, true)),
+                _ => None,
+            },
+        };
         let spawned = self.spawn_job("ui_loading", move |tx| {
-            use super::JobMsg;
             if let Some(token) = game_token {
                 let data = modforge_core::services::Forge::load_game_data_snapshot(&config);
-                let _ = tx.send(JobMsg::GameDataLoaded(token, Box::new(data), false));
+                let _ = tx.send(super::JobMsg::GameDataLoaded(token, Box::new(data), false));
             }
-            let (entries, skipped) = modforge_core::files::collect_file_index(&root);
-            let _ = tx.send(JobMsg::FilesLoaded(
-                FilesTarget::Shared,
-                files_token,
-                label.clone(),
-                entries.clone(),
-                skipped,
-                None,
-            ));
-            let _ = tx.send(JobMsg::FilesLoaded(
-                FilesTarget::Textures,
-                textures_token,
-                label.clone(),
-                entries,
-                skipped,
-                None,
-            ));
-            let (mats, skipped) = modforge_core::material::collect_materials(&root);
-            let _ = tx.send(JobMsg::MaterialsLoaded(
-                materials_token,
-                label.clone(),
-                mats.into_iter()
-                    .map(super::MaterialEntryState::new)
-                    .collect(),
-                skipped,
-                None,
-            ));
-            let (adbs, skipped) = modforge_core::adb::collect_adbs(&root);
-            let _ = tx.send(JobMsg::AdbLoaded(
-                adb_token,
-                label.clone(),
-                adbs.into_iter().map(super::AdbEntryState::new).collect(),
-                skipped,
-                None,
-            ));
-            let (audio, skipped) = modforge_core::audio::collect_audio(&root);
-            let _ = tx.send(JobMsg::AudioLoaded(audio_token, label, audio, skipped));
-            if let (Some(folder), Some(token)) = (scripts_folder, scripts_token) {
-                let payload =
-                    super::scripts::collect_scripts_payload(&folder, token, &mod_id, true);
-                let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
-            }
+            collect.run(&tx);
         });
         if !spawned {
             // Tokens were cloned into the refused closure;

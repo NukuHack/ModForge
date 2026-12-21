@@ -671,72 +671,24 @@ impl App {
         let audio_token = audio_gate.as_ref().map(|(t, _)| t.clone());
         let scripts_gate = load_lua.then(|| self.scripts.load_gate.begin(PageSource::BaseGame));
         let scripts_token = scripts_gate.as_ref().map(|(t, _)| t.clone());
-        let spawned = self.spawn_job("ui_loading", move |tx| {
-            if let Some(token) = materials_token {
-                let (entries, skipped) = modforge_core::material::collect_materials(&data);
-                let entries = entries
-                    .into_iter()
-                    .map(super::MaterialEntryState::new)
-                    .collect();
-                let _ = tx.send(JobMsg::MaterialsLoaded(
+        let collect = super::KindCollect {
+            root: data,
+            label,
+            files: files_token,
+            textures: textures_token,
+            materials: materials_token,
+            adb: adb_token,
+            audio: audio_token,
+            scripts: scripts_token.map(|token| {
+                (
                     token,
-                    label.clone(),
-                    entries,
-                    skipped,
-                    None,
-                ));
-            }
-            // Files and Textures have independent indexes:
-            // each startup toggle loads only its own state
-            // (both on = collect once, clone for the second).
-            if files_token.is_some() || textures_token.is_some() {
-                let (entries, skipped) = modforge_core::files::collect_file_index(&data);
-                if let Some(token) = files_token {
-                    let _ = tx.send(JobMsg::FilesLoaded(
-                        FilesTarget::Shared,
-                        token,
-                        label.clone(),
-                        entries.clone(),
-                        skipped,
-                        None,
-                    ));
-                }
-                if let Some(token) = textures_token {
-                    let _ = tx.send(JobMsg::FilesLoaded(
-                        FilesTarget::Textures,
-                        token,
-                        label.clone(),
-                        entries,
-                        skipped,
-                        None,
-                    ));
-                }
-            }
-            if let Some(token) = adb_token {
-                let (entries, skipped) = modforge_core::adb::collect_adbs(&data);
-                let entries = entries.into_iter().map(super::AdbEntryState::new).collect();
-                let _ = tx.send(JobMsg::AdbLoaded(
-                    token,
-                    label.clone(),
-                    entries,
-                    skipped,
-                    None,
-                ));
-            }
-            if let Some(token) = audio_token {
-                let (entries, skipped) = modforge_core::audio::collect_audio(&data);
-                let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
-            }
-            if let Some(token) = scripts_token {
-                let payload = super::scripts::collect_scripts_payload(
-                    std::path::Path::new(&game_dir),
-                    token,
-                    "",
+                    std::path::PathBuf::from(&game_dir),
+                    String::new(),
                     false,
-                );
-                let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
-            }
-        });
+                )
+            }),
+        };
+        let spawned = self.spawn_job("ui_loading", move |tx| collect.run(&tx));
         if !spawned {
             if let Some((_, prev)) = materials_gate {
                 self.materials.load_gate.restore_previous(prev);

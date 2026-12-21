@@ -217,6 +217,94 @@ impl<S: Clone + PartialEq> LoadGate<S> {
     }
 }
 
+/// One combined kind collect for the two multi-kind loads
+/// (Browser **Load all kinds** and Settings startup
+/// auto-load): same collectors, same landing messages, one
+/// job because `spawn_job` is single-flight. Callers keep
+/// their own gates and dirty guards — a token here means
+/// "this kind loads", `None` leaves that kind untouched —
+/// so per-kind state ownership is not blurred. Files and
+/// Textures share one index collect (independent states,
+/// cloned entries) when both load.
+pub struct KindCollect {
+    pub root: PathBuf,
+    pub label: String,
+    pub files: Option<LoadToken<PageSource>>,
+    pub textures: Option<LoadToken<PageSource>>,
+    pub materials: Option<LoadToken<PageSource>>,
+    pub adb: Option<LoadToken<PageSource>>,
+    pub audio: Option<LoadToken<PageSource>>,
+    /// (token, folder, mod id, include entities)
+    pub scripts: Option<(LoadToken<PageSource>, PathBuf, String, bool)>,
+}
+
+impl KindCollect {
+    pub fn run(self, tx: &std::sync::mpsc::Sender<JobMsg>) {
+        let Self {
+            root,
+            label,
+            files,
+            textures,
+            materials,
+            adb,
+            audio,
+            scripts,
+        } = self;
+        if files.is_some() || textures.is_some() {
+            let (entries, skipped) = modforge_core::files::collect_file_index(&root);
+            if let Some(token) = files {
+                let _ = tx.send(JobMsg::FilesLoaded(
+                    FilesTarget::Shared,
+                    token,
+                    label.clone(),
+                    entries.clone(),
+                    skipped,
+                    None,
+                ));
+            }
+            if let Some(token) = textures {
+                let _ = tx.send(JobMsg::FilesLoaded(
+                    FilesTarget::Textures,
+                    token,
+                    label.clone(),
+                    entries,
+                    skipped,
+                    None,
+                ));
+            }
+        }
+        if let Some(token) = materials {
+            let (entries, skipped) = modforge_core::material::collect_materials(&root);
+            let _ = tx.send(JobMsg::MaterialsLoaded(
+                token,
+                label.clone(),
+                entries.into_iter().map(MaterialEntryState::new).collect(),
+                skipped,
+                None,
+            ));
+        }
+        if let Some(token) = adb {
+            let (entries, skipped) = modforge_core::adb::collect_adbs(&root);
+            let _ = tx.send(JobMsg::AdbLoaded(
+                token,
+                label.clone(),
+                entries.into_iter().map(AdbEntryState::new).collect(),
+                skipped,
+                None,
+            ));
+        }
+        if let Some(token) = audio {
+            let (entries, skipped) = modforge_core::audio::collect_audio(&root);
+            let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
+        }
+        if let Some((token, folder, mod_id, include_entities)) = scripts {
+            let payload =
+                scripts::collect_scripts_payload(&folder, token, &mod_id, include_entities);
+            let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
+        }
+    }
+}
+
 /// Apply a parked selector source when a load starts: while
 /// dirty and unconfirmed it stays parked (cancelling the
 /// discard confirm keeps the selector on the loaded source).
