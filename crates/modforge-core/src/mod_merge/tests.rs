@@ -1324,3 +1324,51 @@ fn detailed_lua_merge_hunks_and_manual_glue() {
     assert!(String::from_utf8_lossy(bytes).contains("-- glue"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn detailed_merge_no_vanilla_and_lua_overlap() {
+    let dir = crate::util::temp_dir("merge-detail-edge");
+    let game = dir.to_string_lossy().into_owned();
+    // No vanilla XML: additions union, differing same-id
+    // attribute conflicts.
+    let (a, b, _c) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/Libs/Tables/custom.xml",
+                b"<Root><Item id=\"x\" count=\"1\"/><Item id=\"only_a\"/></Root>",
+            ),
+            (
+                "b",
+                "Data/Libs/Tables/custom.xml",
+                b"<Root><Item id=\"x\" count=\"2\"/><Item id=\"only_b\"/></Root>",
+            ),
+            ("a", "Data/Scripts/overlap.lua", b"local v = 1\n"),
+            ("b", "Data/Scripts/overlap.lua", b"local v = 2\n"),
+        ],
+    );
+    std::fs::create_dir_all(dir.join("Data/Scripts")).unwrap();
+    std::fs::write(dir.join("Data/Scripts/overlap.lua"), "local v = 0\n").unwrap();
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert_eq!(p.xml_diffs.len(), 1, "{:?}", p.warnings);
+    assert!(!p.xml_diffs[0].vanilla_found);
+    let preview = p.xml_diffs[0].preview.as_deref().unwrap();
+    assert!(
+        preview.contains("only_a") && preview.contains("only_b"),
+        "additions union without vanilla: {preview}"
+    );
+    assert_eq!(p.xml_diffs[0].conflict_count(), 1, "{:?}", p.xml_diffs[0]);
+    // Overlapping Lua hunk conflicts per group.
+    assert_eq!(p.lua_diffs.len(), 1, "{:?}", p.warnings);
+    assert_eq!(p.lua_diffs[0].conflict_count(), 1, "{:?}", p.lua_diffs[0]);
+    assert!(
+        p.conflicts
+            .iter()
+            .any(|c| matches!(c.key, ConflictKey::Lua(_))),
+        "{:?}",
+        p.conflicts
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

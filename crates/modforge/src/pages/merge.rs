@@ -1307,7 +1307,14 @@ impl App {
                 ("Lua", &plan.lua_diffs),
             ] {
                 for diff in diffs {
-                    self.merge_detail_diff_ui(ui, diff_index, badge, diff, labels);
+                    self.merge_detail_diff_ui(
+                        ui,
+                        diff_index,
+                        badge,
+                        diff,
+                        labels,
+                        &plan.file_texts,
+                    );
                     ui.add_space(6.0);
                     diff_index += 1;
                 }
@@ -1567,6 +1574,7 @@ impl App {
         badge: &str,
         diff: &mm::AdbFileDiff,
         labels: &[String],
+        file_texts: &[mm::FileText],
     ) {
         let collapse_key = format!("diff:{}", diff.dest);
         let mut collapsed = self.merge.collapsed.contains(&collapse_key);
@@ -1604,10 +1612,15 @@ impl App {
                 }
                 collapsed = self.merge_collapse_button(ui, &collapse_key);
             });
-            if let Some(preview) = &diff.preview {
-                let file_key = mm::ConflictKey::File(diff.dest.to_ascii_lowercase());
-                self.merge_manual_editor(ui, &file_key, &diff.dest, Some(preview));
-            }
+            let file_key = mm::ConflictKey::File(diff.dest.to_ascii_lowercase());
+            let seed = diff.preview.as_deref().or_else(|| {
+                file_texts
+                    .iter()
+                    .find(|t| t.dest.eq_ignore_ascii_case(&diff.dest))
+                    .and_then(|t| t.variants.first())
+                    .map(|(_, text)| text.as_str())
+            });
+            self.merge_manual_editor(ui, &file_key, &diff.dest, seed);
             if collapsed {
                 return;
             }

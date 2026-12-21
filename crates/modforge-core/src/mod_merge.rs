@@ -1855,6 +1855,26 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                     .map(|db| (*mi, db))
             })
             .collect();
+        // Manual-editor seeds for .adb too.
+        let texts: Vec<(usize, String)> = unit
+            .groups
+            .iter()
+            .filter_map(|g| {
+                let (mi, parts) = g.1[0];
+                parts[0]
+                    .1
+                    .read()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .map(|text| (*mi, text))
+            })
+            .collect();
+        if texts.len() == unit.groups.len() {
+            r.file_texts.push(FileText {
+                key: unit.key.to_owned(),
+                dest: dest_s.clone(),
+                variants: texts,
+            });
+        }
         let Some(dbs) = parsed else {
             r.warnings.push(format!(
             "{dest_s} could not be parsed as an animation database by every mod, so it merges as a whole file instead of fragment by fragment."
