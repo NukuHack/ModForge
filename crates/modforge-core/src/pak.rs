@@ -892,6 +892,7 @@ pub trait Collected {
     fn inner(&self) -> &str;
     fn loose(&self) -> Option<&Path>;
     fn pak(&self) -> Option<&Path>;
+    fn size(&self) -> u64;
 
     /// `source:inner`, or just `inner` for loose files.
     fn location(&self) -> String {

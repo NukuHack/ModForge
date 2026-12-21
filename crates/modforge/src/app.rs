@@ -37,10 +37,6 @@ pub const SUCCESS: egui::Color32 = egui::Color32::from_rgb(0xa6, 0xe3, 0xa1);
 pub const WARNING: egui::Color32 = egui::Color32::from_rgb(0xf9, 0xe2, 0xaf);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "legacy per-kind variants are navigate() redirect targets; the sidebar lists Browser only"
-)]
 pub enum Page {
     Home,
     Mods,
@@ -500,107 +496,75 @@ impl LoadState {
     }
 }
 
-/// What sources a kind's selector accepts. Items/Storm/
-/// Localization/Scripts take base game or a mod only (their
-/// data lives in the forge pool / mod folder); file-backed
-/// kinds also open a folder/pak/file directly (`Custom`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SourceCapabilities {
-    pub base_game: bool,
-    pub mod_: bool,
-    pub custom: bool,
-}
-
 /// One row of the kind spec table: everything that answers
 /// "what is this kind" without a match smeared across
 /// navigation, state and scaffold code. Dispatch that
 /// genuinely differs (load/collect, row render, detail)
-/// stays as match arms in one place each.
+/// stays as match arms in one place each. Every kind takes
+/// base game or a mod; `custom_source` kinds (file-backed)
+/// also open a folder/pak/file directly.
 pub struct KindSpec {
     pub title_key: &'static str,
     /// One-line scaffold note.
     pub note: &'static str,
-    /// First-visit type-filter preset for the kind's own
-    /// list (Textures DDS only; empty elsewhere).
-    pub default_type_filter: &'static str,
-    pub sources: SourceCapabilities,
+    pub custom_source: bool,
     /// Ctrl+F search field id for the kind's list.
     pub search_id: &'static str,
 }
-
-const FILE_SOURCES: SourceCapabilities = SourceCapabilities {
-    base_game: true,
-    mod_: true,
-    custom: true,
-};
-const POOL_SOURCES: SourceCapabilities = SourceCapabilities {
-    base_game: true,
-    mod_: true,
-    custom: false,
-};
 
 pub const KIND_SPECS: [KindSpec; 9] = [
     KindSpec {
         title_key: "ui_files",
         note: "Every file in the paks; preview, edit XML, clone into a mod.",
-        default_type_filter: "",
-        sources: FILE_SOURCES,
+        custom_source: true,
         search_id: "files_search",
     },
     KindSpec {
         title_key: "ui_items",
         note: "Items, perks, buffs and table rows; references are clickable.",
-        default_type_filter: "",
-        sources: POOL_SOURCES,
+        custom_source: false,
         search_id: "item_search",
     },
     KindSpec {
         title_key: "ui_storm",
         note: "STORM documents; opening a row reaches the STORM editor.",
-        default_type_filter: "",
-        sources: POOL_SOURCES,
+        custom_source: false,
         search_id: "item_search",
     },
     KindSpec {
         title_key: "ui_localization",
         note: "Localization keys; related rows jump to their items.",
-        default_type_filter: "",
-        sources: POOL_SOURCES,
+        custom_source: false,
         search_id: "lang_search",
     },
     KindSpec {
         title_key: "ui_textures",
         note: "DDS textures with split-set preview; clone carries the whole set.",
-        default_type_filter: "dds,dds.*,tif,tiff",
-        sources: FILE_SOURCES,
+        custom_source: true,
         search_id: "files_search",
     },
     KindSpec {
         title_key: "ui_audio",
         note: "Browse and play audio; waveform seek, Space pauses.",
-        default_type_filter: "",
-        sources: FILE_SOURCES,
+        custom_source: true,
         search_id: "audio_search",
     },
     KindSpec {
         title_key: "ui_materials",
         note: "Browse and edit .mtl materials.",
-        default_type_filter: "",
-        sources: FILE_SOURCES,
+        custom_source: true,
         search_id: "materials_search",
     },
     KindSpec {
         title_key: "ui_adb",
         note: "Browse and edit .adb Mannequin animation databases.",
-        default_type_filter: "",
-        sources: FILE_SOURCES,
+        custom_source: true,
         search_id: "adb_search",
     },
     KindSpec {
         title_key: "ui_scripts",
         note: "Browse and edit Lua scripts and .ent entities.",
-        default_type_filter: "",
-        sources: POOL_SOURCES,
+        custom_source: false,
         search_id: "scripts_search",
     },
 ];
@@ -907,8 +871,8 @@ pub enum ConfirmAction {
     InstallAnyway(Vec<PathBuf>),
     EmptyTrash,
     ClearBackups,
-    /// Files page: clone/extract overwriting an existing file
-    /// (payload parked in `FilesState::pending_write`).
+    /// Clone/extract overwriting an existing file (payload
+    /// parked in `App::pending_write`).
     OverwriteFile,
 }
 
@@ -1169,6 +1133,11 @@ pub struct App {
     pub toasts: Vec<Toast>,
     pub modal: Option<Modal>,
     pub pending_discard: Option<PendingDiscard>,
+    /// Clone/extract write parked behind the overwrite
+    /// confirm (one slot for every kind: the modal is
+    /// modal, so two parked writes can never both be
+    /// awaiting an answer).
+    pub pending_write: Option<crate::pages::PendingFileWrite>,
     /// True only while a confirmed discard action runs:
     /// guards let it through without pre-clearing dirty
     /// flags, so a failed/refused action leaves the dirty
@@ -1396,6 +1365,7 @@ impl App {
             toasts: Vec::new(),
             modal: None,
             pending_discard: None,
+            pending_write: None,
             discard_confirmed: false,
             tx,
             rx,
@@ -2218,9 +2188,7 @@ impl App {
             // filter (Textures DDS); afterwards the user's
             // own filter text is what stays.
             if kind == BrowserKind::Textures {
-                kind.spec()
-                    .default_type_filter
-                    .clone_into(&mut self.browser.kinds[kind].list.type_filter);
+                "dds,dds.*,tif,tiff".clone_into(&mut self.browser.kinds[kind].list.type_filter);
             }
             if kind == BrowserKind::Storm {
                 self.set_item_type_filter(modforge_core::model::ItemEntry::by_class("Storm"));
@@ -2712,10 +2680,7 @@ impl App {
         for (_, state) in self.browser.kinds.iter_mut() {
             state.list.pending_source = None;
         }
-        self.files.pending_write = None;
-        self.textures.pending_write = None;
-        self.adb.pending_write = None;
-        self.audio.pending_write = None;
+        self.pending_write = None;
     }
 
     /// Drop every cached preview/detail derived from data

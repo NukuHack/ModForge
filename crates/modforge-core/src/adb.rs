@@ -1446,6 +1446,9 @@ impl crate::pak::Collected for CollectedAdb {
     fn pak(&self) -> Option<&std::path::Path> {
         self.pak.as_deref()
     }
+    fn size(&self) -> u64 {
+        self.size
+    }
 }
 
 fn is_adb(name: &str) -> bool {

@@ -1049,6 +1049,9 @@ impl crate::pak::Collected for CollectedMaterial {
     fn pak(&self) -> Option<&std::path::Path> {
         self.pak.as_deref()
     }
+    fn size(&self) -> u64 {
+        self.size
+    }
 }
 
 fn is_mtl(name: &str) -> bool {

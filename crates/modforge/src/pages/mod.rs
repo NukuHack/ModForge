@@ -1,5 +1,5 @@
-//! Page UIs: Home, Mods, Mod Edit, Items, Localization, Archive,
-//! Image Convert, KCD Converter, Loadouts, Conflicts, Settings.
+//! Page UIs (Home, Mods, Browser kinds, Merge, Config,
+//! Settings, …) and the per-kind Browser state they share.
 
 use crate::app::{
     open_in_file_manager, App, BrowserKind, BundleIds, ConfirmAction, FilesTarget, GameRunningGate,
@@ -45,7 +45,7 @@ use files::{RawActions, RawSection, RowRawRequest, RowResolve};
 pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, danger_button, detail_column_ui, ensure_filtered,
     entity_form, form_row, grid_row, header, kind_controls, kind_count, kind_status_line,
-    kind_warning_line, language_selector, list_column, list_column_ui, list_key, list_selectable,
+    kind_warning_line, language_selector, list_column_ui, list_key, list_selectable,
     list_selectable_font, list_width, load_prompt, loading_placeholder, loading_prompt,
     muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
     path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
@@ -247,7 +247,6 @@ pub struct AudioState {
     pub source_label: String,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
-    pub pending_write: Option<PendingFileWrite>,
     /// Location (`source:inner`) of the file playing now.
     pub playing: Option<String>,
     /// Total length of the playing track, if the decoder
@@ -279,16 +278,33 @@ pub struct AudioState {
 /// never serializes on the click frame, dirty cached and
 /// recomputed only on edit/save (serializing per repaint
 /// taxed the frame at base-game scale).
-pub trait EntryDoc {
+pub trait EntryDoc: modforge_core::pak::Collected {
     fn serialize_doc(&self) -> String;
     /// Loose file editable in place (`None` = inside a pak).
-    fn loose_path(&self) -> Option<&PathBuf>;
+    fn loose_path(&self) -> Option<&std::path::Path> {
+        modforge_core::pak::Collected::loose(self)
+    }
     /// Inner path, for the Save-as default file name.
-    fn inner_path(&self) -> &str;
+    fn inner_path(&self) -> &str {
+        modforge_core::pak::Collected::inner(self)
+    }
     /// Adopt a Save-as destination as the loose file.
     fn set_loose_path(&mut self, path: PathBuf);
     /// Original bytes, for unedited save-as/clone verbatim.
-    fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>>;
+    fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>> {
+        modforge_core::pak::Collected::read_raw(self)
+    }
+    /// This entry as the Files index row the raw section
+    /// renders (same file its list selected).
+    fn indexed_file(&self) -> modforge_core::files::IndexedFile {
+        modforge_core::files::IndexedFile::from_parts(
+            modforge_core::pak::Collected::pak(self).map(std::path::Path::to_path_buf),
+            modforge_core::pak::Collected::source(self).to_owned(),
+            modforge_core::pak::Collected::inner(self).to_owned(),
+            modforge_core::pak::Collected::size(self),
+            modforge_core::pak::Collected::loose(self).map(std::path::Path::to_path_buf),
+        )
+    }
     /// What a reserializing save drops/moves vs the original
     /// bytes; cleared once such a save lands (the new file
     /// is canonical).
@@ -307,18 +323,9 @@ impl EntryDoc for modforge_core::material::CollectedMaterial {
     fn serialize_doc(&self) -> String {
         self.file.serialize()
     }
-    fn loose_path(&self) -> Option<&PathBuf> {
-        self.loose.as_ref()
-    }
-    fn inner_path(&self) -> &str {
-        &self.inner
-    }
     fn set_loose_path(&mut self, path: PathBuf) {
         self.loose = Some(path);
         self.pak = None;
-    }
-    fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>> {
-        modforge_core::pak::Collected::read_raw(self)
     }
     fn lossy_warnings(&self) -> &[String] {
         &self.lossy
@@ -353,18 +360,9 @@ impl EntryDoc for modforge_core::adb::CollectedAdb {
     fn serialize_doc(&self) -> String {
         self.db.serialize()
     }
-    fn loose_path(&self) -> Option<&PathBuf> {
-        self.loose.as_ref()
-    }
-    fn inner_path(&self) -> &str {
-        &self.inner
-    }
     fn set_loose_path(&mut self, path: PathBuf) {
         self.loose = Some(path);
         self.pak = None;
-    }
-    fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>> {
-        modforge_core::pak::Collected::read_raw(self)
     }
     fn lossy_warnings(&self) -> &[String] {
         &self.lossy
@@ -480,7 +478,11 @@ impl<T: EntryDoc> EntryState<T> {
     /// write leaves the entry dirty (baseline untouched), so
     /// the edit is never silently marked saved.
     pub fn save_loose(&mut self) -> EntrySave {
-        let Some(path) = self.collected.loose_path().cloned() else {
+        let Some(path) = self
+            .collected
+            .loose_path()
+            .map(std::path::Path::to_path_buf)
+        else {
             return EntrySave::PakOnly;
         };
         if !self.cached_dirty {
@@ -508,7 +510,7 @@ impl<T: EntryDoc> EntryState<T> {
         let raw = if self.cached_dirty {
             None
         } else {
-            match self.collected.read_raw() {
+            match EntryDoc::read_raw(&self.collected) {
                 Ok(bytes) => Some(bytes),
                 Err(e) => return EntrySave::Failed(path, e.to_string()),
             }
@@ -709,19 +711,19 @@ impl PendingFileWrite {
         })
     }
 
-    pub fn write_all(&self, overwrite: bool) -> modforge_core::error::Result<()> {
+    /// `Ok(false)` = a target exists and `overwrite` is
+    /// false (nothing written; the GUI confirms first).
+    pub fn write_all(&self, overwrite: bool) -> modforge_core::error::Result<bool> {
         // Preflighted set write: a blocked member fails before
         // the first file lands (no half-cloned split-DDS set).
-        modforge_core::files::write_preserving_set(&self.base, &self.files, overwrite)?;
-        Ok(())
+        modforge_core::files::write_preserving_set(&self.base, &self.files, overwrite)
     }
 
     /// Confirmed-overwrite run: Ok = success toast text,
-    /// Err = error toast text. One runner for the four kinds'
-    /// pending writes (they were identical twins).
+    /// Err = error toast text.
     pub fn run(self) -> Result<String, String> {
         match self.write_all(true) {
-            Ok(()) => Ok(self.done_message),
+            Ok(_) => Ok(self.done_message),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -864,9 +866,43 @@ impl App {
         }
     }
 
-    /// Finish a confirmed pending write parked on a kind.
-    pub fn finish_pending_write(&mut self, pending: &mut Option<PendingFileWrite>) {
-        if let Some(pending) = pending.take() {
+    /// The one clone/extract write path (Files/Textures set,
+    /// ADB, Audio): write now when no target exists; park
+    /// the payload in `pending_write` and ask first when
+    /// one does. The attempt comes first, so a blocked
+    /// target (folder/symlink in the way) errors at once
+    /// instead of behind a confirm that would fail anyway,
+    /// and the confirm names the canonical target actually
+    /// written. A split-DDS set confirms as a whole.
+    pub fn write_or_confirm(&mut self, pending: PendingFileWrite) {
+        match pending.write_all(false) {
+            Ok(true) => self.success(pending.done_message),
+            Ok(false) => {
+                let existing = pending
+                    .existing_target()
+                    .unwrap_or_else(|| pending.base.clone());
+                let count = pending.files.len();
+                self.pending_write = Some(pending);
+                self.confirm(
+                    "Overwrite existing file?".to_owned(),
+                    if count > 1 {
+                        format!(
+                            "{} already exists. Overwrite the whole set ({count} files)?",
+                            existing.display()
+                        )
+                    } else {
+                        format!("{} already exists. Overwrite it?", existing.display())
+                    },
+                    ConfirmAction::OverwriteFile,
+                );
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    /// Finish the confirmed pending write, if any.
+    pub fn run_pending_write(&mut self) {
+        if let Some(pending) = self.pending_write.take() {
             match pending.run() {
                 Ok(done) => self.success(done),
                 Err(e) => self.error(e),
@@ -906,7 +942,6 @@ pub struct FilesState {
     pub type_cache: Option<(String, IndexRows)>,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
-    pub pending_write: Option<PendingFileWrite>,
     /// Add-attribute / add-element drafts keyed by element path.
     pub drafts: std::collections::HashMap<String, (String, String)>,
     /// Hex preview page size in KB (shared across files/clicks;
@@ -942,7 +977,6 @@ pub struct AdbState {
     pub new_attr_value: String,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
-    pub pending_write: Option<PendingFileWrite>,
     pub dirty: bool,
 }
 
@@ -1163,6 +1197,23 @@ pub struct ScriptsState {
     pub entity_invisible: bool,
     pub new_entity_name: String,
     pub new_entity_script: String,
+}
+
+impl ScriptsState {
+    /// Load an entity into the edit form (selection,
+    /// reselect, reload-restore and relation jumps all
+    /// sync the same three fields).
+    pub fn sync_entity_form(&mut self, index: usize) {
+        let Some(ent) = self.entities.get(index) else {
+            return;
+        };
+        self.entity_name.clone_from(&ent.name);
+        match &ent.script {
+            Some(script) => self.entity_script.clone_from(script),
+            None => self.entity_script.clear(),
+        }
+        self.entity_invisible = ent.invisible;
+    }
 }
 
 /// The settings form is just an editable clone of the config;

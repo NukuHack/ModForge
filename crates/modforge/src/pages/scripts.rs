@@ -2,11 +2,10 @@
 
 use super::{
     combo_value, detail_column_ui, ensure_filtered, entity_form, kind_controls, kind_count,
-    kind_status_line, kind_warning_line, list_column, list_column_ui, list_selectable, list_width,
-    load_prompt, loading_prompt, mod_folder, muted_label, muted_small, primary_button,
-    search_field, truncate_ellipsis, vscroll_min, warning_line, App, BrowserKind, JobMsg, ListKey,
-    PageSource, PathBuf, ScriptsAfterLoad, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT,
-    WARNING,
+    kind_status_line, kind_warning_line, list_column_ui, list_selectable, list_width, load_prompt,
+    loading_prompt, mod_folder, muted_label, muted_small, primary_button, search_field,
+    truncate_ellipsis, vscroll_min, warning_line, App, BrowserKind, JobMsg, ListKey, PageSource,
+    PathBuf, ScriptsAfterLoad, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -190,7 +189,7 @@ impl App {
             // Left picker column with a bounded width, like the items
             // page: long .pak paths used to expand the scroll area
             // and push the editor off-screen (horizontal page scroll).
-            let (list_width, _) = list_column(ui, 0.0, 24, 80);
+            let list_width = list_width(ui);
             list_column_ui(ui, list_width, |ui| {
                 // Load button in the list area, like
                 // Materials/Files/ADB/Audio — not spanning
@@ -848,7 +847,7 @@ impl App {
         ui.horizontal_top(|ui| {
             // Bounded left picker column, same as scripts/items:
             // long names must not push the detail column off-screen.
-            let (list_width, _) = list_column(ui, 0.0, 24, 80);
+            let list_width = list_width(ui);
             list_column_ui(ui, list_width, |ui| {
                 if filtered.is_empty() {
                     muted_label(ui, &empty_text);
@@ -1015,14 +1014,7 @@ impl App {
             if !keyboard_select {
                 self.record_nav();
             }
-            if let Some(ent) = self.scripts.entities.get(i) {
-                self.scripts.entity_name.clone_from(&ent.name);
-                match &ent.script {
-                    Some(script) => self.scripts.entity_script.clone_from(script),
-                    None => self.scripts.entity_script.clear(),
-                }
-                self.scripts.entity_invisible = ent.invisible;
-            }
+            self.scripts.sync_entity_form(i);
         }
         if pick_for_edit && let Some(path) = self.pick_lua_script(mod_id) {
             self.scripts.entity_script = path;
@@ -1266,16 +1258,8 @@ impl App {
             .iter()
             .position(|e| e.inner.eq_ignore_ascii_case(inner));
         self.set_entity_selection(found);
-        if let Some(ent) = self
-            .entity_index()
-            .and_then(|i| self.scripts.entities.get(i))
-        {
-            self.scripts.entity_name.clone_from(&ent.name);
-            match &ent.script {
-                Some(script) => self.scripts.entity_script.clone_from(script),
-                None => self.scripts.entity_script.clear(),
-            }
-            self.scripts.entity_invisible = ent.invisible;
+        if let Some(i) = self.entity_index() {
+            self.scripts.sync_entity_form(i);
         }
     }
 
@@ -1412,17 +1396,9 @@ impl App {
             });
             self.set_entity_selection(found);
             if found.is_some()
-                && let Some(ent) = self
-                    .entity_index()
-                    .and_then(|i| self.scripts.entities.get(i))
-                    .cloned()
+                && let Some(i) = self.entity_index()
             {
-                self.scripts.entity_name.clone_from(&ent.name);
-                match &ent.script {
-                    Some(script) => self.scripts.entity_script.clone_from(script),
-                    None => self.scripts.entity_script.clear(),
-                }
-                self.scripts.entity_invisible = ent.invisible;
+                self.scripts.sync_entity_form(i);
             }
         } else {
             self.set_entity_selection(None);

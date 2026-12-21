@@ -8,11 +8,11 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_rows, detail_column_ui, kind_controls, kind_count, kind_status_line, list_column,
-    list_column_ui, list_selectable, load_prompt, loading_placeholder, loading_prompt, mod_folder,
+    attr_rows, detail_column_ui, kind_controls, kind_count, kind_status_line, list_column_ui,
+    list_selectable, list_width, load_prompt, loading_placeholder, loading_prompt, mod_folder,
     muted_label, muted_small, pick_folder, search_field, truncated_label, vscroll_min,
-    warning_line, App, BrowserKind, ConfirmAction, FileDetail, FilePreview, FilesTarget, JobMsg,
-    PageSource, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    warning_line, App, BrowserKind, FileDetail, FilePreview, FilesTarget, JobMsg, PageSource,
+    PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -251,7 +251,7 @@ impl App {
         let scroll = self.take_list_scroll("files_list");
         let mut visible = 0..0;
         ui.horizontal_top(|ui| {
-            let (list_width, _) = list_column(ui, 150.0, 16, 80);
+            let list_width = list_width(ui);
             list_column_ui(ui, list_width, |ui| {
                 let state = match target {
                     FilesTarget::Shared => &self.files,
@@ -2169,7 +2169,11 @@ impl App {
         } else {
             format!("Cloned {} into mod {}", entry.inner, m.id)
         };
-        self.write_preserving_confirmed(target, base, files, done);
+        self.write_or_confirm(PendingFileWrite {
+            base,
+            files,
+            done_message: done,
+        });
     }
 
     fn extract_file_entry(&mut self, target: FilesTarget, entry: &IndexedFile) {
@@ -2180,47 +2184,11 @@ impl App {
             return;
         };
         let done = format!("Extracted {} to {}", entry.inner, dir.display());
-        self.write_preserving_confirmed(target, dir, files, done);
-    }
-
-    fn write_preserving_confirmed(
-        &mut self,
-        target: FilesTarget,
-        base: PathBuf,
-        files: ClonePayload,
-        done_message: String,
-    ) {
-        let pending = PendingFileWrite {
-            base,
+        self.write_or_confirm(PendingFileWrite {
+            base: dir,
             files,
-            done_message,
-        };
-        if let Some(existing) = pending.existing_target() {
-            let count = pending.files.len();
-            self.files_state_mut(target).pending_write = Some(pending);
-            self.confirm(
-                "Overwrite existing file?".to_owned(),
-                if count > 1 {
-                    format!(
-                        "{} already exists. Overwrite the whole set ({count} files)?",
-                        existing.display()
-                    )
-                } else {
-                    format!("{} already exists. Overwrite it?", existing.display())
-                },
-                ConfirmAction::OverwriteFile,
-            );
-            return;
-        }
-        match pending.write_all(false) {
-            Ok(()) => self.success(pending.done_message),
-            Err(e) => self.error(e.to_string()),
-        }
-    }
-
-    pub fn run_pending_file_write(&mut self, target: FilesTarget) {
-        let mut pending = self.files_state_mut(target).pending_write.take();
-        self.finish_pending_write(&mut pending);
+            done_message: done,
+        });
     }
 }
 

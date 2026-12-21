@@ -669,16 +669,7 @@ impl App {
                         if modforge_core::util::ends_with_ignore_case(identity.label(), ".ent") {
                             self.set_scripts_tab(super::ScriptsTab::Entities);
                             self.set_entity_selection(Some(idx));
-                            if let Some(ent) = self.scripts.entities.get(idx) {
-                                self.scripts.entity_name.clone_from(&ent.name);
-                                match &ent.script {
-                                    Some(script) => {
-                                        self.scripts.entity_script.clone_from(script);
-                                    }
-                                    None => self.scripts.entity_script.clear(),
-                                }
-                                self.scripts.entity_invisible = ent.invisible;
-                            }
+                            self.scripts.sync_entity_form(idx);
                         } else if self.scripts.dirty {
                             // Selection only: opening would
                             // discard unsaved script edits.
@@ -731,7 +722,7 @@ impl App {
         // screen); others reapply first-visit presets.
         let current = self.browser.kind;
         for (kind, state) in self.browser.kinds.iter_mut() {
-            let pointed = if kind.spec().sources.custom {
+            let pointed = if kind.spec().custom_source {
                 source.clone()
             } else {
                 super::PageSource::from_mod_index(mod_index)

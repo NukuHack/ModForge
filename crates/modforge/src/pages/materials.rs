@@ -5,7 +5,7 @@
 
 use super::{
     attr_rows, detail_column_ui, ensure_filtered, kind_controls, kind_count, kind_status_line,
-    list_column, list_column_ui, list_selectable, load_prompt, loading_prompt, muted_label,
+    list_column_ui, list_selectable, list_width, load_prompt, loading_prompt, muted_label,
     muted_small, vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg, PathBuf,
     ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
@@ -125,7 +125,7 @@ impl App {
             // page, detail fills the rest. The old fixed 400px
             // list + shrink-wrapped detail jumped around with
             // label lengths and squeezed fields to a few chars.
-            let (list_width, _) = list_column(ui, 90.0, 16, 80);
+            let list_width = list_width(ui);
             list_column_ui(ui, list_width, |ui| {
                 let entries = &self.materials.entries;
                 let selected = self.selected_index(BrowserKind::Materials);
@@ -221,13 +221,7 @@ impl App {
 
         let raw_dirty = {
             let c = &self.materials.entries[selected].collected;
-            let file = modforge_core::files::IndexedFile::from_parts(
-                c.pak.clone(),
-                c.source.clone(),
-                c.inner.clone(),
-                c.size,
-                c.loose.clone(),
-            );
+            let file = c.indexed_file();
             self.raw_dirty_for(&file)
         };
         let entry = &mut self.materials.entries[selected];
@@ -423,13 +417,7 @@ impl App {
         // typed form — same list, selection and search.
         if let Some(entry) = self.materials.entries.get(selected) {
             let c = &entry.collected;
-            let file = modforge_core::files::IndexedFile::from_parts(
-                c.pak.clone(),
-                c.source.clone(),
-                c.inner.clone(),
-                c.size,
-                c.loose.clone(),
-            );
+            let file = c.indexed_file();
             let typed_dirty = entry.dirty();
             self.raw_section_ui(
                 ui,
@@ -504,13 +492,7 @@ impl App {
         };
         if let Some(entry) = self.materials.entries.get(selected) {
             let c = &entry.collected;
-            let file = modforge_core::files::IndexedFile::from_parts(
-                c.pak.clone(),
-                c.source.clone(),
-                c.inner.clone(),
-                c.size,
-                c.loose.clone(),
-            );
+            let file = c.indexed_file();
             if self.raw_dirty_for(&file) {
                 self.warn(
                     "Unsaved raw XML edits for this material — save or discard them first."

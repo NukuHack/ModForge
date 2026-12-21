@@ -114,6 +114,16 @@ impl<T: Clone> History<T> {
         self.last = None;
         Some(next)
     }
+
+    /// One undo/redo button step (`do_undo` picks the
+    /// direction; callers guard `do_undo || do_redo`).
+    pub fn step(&mut self, do_undo: bool) -> Option<T> {
+        if do_undo {
+            self.undo()
+        } else {
+            self.redo()
+        }
+    }
 }
 
 pub struct ItemEditor {
@@ -189,46 +199,41 @@ impl App {
             // Browser: save by active kind. The typed editor
             // wins while it is dirty; with typed work clean,
             // Ctrl+S saves unsaved raw XML in the detail's
-            // raw section (Audio saves through its actions,
-            // not Ctrl+S).
-            Page::Browser => match self.browser.kind {
-                BrowserKind::Textures => {
-                    self.save_file_xml(crate::app::FilesTarget::Textures);
-                }
-                BrowserKind::Files => {
-                    self.save_file_xml(crate::app::FilesTarget::Shared);
-                }
-                BrowserKind::Scripts if self.scripts.dirty => {
-                    let mod_id = self.scripts.mod_id.clone();
-                    if !mod_id.is_empty() {
-                        self.scripts_save(&mod_id);
+            // raw section (row kinds are raw-only here: their
+            // typed editors are their own pages; Audio saves
+            // through its actions, not Ctrl+S). Clean typed
+            // kinds still run their save (it no-ops or warns
+            // raw-dirty itself), as before.
+            Page::Browser => {
+                let kind = self.browser.kind;
+                let typed_dirty = match kind {
+                    BrowserKind::Scripts => self.scripts.dirty,
+                    BrowserKind::Materials => self.materials.dirty,
+                    BrowserKind::Adb => self.adb.dirty,
+                    _ => false,
+                };
+                match kind {
+                    BrowserKind::Textures => {
+                        self.save_file_xml(crate::app::FilesTarget::Textures);
                     }
-                }
-                BrowserKind::Materials if self.materials.dirty => self.save_material(),
-                BrowserKind::Adb if self.adb.dirty => self.save_adb(),
-                // Row kinds: Ctrl+S saves unsaved raw XML
-                // in the containing-file section (the typed
-                // editors are their own pages, saved there).
-                BrowserKind::Scripts
-                | BrowserKind::Materials
-                | BrowserKind::Adb
-                | BrowserKind::Items
-                | BrowserKind::Storm
-                | BrowserKind::Localization
-                    if self.files.dirty() =>
-                {
-                    self.save_file_xml(crate::app::FilesTarget::Shared);
-                }
-                BrowserKind::Scripts => {
-                    let mod_id = self.scripts.mod_id.clone();
-                    if !mod_id.is_empty() {
-                        self.scripts_save(&mod_id);
+                    BrowserKind::Files => {
+                        self.save_file_xml(crate::app::FilesTarget::Shared);
                     }
+                    BrowserKind::Audio => {}
+                    _ if !typed_dirty && self.files.dirty() => {
+                        self.save_file_xml(crate::app::FilesTarget::Shared);
+                    }
+                    BrowserKind::Scripts => {
+                        let mod_id = self.scripts.mod_id.clone();
+                        if !mod_id.is_empty() {
+                            self.scripts_save(&mod_id);
+                        }
+                    }
+                    BrowserKind::Materials => self.save_material(),
+                    BrowserKind::Adb => self.save_adb(),
+                    _ => {}
                 }
-                BrowserKind::Materials => self.save_material(),
-                BrowserKind::Adb => self.save_adb(),
-                _ => {}
-            },
+            }
             _ => {}
         }
     }
@@ -581,11 +586,7 @@ impl App {
             match kind {
                 EditorKind::Item => {
                     if let Some(editor) = &mut self.item_editor {
-                        let state = if do_undo {
-                            editor.history.undo()
-                        } else {
-                            editor.history.redo()
-                        };
+                        let state = editor.history.step(do_undo);
                         if let Some(item) = state {
                             editor.item = item;
                             editor.preview = None;
@@ -595,11 +596,7 @@ impl App {
                 }
                 EditorKind::Lang => {
                     if let Some(editor) = &mut self.lang_editor {
-                        let state = if do_undo {
-                            editor.history.undo()
-                        } else {
-                            editor.history.redo()
-                        };
+                        let state = editor.history.step(do_undo);
                         if let Some(entries) = state {
                             editor.entries = entries;
                             editor.dirty = true;
@@ -867,11 +864,7 @@ impl App {
             if (do_undo || do_redo)
                 && let Some(editor) = &mut self.storm_editor
             {
-                let state = if do_undo {
-                    editor.history.undo()
-                } else {
-                    editor.history.redo()
-                };
+                let state = editor.history.step(do_undo);
                 if let Some(item) = state {
                     editor.item = item;
                     editor.preview = None;

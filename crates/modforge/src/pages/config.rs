@@ -348,11 +348,7 @@ impl App {
                 let (do_undo, do_redo) =
                     undo_redo_buttons(ui, &undo_label, &redo_label, can_undo, can_redo, None);
                 if do_undo || do_redo {
-                    let state = if do_undo {
-                        self.config_history.undo()
-                    } else {
-                        self.config_history.redo()
-                    };
+                    let state = self.config_history.step(do_undo);
                     if let Some(doc) = state {
                         self.config_doc = Some(doc);
                         self.config_dirty = true;

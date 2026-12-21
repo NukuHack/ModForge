@@ -1999,18 +1999,18 @@ mod smoke_tests {
             assert_eq!(kind.spec().title_key, kind.title_key());
             // Raw section collapsed by default, every kind.
             assert!(!app_kind_raw_expanded(kind), "{kind:?} raw collapsed");
-            // Only Textures presets its own list's filter.
-            let want_filter = if kind == BrowserKind::Textures {
-                "dds,dds.*,tif,tiff"
-            } else {
-                ""
-            };
-            assert_eq!(kind.spec().default_type_filter, want_filter, "{kind:?}");
+            // File-backed kinds open a folder/pak/file
+            // directly; pool kinds take base game/mod only.
+            let want_custom = matches!(
+                kind,
+                BrowserKind::Files
+                    | BrowserKind::Textures
+                    | BrowserKind::Audio
+                    | BrowserKind::Materials
+                    | BrowserKind::Adb
+            );
+            assert_eq!(kind.spec().custom_source, want_custom, "{kind:?}");
         }
-        assert!(BrowserKind::Files.spec().sources.custom);
-        assert!(BrowserKind::Textures.spec().sources.custom);
-        assert!(!BrowserKind::Items.spec().sources.custom);
-        assert!(!BrowserKind::Scripts.spec().sources.custom);
         let pointed = PageSource::Mod(1);
         assert_eq!(
             LoadState::derive(&pointed, None, None),

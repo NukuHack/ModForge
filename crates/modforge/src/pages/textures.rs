@@ -6,8 +6,6 @@ use super::{
 };
 
 impl App {
-    // ── Image convert ─────────────────────────────────────────────────────
-
     // ── KCD converter ─────────────────────────────────────────────────────
 
     pub(super) fn kcd_page(&mut self, ui: &mut egui::Ui) {

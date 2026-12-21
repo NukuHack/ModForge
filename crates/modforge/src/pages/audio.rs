@@ -6,10 +6,10 @@
 //! are indexed by name+size only; bytes read on play/clone.
 
 use super::{
-    detail_column_ui, ensure_filtered, kind_controls, kind_count, kind_status_line, list_column,
-    list_column_ui, list_selectable, load_prompt, loading_prompt, mod_folder, muted_label,
-    muted_small, pick_folder, truncated_label, vscroll_min, App, BrowserKind, JobMsg, PageSource,
-    PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
+    detail_column_ui, ensure_filtered, kind_controls, kind_count, kind_status_line, list_column_ui,
+    list_selectable, list_width, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
+    pick_folder, truncated_label, vscroll_min, App, BrowserKind, JobMsg, PageSource, PathBuf,
+    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 use modforge_core::pak::Collected as _;
@@ -127,7 +127,7 @@ impl App {
         // Same two-column layout as Files/ADB: fixed 42% list,
         // detail fills the rest.
         ui.horizontal_top(|ui| {
-            let (list_width, _) = list_column(ui, 190.0, 16, 80);
+            let list_width = list_width(ui);
             // Leave room for the play button + trailing
             // source/size label so rows never exceed the fixed
             // list width (scrollbar stays put).
@@ -679,25 +679,7 @@ impl App {
                 return;
             }
         };
-        match modforge_core::files::write_preserving(&base, &inner, &bytes, false) {
-            Ok(true) => self.success(done_message),
-            Ok(false) => {
-                let target = base.join(&inner);
-                self.audio.pending_write =
-                    Some(PendingFileWrite::single(base, inner, bytes, done_message));
-                self.confirm(
-                    "Overwrite existing file?".to_owned(),
-                    format!("{} already exists. Overwrite it?", target.display()),
-                    crate::app::ConfirmAction::OverwriteFile,
-                );
-            }
-            Err(e) => self.error(e.to_string()),
-        }
-    }
-
-    pub fn run_pending_audio_write(&mut self) {
-        let mut pending = self.audio.pending_write.take();
-        self.finish_pending_write(&mut pending);
+        self.write_or_confirm(PendingFileWrite::single(base, inner, bytes, done_message));
     }
 
     pub(super) fn play_audio(&mut self, entry: &CollectedAudio) {

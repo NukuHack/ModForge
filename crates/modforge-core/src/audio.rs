@@ -39,6 +39,9 @@ impl crate::pak::Collected for CollectedAudio {
     fn pak(&self) -> Option<&Path> {
         self.pak.as_deref()
     }
+    fn size(&self) -> u64 {
+        self.size
+    }
 }
 
 impl CollectedAudio {

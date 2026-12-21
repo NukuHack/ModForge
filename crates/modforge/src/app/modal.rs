@@ -422,18 +422,7 @@ impl App {
                 }
                 self.discard_confirmed = false;
             }
-            ConfirmAction::OverwriteFile => {
-                // Files, ADB and Audio pages park writes separately.
-                if self.textures.pending_write.is_some() {
-                    self.run_pending_file_write(super::FilesTarget::Textures);
-                } else if self.files.pending_write.is_some() {
-                    self.run_pending_file_write(super::FilesTarget::Shared);
-                } else if self.adb.pending_write.is_some() {
-                    self.run_pending_adb_write();
-                } else {
-                    self.run_pending_audio_write();
-                }
-            }
+            ConfirmAction::OverwriteFile => self.run_pending_write(),
             ConfirmAction::ExportAnyway { index, incomplete } => {
                 self.start_export(index, GameRunningGate::Confirmed, incomplete);
             }

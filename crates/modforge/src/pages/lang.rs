@@ -2,9 +2,9 @@
 
 use super::{
     combo_value, detail_column_ui, kind_controls, kind_count, kind_status_line, language_selector,
-    list_column, list_column_ui, list_selectable_font, list_width, load_prompt, loading_prompt,
-    muted_label, related_row, related_section, search_field, vscroll_min, App, BrowserKind,
-    LangTypeFilter, ListKey, RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
+    list_column_ui, list_selectable_font, list_width, load_prompt, loading_prompt, muted_label,
+    related_row, related_section, search_field, vscroll_min, App, BrowserKind, LangTypeFilter,
+    ListKey, RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
 };
 
 impl App {
@@ -126,7 +126,7 @@ impl App {
         let scroll = self.take_list_scroll("lang_list");
         let mut visible = 0..0;
         ui.horizontal_top(|ui| {
-            let (list_width, _) = list_column(ui, 24.0, 16, 120);
+            let list_width = list_width(ui);
             list_column_ui(ui, list_width, |ui| {
                 if filtered.is_empty() {
                     self.empty_list_label(ui, entries.len(), "localization keys");

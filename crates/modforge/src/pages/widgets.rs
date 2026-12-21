@@ -266,20 +266,6 @@ pub fn list_width(ui: &egui::Ui) -> f32 {
     (ui.available_width() * 0.42).max(280.0)
 }
 
-/// List width + label character budget: `reserve` px are
-/// kept for row extras (play button, source/size label, …)
-/// so rows never exceed the fixed list width.
-pub fn list_column(
-    ui: &egui::Ui,
-    reserve: f32,
-    min_chars: usize,
-    max_chars: usize,
-) -> (f32, usize) {
-    let width = list_width(ui);
-    let chars = (((width - reserve) / 7.0) as usize).clamp(min_chars, max_chars);
-    (width, chars)
-}
-
 /// Fixed-width list column: allocates exactly `width`
 /// (same `list_width` math on every page/kind) and clips
 /// content to it, so a long row name can never widen the

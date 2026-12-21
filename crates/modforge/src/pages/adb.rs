@@ -7,7 +7,7 @@
 
 use super::{
     attr_rows, detail_column_ui, ensure_filtered, kind_controls, kind_count, kind_status_line,
-    list_column, list_column_ui, list_selectable, load_prompt, loading_prompt, mod_folder,
+    list_column_ui, list_selectable, list_width, load_prompt, loading_prompt, mod_folder,
     muted_label, muted_small, vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg,
     PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
@@ -501,7 +501,7 @@ impl App {
         let scroll = self.take_list_scroll("adb_list");
         let mut visible = 0..0;
         ui.horizontal_top(|ui| {
-            let (list_width, _) = list_column(ui, 90.0, 16, 80);
+            let list_width = list_width(ui);
             list_column_ui(ui, list_width, |ui| {
                 let entries = &self.adb.entries;
                 let selected = self.selected_index(BrowserKind::Adb);
@@ -612,13 +612,7 @@ impl App {
 
         let raw_dirty = {
             let c = &self.adb.entries[selected].collected;
-            let file = modforge_core::files::IndexedFile::from_parts(
-                c.pak.clone(),
-                c.source.clone(),
-                c.inner.clone(),
-                c.size,
-                c.loose.clone(),
-            );
+            let file = c.indexed_file();
             self.raw_dirty_for(&file)
         };
         let entry = &mut self.adb.entries[selected];
@@ -844,13 +838,7 @@ impl App {
         // prefix stripped).
         if let Some(entry) = self.adb.entries.get(selected) {
             let c = &entry.collected;
-            let file = modforge_core::files::IndexedFile::from_parts(
-                c.pak.clone(),
-                c.source.clone(),
-                c.inner.clone(),
-                c.size,
-                c.loose.clone(),
-            );
+            let file = c.indexed_file();
             let typed_dirty = entry.dirty();
             self.raw_section_ui(
                 ui,
@@ -916,13 +904,7 @@ impl App {
         };
         if let Some(entry) = self.adb.entries.get(selected) {
             let c = &entry.collected;
-            let file = modforge_core::files::IndexedFile::from_parts(
-                c.pak.clone(),
-                c.source.clone(),
-                c.inner.clone(),
-                c.size,
-                c.loose.clone(),
-            );
+            let file = c.indexed_file();
             if self.raw_dirty_for(&file) {
                 self.warn(
                     "Unsaved raw XML edits for this .adb — save or discard them first.".to_owned(),
@@ -1026,23 +1008,6 @@ impl App {
             "Data",
         );
         let done = format!("Cloned {inner} into mod {}", m.id);
-        match modforge_core::files::write_preserving(&base, &inner, &bytes, false) {
-            Ok(true) => self.success(done),
-            Ok(false) => {
-                let target = base.join(&inner);
-                self.adb.pending_write = Some(PendingFileWrite::single(base, inner, bytes, done));
-                self.confirm(
-                    "Overwrite existing file?".to_owned(),
-                    format!("{} already exists. Overwrite it?", target.display()),
-                    crate::app::ConfirmAction::OverwriteFile,
-                );
-            }
-            Err(e) => self.error(e.to_string()),
-        }
-    }
-
-    pub fn run_pending_adb_write(&mut self) {
-        let mut pending = self.adb.pending_write.take();
-        self.finish_pending_write(&mut pending);
+        self.write_or_confirm(PendingFileWrite::single(base, inner, bytes, done));
     }
 }
