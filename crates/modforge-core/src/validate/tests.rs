@@ -800,3 +800,63 @@ fn parse_validate_args_shapes() {
         Some((PathBuf::from("-weird"), true))
     );
 }
+
+/// Fuzz corpus for the DDS header paths: deterministic
+/// mutations (every truncation, single-byte flips across
+/// the header, extreme field values) must never panic in
+/// the validator or the decoder — lying headers are
+/// reported/errored, not crashed on. A successful decode
+/// must be internally consistent.
+#[test]
+fn dds_header_fuzz_corpus_never_panics() {
+    let valid = dds_header(2744);
+    let check = |bytes: &[u8]| {
+        let _ = dds_header_problems(bytes, bytes.len() as u64);
+        if let Ok(rgba) = crate::tex::codec::decode_dds(bytes) {
+            assert_eq!(
+                rgba.pixels.len(),
+                rgba.width as usize * rgba.height as usize * 4,
+                "decoded size must match dimensions"
+            );
+        }
+    };
+    // Every truncation of a valid texture.
+    for len in 0..=valid.len() {
+        check(&valid[..len]);
+    }
+    // Single-byte flips at every header offset.
+    for off in 0..148.min(valid.len()) {
+        for value in [0x00, 0xFF, 0x7F] {
+            let mut mutated = valid.clone();
+            mutated[off] = value;
+            check(&mutated);
+        }
+    }
+    // Extreme field values in every u32 header slot.
+    for off in (0..128).step_by(4) {
+        for value in [0, 1, u32::MAX, 0x8000_0000] {
+            let mut mutated = valid.clone();
+            mutated[off..off + 4].copy_from_slice(&value.to_le_bytes());
+            check(&mutated);
+        }
+    }
+    // Deterministic random garbage + random mutations.
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..2_000 {
+        let len = (next() % 600) as usize;
+        let garbage: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+        check(&garbage);
+        let mut mutated = valid.clone();
+        for _ in 0..8 {
+            let off = (next() as usize) % mutated.len();
+            mutated[off] = next() as u8;
+        }
+        check(&mutated);
+    }
+}

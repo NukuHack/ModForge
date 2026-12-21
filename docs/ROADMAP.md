@@ -129,9 +129,11 @@ Still missing from the original page sketch:
 **Handling hardening** (core, page-independent; S–M each, do the
 first two before the page so preview/validation share them):
 
-- Header parsing robustness: truncated/lying headers, DX10 vs
-  legacy FourCC, unknown formats reported not panicked on, fuzz
-  corpus entries for the DDS header parser.
+- Header parsing robustness: deterministic fuzz corpus shipped
+  2026-12-21 (every truncation, header byte flips, extreme field
+  values, seeded garbage/mutations through validator + decoder,
+  never panics). Remaining: unknown-format reporting beyond the
+  header checks.
 - Format detection shared by page/CLI/merge (one place deciding
   BC type, sRGB, alpha, split-set membership from name+header,
   not name alone).
