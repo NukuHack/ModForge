@@ -690,10 +690,13 @@ impl ValidationReport {
 pub fn parse_validate_args(args: &[String]) -> Option<(PathBuf, bool)> {
     let mut folder: Option<PathBuf> = None;
     let mut json = false;
+    let mut positional_only = false;
     for arg in args {
-        if arg == "--json" && !json {
+        if arg == "--" && !positional_only {
+            positional_only = true;
+        } else if arg == "--json" && !json && !positional_only {
             json = true;
-        } else if arg.starts_with('-') || folder.is_some() {
+        } else if (!positional_only && arg.starts_with('-')) || folder.is_some() {
             return None;
         } else {
             folder = Some(PathBuf::from(arg));
@@ -1907,5 +1910,13 @@ mod tests {
         assert_eq!(parse_validate_args(&args(&["a", "b"])), None);
         assert_eq!(parse_validate_args(&args(&["a", "--yaml"])), None);
         assert_eq!(parse_validate_args(&args(&["a", "--json", "--json"])), None);
+        assert_eq!(
+            parse_validate_args(&args(&["--", "-weird"])),
+            Some((PathBuf::from("-weird"), false))
+        );
+        assert_eq!(
+            parse_validate_args(&args(&["--json", "--", "-weird"])),
+            Some((PathBuf::from("-weird"), true))
+        );
     }
 }

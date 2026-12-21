@@ -242,11 +242,34 @@ fn parse_set(args: &[String]) -> Result<Command, String> {
     Ok(Command::Set { key, value })
 }
 
+/// Value for an option: a following `--flag` is a missing
+/// value, not the value (`--snapshot --json` used to write a
+/// snapshot literally named `--json`).
+fn option_value<'a>(
+    iter: &mut std::slice::Iter<'a, String>,
+    arg: &str,
+    what: &str,
+) -> Result<&'a String, String> {
+    match iter.next() {
+        Some(value) if !value.starts_with("--") => Ok(value),
+        _ => Err(format!("error: {arg} needs {what} argument")),
+    }
+}
+
 fn parse_scan(args: &[String]) -> Result<Command, String> {
     let mut scan = ScanArgs::default();
     let mut iter = args.iter();
+    let mut positional_only = false;
     while let Some(arg) = iter.next() {
+        if positional_only {
+            if scan.path.is_some() {
+                return Err(format!("error: unexpected extra argument '{arg}'"));
+            }
+            scan.path = Some(arg.clone());
+            continue;
+        }
         match arg.as_str() {
+            "--" => positional_only = true,
             "--audit-unused" => scan.audit_unused = true,
             "--json" => scan.audit_json = true,
             "--summary" => scan.filter.summary = true,
@@ -254,9 +277,7 @@ fn parse_scan(args: &[String]) -> Result<Command, String> {
             "--failed-only" => scan.filter.failed_only = true,
             "--hide-skipped" | "--no-skipped" => scan.filter.hide_skipped = true,
             "--snapshot" | "--diff" => {
-                let Some(value) = iter.next() else {
-                    return Err(format!("error: {arg} needs a file argument"));
-                };
+                let value = option_value(&mut iter, arg, "a file")?;
                 let slot = if arg == "--snapshot" {
                     &mut scan.snapshot
                 } else {
@@ -267,14 +288,12 @@ fn parse_scan(args: &[String]) -> Result<Command, String> {
                 }
             }
             "--grep" | "--ext" | "--skip-ext" | "--limit" => {
-                let Some(value) = iter.next() else {
-                    let what = match arg.as_str() {
-                        "--grep" => "a text",
-                        "--ext" | "--skip-ext" => "an extension",
-                        _ => "a number",
-                    };
-                    return Err(format!("error: {arg} needs {what} argument"));
+                let what = match arg.as_str() {
+                    "--grep" => "a text",
+                    "--ext" | "--skip-ext" => "an extension",
+                    _ => "a number",
                 };
+                let value = option_value(&mut iter, arg, what)?;
                 match arg.as_str() {
                     "--grep" => {
                         if scan.filter.grep.replace(value.to_lowercase()).is_some() {
@@ -356,12 +375,18 @@ fn parse_tex_convert(args: &[String], direction: KcdDirection) -> Result<TexComm
     let mut recursive = false;
     let mut opts = Options::default();
     let mut it = args.iter();
+    let mut positional_only = false;
     while let Some(a) = it.next() {
+        if positional_only {
+            if input.replace(a.into()).is_some() {
+                return Err("error: only one input is allowed".into());
+            }
+            continue;
+        }
         match a.as_str() {
+            "--" => positional_only = true,
             "-o" | "--output" => {
-                let path = it
-                    .next()
-                    .ok_or_else(|| "error: -o needs a path".to_owned())?;
+                let path = option_value(&mut it, "-o", "a path")?;
                 if output.replace(path.into()).is_some() {
                     return Err("error: -o given twice".into());
                 }
@@ -583,6 +608,19 @@ mod tests {
             "b",
         ]))
         .unwrap_err();
+        // A flag is not an option value; `--` makes the rest
+        // positional (dash-named paths).
+        parse_args(&argv(&["--scan-paks", "--snapshot", "--json"])).unwrap_err();
+        parse_args(&argv(&["--scan-paks", "--grep", "--summary"])).unwrap_err();
+        parse_args(&argv(&["tex", "convert", "a", "-o", "--png"])).unwrap_err();
+        assert!(matches!(
+            parse_args(&argv(&["--scan-paks", "--", "-weird"])),
+            Ok(Command::ScanPaks(_))
+        ));
+        assert!(matches!(
+            parse_args(&argv(&["tex", "convert", "--", "-weird.dds"])),
+            Ok(Command::Tex(TexCommand::Convert { .. }))
+        ));
     }
 
     #[test]
