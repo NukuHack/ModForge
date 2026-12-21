@@ -4,6 +4,18 @@
 
 use super::*;
 
+#[test]
+fn unreadable_file_src_is_not_empty() {
+    let missing = FileSrc {
+        mod_index: 0,
+        dest: PathBuf::from("Data/x.txt"),
+        size: 5,
+        kind: FileSrcKind::Loose(PathBuf::from("/nonexistent-modforge/x.txt")),
+    };
+    assert_eq!(missing.read(), None);
+    assert_eq!(missing.content_hash(), None);
+}
+
 fn cfg_mod(id: &str, kv: &[(&str, &str)]) -> ModData {
     let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
     for (k, v) in kv {

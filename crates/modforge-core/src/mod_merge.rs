@@ -316,44 +316,47 @@ enum FileSrcKind {
 }
 
 impl FileSrc {
-    fn read(&self) -> Vec<u8> {
+    /// Source bytes, `None` when unreadable. The old
+    /// `unwrap_or_default` merged an unreadable .adb as
+    /// "unparseable" (fine) but an unreadable sum-by text
+    /// file as an empty section — that mod's content
+    /// silently gone from the combined file.
+    fn read(&self) -> Option<Vec<u8>> {
         match &self.kind {
-            FileSrcKind::Loose(p) => std::fs::read(p).unwrap_or_default(),
-            FileSrcKind::Pak(p, inner) => crate::pak::read_entry(p, inner)
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
+            FileSrcKind::Loose(p) => std::fs::read(p).ok(),
+            FileSrcKind::Pak(p, inner) => crate::pak::read_entry(p, inner).ok().flatten(),
         }
     }
-    /// Streamed content hash (never holds a large file in RAM).
-    fn content_hash(&self) -> u64 {
+    /// Streamed content hash (never holds a large file in
+    /// RAM), `None` when the source cannot be read whole.
+    /// Unreadable must never hash as empty: two different
+    /// unreadable files of one size grouped as "identical"
+    /// and one was silently dropped from the merge.
+    fn content_hash(&self) -> Option<u64> {
         use std::io::Read as _;
-        let mut hash = crate::util::fnv1a(&[]);
-        let feed = |hash: &mut u64, data: &[u8]| {
-            for byte in data {
-                *hash ^= u64::from(*byte);
-                *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        };
         match &self.kind {
             FileSrcKind::Loose(p) => {
-                if let Ok(mut f) = std::fs::File::open(p) {
-                    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
-                    loop {
-                        match f.read(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => feed(&mut hash, &buf[..n]),
+                let mut f = std::fs::File::open(p).ok()?;
+                let mut hash = crate::util::fnv1a(&[]);
+                let mut total = 0u64;
+                let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+                loop {
+                    match f.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            total += n as u64;
+                            hash = crate::util::fnv1a_update(hash, &buf[..n]);
                         }
+                        Err(_) => return None,
                     }
                 }
+                (total == self.size).then_some(hash)
             }
-            FileSrcKind::Pak(p, inner) => {
-                if let Ok(Some((h, _))) = crate::pak::hash_entry(p, inner) {
-                    return h;
-                }
-            }
+            FileSrcKind::Pak(p, inner) => match crate::pak::hash_entry(p, inner) {
+                Ok(Some((hash, size))) if size == self.size => Some(hash),
+                _ => None,
+            },
         }
-        hash
     }
     fn to_copy(&self, dest: PathBuf) -> LooseCopy {
         match &self.kind {
@@ -1318,7 +1321,7 @@ fn run<S: std::hash::BuildHasher>(
             // group identical variants: same part set, same sizes,
             // same streamed hashes — size checked before hashing,
             // contents never held in RAM (sum-by text excepted)
-            type Sig = Vec<(String, u64, u64)>;
+            type Sig = Vec<(String, u64, Option<u64>)>;
             let sig_of = |parts: &[(String, FileSrc)]| -> Sig {
                 let mut sig: Sig = parts
                     .iter()
@@ -1343,7 +1346,11 @@ fn run<S: std::hash::BuildHasher>(
                         l
                     };
                     let found = groups.iter_mut().find(|g| {
-                        g.0.len() == layout.len()
+                        // An unreadable variant (None hash) is
+                        // identical to nothing, not even another
+                        // unreadable one.
+                        g.0.iter().all(|part| part.2.is_some())
+                            && g.0.len() == layout.len()
                             && g.0
                                 .iter()
                                 .zip(&layout)
@@ -1388,7 +1395,7 @@ fn run<S: std::hash::BuildHasher>(
                 // silently carrying it as a "change".
                 if crate::util::ends_with_ignore_case(&dest_s, ".adb")
                     && first_variant.len() == 1
-                    && let Some(db) = AnimDb::parse(&first_variant[0].1.read())
+                    && let Some(db) = first_variant[0].1.read().as_deref().and_then(AnimDb::parse)
                 {
                     let vanilla = vanilla_cache
                         .entry(unit_key.clone())
@@ -1443,7 +1450,12 @@ fn run<S: std::hash::BuildHasher>(
                     .iter()
                     .map(|g| {
                         let (mi, parts) = g.1[0];
-                        AnimDb::parse(&parts[0].1.read()).map(|db| (*mi, db))
+                        parts[0]
+                            .1
+                            .read()
+                            .as_deref()
+                            .and_then(AnimDb::parse)
+                            .map(|db| (*mi, db))
                     })
                     .collect();
                 match parsed {
@@ -1538,18 +1550,16 @@ fn run<S: std::hash::BuildHasher>(
                         == LooseStrategy::SumBy
                         && groups.iter().all(|g| g.1[0].1.len() == 1)
                     {
-                        let parts: Vec<_> = groups
+                        let parts: Option<Vec<_>> = groups
                             .iter()
                             .map(|g| {
                                 let (mi, parts) = g.1[0];
-                                (
-                                    mods[*mi].id.clone(),
-                                    mod_label(mods[*mi]),
-                                    parts[0].1.read(),
-                                )
+                                parts[0].1.read().map(|content| {
+                                    (mods[*mi].id.clone(), mod_label(mods[*mi]), content)
+                                })
                             })
                             .collect();
-                        parts.iter().all(|p| is_text(&p.2)).then_some(parts)
+                        parts.filter(|parts| parts.iter().all(|p| is_text(&p.2)))
                     } else {
                         None
                     };
@@ -1571,7 +1581,7 @@ fn run<S: std::hash::BuildHasher>(
                     } else {
                         if strategy == LooseStrategy::SumBy {
                             r.warnings.push(format!(
-                                "{dest_s} is binary{}, so sum-by fell back to keep-all renaming for it.",
+                                "{dest_s} is binary or unreadable{}, so sum-by fell back to keep-all renaming for it.",
                                 if is_dds_set { " (split-DDS set)" } else { "" }
                             ));
                         }
