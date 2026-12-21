@@ -264,6 +264,37 @@ fn benches(c: &mut Criterion) {
         });
     });
 
+    // Pak scan over mostly-binary entries: filtered-out
+    // entries must cost a central-directory name, not a
+    // local-header seek per entry.
+    let scan_pak = std::env::temp_dir().join("modforge-bench-scan.pak");
+    let mut scan_entries: Vec<(String, Vec<u8>)> = (0..20_000)
+        .map(|i| (format!("Objects/blob{i}.bin"), vec![7u8; 64]))
+        .collect();
+    for f in 0..100 {
+        scan_entries.push((
+            format!("Libs/Tables/rpg/table{f}.xml"),
+            b"<database/>".to_vec(),
+        ));
+    }
+    modforge_core::pak::write_pak(&scan_pak, &scan_entries).unwrap();
+    c.bench_function("pak_scan_each_20k_binary", |b| {
+        b.iter(|| {
+            let mut seen = 0usize;
+            modforge_core::pak::read_entries_each(
+                black_box(&scan_pak),
+                |n| modforge_core::util::ends_with_ignore_case(n, ".xml"),
+                |_, data| {
+                    if data.is_some() {
+                        seen += 1;
+                    }
+                },
+            )
+            .unwrap();
+            seen
+        });
+    });
+
     c.bench_function("parse_table_10k_rows", |b| {
         b.iter(|| {
             let mut sink = Vec::new();

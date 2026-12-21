@@ -398,18 +398,27 @@ where
 /// once. Filtered-out entries report `None` (not decompressed); one
 /// oversized/corrupt entry yields an `Err` for that entry instead of
 /// failing the whole pak (the pak scanner needs the rest of the pak
-/// even when one entry is unreadable).
+/// even when one entry is unreadable). Two phases like the filtered
+/// read: names from the central directory only, then `by_index`
+/// (local-header seek) just for kept entries — scanning a
+/// textures/sounds pak used to seek to every skipped binary.
 pub fn read_entries_each(
     path: &Path,
     keep: impl Fn(&str) -> bool,
     mut on_entry: impl FnMut(&str, Option<Result<Vec<u8>>>),
 ) -> Result<()> {
+    enum Slot {
+        Skipped(String),
+        Kept(usize, String, u64),
+        Unreadable(String),
+    }
     let mut zip = open_pak(path)?;
+    let mut slots: Vec<Slot> = Vec::with_capacity(zip.len());
     for i in 0..zip.len() {
-        let mut entry = match zip.by_index(i) {
+        let entry = match zip.by_index_data(i) {
             Ok(entry) => entry,
             Err(e) => {
-                on_entry("(unreadable entry)", Some(Err(Error::from(e))));
+                slots.push(Slot::Unreadable(Error::from(e).to_string()));
                 continue;
             }
         };
@@ -419,29 +428,39 @@ pub fn read_entries_each(
         let raw_name = match entry.name() {
             Ok(name) => name,
             Err(e) => {
-                on_entry("(unreadable entry)", Some(Err(Error::from(e))));
+                slots.push(Slot::Unreadable(Error::from(e).to_string()));
                 continue;
             }
         };
-        let name = normalized(&raw_name);
-        if !keep(&name) {
-            on_entry(&name, None);
-            continue;
+        let name = normalized(&raw_name).into_owned();
+        if keep(&name) {
+            slots.push(Slot::Kept(i, name, entry.size()));
+        } else {
+            slots.push(Slot::Skipped(name));
         }
-        // Owned from here: reading the entry needs &mut entry,
-        // which the borrowed name would block.
-        let name = name.into_owned();
-        // distinct messages kept: declared size vs actually read
-        let declared = entry.size();
-        let result = match read_capped(&mut entry) {
-            Ok(Some(data)) => Ok(data),
-            Ok(None) if declared > MAX_PAK_ENTRY_BYTES => {
-                Err(Error::msg(format!("pak entry too large: {declared} bytes")))
+    }
+    for slot in slots {
+        match slot {
+            Slot::Skipped(name) => on_entry(&name, None),
+            Slot::Unreadable(detail) => {
+                on_entry("(unreadable entry)", Some(Err(Error::msg(detail))));
             }
-            Ok(None) => Err(Error::msg("pak entry too large")),
-            Err(e) => Err(e),
-        };
-        on_entry(&name, Some(result));
+            Slot::Kept(i, name, declared) => {
+                let result = match zip.by_index(i) {
+                    Ok(mut entry) => match read_capped(&mut entry) {
+                        Ok(Some(data)) => Ok(data),
+                        // distinct messages kept: declared size vs actually read
+                        Ok(None) if declared > MAX_PAK_ENTRY_BYTES => {
+                            Err(Error::msg(format!("pak entry too large: {declared} bytes")))
+                        }
+                        Ok(None) => Err(Error::msg("pak entry too large")),
+                        Err(e) => Err(e),
+                    },
+                    Err(e) => Err(Error::from(e)),
+                };
+                on_entry(&name, Some(result));
+            }
+        }
     }
     Ok(())
 }

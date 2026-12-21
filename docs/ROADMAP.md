@@ -457,10 +457,13 @@ the current path hurts, then a before/after number.
 - Concrete hot spots found by audit (2026-12-17; line refs dropped
   2026-12-19 as they churn — grep the symbol), each 📊 before/after.
   Remaining: pak write/pack/unpack/merge all-RAM by signature
-  (`pak.rs` — streaming variants exist in-file); scan/audit
-  `by_index` local-header seek per entry incl. ~546k skipped
-  binaries (`pak.rs`), typed deep-clone just to count (`scan.rs`);
-  icon DDS decode per call on render path (`services/icons.rs`).
+  (`pak.rs` — streaming variants exist in-file); typed
+  deep-clone just to count (`scan.rs`). Fixed 2026-12-21:
+  scan/audit `read_entries_each` is two-phase (central-directory
+  names first, local-header seek only for kept entries;
+  synthetic 20k-binary pak 118.6 → 58.9 ms); icon DDS decode
+  was already behind the GUI texture cache (hits and misses),
+  not per frame.
   Fixed since the audit: lang filtered rows are `Arc` (no per-frame
   index clone), mod-form dirty check is fieldwise without rebuilding
   the form, `has_unsaved` runs only on close request; and
