@@ -1997,6 +1997,34 @@ impl App {
         }
     }
 
+    /// Apply the PTF fix offer from the check modal: re-plan
+    /// on the worker (the folder may have changed since the
+    /// check), back originals up, report applied/skipped in
+    /// a follow-up modal. Same core as `--fix-ptf --apply`.
+    pub(super) fn apply_ptf_fix_offer(&mut self, folder: PathBuf) {
+        let config_dir = modforge_core::paths::config_dir();
+        self.spawn_job("ui_loading", move |tx| {
+            let body = (|| -> Result<String, String> {
+                let plan =
+                    modforge_core::ptf_fix::plan_ptf_fix(&folder).map_err(|e| e.to_string())?;
+                if plan.is_empty() {
+                    return Ok("Nothing fixable anymore.".to_owned());
+                }
+                let backup = modforge_core::ptf_fix::backup_dir_for(&config_dir, &folder);
+                let outcome = modforge_core::ptf_fix::apply_ptf_fix(&folder, &plan, &backup)
+                    .map_err(|e| e.to_string())?;
+                let mut lines: Vec<String> =
+                    outcome.applied.iter().map(|l| format!("did {l}")).collect();
+                lines.extend(outcome.skipped.iter().cloned());
+                lines.push(format!("Originals backed up in {}", backup.display()));
+                lines.push("Run Check mod folder again to verify.".to_owned());
+                Ok(lines.join("\n"))
+            })()
+            .unwrap_or_else(|e| format!("Fix failed: {e}"));
+            let _ = tx.send(JobMsg::ModCheckDone("PTF fix".to_owned(), body, None));
+        });
+    }
+
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             // Busy clears on JobDone/Failed, not on the first
@@ -2056,8 +2084,12 @@ impl App {
                     };
                     self.show_message_modal(title, body);
                 }
-                JobMsg::ModCheckDone(title, body) => {
-                    self.show_message_modal(title, body);
+                JobMsg::ModCheckDone(title, body, fix) => {
+                    if self.modal.is_some() {
+                        self.success(format!("{title}: {body}"));
+                    } else {
+                        self.modal = Some(Modal::ModCheck { title, body, fix });
+                    }
                 }
                 JobMsg::MergePlanDone(result) => self.on_merge_plan_done(result),
                 JobMsg::MergeDone(dest, result) => self.on_merge_done(&dest, result),

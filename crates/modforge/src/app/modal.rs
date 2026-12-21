@@ -111,6 +111,36 @@ impl App {
                             close = true;
                         }
                     }
+                    Modal::ModCheck { title, body, fix } => {
+                        ui.heading(title.as_str());
+                        ui.add_space(8.0);
+                        Self::modal_scroll(ui, "modal_mod_check", 300.0, |ui| {
+                            ui.label(body.as_str());
+                            if let Some((_, entries)) = fix {
+                                ui.add_space(8.0);
+                                ui.label(egui::RichText::new("Fixable entries:").strong());
+                                for entry in entries {
+                                    ui.label(format!("• {entry}"));
+                                }
+                            }
+                        });
+                        ui.add_space(14.0);
+                        match fix {
+                            Some((_, entries)) => {
+                                let label = format!(
+                                    "Fix {} entr{} (originals backed up)",
+                                    entries.len(),
+                                    if entries.len() == 1 { "y" } else { "ies" }
+                                );
+                                close = self.modal_action(ui, &label, || confirmed = true);
+                            }
+                            None => {
+                                if ui.button("OK").clicked() {
+                                    close = true;
+                                }
+                            }
+                        }
+                    }
                     Modal::AddToMod { selected, .. } => {
                         ui.heading(self.t("ui_add_to_mod_title"));
                         ui.label(self.t("ui_add_to_mod_prompt"));
@@ -279,6 +309,11 @@ impl App {
                 );
             }
             Modal::Message { .. } => {}
+            Modal::ModCheck { fix, .. } => {
+                if let Some((folder, _)) = fix {
+                    self.apply_ptf_fix_offer(folder);
+                }
+            }
         }
     }
 

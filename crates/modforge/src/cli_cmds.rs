@@ -569,21 +569,8 @@ pub fn fix_ptf_cli(folder: &std::path::Path, apply: bool, json: bool) -> std::pr
         }
         return std::process::ExitCode::SUCCESS;
     }
-    // Unique backup dir: config/Backups/ptf-fix/<folder>,
-    // suffixed rather than merged into an earlier backup.
-    let base = modforge_core::paths::config_dir()
-        .join("Backups")
-        .join("ptf-fix")
-        .join(folder.file_name().unwrap_or_default());
-    let mut backup_dir = base.clone();
-    let mut n = 2;
-    while backup_dir.exists() {
-        backup_dir = base.with_file_name(format!(
-            "{}-{n}",
-            base.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        n += 1;
-    }
+    let backup_dir =
+        modforge_core::ptf_fix::backup_dir_for(&modforge_core::paths::config_dir(), folder);
     match modforge_core::ptf_fix::apply_ptf_fix(folder, &plan, &backup_dir) {
         Ok(outcome) => {
             if json {

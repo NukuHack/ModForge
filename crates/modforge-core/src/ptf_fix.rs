@@ -106,6 +106,28 @@ pub fn plan_ptf_fix(mod_dir: &Path) -> Result<Vec<PtfFixAction>> {
     Ok(actions)
 }
 
+/// Unique backup dir for one fix run:
+/// `<config>/Backups/ptf-fix/<folder>`, suffixed rather
+/// than merged into an earlier backup. Shared by the CLI
+/// and the GUI fix offer.
+#[must_use]
+pub fn backup_dir_for(config_dir: &Path, folder: &Path) -> PathBuf {
+    let base = config_dir
+        .join("Backups")
+        .join("ptf-fix")
+        .join(folder.file_name().unwrap_or_default());
+    let mut backup_dir = base.clone();
+    let mut n = 2;
+    while backup_dir.exists() {
+        backup_dir = base.with_file_name(format!(
+            "{}-{n}",
+            base.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        n += 1;
+    }
+    backup_dir
+}
+
 /// Apply a plan. `backup_dir` receives a copy of every
 /// touched file/pak (same relative path) before it changes;
 /// a failed backup skips that action. Actions whose

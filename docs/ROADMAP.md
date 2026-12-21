@@ -16,7 +16,6 @@ TODOs — don't start them without the gate.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| PTF checker in-place fix offer in the GUI: core plan/apply + headless `--fix-ptf` shipped (exact entries, dry-run default, backups, precondition re-checks — GUIDE); remaining is the same offer inside Mod Editor **Check mod folder** | S | 🖥️ Fix flow on a real imported mod; fix never rewrites silently, exact entries shown first |
 | PTF converter: full-file override → patched table with only differing rows/attrs (Warbox "Save Patch" is the reference; modding.wiki PTF guide) | M | 🎮 Converted mod loads *and applies*; delete-all-rows question answered first (below) |
 | Real binary `.tbl` writer: reverse format from vanilla `.tbl`/XML pairs, round-trip, generate valid (incl. empty) tables | L | 🎮 Only route making a vanilla-named override certainly apply; also load-time optimisation |
 
@@ -40,7 +39,7 @@ From the 2026-12-17 anyperk crash (game 1.5.6):
   harmless, nothing vanilla to shadow) vs vanilla-named
   (startup-crash risk). Shipped as the core checker behind
   `--validate` (loose + pak entries, dummy-row and table-XML
-  checks too; GUIDE). GUI surface shipped 2026-12-21 (Check mod folder + import summary, read-only). Fix offer core + `--fix-ptf` shipped; GUI button remains: drop the `.tbl`,
+  checks too; GUIDE). GUI surface shipped 2026-12-21 (Check mod folder + import summary, read-only). Fix offer shipped core + `--fix-ptf` + GUI Check-mod-folder button (exact entries, backups; desktop eyeball owed): drop the `.tbl`,
   optionally clean dummy empty-id rows, re-pack; show exact
   entries first, never rewrite silently.
 - Converter open question: can a patch express deleting every row

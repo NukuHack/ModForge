@@ -51,7 +51,7 @@ pub enum JobMsg {
     /// text): the checker reads pak central directories and
     /// decompresses table XML, which froze the frame when it
     /// ran on the click.
-    ModCheckDone(String, String),
+    ModCheckDone(String, String, Option<(PathBuf, Vec<String>)>),
     /// Converter log either way; Err marks failure for the toast.
     KcdDone(Result<Vec<String>, Vec<String>>),
     /// Items page Load / game-data Load now: base-game data

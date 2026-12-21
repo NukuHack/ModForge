@@ -579,8 +579,9 @@ impl App {
     /// Explicit PTF/table check of the mod folder on disk
     /// (the `--validate` checker in the GUI): shows every
     /// finding with its exact loose/pak-entry location plus
-    /// framework dependencies. Read-only — the in-place fix
-    /// offer stays roadmap, nothing is rewritten silently.
+    /// framework dependencies, and offers the PTF fix for
+    /// the exact fixable entries — nothing is rewritten
+    /// without that explicit confirm.
     /// Checks the folder the mod was loaded from when there
     /// is one (an imported mod's real files), else its
     /// installed folder.
@@ -601,14 +602,32 @@ impl App {
         // pak central directories and decompresses table XML —
         // on the click it froze the frame for a large mod.
         self.spawn_job("ui_loading", move |tx| {
-            let body = match modforge_core::validate::validate_mod_folder(&folder) {
-                Ok(report) => report.to_text(),
-                Err(e) => format!(
-                    "Could not check {}: {e}\nExport the mod first, or import it from its folder.",
-                    folder.display()
+            let (body, fix) = match modforge_core::validate::validate_mod_folder(&folder) {
+                Ok(report) => {
+                    // Exact fixable entries ride along: the
+                    // modal offers the fix, never applies it
+                    // silently (same plan as --fix-ptf).
+                    let plan = modforge_core::ptf_fix::plan_ptf_fix(&folder)
+                        .unwrap_or_default();
+                    let fix = (!plan.is_empty()).then(|| {
+                        (
+                            folder.clone(),
+                            plan.iter()
+                                .map(modforge_core::ptf_fix::PtfFixAction::describe)
+                                .collect(),
+                        )
+                    });
+                    (report.to_text(), fix)
+                }
+                Err(e) => (
+                    format!(
+                        "Could not check {}: {e}\nExport the mod first, or import it from its folder.",
+                        folder.display()
+                    ),
+                    None,
                 ),
             };
-            let _ = tx.send(JobMsg::ModCheckDone(title, body));
+            let _ = tx.send(JobMsg::ModCheckDone(title, body, fix));
         });
     }
 

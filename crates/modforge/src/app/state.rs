@@ -781,6 +781,14 @@ pub enum Modal {
         title: String,
         body: String,
     },
+    /// Check mod folder report; `fix` carries the folder and
+    /// the exact fixable entries (PTF fix offer) when any —
+    /// confirming applies them with originals backed up.
+    ModCheck {
+        title: String,
+        body: String,
+        fix: Option<(PathBuf, Vec<String>)>,
+    },
     AddToMod {
         // Owned snapshot: the modal outlives the frame that opened
         // it and must copy what was shown, even if the pool changes
