@@ -16,14 +16,30 @@ pub enum Command {
     Version,
     Help,
     Settings,
-    Set { key: String, value: String },
+    Set {
+        key: String,
+        value: String,
+    },
     Tex(TexCommand),
     ScanPaks(Box<ScanArgs>),
     ScanHelp,
     ExportPlan(String),
-    ListMods { json: bool },
-    Conflicts { json: bool },
-    Validate { folder: PathBuf, json: bool },
+    Export {
+        mod_id: String,
+        json: bool,
+        allow_incomplete_load: bool,
+        allow_game_running: bool,
+    },
+    ListMods {
+        json: bool,
+    },
+    Conflicts {
+        json: bool,
+    },
+    Validate {
+        folder: PathBuf,
+        json: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -178,6 +194,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
             [mod_id] => Ok(Command::ExportPlan(mod_id.clone())),
             _ => Err("usage: ModForge --export-plan <mod-id>".into()),
         },
+        Some("--export") => parse_export(&args[1..]),
         Some("--list-mods") => {
             json_flag(&args[1..], "--list-mods").map(|json| Command::ListMods { json })
         }
@@ -192,6 +209,43 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         // parse_args (args_os, so non-UTF8 paths survive).
         Some(other) => Err(format!("unknown argument: {other} (try --help)")),
     }
+}
+
+/// `--export <mod-id> [--json] [--allow-incomplete-load]
+/// [--allow-game-running]`: the two allow flags are the
+/// headless spelling of the GUI's preview/game-running
+/// confirmations — never implied.
+fn parse_export(args: &[String]) -> Result<Command, String> {
+    let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running]";
+    let mut mod_id: Option<String> = None;
+    let (mut json, mut incomplete, mut game_running) = (false, false, false);
+    for arg in args {
+        let slot = match arg.as_str() {
+            "--json" => &mut json,
+            "--allow-incomplete-load" => &mut incomplete,
+            "--allow-game-running" => &mut game_running,
+            flag if flag.starts_with("--") => {
+                return Err(format!("error: unknown --export option '{flag}'\n{usage}"));
+            }
+            _ => {
+                if mod_id.replace(arg.clone()).is_some() {
+                    return Err(usage.into());
+                }
+                continue;
+            }
+        };
+        if std::mem::replace(slot, true) {
+            return Err(format!("error: {arg} given twice"));
+        }
+    }
+    mod_id
+        .map(|mod_id| Command::Export {
+            mod_id,
+            json,
+            allow_incomplete_load: incomplete,
+            allow_game_running: game_running,
+        })
+        .ok_or_else(|| usage.to_owned())
 }
 
 fn json_flag(args: &[String], cmd: &str) -> Result<bool, String> {

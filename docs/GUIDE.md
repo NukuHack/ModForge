@@ -925,6 +925,13 @@ ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursiv
                                          # --hide-skipped --grep TEXT --ext EXT --skip-ext EXT
                                          # --limit N (see --scan-paks --help)
 ModForge --export-plan <mod-id>          # dry-run: what exporting would write/prune
+ModForge --export <mod-id> [--json]      # silent pack: exactly the GUI Export
+                                         # (manifest/mod.cfg/paks/version bump);
+                                         # refuses while the game runs or the
+                                         # load skipped entries, unless
+                                         # --allow-game-running /
+                                         # --allow-incomplete-load is given;
+                                         # duplicate modid folders refuse
 ModForge --list-mods [--json]            # mods in the configured game dir
 ModForge --conflicts [--json]            # files shipped by >1 mod (exit 1 if any)
 ModForge --validate <mod-folder> [--json]  # manifest + PTF/table checks (exit 1 on errors)
@@ -1022,7 +1029,7 @@ tried by hand; the logic underneath is tested.
 | Animation database (`.adb`) typed parser: fragment groups/variants, anim/proc layers, procedurals (61 kinds), blend lists, SubADBs; semantic round-trip, novel-shape detection | Tested |
 | `--scan-paks`: Lua/cfg/ini entries get a syntax check (broken scripts/configs report as failures, not parsed); a mid-pak failure keeps partial verdicts | Tested |
 | `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb`/`.mtl`/format shapes grouped by signature with `Data/<pak>:<inner>` examples (`--json` too) | Tested |
-| Headless CLI exit codes (`--scan-paks`, `--list-mods`, `--conflicts`, `--validate`, `--export-plan`, `--settings`/`--set`, `tex`): 0 success, 1 runtime error or findings (new `--diff` failures, remaining conflicts, `--validate` error findings), 2 usage error (`--scan-paks` validates usage before checking the root exists), so scripts/CI can tell "called wrong" from "found something" | Tested |
+| Headless CLI exit codes (`--scan-paks`, `--list-mods`, `--conflicts`, `--validate`, `--export-plan`, `--export`, `--settings`/`--set`, `tex`): 0 success, 1 runtime error or findings (new `--diff` failures, remaining conflicts, `--validate` error findings), 2 usage error (`--scan-paks` validates usage before checking the root exists), so scripts/CI can tell "called wrong" from "found something" | Tested |
 | Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions, Skald quest/dialog Database parser, generic game XML registry (115 roots: BehaviorTrees, level Objects, unregistered database tables, Head, chrparams, Mannequin companions, config/library tail); `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed | Tested |
 
 ### Load order and conflicts
@@ -1033,6 +1040,7 @@ tried by hand; the logic underneath is tested.
 | Summed buff parameters of a loadout | Tested (logic) |
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
 | Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |
+| Headless `--export <mod-id>` (`--json` report): same core `export_mod_full` as the GUI Export button (byte-identical folder vs the manual manifest/config/packing sequence, test-pinned), version bump only when exported paks changed and never on first export, game-running/incomplete-load refusals unless explicitly allowed, duplicate-modid folders refuse naming both | Tested (core + CLI parse + synthetic end-to-end) |
 | PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id rows, table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding), truncated main `.dds` (<128 B header) and invalid main-`.dds` headers (magic/sizes/dimensions/mip count/DX10, 148-byte prefix read; split parts not flagged) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries, worker thread) + import summary toast | Tested (fixture folders/paks per class); GUI not screenshot-verified |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
 | `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |

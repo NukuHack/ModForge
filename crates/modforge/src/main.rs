@@ -132,6 +132,14 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::SUCCESS;
         }
         Ok(Command::ExportPlan(mod_id)) => return export_plan_cli(&mod_id),
+        Ok(Command::Export {
+            mod_id,
+            json,
+            allow_incomplete_load,
+            allow_game_running,
+        }) => {
+            return export_cli(&mod_id, json, allow_incomplete_load, allow_game_running);
+        }
         Ok(Command::ListMods { json }) => return list_mods_cli(json),
         Ok(Command::Conflicts { json }) => return conflicts_cli(json),
         Ok(Command::Validate { folder, json }) => return validate_cli(&folder, json),
@@ -146,6 +154,12 @@ fn main() -> std::process::ExitCode {
                  per pak what parsed and what did not\n  \
                  ModForge --export-plan MODID print what exporting that mod would write\n                               \
                  and prune, without writing anything (dry-run)\n  \
+                 ModForge --export MODID [--json] [--allow-incomplete-load]\n                               \
+                               [--allow-game-running]\n                               \
+                               export that mod exactly like the GUI Export\n                               \
+                               button (manifest, mod.cfg, paks, version\n                               \
+                               bump); refuses while the game runs or the\n                               \
+                               load was incomplete unless allowed\n  \
                  ModForge --list-mods [--json] list mods in the configured game dir\n                               \
                  ModForge --conflicts [--json] report files shipped by more than one mod\n                               \
                  ModForge --validate <mod-folder> [--json]\n                               \
@@ -465,6 +479,123 @@ fn export_plan_cli(mod_id: &str) -> std::process::ExitCode {
         println!("  prune stale: {}", path.display());
     }
     println!("  rollback backup: {}", plan.backup_dir.display());
+    std::process::ExitCode::SUCCESS
+}
+
+/// `--export <mod-id>`: silent pack through the same core
+/// `export_mod_full` the GUI Export button runs, so output
+/// is identical. Only the target mod is loaded (manifest
+/// scan first, to refuse a duplicate modid instead of
+/// guessing which folder wins). The GUI's two confirmations
+/// are explicit flags here, never implied: game running and
+/// incomplete load refuse by default.
+fn export_cli(
+    mod_id: &str,
+    json: bool,
+    allow_incomplete_load: bool,
+    allow_game_running: bool,
+) -> std::process::ExitCode {
+    let config_dir = modforge_core::paths::config_dir();
+    let (_, config) = load_config();
+    if config.game_dir.trim().is_empty() {
+        eprintln!("no game dir configured (see --settings)");
+        return std::process::ExitCode::FAILURE;
+    }
+    if !allow_game_running && modforge_core::game_process::is_kcd2_running() {
+        return runtime_error(
+            "KCD2 is running; exporting can fail on locked files — close the game or pass --allow-game-running",
+        );
+    }
+    let mods_folder = modforge_core::paths::mods_dir(&config.game_dir);
+    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&mods_folder)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.sort();
+    let matches: Vec<std::path::PathBuf> = dirs
+        .iter()
+        .filter(|d| modforge_core::services::load_mod_manifest(d).id == mod_id)
+        .cloned()
+        .collect();
+    let folder = match matches.as_slice() {
+        [only] => only.clone(),
+        [] => {
+            eprintln!(
+                "mod not found: {mod_id} ({} mod folders scanned)",
+                dirs.len()
+            );
+            return std::process::ExitCode::FAILURE;
+        }
+        many => {
+            return runtime_error(&format!(
+                "modid {mod_id} is declared by {} folders ({}); rename one modid before exporting",
+                many.len(),
+                many.iter()
+                    .map(|d| d.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    };
+    let mut m = modforge_core::services::load_mod_with_icon_loading(
+        &folder,
+        modforge_core::services::IconLoading::from_bool(config.load_all_icons),
+    );
+    // Load warnings to stderr so --json stdout stays clean.
+    for warning in &m.load_warnings {
+        eprintln!("warning: {warning}");
+    }
+    let done = match modforge_core::services::export_mod_full(
+        &mut m,
+        &config.game_dir,
+        &config_dir,
+        modforge_core::services::ExportOptions {
+            allow_incomplete_load,
+        },
+        None,
+    ) {
+        Ok(done) => done,
+        Err(e) => return runtime_error(&e.to_string()),
+    };
+    let exported_folder = m.folder_in(&config.game_dir);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "mod": m.id,
+                "version": m.mod_version,
+                "bumped_version": done.bumped_version,
+                "folder": exported_folder.display().to_string(),
+                "backup_warning": done.outcome.backup_warning,
+                "warnings": done.outcome.warnings,
+                "lossy_warnings": done.outcome.lossy_warnings,
+            })
+        );
+    } else {
+        println!(
+            "Exported {} {} to {}",
+            m.id,
+            m.mod_version,
+            exported_folder.display()
+        );
+        if let Some(version) = &done.bumped_version {
+            println!("  version bumped to {version} (exported paks changed)");
+        }
+        if let Some(warning) = &done.outcome.backup_warning {
+            println!("  warning: {warning}");
+        }
+        for warning in done
+            .outcome
+            .warnings
+            .iter()
+            .chain(done.outcome.lossy_warnings.iter())
+        {
+            println!("  warning: {warning}");
+        }
+    }
     std::process::ExitCode::SUCCESS
 }
 

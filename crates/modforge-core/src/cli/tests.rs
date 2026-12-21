@@ -41,6 +41,34 @@ fn top_level_shapes() {
     ));
     parse_args(&argv(&["--export-plan"])).unwrap_err();
     parse_args(&argv(&["--export-plan", "a", "b"])).unwrap_err();
+    assert!(matches!(
+        parse_args(&argv(&["--export", "my_mod"])),
+        Ok(Command::Export {
+            json: false,
+            allow_incomplete_load: false,
+            allow_game_running: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--export",
+            "--json",
+            "my_mod",
+            "--allow-incomplete-load",
+            "--allow-game-running"
+        ])),
+        Ok(Command::Export {
+            json: true,
+            allow_incomplete_load: true,
+            allow_game_running: true,
+            ..
+        })
+    ));
+    parse_args(&argv(&["--export"])).unwrap_err();
+    parse_args(&argv(&["--export", "a", "b"])).unwrap_err();
+    parse_args(&argv(&["--export", "a", "--json", "--json"])).unwrap_err();
+    parse_args(&argv(&["--export", "a", "--force"])).unwrap_err();
 }
 
 #[test]
