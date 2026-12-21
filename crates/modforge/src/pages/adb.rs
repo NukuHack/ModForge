@@ -653,7 +653,7 @@ impl App {
                 db.groups().count(),
                 db.fragment_count(),
                 db.blends().count(),
-                db.animation_names().len(),
+                db.animation_names().count(),
             ),
         );
         muted_small(
@@ -664,7 +664,7 @@ impl App {
                 db.tag_def.as_deref().unwrap_or("(none)"),
             ),
         );
-        warning_line(ui, "Novel shapes", &entry.novel);
+        warning_line(ui, "Novel shapes", entry.novel_shapes());
         warning_line(
             ui,
             "Edited save will drop/move",
@@ -824,7 +824,6 @@ impl App {
                 e.collected
                     .db
                     .animation_names()
-                    .into_iter()
                     .map(str::to_owned)
                     .collect()
             })

@@ -256,7 +256,7 @@ impl App {
                 "inside a pak — Save as… writes a loose copy"
             },
         );
-        warning_line(ui, "Novel shapes", &entry.novel);
+        warning_line(ui, "Novel shapes", entry.novel_shapes());
         warning_line(
             ui,
             "Edited save will drop/move",

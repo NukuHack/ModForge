@@ -344,7 +344,6 @@ impl EntryDoc for modforge_core::material::CollectedMaterial {
         }) || self
             .file
             .texture_files()
-            .iter()
             .any(|t| contains_ignore_case(t, needle))
     }
 }
@@ -387,7 +386,6 @@ impl EntryDoc for modforge_core::adb::CollectedAdb {
             || self
                 .db
                 .animation_names()
-                .iter()
                 .any(|n| contains_ignore_case(n, needle))
     }
 }
@@ -396,23 +394,32 @@ pub struct EntryState<T: EntryDoc> {
     pub collected: T,
     pub saved_text: Option<String>,
     pub cached_dirty: bool,
-    /// Novel shapes at load/last save (see `EntryDoc`).
-    pub novel: Vec<String>,
+    /// Novel shapes, computed on first detail view (and
+    /// dropped after a save so the next view recomputes):
+    /// loading thousands of entries must not serialize and
+    /// shape-scan every one when only the selected entry is
+    /// ever shown. Same for `saved_text`, which
+    /// `ensure_saved_text` takes before the first edit.
+    pub novel: Option<Vec<String>>,
 }
 
 pub type MaterialEntryState = EntryState<modforge_core::material::CollectedMaterial>;
 pub type AdbEntryState = EntryState<modforge_core::adb::CollectedAdb>;
 
 impl<T: EntryDoc> EntryState<T> {
-    pub fn new(collected: T) -> Self {
-        let saved_text = Some(collected.serialize_doc());
-        let novel = collected.novel_shapes();
+    pub const fn new(collected: T) -> Self {
         EntryState {
             collected,
-            saved_text,
+            saved_text: None,
             cached_dirty: false,
-            novel,
+            novel: None,
         }
+    }
+    /// Novel shapes for the detail pane, computed once per
+    /// load/save cycle.
+    pub fn novel_shapes(&mut self) -> &[String] {
+        self.novel
+            .get_or_insert_with(|| self.collected.novel_shapes())
     }
     pub fn matches_search(&self, needle: &str) -> bool {
         self.collected.matches_search(needle)
@@ -485,7 +492,7 @@ impl<T: EntryDoc> EntryState<T> {
                 self.cached_dirty = false;
                 let lossy = self.collected.lossy_warnings().to_vec();
                 self.collected.clear_lossy();
-                self.novel = self.collected.novel_shapes();
+                self.novel = None;
                 EntrySave::Saved { path, lossy }
             }
             Err(e) => EntrySave::Failed(path, e.to_string()),
@@ -525,7 +532,7 @@ impl<T: EntryDoc> EntryState<T> {
                     self.collected.clear_lossy();
                     lossy
                 };
-                self.novel = self.collected.novel_shapes();
+                self.novel = None;
                 EntrySave::Saved { path, lossy }
             }
             Err(e) => EntrySave::Failed(path, e.to_string()),
@@ -972,14 +979,52 @@ pub struct SkinState {
     pub current: Option<String>,
 }
 
+/// Per-`.adb`-diff merge-page cache, built once at Analyze:
+/// counts/columns were rescanned per frame, the shown-entry
+/// list re-filtered with a hash lookup per entry, and row
+/// heights keyed by hashing every shown title/summary/label
+/// per frame (the hashing was itself the rescan).
+pub struct MergeDiffCache {
+    pub auto: usize,
+    pub conflicts: usize,
+    /// (mod_index, width) per present mod, as `adb_columns`.
+    pub columns: Vec<(usize, f32)>,
+    /// Shown entry indices, keyed by (choices generation,
+    /// show-auto): a pick can unhide an auto entry.
+    pub shown: Option<(u64, bool, std::sync::Arc<[usize]>)>,
+    /// Lazily filled row height per entry (token galley
+    /// layout only for entries actually shown once).
+    pub heights: Vec<Option<f32>>,
+}
+
+/// Everything the merge plan view needs that only changes
+/// with the plan (or, where noted, the choices), computed
+/// once at Analyze instead of rescanning conflicts/diffs
+/// every frame.
+pub struct MergePlanCache {
+    pub labels: std::sync::Arc<[String]>,
+    pub adb_auto: usize,
+    pub has_duplicate_id: bool,
+    /// Indices into `plan.conflicts` of non-.adb conflicts.
+    pub other: Vec<usize>,
+    pub diffs: Vec<MergeDiffCache>,
+    /// Unresolved count keyed by choices generation.
+    pub unresolved: Option<(u64, usize)>,
+    /// Cumulative hunk offsets keyed by width bits.
+    pub hunk_offsets: Option<(u32, std::sync::Arc<Vec<f32>>)>,
+}
+
 #[derive(Default)]
 pub struct MergeState {
     pub sources: Vec<PathBuf>,
     pub plan: Option<modforge_core::pak::MergePlan>,
-    /// Identical-duplicate count from the plan, computed once on
-    /// Analyze instead of scanning per frame.
-    pub identical: usize,
     pub choices: std::collections::HashMap<String, usize>,
+    /// Pak conflict offsets keyed by width bits, and
+    /// unresolved count keyed by pak choices generation;
+    /// both cleared wherever the pak plan resets.
+    pub pak_offsets: Option<(u32, std::sync::Arc<Vec<f32>>)>,
+    pub pak_choices_gen: u64,
+    pub pak_unresolved: Option<(u64, usize)>,
     pub output: String,
     /// Merge-mods section: ids of the loaded mods ticked for
     /// merging, in explicit merge order (tick order, then
@@ -1005,10 +1050,16 @@ pub struct MergeState {
     /// Side-by-side .adb diff: also list auto-merged entries
     /// (default: conflicts only, auto count is in the header).
     pub adb_show_auto: bool,
-    /// Cached .adb entry row heights per diff (key hashes
-    /// titles/summaries/columns), so virtualization offsets
-    /// do not re-layout hundreds of token galleys per frame.
-    pub adb_heights: std::collections::HashMap<String, Vec<f32>>,
+    /// Bumped when the *set* of picked conflict keys changes
+    /// (not on value-only edits like custom-value typing),
+    /// keying the unresolved/shown caches.
+    pub choices_gen: u64,
+    pub plan_cache: Option<MergePlanCache>,
+    /// Conflict-checker overlap counts keyed by (report
+    /// generation, selection, titles hash): the per-frame
+    /// version rebuilt labels and `ends_with`-scanned every
+    /// report group against every label.
+    pub overlap_cache: Option<(u64, Vec<String>, u64, usize, usize)>,
 }
 
 /// Merged loose files waiting for the merged mod's first export.

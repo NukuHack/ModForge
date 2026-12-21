@@ -327,36 +327,32 @@ impl AnimDb {
     }
 
     /// Every animation name referenced by any fragment, in file
-    /// order (duplicates kept; empty names skipped).
-    #[must_use]
-    pub fn animation_names(&self) -> Vec<&str> {
-        fn collect<'a>(fragment: &'a Fragment, names: &mut Vec<&'a str>) {
-            for layer in &fragment.layers {
-                if let Layer::Anim(layer) = layer {
-                    for entry in &layer.entries {
-                        if let AnimEntry::Animation(animation) = entry
-                            && !animation.name.is_empty()
-                        {
-                            names.push(animation.name.as_str());
-                        }
+    /// order (duplicates kept; empty names skipped). Iterator,
+    /// not a Vec: the detail pane counts these per frame and
+    /// search matching only needs `any`.
+    pub fn animation_names(&self) -> impl Iterator<Item = &str> {
+        fn names(fragment: &Fragment) -> impl Iterator<Item = &str> {
+            fragment.layers.iter().flat_map(|layer| {
+                let entries: &[AnimEntry] = match layer {
+                    Layer::Anim(layer) => &layer.entries,
+                    Layer::Proc(_) | Layer::Unknown(_) => &[],
+                };
+                entries.iter().filter_map(|entry| match entry {
+                    AnimEntry::Animation(animation) if !animation.name.is_empty() => {
+                        Some(animation.name.as_str())
                     }
-                }
-            }
+                    _ => None,
+                })
+            })
         }
-        let mut names = Vec::new();
-        for group in self.groups() {
-            for fragment in group.fragments() {
-                collect(fragment, &mut names);
-            }
-        }
-        for blend in self.blends() {
-            for variant in &blend.variants {
-                for fragment in &variant.fragments {
-                    collect(fragment, &mut names);
-                }
-            }
-        }
-        names
+        self.groups()
+            .flat_map(FragmentGroup::fragments)
+            .chain(
+                self.blends()
+                    .flat_map(|blend| blend.variants.iter())
+                    .flat_map(|variant| variant.fragments.iter()),
+            )
+            .flat_map(names)
     }
 
     /// The document as an XML tree.
@@ -1856,7 +1852,10 @@ mod tests {
         let groups: Vec<&str> = db.groups().map(|g| g.id.as_str()).collect();
         assert_eq!(groups, ["Door", "Idle"]);
         assert_eq!(db.fragment_count(), 4);
-        assert_eq!(db.animation_names(), ["door_open", "door_loop"]);
+        assert_eq!(
+            db.animation_names().collect::<Vec<_>>(),
+            ["door_open", "door_loop"]
+        );
 
         let door = db.groups().next().unwrap();
         let fragment = door.fragments().next().unwrap();

@@ -1441,6 +1441,11 @@ pub struct MergePlan {
     pub entries: std::collections::BTreeMap<String, Vec<MergeCandidate>>,
     /// original casing per lowercased key
     pub display_names: std::collections::BTreeMap<String, String>,
+    /// Conflicted keys, computed once in `plan_merge`: the
+    /// merge page read these per frame, rescanning every
+    /// entry's candidates each time.
+    conflict_keys: Vec<String>,
+    identical: usize,
 }
 
 pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
@@ -1460,10 +1465,23 @@ pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
             });
         }
     }
+    let mut conflict_keys = Vec::new();
+    let mut identical = 0;
+    for (name, candidates) in &entries {
+        if MergePlan::same_content(candidates) {
+            if candidates.len() > 1 {
+                identical += 1;
+            }
+        } else {
+            conflict_keys.push(name.clone());
+        }
+    }
     Ok(MergePlan {
         sources: sources.to_vec(),
         entries,
         display_names,
+        conflict_keys,
+        identical,
     })
 }
 
@@ -1475,22 +1493,15 @@ impl MergePlan {
                 .all(|c| c.hash == first.hash && c.size == first.size)
         })
     }
-    /// Entries whose candidates differ in content.
+    /// Keys whose candidates differ in content.
     #[must_use]
-    pub fn conflicts(&self) -> Vec<&String> {
-        self.entries
-            .iter()
-            .filter(|(_, candidates)| !Self::same_content(candidates))
-            .map(|(name, _)| name)
-            .collect()
+    pub fn conflicts(&self) -> &[String] {
+        &self.conflict_keys
     }
     /// Entries duplicated identically across sources (auto-merged).
     #[must_use]
-    pub fn identical_duplicates(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|candidates| candidates.len() > 1 && Self::same_content(candidates))
-            .count()
+    pub const fn identical_duplicates(&self) -> usize {
+        self.identical
     }
 }
 
@@ -1513,7 +1524,6 @@ pub fn execute_merge<S: std::hash::BuildHasher>(
     let unresolved: Vec<&String> = conflicts
         .iter()
         .filter(|name| !choices.contains_key(name.as_str()))
-        .copied()
         .collect();
     if !unresolved.is_empty() {
         return Err(Error::msg(format!(

@@ -1327,6 +1327,9 @@ pub struct App {
     pub conflict_prefs: ConflictPrefs,
     pub conflict_scan: Option<ScanResult>,
     pub conflict_report: Option<ConflictReport>,
+    /// Bumped on every report refresh; keys merge-page
+    /// overlap caching.
+    pub conflict_report_gen: u64,
     pub conflict_text: String,
 }
 
@@ -1466,6 +1469,7 @@ impl App {
             conflict_prefs: ConflictPrefs::default(),
             conflict_scan: None,
             conflict_report: None,
+            conflict_report_gen: 0,
             conflict_text: String::new(),
         }
     }
@@ -3078,6 +3082,7 @@ impl App {
         let report = ConflictReport::from_scan(scan, &self.conflict_prefs.whitelist);
         self.conflict_text = modforge_core::conflicts::report_now(&report);
         self.conflict_report = Some(report);
+        self.conflict_report_gen = self.conflict_report_gen.wrapping_add(1);
     }
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
@@ -3361,7 +3366,8 @@ impl App {
                 JobMsg::MergePlanDone(result) => match result {
                     Ok(plan) => {
                         self.merge.choices.clear();
-                        self.merge.identical = plan.identical_duplicates();
+                        self.merge.pak_offsets = None;
+                        self.merge.pak_unresolved = None;
                         self.merge.plan = Some(*plan);
                     }
                     Err(e) => self.error_core(&e),
@@ -3376,7 +3382,8 @@ impl App {
                         self.merge.sources.clear();
                         self.merge.plan = None;
                         self.merge.choices.clear();
-                        self.merge.identical = 0;
+                        self.merge.pak_offsets = None;
+                        self.merge.pak_unresolved = None;
                         self.success(format!(
                             "Merged {} entries ({} conflicts resolved) into {}",
                             report.entries,
@@ -3390,7 +3397,8 @@ impl App {
                         // user can Analyze and retry.
                         self.merge.plan = None;
                         self.merge.choices.clear();
-                        self.merge.identical = 0;
+                        self.merge.pak_offsets = None;
+                        self.merge.pak_unresolved = None;
                         self.error_core(&e);
                     }
                 },

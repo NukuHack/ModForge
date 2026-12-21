@@ -444,31 +444,37 @@ the current path hurts, then a before/after number.
   level 6 ~2× faster (213 vs 442 ms) but +5.8% size; mod exports
   are small, size wins.
 - Concrete hot spots found by audit (2026-12-17; line refs dropped
-  2026-12-19 as they churn — grep the symbol), each 📊 before/after:
-  per-attr linear spec scans in catalog (`catalog.rs`); pak
-  write/pack/unpack/merge all-RAM by signature (`pak.rs` — streaming
-  variants exist in-file); scan/audit `by_index` local-header seek per
-  entry incl. ~546k skipped binaries (`pak.rs`), typed deep-clone
-  just to count (`scan.rs`); cfg O(n²) parse + triple-lowercase
-  analysis (`cfg.rs`, plus case-merge correctness note);
-  `novel_shapes()` formats before deduping outside the GameXml
-  registry (alloc-free there since 2026-12-19), registry linear
-  scan (`formats.rs`); icon lookup linear + DDS decode per call
-  on render path (`model.rs`, `services/icons.rs`); GUI
-  per-frame: config doc hashed ≥4×/frame (`pages/config.rs`),
-  merge conflicts rescanned/frame (`pages/merge.rs`), material
-  novel-shapes recomputed (`pages/materials.rs`). Fixed since
-  the audit: lang filtered rows are `Arc` (no per-frame index
-  clone), mod-form dirty check is fieldwise without rebuilding
+  2026-12-19 as they churn — grep the symbol), each 📊 before/after.
+  Remaining: pak write/pack/unpack/merge all-RAM by signature
+  (`pak.rs` — streaming variants exist in-file); scan/audit
+  `by_index` local-header seek per entry incl. ~546k skipped
+  binaries (`pak.rs`), typed deep-clone just to count (`scan.rs`);
+  icon DDS decode per call on render path (`services/icons.rs`).
+  Fixed since the audit: lang filtered rows are `Arc` (no per-frame
+  index clone), mod-form dirty check is fieldwise without rebuilding
   the form, `has_unsaved` runs only on close request; and
-  2026-12-21: conflict scan FxHash + in-place prefix keys,
-  archive Guard ASCII fast path, Lua missing-refs Cow lowercase
-  lookups, config dump hashed once per import, material
-  sub-names borrowed (no per-frame Vec<String>), entities
-  filter cached like scripts, completions computed once per
-  frame (and `defined_identifiers` dedup no longer O(n²)).
-  Each remaining item has an in-repo cached precedent; fix
-  opportunistically, measure the big ones.
+  2026-12-21: conflict scan FxHash + in-place prefix keys, archive
+  Guard ASCII fast path, Lua missing-refs Cow lowercase lookups,
+  config dump hashed once per import, material sub-names borrowed
+  (no per-frame Vec<String>), entities filter cached like scripts,
+  completions computed once per frame (and `defined_identifiers`
+  dedup no longer O(n²)). Later 2026-12-21 (synthetic benches, dev
+  profile): cfg parse/merge/sync O(n) and analysis without
+  triple-lowercase (10k keys/20k lines: parse 1.56 s → 10 ms,
+  analysis 18 ms → 2.6 ms); `novel_shapes()` dedups by
+  template+names before formatting and large known-shape/registry
+  tables binary-search (prefab 3.37 ms → 0.68 ms, material
+  1.19 ms → 0.40 ms per call; a wide borrowed hash/tree key
+  measured ~70× slower and was rejected); catalog tag→attr spec
+  index + indexed `field_info` (`validate_item` 19 µs → 7.6 µs);
+  icon lookup via lazily built first-match index (8k icons:
+  ~407 µs → ~26 ns per stem lookup); merge page plan/conflict/
+  overlap/pak offsets cached instead of rescanned per frame, mod
+  rows borrowed; material/.adb entry novel-shapes + saved-text
+  baseline lazy on first detail view instead of serializing and
+  shape-scanning every entry at load. Each remaining item has an
+  in-repo cached precedent; fix opportunistically, measure the
+  big ones.
 - Binary-size experiment: `opt-level = "s"` vs `3` + fat LTO,
   size against perf timings. Keep `panic = "unwind"`
   (`catch_unwind` job isolation).

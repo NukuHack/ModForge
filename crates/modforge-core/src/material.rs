@@ -211,19 +211,12 @@ impl MaterialFile {
     }
 
     /// Every texture file referenced, in file order.
-    #[must_use]
-    pub fn texture_files(&self) -> Vec<&str> {
-        let mut out = Vec::new();
-        for material in self.materials() {
-            for texture in material.textures() {
-                if let Some(file) = texture.file()
-                    && !file.is_empty()
-                {
-                    out.push(file);
-                }
-            }
-        }
-        out
+    /// Iterator, not a Vec: search matching runs this per
+    /// material and only needs `any`.
+    pub fn texture_files(&self) -> impl Iterator<Item = &str> {
+        self.materials()
+            .flat_map(Material::textures)
+            .filter_map(|texture| texture.file().filter(|file| !file.is_empty()))
     }
 
     /// The document as an XML tree.
@@ -1280,7 +1273,7 @@ mod tests {
         assert_eq!(file.root.surface_type(), Some("mat_fabric"));
         assert_eq!(file.material_count(), 1);
         assert_eq!(
-            file.texture_files(),
+            file.texture_files().collect::<Vec<_>>(),
             [
                 "textures/defaults/black.dds",
                 "textures/defaults/black_ddna.tif"

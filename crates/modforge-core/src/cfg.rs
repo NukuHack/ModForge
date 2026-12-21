@@ -1281,20 +1281,17 @@ impl CfgDocument {
         }
         for (key, value) in config {
             let lower = crate::util::ascii_lowercase_cow(key);
-            match last.get(lower.as_ref()) {
-                Some(&i) => {
-                    if let CfgLine::Setting { value: slot, .. } = &mut self.lines[i] {
-                        value.clone_into(slot);
-                    }
+            if let Some(&i) = last.get(lower.as_ref()) {
+                if let CfgLine::Setting { value: slot, .. } = &mut self.lines[i] {
+                    value.clone_into(slot);
                 }
-                None => {
-                    last.insert(lower.into_owned(), self.lines.len());
-                    self.lines.push(CfgLine::Setting {
-                        key: key.clone(),
-                        value: value.clone(),
-                        comment: None,
-                    });
-                }
+            } else {
+                last.insert(lower.into_owned(), self.lines.len());
+                self.lines.push(CfgLine::Setting {
+                    key: key.clone(),
+                    value: value.clone(),
+                    comment: None,
+                });
             }
         }
     }
