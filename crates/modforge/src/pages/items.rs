@@ -1,12 +1,13 @@
 //! items page.
 
 use super::{
-    combo_value, danger_button, icon_rgba_by_id, kind_controls, kind_status_line, list_column_ui,
-    list_selectable, list_width, load_prompt, loading_placeholder, loading_prompt, mod_folder,
-    muted_label, muted_small, related_row, related_section, search_field, section_label,
-    small_hover_button, starting_inventory_read, starting_inventory_write, truncate_ellipsis,
-    vscroll_min, App, AttrLink, BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry,
-    JobMsg, ModItem, Modal, RelationCache, RowRawRequest, RowResolve, ACCENT, MUTED, WARNING,
+    combo_value, danger_button, icon_rgba_by_id, kind_controls, kind_count, kind_status_line,
+    list_column_ui, list_selectable, list_width, load_prompt, loading_placeholder, loading_prompt,
+    mod_folder, muted_label, muted_small, related_row, related_section, search_field,
+    section_label, small_hover_button, starting_inventory_read, starting_inventory_write,
+    stepped_pos, truncate_ellipsis, vscroll_min, App, AttrLink, BrowserKind, BundleIds,
+    BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ListKey, ModItem, Modal,
+    RelationCache, RowRawRequest, RowResolve, ACCENT, MUTED, WARNING,
 };
 
 /// Classify an item attribute value as a clickable Browser
@@ -80,6 +81,7 @@ pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Opti
 
 impl App {
     pub(super) fn items_page(&mut self, ui: &mut egui::Ui) {
+        let key = self.list_keyboard(ui, self.item_kind());
         kind_controls(ui, |ui| {
             let kind = self.item_kind();
             let mut source = self.item_source();
@@ -142,9 +144,51 @@ impl App {
         // empty-state Load button below is the deliberate trigger,
         // same as Materials/Files.
         let source_loaded = self.item_source().is_some() || self.forge().game_data_loaded;
-        let status = source_loaded.then(|| format!("{} item(s)", items.len()));
-        kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
+        let noun = if self.item_kind() == BrowserKind::Storm {
+            "storm items"
+        } else {
+            "items"
+        };
+        let total = self.source_items(self.item_source()).len();
+        let pointed = super::PageSource::from_mod_index(self.item_source());
+        let status = if source_loaded {
+            format!(
+                "{} — {}",
+                self.source_label_for(&pointed),
+                kind_count(items.len(), total, noun)
+            )
+        } else {
+            self.not_loaded_status(&pointed, None)
+        };
+        kind_status_line(ui, Some((status.as_str(), MUTED)));
+        // Keyboard: Up/Down move in the filtered rows
+        // (selection only, no history step per row);
+        // Enter opens the item/STORM editor.
+        let mut keyboard_idx: Option<usize> = None;
+        let mut enter = false;
+        if source_loaded {
+            match key {
+                Some(ListKey::Up | ListKey::Down) => {
+                    let pos = items.iter().position(|&idx| {
+                        let item = &self.source_items(self.item_source())[idx];
+                        self.selected_item().is_some_and(|sel| {
+                            sel.entry.class == item.entry.class
+                                && sel.id == item.id
+                                && sel.path == item.path
+                        })
+                    });
+                    if let Some(pos) = stepped_pos(pos, items.len(), key == Some(ListKey::Down)) {
+                        self.scroll_list_to("items_list", pos, 24.0, self.browser_list_height());
+                        keyboard_idx = Some(items[pos]);
+                    }
+                }
+                Some(ListKey::Enter) => enter = true,
+                None => {}
+            }
+        }
         let mut load_clicked = false;
+        let scroll = self.take_list_scroll("items_list");
+        let mut visible = 0..0;
         ui.horizontal_top(|ui| {
             let list_width = list_width(ui);
             list_column_ui(ui, list_width, |ui| {
@@ -157,56 +201,53 @@ impl App {
                             load_clicked = true;
                         }
                     } else if items.is_empty() {
-                        muted_label(ui, self.t("ui_no_items_to_display"));
+                        self.empty_list_label(ui, total, noun);
                     }
                     let row_count = if source_loaded { items.len() } else { 0 };
                     let mut clicked: Option<usize> = None;
-                    vscroll_min("items_list", 320.0, self.browser_list_height()).show_rows(
-                        ui,
-                        24.0,
-                        row_count,
-                        |ui, range| {
-                            for &idx in &items[range] {
-                                // Lightweight row data only. Cloning the
-                                // whole ModItem (attributes, nested XML)
-                                // for every visible row on every frame
-                                // was the scroll lag.
-                                let (selected, label, icon_id) = {
-                                    let item = &self.source_items(self.item_source())[idx];
-                                    // Identity compare, not deep
-                                    // ModItem equality over every
-                                    // attribute of every visible row.
-                                    let selected = self.selected_item().is_some_and(|s| {
-                                        s.entry.class == item.entry.class
-                                            && s.id == item.id
-                                            && s.path == item.path
-                                    });
-                                    let text = format!(
-                                        "{} · {}",
-                                        item.entry.class,
-                                        item.display_label_ref()
-                                    );
-                                    let label = text;
-                                    (selected, label, item.icon_id_ref().map(str::to_owned))
-                                };
-                                ui.horizontal(|ui| {
-                                    let tex = icon_id
-                                        .as_deref()
-                                        .and_then(|id| self.icon_texture_for_id(ui.ctx(), id));
-                                    if let Some(tex) = tex {
-                                        ui.image((tex.id(), egui::vec2(20.0, 20.0)));
-                                    } else {
-                                        ui.add_space(24.0);
-                                    }
-                                    if list_selectable(ui, selected, &label, list_width - 28.0)
-                                        .clicked()
-                                    {
-                                        clicked = Some(idx);
-                                    }
+                    let mut area = vscroll_min("items_list", 320.0, self.browser_list_height());
+                    if let Some(offset) = scroll {
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                    area.show_rows(ui, 24.0, row_count, |ui, range| {
+                        visible = range.clone();
+                        for &idx in &items[range] {
+                            // Lightweight row data only. Cloning the
+                            // whole ModItem (attributes, nested XML)
+                            // for every visible row on every frame
+                            // was the scroll lag.
+                            let (selected, label, icon_id) = {
+                                let item = &self.source_items(self.item_source())[idx];
+                                // Identity compare, not deep
+                                // ModItem equality over every
+                                // attribute of every visible row.
+                                let selected = self.selected_item().is_some_and(|s| {
+                                    s.entry.class == item.entry.class
+                                        && s.id == item.id
+                                        && s.path == item.path
                                 });
-                            }
-                        },
-                    );
+                                let text =
+                                    format!("{} · {}", item.entry.class, item.display_label_ref());
+                                let label = text;
+                                (selected, label, item.icon_id_ref().map(str::to_owned))
+                            };
+                            ui.horizontal(|ui| {
+                                let tex = icon_id
+                                    .as_deref()
+                                    .and_then(|id| self.icon_texture_for_id(ui.ctx(), id));
+                                if let Some(tex) = tex {
+                                    ui.image((tex.id(), egui::vec2(20.0, 20.0)));
+                                } else {
+                                    ui.add_space(24.0);
+                                }
+                                if list_selectable(ui, selected, &label, list_width - 28.0)
+                                    .clicked()
+                                {
+                                    clicked = Some(idx);
+                                }
+                            });
+                        }
+                    });
                     if let Some(idx) = clicked {
                         let item = self.source_items(self.item_source())[idx].clone();
                         self.select_item(item);
@@ -218,6 +259,14 @@ impl App {
                 self.item_detail(ui);
             });
         });
+        self.note_list_visible("items_list", visible);
+        if let Some(idx) = keyboard_idx {
+            let item = self.source_items(self.item_source())[idx].clone();
+            self.set_selected_item(Some(item));
+        }
+        if enter && let Some(item) = self.selected_item().cloned() {
+            self.open_item_editor(item, self.item_source());
+        }
         if load_clicked {
             self.load_base_items();
         }
@@ -909,7 +958,7 @@ impl App {
             && let Some((source, target)) = self.pool_item_with_source(pos)
         {
             self.goto(
-                crate::app::BrowserKind::Items,
+                BrowserKind::Items,
                 crate::app::GotoIdentity::ItemRow {
                     class: target.entry.class.to_owned(),
                     id: target.id.clone(),

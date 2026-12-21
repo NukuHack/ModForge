@@ -641,11 +641,6 @@
 		<Cell>{0} için yerelleştirme verisi yok</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_no_items_to_display</Cell>
-		<Cell/>
-		<Cell>Görüntülenecek öğe yok</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
 		<Cell>KCD Doku Aracı</Cell>
@@ -1354,5 +1349,25 @@
 		<Cell>ui_browser_raw_file</Cell>
 		<Cell/>
 		<Cell>Ham dosya</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_match</Cell>
+		<Cell/>
+		<Cell>Hiçbir {0} geçerli arama/filtreyle eşleşmiyor.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_in_source</Cell>
+		<Cell/>
+		<Cell>Bu kaynakta {0} yok.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_source_not_loaded</Cell>
+		<Cell/>
+		<Cell>{0} — yüklenmedi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loaded_selector_at</Cell>
+		<Cell/>
+		<Cell>yüklendi: {0}; seçici {1} konumunda — değiştirmek için Yükle</Cell>
 	</Row>
 </Table>

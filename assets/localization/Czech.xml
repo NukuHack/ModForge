@@ -641,11 +641,6 @@
 		<Cell>Žádná lokalizační data pro {0}</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_no_items_to_display</Cell>
-		<Cell/>
-		<Cell>Žádné položky k zobrazení</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
 		<Cell>KCD textury</Cell>
@@ -1354,5 +1349,25 @@
 		<Cell>ui_browser_raw_file</Cell>
 		<Cell/>
 		<Cell>Surový soubor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_match</Cell>
+		<Cell/>
+		<Cell>Žádné {0} neodpovídají aktuálnímu hledání/filtru.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_in_source</Cell>
+		<Cell/>
+		<Cell>V tomto zdroji nejsou žádné {0}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_source_not_loaded</Cell>
+		<Cell/>
+		<Cell>{0} — nenačteno</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loaded_selector_at</Cell>
+		<Cell/>
+		<Cell>načteno: {0}; volič na {1} — Načíst pro přepnutí</Cell>
 	</Row>
 </Table>

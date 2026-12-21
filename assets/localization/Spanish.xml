@@ -641,11 +641,6 @@
 		<Cell>No hay datos de localización para {0}</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_no_items_to_display</Cell>
-		<Cell/>
-		<Cell>No hay objetos que mostrar</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
 		<Cell>Texturas KCD</Cell>
@@ -1354,5 +1349,25 @@
 		<Cell>ui_browser_raw_file</Cell>
 		<Cell/>
 		<Cell>Archivo sin procesar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_match</Cell>
+		<Cell/>
+		<Cell>Ningún {0} coincide con la búsqueda/filtro actual.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_in_source</Cell>
+		<Cell/>
+		<Cell>Ningún {0} en esta fuente.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_source_not_loaded</Cell>
+		<Cell/>
+		<Cell>{0} — no cargado</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loaded_selector_at</Cell>
+		<Cell/>
+		<Cell>cargado: {0}; selector en {1} — Cargar para cambiar</Cell>
 	</Row>
 </Table>

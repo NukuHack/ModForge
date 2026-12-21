@@ -641,11 +641,6 @@
 		<Cell>No localization data for {0}</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_no_items_to_display</Cell>
-		<Cell/>
-		<Cell>No items to display</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_kcd_title</Cell>
 		<Cell/>
 		<Cell>KCD Texture Tool</Cell>
@@ -1354,5 +1349,25 @@
 		<Cell>ui_browser_raw_file</Cell>
 		<Cell/>
 		<Cell>Raw file</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_match</Cell>
+		<Cell/>
+		<Cell>No {0} match the current search/filter.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_no_entries_in_source</Cell>
+		<Cell/>
+		<Cell>No {0} in this source.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_source_not_loaded</Cell>
+		<Cell/>
+		<Cell>{0} — not loaded</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loaded_selector_at</Cell>
+		<Cell/>
+		<Cell>loaded: {0}; selector at {1} — Load to switch</Cell>
 	</Row>
 </Table>

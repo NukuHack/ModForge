@@ -246,6 +246,32 @@ whose load is running shows a spinner where its Load button was. A not-loaded ki
 the Mods page) shows the same prompt everywhere: **Load …** button with
 its explanatory note under it.
 
+The status line always says where you stand, in the same shape on
+every kind: loaded kinds show `source — shown / total <rows>` (shown
+is after search/filter; Textures' total is its DDS subset), a kind
+that was never loaded shows `<source> — not loaded`, and pointing the
+selector at another source shows `loaded: <old>; selector at <new> —
+Load to switch` — selecting alone still loads nothing. The list area
+matches: a Load button with its note while not loaded, a spinner in
+its place while loading, `No <rows> in this source.` when the loaded
+source is genuinely empty, and `No <rows> match the current
+search/filter.` when filtering hid everything. A failed load reports
+the error (toast, with skipped unreadable sources counted) and
+returns to the Load button — retry is the same deliberate click, and
+whatever was loaded before stays loaded.
+
+Keyboard, same on every kind: **Ctrl+F** focuses the kind's search,
+**↑/↓** move the selection in the filtered list (clamped at the ends,
+scrolling only when the row leaves the visible range; arrow steps are
+not history steps), and **Enter** opens/activates the selected row —
+Open in … editor (Files), the item/STORM editor (Items/Storm), Edit
+localization (Localization), play/pause (Audio, like Space), toggle
+the Raw file section (Textures/Materials/ADB), open the script
+(Scripts) or its Lua (Entities). Arrows/Enter only act when focus is
+nowhere or in the search field, so detail editors, combos and buttons
+keep their keys; Audio **Space** keeps its stricter nothing-focused
+guard, and no shortcut acts while a modal is open.
+
 **Load all kinds** (right end of the Browser header row) loads every kind for the
 current source in one background job: all selectors move to that
 mod/base game and searches, type filters and selections clear, so

@@ -1,16 +1,17 @@
 //! lang page.
 
 use super::{
-    combo_value, kind_controls, kind_status_line, language_selector, list_column, list_column_ui,
-    list_selectable_font, list_width, load_prompt, loading_prompt, muted_label, related_row,
-    related_section, search_field, vscroll_min, App, BrowserKind, LangTypeFilter, RowRawRequest,
-    RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
+    combo_value, kind_controls, kind_count, kind_status_line, language_selector, list_column,
+    list_column_ui, list_selectable_font, list_width, load_prompt, loading_prompt, muted_label,
+    related_row, related_section, search_field, stepped_pos, vscroll_min, App, BrowserKind,
+    LangTypeFilter, ListKey, RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
 };
 
 impl App {
     // ── Localization browser ──────────────────────────────────────────────
 
     pub(super) fn lang_page(&mut self, ui: &mut egui::Ui) {
+        let key = self.list_keyboard(ui, BrowserKind::Localization);
         kind_controls(ui, |ui| {
             let mut source = self.lang_source();
             self.mod_selector(ui, "lang_mod", &mut source, true, None);
@@ -47,10 +48,12 @@ impl App {
             .source_data(self.lang_source())
             .localizations
             .contains_key(&self.lang_choice());
-        let status =
-            language_loaded.then(|| format!("{} localization", self.lang_choice().display_name()));
-        kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
         if !language_loaded {
+            let status = self.tf(
+                "ui_source_not_loaded",
+                &[format!("{} localization", self.lang_choice().display_name()).as_str()],
+            );
+            kind_status_line(ui, Some((status.as_str(), MUTED)));
             // Same layout as Items: Load button in the fixed
             // left list column (42%), detail side empty.
             ui.horizontal_top(|ui| {
@@ -98,48 +101,66 @@ impl App {
             .lang_filtered
             .as_ref()
             .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
+        let status = format!(
+            "{} localization — {}",
+            self.lang_choice().display_name(),
+            kind_count(filtered.len(), entries.len(), "localization keys")
+        );
+        kind_status_line(ui, Some((status.as_str(), MUTED)));
+        let mut keyboard_idx: Option<usize> = None;
+        let mut enter = false;
+        match key {
+            Some(ListKey::Up | ListKey::Down) => {
+                let pos = filtered.iter().position(|&idx| {
+                    self.lang_selected()
+                        .is_some_and(|(k, _, _)| *k == entries[idx].0)
+                });
+                if let Some(pos) = stepped_pos(pos, filtered.len(), key == Some(ListKey::Down)) {
+                    self.scroll_list_to("lang_list", pos, 22.0, self.browser_list_height());
+                    keyboard_idx = Some(filtered[pos]);
+                }
+            }
+            Some(ListKey::Enter) => enter = true,
+            None => {}
+        }
+        let scroll = self.take_list_scroll("lang_list");
+        let mut visible = 0..0;
         ui.horizontal_top(|ui| {
             let (list_width, _) = list_column(ui, 24.0, 16, 120);
             list_column_ui(ui, list_width, |ui| {
                 if filtered.is_empty() {
-                    muted_label(
-                        ui,
-                        self.tf(
-                            "ui_no_localization_data",
-                            &[self.lang_choice().display_name()],
-                        ),
-                    );
+                    self.empty_list_label(ui, entries.len(), "localization keys");
                 }
                 // Virtualized rows: base-game localization is tens of
                 // thousands of entries; laying out even 2000 labels per
                 // frame made this page run at ~2fps. Only the visible
                 // rows exist as widgets now.
                 let mut clicked: Option<usize> = None;
-                vscroll_min("lang_list", 320.0, self.browser_list_height()).show_rows(
-                    ui,
-                    22.0,
-                    filtered.len(),
-                    |ui, range| {
-                        for pos in range {
-                            let idx = filtered[pos];
-                            let (key, _value, _related) = &entries[idx];
-                            let selected = self.lang_selected().is_some_and(|(k, _, _)| k == key);
-                            if list_selectable_font(
-                                ui,
-                                selected,
-                                key,
-                                list_width - 24.0,
-                                egui::FontId::monospace(12.0),
-                                super::TEXT,
-                            )
-                            .on_hover_text(key.as_str())
-                            .clicked()
-                            {
-                                clicked = Some(idx);
-                            }
+                let mut area = vscroll_min("lang_list", 320.0, self.browser_list_height());
+                if let Some(offset) = scroll {
+                    area = area.vertical_scroll_offset(offset);
+                }
+                area.show_rows(ui, 22.0, filtered.len(), |ui, range| {
+                    visible = range.clone();
+                    for pos in range {
+                        let idx = filtered[pos];
+                        let (key, _value, _related) = &entries[idx];
+                        let selected = self.lang_selected().is_some_and(|(k, _, _)| k == key);
+                        if list_selectable_font(
+                            ui,
+                            selected,
+                            key,
+                            list_width - 24.0,
+                            egui::FontId::monospace(12.0),
+                            super::TEXT,
+                        )
+                        .on_hover_text(key.as_str())
+                        .clicked()
+                        {
+                            clicked = Some(idx);
                         }
-                    },
-                );
+                    }
+                });
                 if let Some(idx) = clicked {
                     self.set_lang_selected(Some(entries[idx].clone()));
                     self.record_nav();
@@ -248,6 +269,13 @@ impl App {
                 }
             });
         });
+        self.note_list_visible("lang_list", visible);
+        if let Some(idx) = keyboard_idx {
+            self.set_lang_selected(Some(entries[idx].clone()));
+        }
+        if enter && let Some((key, value, _)) = self.lang_selected().cloned() {
+            self.open_lang_editor_standalone(key, value);
+        }
         if self.lang_cache.is_none()
             && lang_key.0 == self.items_generation
             && lang_key.1 == self.lang_source()

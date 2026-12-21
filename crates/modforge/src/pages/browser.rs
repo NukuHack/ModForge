@@ -12,7 +12,9 @@
 //! trigger). The KCD Texture Exporter/Importer page stays
 //! separate; Textures here is browse/preview/clone/PNG.
 
-use super::{page_header_with_action, App, BrowserKind, FilesTarget};
+use super::{
+    list_key, muted_label, page_header_with_action, App, BrowserKind, FilesTarget, ListKey,
+};
 use crate::app::{GotoIdentity, LoadPolicy, PendingSelection, SelectionId};
 
 /// Whether a goto identity can land now.
@@ -47,6 +49,104 @@ pub fn goto_identity_for_selection(selection: &SelectionId) -> GotoIdentity {
 }
 
 impl App {
+    /// Browser list keyboard for `kind`: Up/Down/Enter,
+    /// guarded by modal + focus (see `list_key`). Audio
+    /// Space keeps its stricter nothing-focused guard.
+    pub(super) fn list_keyboard(&self, ui: &egui::Ui, kind: BrowserKind) -> Option<ListKey> {
+        if self.modal.is_some() {
+            return None;
+        }
+        list_key(ui, kind.search_id())
+    }
+
+    /// Record a list's rendered row range (keyboard scroll).
+    pub(super) const fn note_list_visible(
+        &mut self,
+        id: &'static str,
+        range: std::ops::Range<usize>,
+    ) {
+        self.browser.list_visible = Some((id, range));
+    }
+
+    /// Queue a scroll so row `pos` is visible, only when
+    /// it is outside the last rendered range (minimal
+    /// scroll: align to the edge it crossed).
+    pub(super) fn scroll_list_to(&mut self, id: &'static str, pos: usize, row_h: f32, height: f32) {
+        let visible = match &self.browser.list_visible {
+            Some((seen, range)) if *seen == id => Some(range.clone()),
+            _ => None,
+        };
+        let offset = match visible {
+            Some(range) if range.contains(&pos) => return,
+            Some(range) if pos < range.start => pos as f32 * row_h,
+            Some(_) => ((pos + 1) as f32 * row_h - height).max(0.0),
+            None => (pos as f32 * row_h - height / 2.0).max(0.0),
+        };
+        self.browser.list_scroll = Some((id, offset));
+    }
+
+    /// Pending keyboard scroll offset for list `id`.
+    pub(super) fn take_list_scroll(&mut self, id: &'static str) -> Option<f32> {
+        match self.browser.list_scroll {
+            Some((seen, offset)) if seen == id => {
+                self.browser.list_scroll = None;
+                Some(offset)
+            }
+            _ => None,
+        }
+    }
+
+    /// Selector label for a source (status lines): base
+    /// game, mod id, or the opened folder/pak path.
+    pub(super) fn source_label_for(&self, source: &super::PageSource) -> String {
+        match source {
+            super::PageSource::BaseGame => self.t("ui_base_game"),
+            super::PageSource::Mod(index) => self
+                .forge
+                .as_ref()
+                .and_then(|forge| forge.mods.get(*index))
+                .map_or_else(|| format!("mod {index}"), |m| format!("mod {}", m.id)),
+            super::PageSource::Custom(path) => path.display().to_string(),
+        }
+    }
+
+    /// Status text for a kind whose pointed source is not
+    /// the loaded one: never-loaded vs loaded-elsewhere
+    /// stay distinguishable, and Load is named as the
+    /// switch (selecting alone loads nothing).
+    pub(super) fn not_loaded_status(
+        &self,
+        pointed: &super::PageSource,
+        loaded: Option<&super::PageSource>,
+    ) -> String {
+        match loaded {
+            Some(loaded) if loaded != pointed => self.tf(
+                "ui_loaded_selector_at",
+                &[
+                    self.source_label_for(loaded).as_str(),
+                    self.source_label_for(pointed).as_str(),
+                ],
+            ),
+            _ => self.tf(
+                "ui_source_not_loaded",
+                &[self.source_label_for(pointed).as_str()],
+            ),
+        }
+    }
+
+    /// The one empty-list wording shape: loaded-but-empty
+    /// ("in this source") vs filtered-to-empty ("match
+    /// the current search/filter") — never the same line
+    /// for both, on any kind.
+    pub(super) fn empty_list_label(&self, ui: &mut egui::Ui, total: usize, noun: &str) {
+        let key = if total == 0 {
+            "ui_no_entries_in_source"
+        } else {
+            "ui_no_entries_match"
+        };
+        muted_label(ui, self.tf(key, &[noun]));
+    }
+
     /// The one navigation funnel: every relation click,
     /// Files→editor jump, Show in Files and history restore
     /// lands through here. Presets the target kind's pointed

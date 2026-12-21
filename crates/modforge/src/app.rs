@@ -641,6 +641,15 @@ pub struct BrowserState {
     /// edits themselves live in the shared detail slot and
     /// are guarded there, never dropped by this cache).
     pub row_raw: Option<RowRawState>,
+    /// Last rendered row range of the current kind list
+    /// (list id + range), so an Up/Down step can scroll
+    /// the virtualized list only when the new selection
+    /// is outside it. One slot: only the visible list
+    /// can receive keyboard steps.
+    pub list_visible: Option<(&'static str, std::ops::Range<usize>)>,
+    /// Scroll offset to apply to that list next render
+    /// (keyboard step landed outside the visible range).
+    pub list_scroll: Option<(&'static str, f32)>,
 }
 
 /// Identity of the row whose raw section is resolved:
@@ -750,6 +759,8 @@ impl Default for BrowserState {
             texture_pending: None,
             pending_selection: None,
             row_raw: None,
+            list_visible: None,
+            list_scroll: None,
         }
     }
 }
@@ -3899,7 +3910,7 @@ impl App {
         if save && self.modal.is_none() {
             self.save_current_page();
         }
-        if find {
+        if find && self.modal.is_none() {
             let id = match self.page {
                 Page::Mods => "mod_search",
                 Page::Browser => self.browser.kind.search_id(),
@@ -3908,7 +3919,7 @@ impl App {
             };
             if !id.is_empty() {
                 #[allow(deprecated, reason = "must match TextEdit::id_source")]
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new(id)));
+                ctx.memory_mut(|m| m.request_focus(egui::Id::unique(id)));
             }
         }
         if self.close_state == CloseState::Closing {

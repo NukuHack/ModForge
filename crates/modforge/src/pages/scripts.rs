@@ -1,11 +1,12 @@
 //! scripts page.
 
 use super::{
-    combo_value, ensure_filtered, entity_form, kind_controls, kind_status_line, kind_warning_line,
-    list_column, list_column_ui, list_selectable, list_width, load_prompt, loading_prompt,
-    mod_folder, muted_label, muted_small, primary_button, search_field, truncate_ellipsis,
-    vscroll_min, warning_line, App, BrowserKind, JobMsg, PageSource, PathBuf, ScriptsAfterLoad,
-    ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
+    combo_value, ensure_filtered, entity_form, kind_controls, kind_count, kind_status_line,
+    kind_warning_line, list_column, list_column_ui, list_selectable, list_width, load_prompt,
+    loading_prompt, mod_folder, muted_label, muted_small, primary_button, search_field,
+    stepped_pos, truncate_ellipsis, vscroll_min, warning_line, App, BrowserKind, JobMsg, ListKey,
+    PageSource, PathBuf, ScriptsAfterLoad, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED,
+    SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -37,6 +38,7 @@ pub(super) fn collect_scripts_payload(
 
 impl App {
     pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui) {
+        let key = self.list_keyboard(ui, BrowserKind::Scripts);
         if !self.scripts_source_chosen() {
             self.set_scripts_pointed(PageSource::from_mod_index(self.edit_mod));
         }
@@ -114,9 +116,7 @@ impl App {
         }
         let mod_id = std::mem::take(&mut self.scripts.mod_id);
         if self.scripts_tab() == ScriptsTab::Entities {
-            let status = "Entity classes: Data/Entities/<Name>.ent points at a Lua class script. Names and script paths can be made up.";
-            kind_status_line(ui, Some((status, MUTED)));
-            self.entities_section(ui, &mod_id);
+            self.entities_section(ui, &mod_id, key);
             self.scripts.mod_id = mod_id;
             return;
         }
@@ -136,14 +136,6 @@ impl App {
                 self.scripts.missing_refs_joined
             ));
         }
-        if warnings.is_empty() {
-            let status = self
-                .scripts_loaded()
-                .then(|| format!("{} script(s)", self.scripts.scripts.len()));
-            kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
-        } else {
-            kind_warning_line(ui, Some(&warnings.join(" · ")));
-        }
         // Virtualized list over cached filtered indices: base game
         // is 26k scripts, laying out every row per frame (the old
         // code) made this tab slower than Localization.
@@ -157,8 +149,46 @@ impl App {
             .filtered_cache
             .as_ref()
             .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
+        let pointed = self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .pointed
+            .clone();
+        let base_status = if self.scripts_loaded() {
+            kind_count(filtered.len(), self.scripts.scripts.len(), "scripts")
+        } else {
+            self.not_loaded_status(&pointed, self.scripts.loaded_source.as_ref())
+        };
+        if warnings.is_empty() {
+            kind_status_line(ui, Some((base_status.as_str(), MUTED)));
+        } else {
+            kind_warning_line(
+                ui,
+                Some(&format!("{base_status} · {}", warnings.join(" · "))),
+            );
+        }
         let mut open: Option<usize> = None;
+        let mut keyboard_open = false;
+        if self.scripts_loaded() {
+            match key {
+                Some(ListKey::Up | ListKey::Down) => {
+                    let selected = self.selected_index(BrowserKind::Scripts);
+                    let pos = filtered.iter().position(|&i| Some(i) == selected);
+                    if let Some(pos) = stepped_pos(pos, filtered.len(), key == Some(ListKey::Down))
+                    {
+                        self.scroll_list_to("scripts_list", pos, 22.0, self.browser_list_height());
+                        keyboard_open = true;
+                        open = Some(filtered[pos]);
+                    }
+                }
+                Some(ListKey::Enter) => {
+                    open = self.selected_index(BrowserKind::Scripts);
+                }
+                None => {}
+            }
+        }
         let mut load_clicked = false;
+        let scroll = self.take_list_scroll("scripts_list");
+        let mut visible = 0..0;
         ui.horizontal_top(|ui| {
             // Left picker column with a bounded width, like the items
             // page: long .pak paths used to expand the scroll area
@@ -176,16 +206,20 @@ impl App {
                     } else if load_prompt(ui, "Load scripts", note) {
                         load_clicked = true;
                     }
-                } else if self.scripts.scripts.is_empty() {
-                    muted_label(ui, "No .lua scripts in this mod");
                 } else if filtered.is_empty() {
-                    muted_label(ui, "No scripts match.");
+                    self.empty_list_label(ui, self.scripts.scripts.len(), "scripts");
                 }
-                vscroll_min("scripts_list", 320.0, self.browser_list_height()).show_rows(
-                    ui,
-                    22.0,
-                    filtered.len(),
-                    |ui, range| {
+                let row_count = if self.scripts_loaded() {
+                    filtered.len()
+                } else {
+                    0
+                };
+                let mut area = vscroll_min("scripts_list", 320.0, self.browser_list_height());
+                if let Some(offset) = scroll {
+                    area = area.vertical_scroll_offset(offset);
+                }
+                area.show_rows(ui, 22.0, row_count, |ui, range| {
+                    visible = range.clone();
                         for &i in &filtered[range] {
                             let Some(script) = self.scripts.scripts.get(i) else {
                                 continue;
@@ -206,8 +240,7 @@ impl App {
                                 open = Some(i);
                             }
                         }
-                    },
-                );
+                });
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -367,9 +400,12 @@ impl App {
             }
         }
         self.scripts.mod_id = mod_id;
+        self.note_list_visible("scripts_list", visible);
         if let Some(i) = open {
             self.scripts_open(i);
-            self.record_nav();
+            if !keyboard_open {
+                self.record_nav();
+            }
         }
     }
 
@@ -597,12 +633,23 @@ impl App {
     /// A script path that does not exist yet is a warning with a
     /// "Create script" button, never a rejection — the .ent can be
     /// made first and the Lua second, with made-up names throughout.
-    pub(super) fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str) {
+    pub(super) fn entities_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        mod_id: &str,
+        key: Option<ListKey>,
+    ) {
         use modforge_core::entities::{default_script_path, normalize_script_path};
         // Entities belong to loaded_source: after a selector
         // switch the previous mod's entities must not render
         // (or save) under the new source.
         if !self.scripts.entities_loaded || !self.scripts_loaded() {
+            let pointed = self.browser.kinds[BrowserKind::Scripts]
+                .list
+                .pointed
+                .clone();
+            let status = self.not_loaded_status(&pointed, self.scripts.loaded_source.as_ref());
+            kind_status_line(ui, Some((status.as_str(), MUTED)));
             // Tab switch does not load either: explicit click.
             // Load button in the left list area, like the
             // Scripts tab and Materials/Files/ADB/Audio.
@@ -672,8 +719,8 @@ impl App {
             })
         });
         let detail_offset = list_width(ui);
-        // Generic/entity note is the status line in
-        // scripts_page (same position as every kind).
+        // Entity note + count is the status line (same
+        // position as every kind).
         // Take the list instead of cloning every entity per frame;
         // restored at the end. Known-script set is reload-cached and
         // borrowed plainly via disjoint field borrows below.
@@ -681,15 +728,6 @@ impl App {
         let list_height = self.browser_list_height();
         let entity_selected = self.entity_index();
         let search = self.browser.kinds[BrowserKind::Scripts].list.search.clone();
-        let ScriptsState {
-            known_scripts: known,
-            entity_name,
-            entity_script,
-            entity_invisible,
-            new_entity_name,
-            new_entity_script,
-            ..
-        } = &mut self.scripts;
         // Search filters entities by name/inner path, like scripts.
         // Indices into `entities`, so selection/actions keep using
         // the real position.
@@ -706,7 +744,46 @@ impl App {
                 .map(|(i, _)| i)
                 .collect()
         };
+        let status = format!(
+            "{} · Entity classes: Data/Entities/<Name>.ent points at a Lua class script. Names and script paths can be made up.",
+            kind_count(filtered.len(), entities.len(), "entities")
+        );
+        kind_status_line(ui, Some((status.as_str(), MUTED)));
+        let mut keyboard_select = false;
+        let mut enter = false;
+        let mut keyboard_idx: Option<usize> = None;
+        match key {
+            Some(ListKey::Up | ListKey::Down) => {
+                let pos = filtered.iter().position(|&i| Some(i) == entity_selected);
+                if let Some(pos) = stepped_pos(pos, filtered.len(), key == Some(ListKey::Down)) {
+                    self.scroll_list_to("entities_list", pos, 22.0, list_height);
+                    keyboard_select = true;
+                    keyboard_idx = Some(filtered[pos]);
+                }
+            }
+            Some(ListKey::Enter) => enter = true,
+            None => {}
+        }
+        let scroll = self.take_list_scroll("entities_list");
+        let empty_text = self.tf(
+            if entities.is_empty() {
+                "ui_no_entries_in_source"
+            } else {
+                "ui_no_entries_match"
+            },
+            &["entities"],
+        );
+        let ScriptsState {
+            known_scripts: known,
+            entity_name,
+            entity_script,
+            entity_invisible,
+            new_entity_name,
+            new_entity_script,
+            ..
+        } = &mut self.scripts;
         let known: &std::collections::HashSet<String> = known;
+        let mut visible = 0..0;
         let mut select: Option<usize> = None;
         let mut save = false;
         let mut create = false;
@@ -719,37 +796,35 @@ impl App {
             // long names must not push the detail column off-screen.
             let (list_width, _) = list_column(ui, 0.0, 24, 80);
             list_column_ui(ui, list_width, |ui| {
-                if entities.is_empty() {
-                    muted_label(ui, "No .ent entities in this mod yet");
-                } else if filtered.is_empty() {
-                    muted_label(ui, "No entities match.");
+                if filtered.is_empty() {
+                    muted_label(ui, &empty_text);
                 }
-                vscroll_min("entities_list", 320.0, list_height).show_rows(
-                    ui,
-                    22.0,
-                    filtered.len(),
-                    |ui, range| {
-                        for &i in &filtered[range] {
-                            let ent = &entities[i];
-                            let tag = match &ent.script {
-                                None => " (no script)",
-                                Some(script) if !known.contains(&script.to_lowercase()) => {
-                                    " (script missing)"
-                                }
-                                Some(_) if ent.loose.is_none() => " (pak)",
-                                Some(_) => "",
-                            };
-                            let selected = entity_selected == Some(i);
-                            let full = format!("{}{tag}", ent.name);
-                            if list_selectable(ui, selected, &full, list_width)
-                                .on_hover_text(format!("{}\n{}", ent.inner, full))
-                                .clicked()
-                            {
-                                select = Some(i);
+                let mut area = vscroll_min("entities_list", 320.0, list_height);
+                if let Some(offset) = scroll {
+                    area = area.vertical_scroll_offset(offset);
+                }
+                area.show_rows(ui, 22.0, filtered.len(), |ui, range| {
+                    visible = range.clone();
+                    for &i in &filtered[range] {
+                        let ent = &entities[i];
+                        let tag = match &ent.script {
+                            None => " (no script)",
+                            Some(script) if !known.contains(&script.to_lowercase()) => {
+                                " (script missing)"
                             }
+                            Some(_) if ent.loose.is_none() => " (pak)",
+                            Some(_) => "",
+                        };
+                        let selected = entity_selected == Some(i);
+                        let full = format!("{}{tag}", ent.name);
+                        if list_selectable(ui, selected, &full, list_width)
+                            .on_hover_text(format!("{}\n{}", ent.inner, full))
+                            .clicked()
+                        {
+                            select = Some(i);
                         }
-                    },
-                );
+                    }
+                });
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -866,9 +941,18 @@ impl App {
                 });
             });
         }
+        self.note_list_visible("entities_list", visible);
+        if select.is_none() {
+            select = keyboard_idx;
+        }
+        if enter && entity_selected.is_some() {
+            open_script = true;
+        }
         if let Some(i) = select {
             self.set_entity_selection(Some(i));
-            self.record_nav();
+            if !keyboard_select {
+                self.record_nav();
+            }
             if let Some(ent) = self.scripts.entities.get(i) {
                 self.scripts.entity_name.clone_from(&ent.name);
                 match &ent.script {

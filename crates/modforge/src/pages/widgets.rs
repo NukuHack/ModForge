@@ -44,7 +44,10 @@ pub fn search_field(
         .hint_text(hint)
         .desired_width(width);
     if let Some(id) = id_source {
-        edit = edit.id_source(id);
+        // Exact id (not id_source/make_persistent_id): Ctrl+F
+        // request_focus(Id::unique(search_id)) and the list
+        // keyboard focus guard must name this same widget.
+        edit = edit.id(egui::Id::unique(id));
     }
     let edited = ui.add(edit).changed();
     let cleared = !text.is_empty() && small_hover_button(ui, "✕", "Clear search");
@@ -52,6 +55,64 @@ pub fn search_field(
         text.clear();
     }
     edited || cleared
+}
+
+/// Browser list keyboard: Up/Down move the selection,
+/// Enter opens/activates it (per kind). Consumed only with
+/// no modifiers and focus nowhere or in the kind's own
+/// search field — arrows/Enter in a detail editor, combo
+/// or button keep their widget meaning. The modal guard
+/// is the caller's (`App::list_keyboard`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKey {
+    Up,
+    Down,
+    Enter,
+}
+
+pub fn list_key(ui: &egui::Ui, search_id: &str) -> Option<ListKey> {
+    let focused = ui.ctx().memory(egui::Memory::focused);
+    if focused.is_some_and(|id| id != egui::Id::unique(search_id)) {
+        return None;
+    }
+    ui.ctx().input_mut(|i| {
+        if i.modifiers.alt || i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift {
+            return None;
+        }
+        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+            Some(ListKey::Down)
+        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+            Some(ListKey::Up)
+        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
+            Some(ListKey::Enter)
+        } else {
+            None
+        }
+    })
+}
+
+/// Position after an Up/Down step in a filtered list:
+/// clamped at both ends (no wrap — wrapping from the last
+/// row of a 26k list to the first reads as a bug), and
+/// from no selection Down lands on the first row, Up on
+/// the last.
+pub fn stepped_pos(current: Option<usize>, len: usize, down: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match current {
+        None if down => 0,
+        None => len - 1,
+        Some(pos) if down => (pos + 1).min(len - 1),
+        Some(pos) => pos.saturating_sub(1),
+    })
+}
+
+/// The one count shape on every kind's status line:
+/// shown (after search/filter) / total (the kind's row
+/// universe in the loaded source).
+pub fn kind_count(shown: usize, total: usize, noun: &str) -> String {
+    format!("{shown} / {total} {noun}")
 }
 
 /// Filtered row indices cached by search text, shared by the
@@ -1061,8 +1122,28 @@ pub fn loading_prompt(ui: &mut egui::Ui, loading: &str, note: &str) {
 
 #[cfg(test)]
 mod pure_logic_tests {
-    use super::{cfg_format_number, cfg_line_matches, cfg_numeric_step, truncate_ellipsis};
+    use super::{
+        cfg_format_number, cfg_line_matches, cfg_numeric_step, kind_count, stepped_pos,
+        truncate_ellipsis,
+    };
     use modforge_core::cfg::{CfgLine, CfgLineAnalysis, DuplicateState};
+
+    #[test]
+    fn stepped_pos_clamps_and_starts_at_ends() {
+        assert_eq!(stepped_pos(None, 0, true), None);
+        assert_eq!(stepped_pos(None, 3, true), Some(0));
+        assert_eq!(stepped_pos(None, 3, false), Some(2));
+        assert_eq!(stepped_pos(Some(0), 3, false), Some(0));
+        assert_eq!(stepped_pos(Some(2), 3, true), Some(2));
+        assert_eq!(stepped_pos(Some(1), 3, true), Some(2));
+        assert_eq!(stepped_pos(Some(1), 3, false), Some(0));
+    }
+
+    #[test]
+    fn kind_count_shape_is_shown_over_total() {
+        assert_eq!(kind_count(3, 10, "files"), "3 / 10 files");
+        assert_eq!(kind_count(0, 0, "scripts"), "0 / 0 scripts");
+    }
 
     fn analysis() -> CfgLineAnalysis {
         CfgLineAnalysis {

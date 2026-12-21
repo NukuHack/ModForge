@@ -6,10 +6,10 @@
 //! source loads nothing, the Load button (or Settings) does.
 
 use super::{
-    attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui,
-    list_selectable, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
-    vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg, PathBuf, PendingFileWrite,
-    ACCENT, LOAD_NOTE, MUTED, WARNING,
+    attr_rows, ensure_filtered, kind_controls, kind_count, kind_status_line, list_column,
+    list_column_ui, list_selectable, load_prompt, loading_prompt, mod_folder, muted_label,
+    muted_small, stepped_pos, vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg,
+    ListKey, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
@@ -400,6 +400,7 @@ fn variant_ui(
 
 impl App {
     pub(super) fn adb_page(&mut self, ui: &mut egui::Ui) {
+        let key = self.list_keyboard(ui, BrowserKind::Adb);
         kind_controls(ui, |ui| {
             let mods: &[modforge_core::model::ModData] =
                 self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
@@ -453,20 +454,6 @@ impl App {
                 self.load_adb_from(path, label);
             }
         });
-        let status = (!self.adb.source_label.is_empty()).then(|| {
-            format!(
-                "{} — {} .adb file(s){}",
-                self.adb.source_label,
-                self.adb.entries.len(),
-                if self.adb.dirty {
-                    " · unsaved changes"
-                } else {
-                    ""
-                }
-            )
-        });
-        kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
-
         ensure_filtered(
             &mut self.adb.filter_cache,
             &self.browser.kinds[BrowserKind::Adb].list.search,
@@ -475,18 +462,60 @@ impl App {
         );
 
         let list_height = self.browser_list_height();
+        let indices: super::IndexRows = self
+            .adb
+            .filter_cache
+            .as_ref()
+            .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
+        let loaded = self.kind_load_state(BrowserKind::Adb).is_loaded();
+        let pointed = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
+        let status = if loaded {
+            let label = if self.adb.source_label.is_empty() {
+                self.source_label_for(&pointed)
+            } else {
+                self.adb.source_label.clone()
+            };
+            format!(
+                "{} — {}{}",
+                label,
+                kind_count(indices.len(), self.adb.entries.len(), ".adb files"),
+                if self.adb.dirty {
+                    " · unsaved changes"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            self.not_loaded_status(&pointed, self.adb.loaded_source.as_ref())
+        };
+        kind_status_line(ui, Some((status.as_str(), MUTED)));
+        let mut keyboard_select = false;
+        let mut enter = false;
         let mut select: Option<usize> = None;
+        if loaded {
+            match key {
+                Some(ListKey::Up | ListKey::Down) => {
+                    let selected = self.selected_index(BrowserKind::Adb);
+                    let pos = indices.iter().position(|&i| Some(i) == selected);
+                    if let Some(pos) = stepped_pos(pos, indices.len(), key == Some(ListKey::Down)) {
+                        self.scroll_list_to("adb_list", pos, 24.0, list_height);
+                        keyboard_select = true;
+                        select = Some(indices[pos]);
+                    }
+                }
+                Some(ListKey::Enter) => enter = true,
+                None => {}
+            }
+        }
         let mut load_clicked = false;
+        let scroll = self.take_list_scroll("adb_list");
+        let mut visible = 0..0;
         ui.horizontal_top(|ui| {
             let (list_width, _) = list_column(ui, 90.0, 16, 80);
             list_column_ui(ui, list_width, |ui| {
                 let entries = &self.adb.entries;
                 let selected = self.selected_index(BrowserKind::Adb);
-                let indices: &[usize] = self
-                    .adb
-                    .filter_cache
-                    .as_ref()
-                    .map_or(&[], |(_, indices)| indices);
+                let indices: &[usize] = &indices;
                 if !self.kind_load_state(BrowserKind::Adb).is_loaded() {
                     if self.adb.load_gate.is_loading() || self.busy.is_some() {
                         loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
@@ -494,48 +523,43 @@ impl App {
                         load_clicked = true;
                     }
                 } else if indices.is_empty() {
-                    muted_label(ui, "No .adb files match.");
+                    self.empty_list_label(ui, self.adb.entries.len(), ".adb files");
                 }
                 let row_count = if self.kind_load_state(BrowserKind::Adb).is_loaded() {
                     indices.len()
                 } else {
                     0
                 };
-                vscroll_min("adb_list", 320.0, list_height).show_rows(
-                    ui,
-                    24.0,
-                    row_count,
-                    |ui, range| {
-                        for &idx in &indices[range] {
-                            let entry = &entries[idx];
-                            ui.horizontal(|ui| {
-                                let full = &entry.collected.inner;
-                                if list_selectable(
-                                    ui,
-                                    selected == Some(idx),
-                                    full,
-                                    list_width - 90.0,
-                                )
+                let mut area = vscroll_min("adb_list", 320.0, list_height);
+                if let Some(offset) = scroll {
+                    area = area.vertical_scroll_offset(offset);
+                }
+                area.show_rows(ui, 24.0, row_count, |ui, range| {
+                    visible = range.clone();
+                    for &idx in &indices[range] {
+                        let entry = &entries[idx];
+                        ui.horizontal(|ui| {
+                            let full = &entry.collected.inner;
+                            if list_selectable(ui, selected == Some(idx), full, list_width - 90.0)
                                 .on_hover_text(full.as_str())
                                 .clicked()
-                                {
-                                    select = Some(idx);
-                                }
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} frag",
-                                        entry.collected.db.fragment_count()
-                                    ))
-                                    .color(MUTED)
-                                    .size(11.0),
-                                );
-                                if entry.dirty() {
-                                    ui.label(egui::RichText::new("●").color(WARNING).size(11.0));
-                                }
-                            });
-                        }
-                    },
-                );
+                            {
+                                select = Some(idx);
+                            }
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} frag",
+                                    entry.collected.db.fragment_count()
+                                ))
+                                .color(MUTED)
+                                .size(11.0),
+                            );
+                            if entry.dirty() {
+                                ui.label(egui::RichText::new("●").color(WARNING).size(11.0));
+                            }
+                        });
+                    }
+                });
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -547,13 +571,20 @@ impl App {
                 }
             });
         });
+        self.note_list_visible("adb_list", visible);
         if load_clicked {
             let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
             self.load_adb_source(&source);
         }
         if let Some(idx) = select {
             self.select_kind_entry(BrowserKind::Adb, idx);
-            self.record_nav();
+            if !keyboard_select {
+                self.record_nav();
+            }
+        }
+        if enter && self.selected_index(BrowserKind::Adb).is_some() {
+            let expanded = self.browser.kinds[BrowserKind::Adb].raw_expanded;
+            self.browser.kinds[BrowserKind::Adb].raw_expanded = !expanded;
         }
     }
 

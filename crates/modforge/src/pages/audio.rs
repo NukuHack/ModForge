@@ -6,14 +6,16 @@
 //! are indexed by name+size only; bytes read on play/clone.
 
 use super::{
-    ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui, list_selectable,
-    load_prompt, loading_prompt, mod_folder, muted_label, muted_small, pick_folder, vscroll_min,
-    App, BrowserKind, JobMsg, PageSource, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
+    ensure_filtered, kind_controls, kind_count, kind_status_line, list_column, list_column_ui,
+    list_selectable, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
+    pick_folder, stepped_pos, vscroll_min, App, BrowserKind, JobMsg, ListKey, PageSource, PathBuf,
+    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 
 impl App {
     pub(super) fn audio_page(&mut self, ui: &mut egui::Ui) {
+        let key = self.list_keyboard(ui, BrowserKind::Audio);
         // Natural end: sink drains, clear playing so the row
         // button returns to the play triangle. Repaint while
         // playing so this is noticed without input.
@@ -80,15 +82,6 @@ impl App {
                 self.load_audio_from(path, label);
             }
         });
-        let status = (!self.audio.source_label.is_empty()).then(|| {
-            format!(
-                "{} — {} audio file(s)",
-                self.audio.source_label,
-                self.audio.entries.len()
-            )
-        });
-        kind_status_line(ui, status.as_deref().map(|t| (t, MUTED)));
-
         ensure_filtered(
             &mut self.audio.filter_cache,
             &self.browser.kinds[BrowserKind::Audio].list.search,
@@ -97,9 +90,50 @@ impl App {
         );
 
         let list_height = self.browser_list_height();
+        let indices: super::IndexRows = self
+            .audio
+            .filter_cache
+            .as_ref()
+            .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
+        let loaded = self.kind_load_state(BrowserKind::Audio).is_loaded();
+        let pointed = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
+        let status = if loaded {
+            let label = if self.audio.source_label.is_empty() {
+                self.source_label_for(&pointed)
+            } else {
+                self.audio.source_label.clone()
+            };
+            format!(
+                "{} — {}",
+                label,
+                kind_count(indices.len(), self.audio.entries.len(), "audio files")
+            )
+        } else {
+            self.not_loaded_status(&pointed, self.audio.loaded_source.as_ref())
+        };
+        kind_status_line(ui, Some((status.as_str(), MUTED)));
+        let mut keyboard_select = false;
+        let mut enter = false;
         let mut select: Option<usize> = None;
+        if loaded {
+            match key {
+                Some(ListKey::Up | ListKey::Down) => {
+                    let selected = self.selected_index(BrowserKind::Audio);
+                    let pos = indices.iter().position(|&i| Some(i) == selected);
+                    if let Some(pos) = stepped_pos(pos, indices.len(), key == Some(ListKey::Down)) {
+                        self.scroll_list_to("audio_list", pos, 24.0, list_height);
+                        keyboard_select = true;
+                        select = Some(indices[pos]);
+                    }
+                }
+                Some(ListKey::Enter) => enter = true,
+                None => {}
+            }
+        }
         let mut play: Option<usize> = None;
         let mut load_clicked = false;
+        let scroll = self.take_list_scroll("audio_list");
+        let mut visible = 0..0;
         // Same two-column layout as Files/ADB: fixed 42% list,
         // detail fills the rest.
         ui.horizontal_top(|ui| {
@@ -111,11 +145,7 @@ impl App {
                 let entries = &self.audio.entries;
                 let selected = self.selected_index(BrowserKind::Audio);
                 let playing = &self.audio.playing;
-                let indices: &[usize] = self
-                    .audio
-                    .filter_cache
-                    .as_ref()
-                    .map_or(&[], |(_, indices)| indices);
+                let indices: &[usize] = &indices;
                 if !self.kind_load_state(BrowserKind::Audio).is_loaded() {
                     if self.audio.load_gate.is_loading() || self.busy.is_some() {
                         loading_prompt(ui, &self.t("ui_loading"), LOAD_NOTE);
@@ -123,53 +153,53 @@ impl App {
                         load_clicked = true;
                     }
                 } else if indices.is_empty() {
-                    muted_label(ui, "No audio files match.");
+                    self.empty_list_label(ui, self.audio.entries.len(), "audio files");
                 }
                 let row_count = if self.kind_load_state(BrowserKind::Audio).is_loaded() {
                     indices.len()
                 } else {
                     0
                 };
-                vscroll_min("audio_list", 320.0, list_height).show_rows(
-                    ui,
-                    24.0,
-                    row_count,
-                    |ui, range| {
-                        for &idx in &indices[range] {
-                            let entry = &entries[idx];
-                            ui.horizontal(|ui| {
-                                // One location String per row, reused
-                                // for the playing check and the hover
-                                // (was formatted twice).
-                                let location = entry.location();
-                                let is_playing = playing.as_deref() == Some(location.as_str());
-                                if ui.button(if is_playing { "♪" } else { "▶" }).clicked() {
-                                    play = Some(idx);
-                                }
-                                if list_selectable(
-                                    ui,
-                                    selected == Some(idx),
-                                    &entry.inner,
-                                    list_width - 190.0,
-                                )
-                                .on_hover_text(location)
-                                .clicked()
-                                {
-                                    select = Some(idx);
-                                }
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} · {}",
-                                        entry.source,
-                                        modforge_core::util::human_bytes(entry.size)
-                                    ))
-                                    .color(MUTED)
-                                    .size(11.0),
-                                );
-                            });
-                        }
-                    },
-                );
+                let mut area = vscroll_min("audio_list", 320.0, list_height);
+                if let Some(offset) = scroll {
+                    area = area.vertical_scroll_offset(offset);
+                }
+                area.show_rows(ui, 24.0, row_count, |ui, range| {
+                    visible = range.clone();
+                    for &idx in &indices[range] {
+                        let entry = &entries[idx];
+                        ui.horizontal(|ui| {
+                            // One location String per row, reused
+                            // for the playing check and the hover
+                            // (was formatted twice).
+                            let location = entry.location();
+                            let is_playing = playing.as_deref() == Some(location.as_str());
+                            if ui.button(if is_playing { "♪" } else { "▶" }).clicked() {
+                                play = Some(idx);
+                            }
+                            if list_selectable(
+                                ui,
+                                selected == Some(idx),
+                                &entry.inner,
+                                list_width - 190.0,
+                            )
+                            .on_hover_text(location)
+                            .clicked()
+                            {
+                                select = Some(idx);
+                            }
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} · {}",
+                                    entry.source,
+                                    modforge_core::util::human_bytes(entry.size)
+                                ))
+                                .color(MUTED)
+                                .size(11.0),
+                            );
+                        });
+                    }
+                });
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -182,12 +212,22 @@ impl App {
                 }
             });
         });
+        self.note_list_visible("audio_list", visible);
         if load_clicked {
             let source = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
             self.load_audio_source(&source);
         }
         if let Some(idx) = select {
             self.select_kind_entry(BrowserKind::Audio, idx);
+            if !keyboard_select {
+                self.record_nav();
+            }
+        }
+        if enter {
+            // Enter = play/pause the selected track, the
+            // same action as Space (which keeps its
+            // nothing-focused guard).
+            self.space_toggle_audio();
             self.record_nav();
         }
         if let Some(idx) = play {
