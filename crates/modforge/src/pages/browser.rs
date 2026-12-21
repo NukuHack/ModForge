@@ -13,7 +13,8 @@
 //! separate; Textures here is browse/preview/clone/PNG.
 
 use super::{
-    list_key, muted_label, page_header_with_action, App, BrowserKind, FilesTarget, ListKey,
+    list_key, muted_label, page_header_with_action, stepped_pos, App, BrowserKind, FilesTarget,
+    ListKey,
 };
 use crate::app::{GotoIdentity, LoadPolicy, PendingSelection, SelectionId};
 
@@ -97,6 +98,53 @@ impl App {
             None => (pos as f32 * row_h - height / 2.0).max(0.0),
         };
         self.browser.list_scroll = Some((id, offset));
+    }
+
+    /// One Browser list keyboard step: Up/Down selects the
+    /// stepped row of `indices` (scrolling it into view),
+    /// Enter reports activation. Returns `(select, enter)`;
+    /// a keyboard select is exactly `select.is_some()`. The
+    /// eight hand-copied match blocks in the kind pages
+    /// differed only in list id, row height and how the
+    /// selected position is found.
+    pub(super) fn list_key_step(
+        &mut self,
+        key: Option<ListKey>,
+        indices: &[usize],
+        selected: Option<usize>,
+        id: &'static str,
+        row_h: f32,
+        height: f32,
+    ) -> (Option<usize>, bool) {
+        let pos = indices.iter().position(|&i| Some(i) == selected);
+        self.list_key_step_pos(key, indices, pos, id, row_h, height)
+    }
+
+    /// [`Self::list_key_step`] with the selected position
+    /// already found (Items/Localization select by identity,
+    /// not by stored index).
+    pub(super) fn list_key_step_pos(
+        &mut self,
+        key: Option<ListKey>,
+        indices: &[usize],
+        pos: Option<usize>,
+        id: &'static str,
+        row_h: f32,
+        height: f32,
+    ) -> (Option<usize>, bool) {
+        match key {
+            Some(ListKey::Up | ListKey::Down) => {
+                match stepped_pos(pos, indices.len(), key == Some(ListKey::Down)) {
+                    Some(pos) => {
+                        self.scroll_list_to(id, pos, row_h, height);
+                        (Some(indices[pos]), false)
+                    }
+                    None => (None, false),
+                }
+            }
+            Some(ListKey::Enter) => (None, true),
+            None => (None, false),
+        }
     }
 
     /// Pending keyboard scroll offset for list `id`.

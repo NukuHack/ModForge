@@ -3,8 +3,8 @@
 use super::{
     combo_value, kind_controls, kind_count, kind_status_line, language_selector, list_column,
     list_column_ui, list_selectable_font, list_width, load_prompt, loading_prompt, muted_label,
-    related_row, related_section, search_field, stepped_pos, vscroll_min, App, BrowserKind,
-    LangTypeFilter, ListKey, RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
+    related_row, related_section, search_field, vscroll_min, App, BrowserKind, LangTypeFilter,
+    ListKey, RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
 };
 
 impl App {
@@ -107,22 +107,22 @@ impl App {
             kind_count(filtered.len(), entries.len(), "localization keys")
         );
         kind_status_line(ui, Some((status.as_str(), MUTED)));
-        let mut keyboard_idx: Option<usize> = None;
-        let mut enter = false;
-        match key {
-            Some(ListKey::Up | ListKey::Down) => {
-                let pos = filtered.iter().position(|&idx| {
+        let pos = matches!(key, Some(ListKey::Up | ListKey::Down))
+            .then(|| {
+                filtered.iter().position(|&idx| {
                     self.lang_selected()
                         .is_some_and(|(k, _, _)| *k == entries[idx].0)
-                });
-                if let Some(pos) = stepped_pos(pos, filtered.len(), key == Some(ListKey::Down)) {
-                    self.scroll_list_to("lang_list", pos, 22.0, self.browser_list_height());
-                    keyboard_idx = Some(filtered[pos]);
-                }
-            }
-            Some(ListKey::Enter) => enter = true,
-            None => {}
-        }
+                })
+            })
+            .flatten();
+        let (keyboard_idx, enter) = self.list_key_step_pos(
+            key,
+            &filtered,
+            pos,
+            "lang_list",
+            22.0,
+            self.browser_list_height(),
+        );
         let scroll = self.take_list_scroll("lang_list");
         let mut visible = 0..0;
         ui.horizontal_top(|ui| {

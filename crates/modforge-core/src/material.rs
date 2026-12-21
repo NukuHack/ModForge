@@ -1133,32 +1133,11 @@ impl crate::pak::Collected for CollectedMaterial {
     fn inner(&self) -> &str {
         &self.inner
     }
-}
-
-/// Raw bytes of a collected `.mtl` (loose read, or the pak
-/// entry): save-as of an unedited material writes these
-/// verbatim instead of reserializing the model (comments and
-/// layout survive), like `adb::read_collected_adb`.
-pub fn read_collected_material(entry: &CollectedMaterial) -> crate::error::Result<Vec<u8>> {
-    crate::pak::read_collected_bytes(entry.loose.as_deref(), entry.pak.as_deref(), &entry.inner)?
-        .ok_or_else(|| {
-            crate::error::Error::msg(format!(
-                "{} not readable (missing or over the size cap)",
-                entry.location()
-            ))
-        })
-}
-
-impl CollectedMaterial {
-    /// `source:inner`, or just `inner` for loose files.
-    #[must_use]
-    pub fn location(&self) -> String {
-        crate::util::source_location(&self.source, &self.inner)
+    fn loose(&self) -> Option<&std::path::Path> {
+        self.loose.as_deref()
     }
-    /// Whether `location` equals [`Self::location`], alloc-free.
-    #[must_use]
-    pub fn location_eq(&self, location: &str) -> bool {
-        crate::util::source_location_eq(&self.source, &self.inner, location)
+    fn pak(&self) -> Option<&std::path::Path> {
+        self.pak.as_deref()
     }
 }
 

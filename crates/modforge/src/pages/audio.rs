@@ -8,10 +8,11 @@
 use super::{
     ensure_filtered, kind_controls, kind_count, kind_status_line, list_column, list_column_ui,
     list_selectable, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
-    pick_folder, stepped_pos, vscroll_min, App, BrowserKind, JobMsg, ListKey, PageSource, PathBuf,
-    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
+    pick_folder, vscroll_min, App, BrowserKind, JobMsg, PageSource, PathBuf, PendingFileWrite,
+    ACCENT, LOAD_NOTE, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
+use modforge_core::pak::Collected as _;
 
 impl App {
     pub(super) fn audio_page(&mut self, ui: &mut egui::Ui) {
@@ -112,24 +113,13 @@ impl App {
             self.not_loaded_status(&pointed, self.audio.loaded_source.as_ref())
         };
         kind_status_line(ui, Some((status.as_str(), MUTED)));
-        let mut keyboard_select = false;
-        let mut enter = false;
-        let mut select: Option<usize> = None;
-        if loaded {
-            match key {
-                Some(ListKey::Up | ListKey::Down) => {
-                    let selected = self.selected_index(BrowserKind::Audio);
-                    let pos = indices.iter().position(|&i| Some(i) == selected);
-                    if let Some(pos) = stepped_pos(pos, indices.len(), key == Some(ListKey::Down)) {
-                        self.scroll_list_to("audio_list", pos, 24.0, list_height);
-                        keyboard_select = true;
-                        select = Some(indices[pos]);
-                    }
-                }
-                Some(ListKey::Enter) => enter = true,
-                None => {}
-            }
-        }
+        let (mut select, enter) = if loaded {
+            let selected = self.selected_index(BrowserKind::Audio);
+            self.list_key_step(key, &indices, selected, "audio_list", 24.0, list_height)
+        } else {
+            (None, false)
+        };
+        let keyboard_select = select.is_some();
         let mut play: Option<usize> = None;
         let mut load_clicked = false;
         let scroll = self.take_list_scroll("audio_list");

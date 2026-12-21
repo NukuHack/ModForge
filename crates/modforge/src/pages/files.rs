@@ -10,9 +10,9 @@
 use super::{
     attr_rows, kind_controls, kind_count, kind_status_line, list_column, list_column_ui,
     list_selectable, load_prompt, loading_placeholder, loading_prompt, mod_folder, muted_label,
-    muted_small, pick_folder, search_field, stepped_pos, vscroll_min, warning_line, App,
-    BrowserKind, ConfirmAction, FileDetail, FilePreview, FilesTarget, JobMsg, ListKey, PageSource,
-    PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    muted_small, pick_folder, search_field, vscroll_min, warning_line, App, BrowserKind,
+    ConfirmAction, FileDetail, FilePreview, FilesTarget, JobMsg, PageSource, PathBuf,
+    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -240,24 +240,13 @@ impl App {
             self.not_loaded_status(&pointed, self.files_state(target).loaded_source.as_ref())
         };
         kind_status_line(ui, Some((status.as_str(), MUTED)));
-        let mut keyboard_select = false;
-        let mut enter = false;
-        let mut select: Option<usize> = None;
-        if loaded {
-            match key {
-                Some(ListKey::Up | ListKey::Down) => {
-                    let selected = self.selected_index(kind);
-                    let pos = indices.iter().position(|&i| Some(i) == selected);
-                    if let Some(pos) = stepped_pos(pos, indices.len(), key == Some(ListKey::Down)) {
-                        self.scroll_list_to("files_list", pos, 24.0, list_height);
-                        keyboard_select = true;
-                        select = Some(indices[pos]);
-                    }
-                }
-                Some(ListKey::Enter) => enter = true,
-                None => {}
-            }
-        }
+        let (mut select, enter) = if loaded {
+            let selected = self.selected_index(kind);
+            self.list_key_step(key, &indices, selected, "files_list", 24.0, list_height)
+        } else {
+            (None, false)
+        };
+        let keyboard_select = select.is_some();
         let mut load_clicked = false;
         let scroll = self.take_list_scroll("files_list");
         let mut visible = 0..0;

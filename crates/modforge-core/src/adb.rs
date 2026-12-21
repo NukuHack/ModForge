@@ -1689,32 +1689,12 @@ impl crate::pak::Collected for CollectedAdb {
     fn inner(&self) -> &str {
         &self.inner
     }
-}
-
-impl CollectedAdb {
-    /// `source:inner`, or just `inner` for loose files.
-    #[must_use]
-    pub fn location(&self) -> String {
-        crate::util::source_location(&self.source, &self.inner)
+    fn loose(&self) -> Option<&std::path::Path> {
+        self.loose.as_deref()
     }
-    /// Whether `location` equals [`Self::location`], alloc-free.
-    #[must_use]
-    pub fn location_eq(&self, location: &str) -> bool {
-        crate::util::source_location_eq(&self.source, &self.inner, location)
+    fn pak(&self) -> Option<&std::path::Path> {
+        self.pak.as_deref()
     }
-}
-
-/// Raw bytes of a collected `.adb` (loose read, or the pak
-/// entry): clone/save-as of an unedited database writes
-/// these verbatim instead of reserializing the model.
-pub fn read_collected_adb(entry: &CollectedAdb) -> crate::error::Result<Vec<u8>> {
-    crate::pak::read_collected_bytes(entry.loose.as_deref(), entry.pak.as_deref(), &entry.inner)?
-        .ok_or_else(|| {
-            crate::error::Error::msg(format!(
-                "{} not readable (missing or over the size cap)",
-                entry.location()
-            ))
-        })
 }
 
 fn is_adb(name: &str) -> bool {
@@ -1982,7 +1962,10 @@ mod tests {
         assert!(packed.loose.is_none());
         assert!(packed.db.fragment_count() > 0);
         // Raw re-read for unedited clone/save-as.
-        assert_eq!(read_collected_adb(packed).unwrap(), SAMPLE.as_bytes());
+        assert_eq!(
+            crate::pak::Collected::read_raw(packed).unwrap(),
+            SAMPLE.as_bytes()
+        );
         let loose = entries.iter().find(|e| e.loose.is_some()).unwrap();
         assert_eq!(loose.inner, "Animations/loose.adb");
         // Single file / single pak roots.

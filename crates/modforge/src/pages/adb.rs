@@ -8,13 +8,14 @@
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_count, kind_status_line, list_column,
     list_column_ui, list_selectable, load_prompt, loading_prompt, mod_folder, muted_label,
-    muted_small, stepped_pos, vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg,
-    ListKey, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    muted_small, vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg, PathBuf,
+    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
     FragmentGroupChild, Layer, ProcEntry, Procedural, ProceduralParam,
 };
+use modforge_core::pak::Collected as _;
 
 /// Project typed fields + extra attrs into one editable vec.
 fn project(typed: &[(&str, &Option<String>)], extra: &[(String, String)]) -> Vec<(String, String)> {
@@ -489,24 +490,13 @@ impl App {
             self.not_loaded_status(&pointed, self.adb.loaded_source.as_ref())
         };
         kind_status_line(ui, Some((status.as_str(), MUTED)));
-        let mut keyboard_select = false;
-        let mut enter = false;
-        let mut select: Option<usize> = None;
-        if loaded {
-            match key {
-                Some(ListKey::Up | ListKey::Down) => {
-                    let selected = self.selected_index(BrowserKind::Adb);
-                    let pos = indices.iter().position(|&i| Some(i) == selected);
-                    if let Some(pos) = stepped_pos(pos, indices.len(), key == Some(ListKey::Down)) {
-                        self.scroll_list_to("adb_list", pos, 24.0, list_height);
-                        keyboard_select = true;
-                        select = Some(indices[pos]);
-                    }
-                }
-                Some(ListKey::Enter) => enter = true,
-                None => {}
-            }
-        }
+        let (mut select, enter) = if loaded {
+            let selected = self.selected_index(BrowserKind::Adb);
+            self.list_key_step(key, &indices, selected, "adb_list", 24.0, list_height)
+        } else {
+            (None, false)
+        };
+        let keyboard_select = select.is_some();
         let mut load_clicked = false;
         let scroll = self.take_list_scroll("adb_list");
         let mut visible = 0..0;
@@ -1028,7 +1018,7 @@ impl App {
         let bytes = if entry.cached_dirty {
             entry.collected.db.serialize().into_bytes()
         } else {
-            match modforge_core::adb::read_collected_adb(&entry.collected) {
+            match modforge_core::pak::Collected::read_raw(&entry.collected) {
                 Ok(bytes) => bytes,
                 Err(e) => {
                     self.error(e.to_string());

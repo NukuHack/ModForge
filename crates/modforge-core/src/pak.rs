@@ -828,8 +828,6 @@ pub fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// A collected Browser-kind row: display source + inner path,
-/// the two fields every kind sorts and searches by.
 /// Raw bytes behind a collected entry: loose read, else the
 /// pak entry; `None` when neither exists / the entry is
 /// missing (callers phrase their own not-readable error).
@@ -848,9 +846,36 @@ pub fn read_collected_bytes(
     }
 }
 
+/// A collected Browser-kind row (audio, .adb, .mtl):
+/// display source + inner path, loose/pak origin. The
+/// location and raw-read shapes were hand-copied per kind.
 pub trait Collected {
     fn source(&self) -> &str;
     fn inner(&self) -> &str;
+    fn loose(&self) -> Option<&Path>;
+    fn pak(&self) -> Option<&Path>;
+
+    /// `source:inner`, or just `inner` for loose files.
+    fn location(&self) -> String {
+        crate::util::source_location(self.source(), self.inner())
+    }
+
+    /// Whether `location` equals [`Self::location`], alloc-free.
+    fn location_eq(&self, location: &str) -> bool {
+        crate::util::source_location_eq(self.source(), self.inner(), location)
+    }
+
+    /// Original bytes (loose read, or the pak entry):
+    /// clone/save-as of an unedited entry writes these
+    /// verbatim instead of reserializing the model.
+    fn read_raw(&self) -> Result<Vec<u8>> {
+        read_collected_bytes(self.loose(), self.pak(), self.inner())?.ok_or_else(|| {
+            Error::msg(format!(
+                "{} not readable (missing or over the size cap)",
+                self.location()
+            ))
+        })
+    }
 }
 
 fn sort_collected<T: Collected>(out: &mut [T]) {

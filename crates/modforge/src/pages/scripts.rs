@@ -4,9 +4,9 @@ use super::{
     combo_value, ensure_filtered, entity_form, kind_controls, kind_count, kind_status_line,
     kind_warning_line, list_column, list_column_ui, list_selectable, list_width, load_prompt,
     loading_prompt, mod_folder, muted_label, muted_small, primary_button, search_field,
-    stepped_pos, truncate_ellipsis, vscroll_min, warning_line, App, BrowserKind, JobMsg, ListKey,
-    PageSource, PathBuf, ScriptsAfterLoad, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED,
-    SUCCESS, TEXT, WARNING,
+    truncate_ellipsis, vscroll_min, warning_line, App, BrowserKind, JobMsg, ListKey, PageSource,
+    PathBuf, ScriptsAfterLoad, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT,
+    WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -166,25 +166,22 @@ impl App {
                 Some(&format!("{base_status} · {}", warnings.join(" · "))),
             );
         }
-        let mut open: Option<usize> = None;
-        let mut keyboard_open = false;
-        if self.scripts_loaded() {
-            match key {
-                Some(ListKey::Up | ListKey::Down) => {
-                    let selected = self.selected_index(BrowserKind::Scripts);
-                    let pos = filtered.iter().position(|&i| Some(i) == selected);
-                    if let Some(pos) = stepped_pos(pos, filtered.len(), key == Some(ListKey::Down))
-                    {
-                        self.scroll_list_to("scripts_list", pos, 22.0, self.browser_list_height());
-                        keyboard_open = true;
-                        open = Some(filtered[pos]);
-                    }
-                }
-                Some(ListKey::Enter) => {
-                    open = self.selected_index(BrowserKind::Scripts);
-                }
-                None => {}
-            }
+        let (mut open, enter) = if self.scripts_loaded() {
+            let selected = self.selected_index(BrowserKind::Scripts);
+            self.list_key_step(
+                key,
+                &filtered,
+                selected,
+                "scripts_list",
+                22.0,
+                self.browser_list_height(),
+            )
+        } else {
+            (None, false)
+        };
+        let keyboard_open = open.is_some();
+        if enter {
+            open = self.selected_index(BrowserKind::Scripts);
         }
         let mut load_clicked = false;
         let scroll = self.take_list_scroll("scripts_list");
@@ -755,21 +752,15 @@ impl App {
             kind_count(filtered.len(), entities.len(), "entities")
         );
         kind_status_line(ui, Some((status.as_str(), MUTED)));
-        let mut keyboard_select = false;
-        let mut enter = false;
-        let mut keyboard_idx: Option<usize> = None;
-        match key {
-            Some(ListKey::Up | ListKey::Down) => {
-                let pos = filtered.iter().position(|&i| Some(i) == entity_selected);
-                if let Some(pos) = stepped_pos(pos, filtered.len(), key == Some(ListKey::Down)) {
-                    self.scroll_list_to("entities_list", pos, 22.0, list_height);
-                    keyboard_select = true;
-                    keyboard_idx = Some(filtered[pos]);
-                }
-            }
-            Some(ListKey::Enter) => enter = true,
-            None => {}
-        }
+        let (keyboard_idx, enter) = self.list_key_step(
+            key,
+            &filtered,
+            entity_selected,
+            "entities_list",
+            22.0,
+            list_height,
+        );
+        let keyboard_select = keyboard_idx.is_some();
         let scroll = self.take_list_scroll("entities_list");
         let empty_text = self.tf(
             if entities.is_empty() {

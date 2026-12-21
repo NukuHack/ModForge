@@ -317,7 +317,7 @@ impl EntryDoc for modforge_core::material::CollectedMaterial {
         self.pak = None;
     }
     fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>> {
-        modforge_core::material::read_collected_material(self)
+        modforge_core::pak::Collected::read_raw(self)
     }
     fn lossy_warnings(&self) -> &[String] {
         &self.lossy
@@ -363,7 +363,7 @@ impl EntryDoc for modforge_core::adb::CollectedAdb {
         self.pak = None;
     }
     fn read_raw(&self) -> modforge_core::error::Result<Vec<u8>> {
-        modforge_core::adb::read_collected_adb(self)
+        modforge_core::pak::Collected::read_raw(self)
     }
     fn lossy_warnings(&self) -> &[String] {
         &self.lossy

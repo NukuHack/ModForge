@@ -5,9 +5,9 @@ use super::{
     list_column_ui, list_selectable, list_width, load_prompt, loading_placeholder, loading_prompt,
     mod_folder, muted_label, muted_small, related_row, related_section, search_field,
     section_label, small_hover_button, starting_inventory_read, starting_inventory_write,
-    stepped_pos, truncate_ellipsis, vscroll_min, App, AttrLink, BrowserKind, BundleIds,
-    BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ListKey, ModItem, Modal,
-    RelationCache, RowRawRequest, RowResolve, ACCENT, MUTED, WARNING,
+    truncate_ellipsis, vscroll_min, App, AttrLink, BrowserKind, BundleIds, BundleScope,
+    ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ListKey, ModItem, Modal, RelationCache,
+    RowRawRequest, RowResolve, ACCENT, MUTED, WARNING,
 };
 
 /// Classify an item attribute value as a clickable Browser
@@ -164,28 +164,31 @@ impl App {
         // Keyboard: Up/Down move in the filtered rows
         // (selection only, no history step per row);
         // Enter opens the item/STORM editor.
-        let mut keyboard_idx: Option<usize> = None;
-        let mut enter = false;
-        if source_loaded {
-            match key {
-                Some(ListKey::Up | ListKey::Down) => {
-                    let pos = items.iter().position(|&idx| {
-                        let item = &self.source_items(self.item_source())[idx];
-                        self.selected_item().is_some_and(|sel| {
-                            sel.entry.class == item.entry.class
-                                && sel.id == item.id
-                                && sel.path == item.path
-                        })
-                    });
-                    if let Some(pos) = stepped_pos(pos, items.len(), key == Some(ListKey::Down)) {
-                        self.scroll_list_to("items_list", pos, 24.0, self.browser_list_height());
-                        keyboard_idx = Some(items[pos]);
-                    }
-                }
-                Some(ListKey::Enter) => enter = true,
-                None => {}
-            }
-        }
+        // Identity scan only on an arrow key, never per frame.
+        let pos = if source_loaded && matches!(key, Some(ListKey::Up | ListKey::Down)) {
+            items.iter().position(|&idx| {
+                let item = &self.source_items(self.item_source())[idx];
+                self.selected_item().is_some_and(|sel| {
+                    sel.entry.class == item.entry.class
+                        && sel.id == item.id
+                        && sel.path == item.path
+                })
+            })
+        } else {
+            None
+        };
+        let (keyboard_idx, enter) = if source_loaded {
+            self.list_key_step_pos(
+                key,
+                &items,
+                pos,
+                "items_list",
+                24.0,
+                self.browser_list_height(),
+            )
+        } else {
+            (None, false)
+        };
         let mut load_clicked = false;
         let scroll = self.take_list_scroll("items_list");
         let mut visible = 0..0;

@@ -7,6 +7,7 @@ use modforge_core::image::KcdPrefs;
 use modforge_core::language::Language;
 use modforge_core::model::{ModData, ModItem};
 use modforge_core::mods::Loadouts;
+use modforge_core::pak::Collected as _;
 use modforge_core::services::Forge;
 use modforge_core::update::Release;
 use std::fmt::Write as _;
@@ -3458,7 +3459,7 @@ impl App {
                                 && self
                                     .selected_index(BrowserKind::Audio)
                                     .and_then(|i| self.audio.entries.get(i))
-                                    .is_some_and(|e| e.location() == location)
+                                    .is_some_and(|e| e.location_eq(&location))
                             {
                                 self.audio.probe = Some((location.clone(), duration));
                             }

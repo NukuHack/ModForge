@@ -33,20 +33,15 @@ impl crate::pak::Collected for CollectedAudio {
     fn inner(&self) -> &str {
         &self.inner
     }
+    fn loose(&self) -> Option<&Path> {
+        self.loose.as_deref()
+    }
+    fn pak(&self) -> Option<&Path> {
+        self.pak.as_deref()
+    }
 }
 
 impl CollectedAudio {
-    /// `source:inner`, or just `inner` for loose files.
-    #[must_use]
-    pub fn location(&self) -> String {
-        crate::util::source_location(&self.source, &self.inner)
-    }
-    /// Whether `location` equals [`Self::location`], alloc-free.
-    #[must_use]
-    pub fn location_eq(&self, location: &str) -> bool {
-        crate::util::source_location_eq(&self.source, &self.inner, location)
-    }
-
     /// Extension without the dot, as written ("" when none).
     #[must_use]
     pub fn extension(&self) -> &str {
