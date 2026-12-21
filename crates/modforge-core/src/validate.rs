@@ -316,17 +316,19 @@ pub fn detect_framework_path(rel: &str) -> Option<Framework> {
     {
         return Some(Framework::Sound);
     }
-    let lower = file.to_ascii_lowercase();
-    let stem = lower
-        .rsplit_once('.')
-        .map_or(lower.as_str(), |(stem, _)| stem);
+    // No lowercase copy: this runs over every shipped path
+    // in the mod (loose + pak central directory).
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     let patch_suffix = stem
         .rsplit_once("__")
         .is_some_and(|(base, suffix)| !base.is_empty() && !suffix.is_empty());
     if patch_suffix
         && (ends_with_ignore_case(file, ".adb")
             || (ends_with_ignore_case(file, ".xml")
-                && (stem.starts_with("clipswaps__") || stem.contains("_controllerdefs__"))))
+                && (stem
+                    .get(.."clipswaps__".len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case("clipswaps__"))
+                    || crate::util::contains_ignore_case(stem, "_controllerdefs__"))))
     {
         return Some(Framework::Animation);
     }
@@ -420,6 +422,22 @@ impl ValidationReport {
             .count()
     }
 
+    /// `(errors, warnings, infos)` in one pass — the text,
+    /// JSON and GUI summaries all want the triple, and three
+    /// `count` scans over a large report are pure waste.
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let mut counts = (0, 0, 0);
+        for f in &self.findings {
+            match f.severity() {
+                Severity::Error => counts.0 += 1,
+                Severity::Warning => counts.1 += 1,
+                Severity::Info => counts.2 += 1,
+            }
+        }
+        counts
+    }
+
     #[must_use]
     pub fn has_errors(&self) -> bool {
         self.count(Severity::Error) > 0
@@ -460,13 +478,11 @@ impl ValidationReport {
                 dep.framework.nexus_url(),
             );
         }
+        let (errors, warnings, infos) = self.counts();
         let _ = writeln!(
             out,
-            "Result: {} error(s), {} warning(s), {} info — {}",
-            self.count(Severity::Error),
-            self.count(Severity::Warning),
-            self.count(Severity::Info),
-            if self.has_errors() { "FAIL" } else { "OK" }
+            "Result: {errors} error(s), {warnings} warning(s), {infos} info — {}",
+            if errors > 0 { "FAIL" } else { "OK" }
         );
         out
     }
@@ -488,6 +504,7 @@ impl ValidationReport {
                 })
             })
             .collect();
+        let (errors, warnings, infos) = self.counts();
         serde_json::json!({
             "modDir": self.mod_dir.to_string_lossy(),
             "modId": self.mod_id,
@@ -497,9 +514,9 @@ impl ValidationReport {
             "tableXmlChecked": self.table_xml_checked,
             "langKeysReferenced": self.lang_keys_referenced,
             "langKeysDefined": self.lang_keys_defined,
-            "errors": self.count(Severity::Error),
-            "warnings": self.count(Severity::Warning),
-            "infos": self.count(Severity::Info),
+            "errors": errors,
+            "warnings": warnings,
+            "infos": infos,
             "findings": findings,
             "frameworks": self.frameworks.iter().map(|dep| serde_json::json!({
                 "kind": dep.framework.as_str(),
@@ -931,16 +948,11 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         .collect();
     lang.finish(&mut collector, &mut report);
     report.findings = collector.findings;
-    report.findings.sort_by(|a, b| {
-        a.severity()
-            .cmp(&b.severity())
-            .then_with(|| {
-                a.location()
-                    .to_ascii_lowercase()
-                    .cmp(&b.location().to_ascii_lowercase())
-            })
-            .then_with(|| a.kind.cmp(&b.kind))
-    });
+    // Cached key: the comparator form allocated two
+    // location strings + lowercase copies per comparison.
+    report
+        .findings
+        .sort_by_cached_key(|f| (f.severity(), f.location().to_ascii_lowercase(), f.kind));
     Ok(report)
 }
 

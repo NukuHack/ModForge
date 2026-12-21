@@ -270,10 +270,6 @@ pub fn mod_local_dir(game: &str, mod_id: &str) -> PathBuf {
     existing_child_ci(&mod_folder(game, mod_id), "Localization")
 }
 #[must_use]
-pub fn mod_staging(game: &str, mod_id: &str) -> PathBuf {
-    mod_data_dir(game, mod_id).join("_stage")
-}
-#[must_use]
 pub fn icons_pak(game: &str) -> PathBuf {
     data_dir(game).join("IPL_GameData.pak")
 }

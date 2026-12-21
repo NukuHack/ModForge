@@ -463,14 +463,12 @@ fn move_merge_selection(sel: &mut [String], id: &str, delta: isize) -> bool {
 /// so equal titles stay deterministic). Ids with no row
 /// (vanished mods) sort last by id instead of dropping.
 fn sort_merge_selection(sel: &mut [String], rows: &[ModRow]) {
-    sel.sort_by(|a, b| {
-        let key = |id: &String| {
-            rows.iter()
-                .find(|r| &r.id == id)
-                .map(|r| (0, r.title.to_lowercase(), id.clone()))
-                .unwrap_or_else(|| (1, String::new(), id.clone()))
-        };
-        key(a).cmp(&key(b))
+    // Cached key: no lowercase title per comparison.
+    sel.sort_by_cached_key(|id| {
+        rows.iter()
+            .find(|r| &r.id == id)
+            .map(|r| (0, r.title.to_lowercase(), id.clone()))
+            .unwrap_or_else(|| (1, String::new(), id.clone()))
     });
 }
 

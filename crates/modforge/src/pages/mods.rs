@@ -190,8 +190,7 @@ impl App {
             // mod folder); the import itself only summarises,
             // and nothing is rewritten.
             if let Ok(report) = modforge_core::validate::validate_mod_folder(&folder) {
-                let errors = report.count(modforge_core::validate::Severity::Error);
-                let warnings = report.count(modforge_core::validate::Severity::Warning);
+                let (errors, warnings, _) = report.counts();
                 if errors + warnings > 0 {
                     self.warn(format!(
                         "Mod check: {errors} error(s), {warnings} warning(s) in the imported folder — Mod Editor → Check mod folder shows the exact entries"
@@ -1014,12 +1013,9 @@ impl App {
             if was_merge && exported.is_ok() {
                 match modforge_core::validate::validate_mod_folder(&folder) {
                     Ok(report) => {
-                        use modforge_core::validate::Severity;
+                        let (errors, warnings, infos) = report.counts();
                         merge_check.push(format!(
-                            "Post-merge check: {} error(s), {} warning(s), {} info — Mod Editor → Check mod folder shows the exact entries",
-                            report.count(Severity::Error),
-                            report.count(Severity::Warning),
-                            report.count(Severity::Info),
+                            "Post-merge check: {errors} error(s), {warnings} warning(s), {infos} info — Mod Editor → Check mod folder shows the exact entries"
                         ));
                         for dep in &report.frameworks {
                             merge_check.push(format!(
