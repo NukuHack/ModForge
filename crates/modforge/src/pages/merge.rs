@@ -1515,6 +1515,8 @@ impl App {
         key: &mm::ConflictKey,
         dest: &str,
         seed: Option<&str>,
+        variants: &[(usize, String)],
+        labels: &[String],
     ) {
         let state_key = format!("{key:?}");
         let open = self.merge.editor_open.contains(&state_key);
@@ -1552,6 +1554,26 @@ impl App {
         });
         if !open {
             return;
+        }
+        if variants.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                muted_small(ui, "Start from:");
+                for (mi, text) in variants {
+                    let who = labels.get(*mi).map_or("?", String::as_str);
+                    if ui.small_button(who).clicked() {
+                        self.merge.mod_custom.insert(key.clone(), text.clone());
+                        self.set_mod_choice(key.clone(), Choice::Custom(text.clone()));
+                    }
+                }
+                if let Some(preview) = seed
+                    && ui.small_button("detailed merge").clicked()
+                {
+                    self.merge
+                        .mod_custom
+                        .insert(key.clone(), preview.to_owned());
+                    self.set_mod_choice(key.clone(), Choice::Custom(preview.to_owned()));
+                }
+            });
         }
         let buf = self.merge.mod_custom.entry(key.clone()).or_default();
         let resp = ui.add(
@@ -1638,7 +1660,11 @@ impl App {
                     .and_then(|t| t.variants.first())
                     .map(|(_, text)| text.as_str())
             });
-            self.merge_manual_editor(ui, &file_key, &diff.dest, seed);
+            let variants: &[(usize, String)] = file_texts
+                .iter()
+                .find(|t| t.dest.eq_ignore_ascii_case(&diff.dest))
+                .map_or(&[], |t| t.variants.as_slice());
+            self.merge_manual_editor(ui, &file_key, &diff.dest, seed, variants, labels);
             if collapsed {
                 return;
             }
@@ -2014,12 +2040,12 @@ impl App {
             }
             self.merge_conflict_custom_row(ui, c, current.as_ref());
             if c.kind() == ConflictKind::File {
-                let seed = file_texts
+                let variants: &[(usize, String)] = file_texts
                     .iter()
                     .find(|t| mm::ConflictKey::File(t.key.clone()) == c.key)
-                    .and_then(|t| t.variants.first())
-                    .map(|(_, text)| text.as_str());
-                self.merge_manual_editor(ui, &c.key, &c.title, seed);
+                    .map_or(&[], |t| t.variants.as_slice());
+                let seed = variants.first().map(|(_, text)| text.as_str());
+                self.merge_manual_editor(ui, &c.key, &c.title, seed, variants, labels);
             }
         });
     }
