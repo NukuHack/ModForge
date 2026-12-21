@@ -542,25 +542,10 @@ fn conflicts_cli(json: bool) -> std::process::ExitCode {
     if let Some(ws) = modforge_core::conflicts::workshop_dir(&game) {
         roots.push((ws, modforge_core::conflicts::Source::Workshop));
     }
-    let titles = std::sync::Mutex::new(modforge_core::conflicts::WorkshopTitles::load(
+    let mut titles = modforge_core::conflicts::WorkshopTitles::load(
         config_dir.join("workshop-titles.properties"),
-    ));
-    let resolver =
-        |source: modforge_core::conflicts::Source, folder: &str, dir: &std::path::Path| {
-            if let Some(name) = modforge_core::conflicts::manifest_name(dir) {
-                return name;
-            }
-            if source == modforge_core::conflicts::Source::Workshop {
-                if let Ok(mut t) = titles.lock()
-                    && let Some(title) = t.title(folder)
-                {
-                    return title;
-                }
-                return format!("Workshop {folder}");
-            }
-            folder.to_owned()
-        };
-    let scan = modforge_core::conflicts::scan(&roots, &resolver);
+    );
+    let scan = modforge_core::conflicts::scan(&roots, Some(&mut titles));
     for warning in &scan.warnings {
         eprintln!("warning: {warning}");
     }

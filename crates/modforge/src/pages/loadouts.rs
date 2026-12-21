@@ -243,12 +243,7 @@ impl App {
         {
             let only: std::collections::BTreeSet<String> = ids.iter().cloned().collect();
             let roots = vec![(mods_dir(&game_dir), modforge_core::conflicts::Source::Local)];
-            let resolver = |_: modforge_core::conflicts::Source,
-                            folder: &str,
-                            dir: &std::path::Path| {
-                modforge_core::conflicts::manifest_name(dir).unwrap_or_else(|| folder.to_owned())
-            };
-            let scan = modforge_core::conflicts::scan_only(&roots, &only, &resolver);
+            let scan = modforge_core::conflicts::scan_only(&roots, &only, None);
             if !scan.conflicts.is_empty() {
                 let n = scan.conflicts.len();
                 self.warn_key("ui_loadout_conflicts", &[&n.to_string()]);

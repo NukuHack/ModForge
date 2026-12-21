@@ -31,10 +31,7 @@ fn scan_conflicts() {
         )
         .unwrap();
     }
-    let resolver = |_: Source, folder: &str, dir: &Path| {
-        manifest_name(dir).unwrap_or_else(|| folder.to_owned())
-    };
-    let result = scan(&[(mods, Source::Local)], &resolver);
+    let result = scan(&[(mods, Source::Local)], None);
     assert_eq!(result.conflicts.len(), 1);
     let mods_in_conflict = &result.conflicts["data/libs/tables/item.xml"];
     assert_eq!(mods_in_conflict.len(), 2);
@@ -69,14 +66,44 @@ fn loose_files_conflict_with_paks_and_scan_only_filters() {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, "x").unwrap();
     }
-    let resolver = |_: Source, folder: &str, _: &Path| folder.to_owned();
-    let result = scan(&[(mods.clone(), Source::Local)], &resolver);
+    let result = scan(&[(mods.clone(), Source::Local)], None);
     assert_eq!(result.conflicts.len(), 1, "{:?}", result.conflicts);
     assert_eq!(result.conflicts["data/libs/tables/item.xml"].len(), 2);
     // loadout check: only mod_b active -> no conflict
     let only: BTreeSet<String> = ["mod_b".to_owned()].into_iter().collect();
-    let filtered = scan_only(&[(mods, Source::Local)], &only, &resolver);
+    let filtered = scan_only(&[(mods, Source::Local)], &only, None);
     assert!(filtered.conflicts.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scan_names_workshop_mods_by_title_then_fallback() {
+    let dir = temp("conflicts-names");
+    let ws = dir.join("workshop");
+    for folder in ["123", "456"] {
+        let d = ws.join(folder).join("Data");
+        std::fs::create_dir_all(&d).unwrap();
+        write_pak(&d.join("x.pak"), &[("a.xml".into(), b"x".to_vec())]).unwrap();
+    }
+    // manifest name beats the workshop title
+    std::fs::write(
+        ws.join("456/mod.manifest"),
+        "<kcd_mod><info><name>Manifest Name</name></info></kcd_mod>",
+    )
+    .unwrap();
+    let mut titles = WorkshopTitles::load(dir.join("titles.properties"));
+    titles.fetcher = Some(|id| Some(format!("Title {id}")));
+    let named = scan(&[(ws.clone(), Source::Workshop)], Some(&mut titles));
+    assert_eq!(
+        named.mod_labels,
+        ["[Workshop] Manifest Name", "[Workshop] Title 123"]
+    );
+    // no title cache: numeric folder fallback, manifest still wins
+    let unnamed = scan(&[(ws, Source::Workshop)], None);
+    assert_eq!(
+        unnamed.mod_labels,
+        ["[Workshop] Manifest Name", "[Workshop] Workshop 123"]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

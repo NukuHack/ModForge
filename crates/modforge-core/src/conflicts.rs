@@ -68,7 +68,7 @@ pub fn workshop_dir(game_dir: &Path) -> Option<PathBuf> {
 }
 
 #[must_use]
-pub fn manifest_name(mod_dir: &Path) -> Option<String> {
+fn manifest_name(mod_dir: &Path) -> Option<String> {
     let bytes = std::fs::read(crate::paths::existing_child_ci(mod_dir, "mod.manifest")).ok()?;
     let text = crate::xml::decode_bytes(&bytes)?;
     // ascii-only: unicode lowercase can change byte lengths and break slicing
@@ -79,30 +79,52 @@ pub fn manifest_name(mod_dir: &Path) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Scan roots; `resolve_name(source, folder, dir)` supplies display names
-/// (manifest name / workshop title / fallback handled by caller).
+/// Display name for a scanned mod: manifest name first, then the
+/// cached/fetched Workshop title, then a source-shaped fallback.
+/// One home for this chain — the GUI page, the CLI and the loadout
+/// check all name mods the same way.
+fn display_name(
+    source: Source,
+    folder: &str,
+    dir: &Path,
+    titles: Option<&mut WorkshopTitles>,
+) -> String {
+    if let Some(name) = manifest_name(dir) {
+        return name;
+    }
+    if source == Source::Workshop {
+        if let Some(title) = titles.and_then(|t| t.title(folder)) {
+            return title;
+        }
+        return format!("Workshop {folder}");
+    }
+    folder.to_owned()
+}
+
+/// Scan roots. `titles` supplies Workshop display names when the
+/// caller has a title cache; `None` names Workshop mods
+/// `Workshop <folder>`.
 /// Pak entries and loose files (under `Data/` / `Localization/`, outside
 /// paks) both count; a loose `Data/Libs/Tables/x.xml` conflicts with a pak
 /// entry `libs/tables/x.xml`.
-pub fn scan(
-    roots: &[(PathBuf, Source)],
-    resolve_name: &dyn Fn(Source, &str, &Path) -> String,
-) -> ScanResult {
-    scan_inner(roots, resolve_name, None)
+#[must_use]
+pub fn scan(roots: &[(PathBuf, Source)], titles: Option<&mut WorkshopTitles>) -> ScanResult {
+    scan_inner(roots, titles, None)
 }
 
 /// Scan only the named mod folders (loadout conflict check).
+#[must_use]
 pub fn scan_only(
     roots: &[(PathBuf, Source)],
     only_folders: &BTreeSet<String>,
-    resolve_name: &dyn Fn(Source, &str, &Path) -> String,
+    titles: Option<&mut WorkshopTitles>,
 ) -> ScanResult {
-    scan_inner(roots, resolve_name, Some(only_folders))
+    scan_inner(roots, titles, Some(only_folders))
 }
 
 fn scan_inner(
     roots: &[(PathBuf, Source)],
-    resolve_name: &dyn Fn(Source, &str, &Path) -> String,
+    mut titles: Option<&mut WorkshopTitles>,
     only_folders: Option<&BTreeSet<String>>,
 ) -> ScanResult {
     let mut result = ScanResult::default();
@@ -174,7 +196,7 @@ fn scan_inner(
                         mods.push(ModRef {
                             source: *source,
                             folder: folder.clone(),
-                            name: resolve_name(*source, &folder, &mod_dir),
+                            name: display_name(*source, &folder, &mod_dir, titles.as_deref_mut()),
                         });
                         mods.len() - 1
                     })
