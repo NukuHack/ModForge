@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn child_dirs_ci_canonical_first() {
         let dir = crate::util::temp_dir("child-dirs-ci");
-        for name in ["data", "Data", "DATA", "Other"] {
+        for name in ["Data", "data", "DATA", "Other"] {
             std::fs::create_dir_all(dir.join(name)).unwrap();
         }
         let dirs = child_dirs_ci(&dir, "Data");
