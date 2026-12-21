@@ -3,7 +3,10 @@ use crate::error::{Error, Result};
 use crate::language::Language;
 use crate::localization::{has_duplicate_keys, merge_table_entries, parse_table, write_table};
 use crate::model::ModData;
-use crate::mods::{export_backup, starting_inventory_read, starting_inventory_write_table};
+use crate::mods::{
+    bump_version, export_backup, pak_fingerprint, starting_inventory_read,
+    starting_inventory_write_table,
+};
 use crate::pak::{delete_recursively, is_plain_dir, read_entries, safe_join, write_pak};
 use crate::paths::{
     canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner, is_stage_rel,
@@ -1342,6 +1345,105 @@ pub fn export_mod_with_options(
         backup_warning,
         lossy_warnings,
         warnings,
+    })
+}
+
+/// Merged loose files a merge hands to the merged mod's first
+/// export (copied in before packing, provenance alongside).
+#[derive(Debug, Clone, Copy)]
+pub struct MergePrefiles<'a> {
+    pub copies: &'a [crate::mod_merge::LooseCopy],
+    pub provenance: &'a str,
+}
+
+/// Result of [`export_mod_full`]: the packing outcome plus the
+/// version the manifest was bumped to, when it was.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FullExportOutcome {
+    pub outcome: ExportOutcome,
+    pub bumped_version: Option<String>,
+}
+
+/// The whole export the GUI's Export button runs, in one core
+/// call so headless export cannot silently differ: manifest
+/// first (a refusal aborts instead of shipping stale
+/// metadata), then `mod.cfg`, merge prefiles, packing
+/// ([`export_mod_with_options`]), and the automatic version
+/// bump when the exported paks actually changed. A merge
+/// export also runs the folder checker over the folder it
+/// just wrote and summarises it in the warnings. The caller
+/// keeps only its own gates (game-running prompt, jobs).
+///
+/// Version-bump semantics, pinned by tests: no bump on a
+/// first export (no paks before), no bump when the pak
+/// fingerprint is unchanged, no bump on a failed export; a
+/// bump whose manifest write fails is reported in
+/// `backup_warning` and `mod_data.mod_version` is restored.
+pub fn export_mod_full(
+    mod_data: &mut ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    options: ExportOptions,
+    prefiles: Option<MergePrefiles<'_>>,
+) -> Result<FullExportOutcome> {
+    let mut lossy_warnings = crate::services::write_manifest(game_dir, mod_data)
+        .map_err(|e| Error::msg(format!("Export aborted, manifest not written: {e}")))?;
+    let folder = mod_data.folder_in(game_dir);
+    crate::cfg::save_mod_config(&folder, &mod_data.id, &mod_data.config)
+        .map_err(|e| Error::msg(format!("Export aborted, mod.cfg not written: {e}")))?;
+    // Merged loose files first; a copy failure aborts the
+    // export (rolled back) instead of silently shipping a
+    // half-merged mod.
+    if let Some(pending) = prefiles {
+        crate::mod_merge::apply_copies(&folder, pending.copies, pending.provenance)
+            .map_err(|e| Error::msg(format!("merge file copy failed, export aborted: {e}")))?;
+    }
+    let before = pak_fingerprint(&folder);
+    let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
+    let mut outcome = export_mod_with_options(mod_data, game_dir, config_dir, options)?;
+    let after = pak_fingerprint(&folder);
+    let mut bumped_version = None;
+    if had_paks && after != before {
+        let bumped = bump_version(&mod_data.mod_version);
+        let old_version = std::mem::replace(&mut mod_data.mod_version, bumped);
+        match crate::services::write_manifest(game_dir, mod_data) {
+            Ok(lossy) => {
+                lossy_warnings.extend(lossy);
+                bumped_version = Some(mod_data.mod_version.clone());
+            }
+            Err(e) => {
+                mod_data.mod_version = old_version;
+                outcome.backup_warning = Some(format!(
+                    "exported, but version bump not saved to manifest: {e}"
+                ));
+            }
+        }
+    }
+    // Post-merge validation: exact entries stay in the folder
+    // checker; this is the summary.
+    if prefiles.is_some() {
+        match crate::validate::validate_mod_folder(&folder) {
+            Ok(report) => {
+                let (errors, warnings, infos) = report.counts();
+                outcome.warnings.push(format!(
+                    "Post-merge check: {errors} error(s), {warnings} warning(s), {infos} info — Mod Editor → Check mod folder shows the exact entries"
+                ));
+                for dep in &report.frameworks {
+                    outcome
+                        .warnings
+                        .push(format!("Merged mod depends on {}", dep.summary()));
+                }
+            }
+            Err(e) => outcome.warnings.push(format!(
+                "Post-merge check could not scan the merged folder: {e}"
+            )),
+        }
+    }
+    lossy_warnings.extend(outcome.lossy_warnings);
+    outcome.lossy_warnings = lossy_warnings;
+    Ok(FullExportOutcome {
+        outcome,
+        bumped_version,
     })
 }
 

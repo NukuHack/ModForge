@@ -66,8 +66,7 @@ lifecycle doesn't.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| Extract one core `export_mod_full` first: GUI still orchestrates manifest/config write, fingerprint and version bump around core packing (`pages/mods.rs` `start_export` vs `services/export.rs`); errors now abort/warn instead of being swallowed (2026-12-19), but headless export on core packing alone would still silently differ | M | Pin version-bump semantics by test; GUI keeps game-running gate + jobs |
-| `--export <mod>` silent pack (KCD-Mod-Builder `-silent PresetName` is the reference) | M | Exit code + `--json` report; same output as GUI export |
+| `--export <mod>` silent pack (KCD-Mod-Builder `-silent PresetName` is the reference) | M | Exit code + `--json` report; same output as GUI export. Core `export_mod_full` extracted 2026-12-21 (manifest/config/packing/version bump/post-merge check in one call, bump semantics test-pinned, GUI keeps game-running gate + jobs and gets merge prefiles back on failure) |
 | Export presets (named option sets) → silent pack by preset name | S | After `--export`; presets stored in config |
 | Copy `modding_eula.txt` into new mods, if the game requires it | S | 🎮 Confirm requirement first |
 | Pak size splitting on export (configurable limit, `name-part0.pak`…; kcd-toolkit PAK Builder does this) | M | 🎮 Split paks load in game |

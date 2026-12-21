@@ -7,20 +7,10 @@ use modforge_core::error::Error;
 use modforge_core::language::Language;
 use modforge_core::model::ModData;
 use modforge_core::pak::{MergePlan, MergeReport};
-use modforge_core::services::{Forge, GameData};
+use modforge_core::services::{ExportOutcome, Forge, FullExportOutcome, GameData};
 use modforge_core::update::Release;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-
-/// Successful export job result.
-pub struct ExportDone {
-    pub bumped_version: Option<String>,
-    pub backup_warning: Option<String>,
-    pub lossy_warnings: Vec<String>,
-    /// Export-as warnings (collisions preserved, loose
-    /// files sidelined, case-variant folders merged).
-    pub warnings: Vec<String>,
-}
 
 pub enum JobMsg {
     ForgeReady(Box<Forge>),
@@ -41,11 +31,19 @@ pub enum JobMsg {
     /// (mod id, unexported-generation snapshot at export
     /// start, outcome): completion clears the unexported
     /// flag only when no edit landed during the export.
-    Exported(String, Option<u64>, Result<ExportDone, Error>),
+    /// On failure the merge prefiles come back too, so a
+    /// retry still has the merged loose files (taking them
+    /// before the job used to lose them on any failure).
+    Exported(
+        String,
+        Option<u64>,
+        Result<FullExportOutcome, Error>,
+        Option<crate::pages::PendingMergeCopies>,
+    ),
     /// Export as: (mod id, destination, outcome). Does not
     /// clear the unexported flag — the installed mod was
     /// not exported.
-    ExportedAs(String, PathBuf, Result<ExportDone, Error>),
+    ExportedAs(String, PathBuf, Result<ExportOutcome, Error>),
     ConflictScan(Box<ScanResult>),
     /// Modal body text, Ok = done title, Err = error title.
     ArchiveDone(Result<String, Error>),

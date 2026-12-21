@@ -453,6 +453,151 @@ fn export_end_to_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn full_export_fixture(name: &str) -> (PathBuf, PathBuf, PathBuf, ModData) {
+    let (dir, game) = game_fixture(name);
+    let config = dir.join("config");
+    std::fs::create_dir_all(game.join("Mods/my_mod/Data/Scripts")).unwrap();
+    std::fs::write(
+        game.join("Mods/my_mod/Data/Scripts/extra.lua"),
+        "print(1)\n",
+    )
+    .unwrap();
+    let mut m = my_mod();
+    m.items.push(perk_item("p1", "Tables.pak"));
+    let mut lang = IndexMap::new();
+    lang.insert("xx_p1".to_owned(), "Perk One".to_owned());
+    m.localizations.insert(Language::ENGLISH, lang);
+    (dir, game, config, m)
+}
+
+fn tree_bytes(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    crate::pak::collect_files(root, &mut files);
+    files.sort();
+    files
+        .iter()
+        .map(|f| {
+            (
+                f.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                std::fs::read(f).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn export_full_matches_manual_gui_sequence() {
+    // The old GUI sequence (manifest, mod.cfg, packing) and
+    // export_mod_full must produce the identical folder:
+    // headless export builds on the latter.
+    let (dir_a, game_a, config_a, mut m_a) = full_export_fixture("export-full-a");
+    let (dir_b, game_b, config_b, m_b) = full_export_fixture("export-full-b");
+    let done = export_mod_full(
+        &mut m_a,
+        game_a.to_str().unwrap(),
+        &config_a,
+        ExportOptions::default(),
+        None,
+    )
+    .unwrap();
+    write_manifest(game_b.to_str().unwrap(), &m_b).unwrap();
+    crate::cfg::save_mod_config(&game_b.join("Mods/my_mod"), &m_b.id, &m_b.config).unwrap();
+    export_mod(&m_b, game_b.to_str().unwrap(), &config_b).unwrap();
+    assert_eq!(done.bumped_version, None, "first export never bumps");
+    assert_eq!(
+        tree_bytes(&game_a.join("Mods/my_mod")),
+        tree_bytes(&game_b.join("Mods/my_mod"))
+    );
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn export_full_version_bump_semantics() {
+    let (dir, game, config, mut m) = full_export_fixture("export-full-bump");
+    let game_dir = game.to_str().unwrap();
+    let first = export_mod_full(&mut m, game_dir, &config, ExportOptions::default(), None).unwrap();
+    assert_eq!(first.bumped_version, None);
+    assert_eq!(m.mod_version, "1.0");
+    // Unchanged re-export: same fingerprint, no bump.
+    let again = export_mod_full(&mut m, game_dir, &config, ExportOptions::default(), None).unwrap();
+    assert_eq!(again.bumped_version, None, "unchanged paks must not bump");
+    assert_eq!(m.mod_version, "1.0");
+    // Changed content: bump exactly once, manifest follows.
+    m.items.push(perk_item("p2", "Tables.pak"));
+    let changed =
+        export_mod_full(&mut m, game_dir, &config, ExportOptions::default(), None).unwrap();
+    assert_eq!(changed.bumped_version.as_deref(), Some("1.1"));
+    assert_eq!(m.mod_version, "1.1");
+    let manifest = std::fs::read_to_string(game.join("Mods/my_mod/mod.manifest")).unwrap();
+    assert!(manifest.contains("1.1"), "{manifest}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_full_manifest_refusal_aborts_before_packing() {
+    let (dir, game, config, mut m) = full_export_fixture("export-full-abort");
+    std::fs::write(game.join("Mods/my_mod/mod.manifest"), "<not xml").unwrap();
+    let err = export_mod_full(
+        &mut m,
+        game.to_str().unwrap(),
+        &config,
+        ExportOptions::default(),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("manifest not written"), "{err}");
+    assert!(
+        !game.join("Mods/my_mod/Data/Tables.pak").exists(),
+        "nothing packed after a manifest refusal"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_full_merge_prefiles_and_post_merge_check() {
+    let (dir, game, config, mut m) = full_export_fixture("export-full-merge");
+    let copies = vec![crate::mod_merge::LooseCopy {
+        dest: PathBuf::from("Data/Scripts/merged.lua"),
+        kind: crate::mod_merge::LooseCopyKind::Generated(b"print(2)\n".to_vec()),
+    }];
+    let done = export_mod_full(
+        &mut m,
+        game.to_str().unwrap(),
+        &config,
+        ExportOptions::default(),
+        Some(MergePrefiles {
+            copies: &copies,
+            provenance: "merged from a, b\n",
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(game.join("Mods/my_mod/merge-provenance.txt")).unwrap(),
+        "merged from a, b\n"
+    );
+    assert!(
+        done.outcome
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("Post-merge check:")),
+        "{:?}",
+        done.outcome.warnings
+    );
+    // The merged loose script packed into data.pak.
+    let entries = read_entries(&game.join("Mods/my_mod/Data/data.pak")).unwrap();
+    assert!(
+        entries.iter().any(|e| e.name == "Scripts/merged.lua"),
+        "{:?}",
+        entries.iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn export_warns_lossy_shapes_in_regenerated_entries_once() {
     let (dir, game) = game_fixture("export-lossy");

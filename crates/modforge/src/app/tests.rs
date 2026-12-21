@@ -348,12 +348,8 @@ mod smoke_tests {
             .send(JobMsg::Exported(
                 "my_mod".to_owned(),
                 snapshot,
-                Ok(ExportDone {
-                    bumped_version: None,
-                    backup_warning: None,
-                    lossy_warnings: Vec::new(),
-                    warnings: Vec::new(),
-                }),
+                Ok(modforge_core::services::FullExportOutcome::default()),
+                None,
             ))
             .expect("send exported");
         app.poll_jobs(&ctx);
@@ -367,12 +363,8 @@ mod smoke_tests {
             .send(JobMsg::Exported(
                 "my_mod".to_owned(),
                 snapshot,
-                Ok(ExportDone {
-                    bumped_version: None,
-                    backup_warning: None,
-                    lossy_warnings: Vec::new(),
-                    warnings: Vec::new(),
-                }),
+                Ok(modforge_core::services::FullExportOutcome::default()),
+                None,
             ))
             .expect("send exported");
         app.poll_jobs(&ctx);

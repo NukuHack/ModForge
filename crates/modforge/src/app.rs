@@ -23,7 +23,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
 use crate::jobs::{run_job_catching, JobFailure};
-pub use crate::jobs::{ExportDone, JobMsg, JobRecovery, ScriptsPayload};
+pub use crate::jobs::{JobMsg, JobRecovery, ScriptsPayload};
 use crate::pages::{AdbEntryState, LoadToken, MaterialEntryState, PageSource};
 
 mod modal;
@@ -3118,8 +3118,8 @@ impl App {
                 JobMsg::ModTrashed { id, result } => self.on_mod_trashed(&id, result),
                 JobMsg::ModRestored(result) => self.on_mod_restored(result),
                 JobMsg::Installed(placed, errors) => self.on_mods_installed(&placed, &errors),
-                JobMsg::Exported(name, snapshot, outcome) => {
-                    self.on_exported(&name, snapshot, outcome);
+                JobMsg::Exported(name, snapshot, outcome, pending) => {
+                    self.on_exported(&name, snapshot, outcome, pending);
                 }
                 JobMsg::ExportedAs(name, dest, outcome) => {
                     self.on_exported_as(&name, &dest, outcome);
@@ -3403,10 +3403,18 @@ impl App {
         &mut self,
         name: &str,
         snapshot: Option<u64>,
-        outcome: Result<ExportDone, CoreError>,
+        outcome: Result<modforge_core::services::FullExportOutcome, CoreError>,
+        pending: Option<crate::pages::PendingMergeCopies>,
     ) {
+        // A failed export hands the merge prefiles back so
+        // the retry still copies the merged loose files.
+        if pending.is_some() && self.merge.pending_copies.is_none() {
+            self.merge.pending_copies = pending;
+        }
         let bumped = match outcome {
-            Ok(done) => {
+            Ok(full) => {
+                let bumped_version = full.bumped_version;
+                let done = full.outcome;
                 if !self.clear_unexported_if_unchanged(name, snapshot) {
                     self.warn(format!(
                         "{name} exported, but edits made during the export are not exported yet"
@@ -3435,7 +3443,7 @@ impl App {
                         if done.lossy_warnings.len() == 6 { "y" } else { "ies" }
                     ));
                 }
-                done.bumped_version
+                bumped_version
             }
             Err(error) => {
                 self.error(error.to_string());
@@ -3467,7 +3475,12 @@ impl App {
         }
     }
 
-    fn on_exported_as(&mut self, name: &str, dest: &Path, outcome: Result<ExportDone, CoreError>) {
+    fn on_exported_as(
+        &mut self,
+        name: &str,
+        dest: &Path,
+        outcome: Result<modforge_core::services::ExportOutcome, CoreError>,
+    ) {
         match outcome {
             Ok(done) => {
                 self.success(format!("{name} exported as {}", dest.display()));

@@ -3,13 +3,13 @@
 use std::fmt::Write as _;
 
 use super::{
-    bump_version, card, cfg, check_mod_items, danger_button, dropped_files, export_as_plan,
-    export_mod_as, export_mod_with_options, filled_frame, form_row, generate_mod_id, is_user_mod,
-    load_mod, load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir,
-    muted_label, muted_small, open_in_file_manager, page_header, pak_fingerprint, primary_button,
-    search_field, section_label, trash_list, trash_move, trash_restore, write_manifest, App,
-    ConfirmAction, ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm,
-    ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR, WARNING,
+    card, cfg, check_mod_items, danger_button, dropped_files, export_as_plan, export_mod_as,
+    filled_frame, form_row, generate_mod_id, is_user_mod, load_mod, load_prompt, loading_prompt,
+    manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label, muted_small,
+    open_in_file_manager, page_header, primary_button, search_field, section_label, trash_list,
+    trash_move, trash_restore, write_manifest, App, ConfirmAction, ExportOptions, GameRunningGate,
+    IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR,
+    WARNING,
 };
 
 impl App {
@@ -967,13 +967,7 @@ impl App {
                 ExportOptions {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
                 },
-            )
-            .map(|done| crate::app::ExportDone {
-                bumped_version: None,
-                backup_warning: done.backup_warning,
-                lossy_warnings: done.lossy_warnings,
-                warnings: done.warnings,
-            });
+            );
             let _ = tx.send(JobMsg::ExportedAs(m.id, dest, outcome));
         });
     }
@@ -1016,24 +1010,6 @@ impl App {
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
-        // Manifest first, like Java. A refusal here (e.g.
-        // unparseable existing manifest) aborts the export
-        // instead of shipping with stale metadata.
-        match write_manifest(&game_dir, &m) {
-            Ok(lossy) => {
-                for warning in lossy {
-                    self.warn(warning);
-                }
-            }
-            Err(e) => {
-                self.error(format!("Export aborted, manifest not written: {e}"));
-                return;
-            }
-        }
-        if let Err(e) = cfg::save_mod_config(&m.folder_in(&game_dir), &m.id, &m.config) {
-            self.error(format!("Export aborted, mod.cfg not written: {e}"));
-            return;
-        }
         // Merge-mods hands over loose files (Data/, voiceovers) to copy first.
         let prefiles = if self
             .merge
@@ -1048,85 +1024,28 @@ impl App {
         // Dirty-generation snapshot: edits landing while the
         // export runs keep the mod marked unexported.
         let snapshot = self.unexported_snapshot(&m.id);
-        let was_merge = prefiles.is_some();
         self.spawn_job("ui_loading", move |tx| {
-            // roadmap: automatic version bump when the build changes
-            let folder = m.folder_in(&game_dir);
-            // Merged loose files first; a copy failure aborts the
-            // export (rolled back) instead of silently shipping a
-            // half-merged mod.
-            if let Some(pending) = prefiles
-                && let Err(e) = modforge_core::mod_merge::apply_copies(
-                    &folder,
-                    &pending.copies,
-                    &pending.provenance,
-                )
-            {
-                let outcome = Err(modforge_core::Error::msg(format!(
-                    "merge file copy failed, export aborted: {e}"
-                )));
-                let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome));
-                return;
-            }
-            let before = pak_fingerprint(&folder);
-            let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
-            let exported = export_mod_with_options(
-                &m,
+            // One core call owns manifest/config/packing/
+            // version bump/post-merge check, so headless
+            // --export produces exactly this output.
+            let outcome = modforge_core::services::export_mod_full(
+                &mut m,
                 &game_dir,
                 &config_dir,
                 ExportOptions {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
                 },
+                prefiles
+                    .as_ref()
+                    .map(|pending| modforge_core::services::MergePrefiles {
+                        copies: &pending.copies,
+                        provenance: &pending.provenance,
+                    }),
             );
-            let after = pak_fingerprint(&folder);
-            let mut bump_warning = None;
-            let mut bump_lossy: Vec<String> = Vec::new();
-            let bumped = (exported.is_ok() && had_paks && after != before).then(|| {
-                m.mod_version = bump_version(&m.mod_version);
-                match write_manifest(&game_dir, &m) {
-                    Ok(lossy) => {
-                        bump_lossy = lossy;
-                        Some(std::mem::take(&mut m.mod_version))
-                    }
-                    Err(e) => {
-                        bump_warning = Some(format!(
-                            "exported, but version bump not saved to manifest: {e}"
-                        ));
-                        None
-                    }
-                }
-            });
-            // Post-merge validation: a merge export runs the
-            // shipped checker over the merged folder it just
-            // wrote (PTF findings, missing localisation keys,
-            // framework dependencies) and summarises it in the
-            // export toasts. Exact entries stay in Mod Editor
-            // → Check mod folder. On the worker thread, like
-            // the export itself.
-            let mut merge_check: Vec<String> = Vec::new();
-            if was_merge && exported.is_ok() {
-                match modforge_core::validate::validate_mod_folder(&folder) {
-                    Ok(report) => {
-                        let (errors, warnings, infos) = report.counts();
-                        merge_check.push(format!(
-                            "Post-merge check: {errors} error(s), {warnings} warning(s), {infos} info — Mod Editor → Check mod folder shows the exact entries"
-                        ));
-                        for dep in &report.frameworks {
-                            merge_check.push(format!("Merged mod depends on {}", dep.summary()));
-                        }
-                    }
-                    Err(e) => merge_check.push(format!(
-                        "Post-merge check could not scan the merged folder: {e}"
-                    )),
-                }
-            }
-            let outcome = exported.map(|done| crate::app::ExportDone {
-                bumped_version: bumped.flatten(),
-                backup_warning: bump_warning.or(done.backup_warning),
-                lossy_warnings: done.lossy_warnings.into_iter().chain(bump_lossy).collect(),
-                warnings: done.warnings.into_iter().chain(merge_check).collect(),
-            });
-            let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome));
+            // Failure hands the merge prefiles back for the
+            // retry; success consumes them.
+            let returned = outcome.is_err().then_some(prefiles).flatten();
+            let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome, returned));
         });
     }
 

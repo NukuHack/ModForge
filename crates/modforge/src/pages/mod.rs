@@ -10,14 +10,14 @@ use modforge_core::cfg;
 use modforge_core::language::Language;
 use modforge_core::model::{ItemEntry, ModData, ModItem, LANG_ATTR_HINTS};
 use modforge_core::mods::{
-    author_name_problem, bump_version, game_dir_problems, generate_mod_id, invalid_mod_ids,
-    is_user_mod, mod_id_valid, pak_fingerprint, starting_inventory_read, starting_inventory_write,
-    trash_list, trash_move, trash_restore, write_mod_order, LoadoutSlot,
+    author_name_problem, game_dir_problems, generate_mod_id, invalid_mod_ids, is_user_mod,
+    mod_id_valid, starting_inventory_read, starting_inventory_write, trash_list, trash_move,
+    trash_restore, write_mod_order, LoadoutSlot,
 };
 use modforge_core::paths::{mod_folder, mods_dir};
 use modforge_core::services::{
-    check_mod_items, export_as_plan, export_mod_as, export_mod_with_options, icon_rgba_by_id,
-    load_mod, manifest_lossy_warnings, write_manifest, ExportOptions,
+    check_mod_items, export_as_plan, export_mod_as, icon_rgba_by_id, load_mod,
+    manifest_lossy_warnings, write_manifest, ExportOptions,
 };
 use std::path::PathBuf;
 
