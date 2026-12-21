@@ -1084,14 +1084,23 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             continue;
         }
         report.loose_files += 1;
-        let size = std::fs::metadata(file).map_or(0, |m| m.len());
-        if let Some(kind) =
+        // Unknown size is not zero size: a metadata failure
+        // (file vanished mid-scan) must not classify as an
+        // empty .tbl / truncated .dds.
+        let size = std::fs::metadata(file).ok().map(|m| m.len());
+        if let Some(kind) = size.and_then(|size| {
             classify_table_entry(inner, size).or_else(|| classify_texture_entry(inner, size))
-        {
+        }) {
             collector.push(kind, rel.clone(), Origin::Loose, String::new());
         }
-        if is_main_dds(inner) && size >= DDS_HEADER_BYTES {
-            check_dds_header(&mut collector, file, size, rel.clone(), Origin::Loose);
+        if is_main_dds(inner) && size.is_none_or(|size| size >= DDS_HEADER_BYTES) {
+            check_dds_header(
+                &mut collector,
+                file,
+                size.unwrap_or(u64::MAX),
+                rel.clone(),
+                Origin::Loose,
+            );
         }
         if is_table_xml(inner) {
             match std::fs::read(file) {
@@ -1154,7 +1163,14 @@ fn check_dds_header(
         .and_then(|f| f.take(DDS_DX10_HEADER_BYTES).read_to_end(&mut bytes));
     match read {
         Ok(_) => {
-            if let Some(problems) = dds_header_problems(&bytes, size) {
+            // A short read is the whole file (EOF), whatever
+            // metadata said; a full prefix only bounds below.
+            let total = if (bytes.len() as u64) < DDS_DX10_HEADER_BYTES {
+                bytes.len() as u64
+            } else {
+                size.max(DDS_DX10_HEADER_BYTES)
+            };
+            if let Some(problems) = dds_header_problems(&bytes, total) {
                 collector.push(FindingKind::InvalidDdsHeader, path, origin, problems);
             }
         }
