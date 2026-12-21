@@ -79,6 +79,33 @@ impl SkinFile {
             chunk.data = payload.to_vec();
             chunks.push(chunk);
         }
+        // `to_bytes` rewrites the table at offset 16, so a
+        // payload overlapping the header/table region would
+        // be overwritten by (or overwrite) the table on
+        // re-save; overlapping payloads likewise clobber
+        // each other, and 100k chunks aliasing one payload
+        // would copy it 100k times. Duplicate ids make the
+        // mesh's colors reference ambiguous. All three are
+        // corrupt shapes no real .skin has — reject at parse
+        // instead of silently corrupting on save.
+        let table_end = 16 + chunks.len() * 16;
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(chunks.len());
+        let mut ids = crate::util::FastSet::default();
+        for chunk in &chunks {
+            if !ids.insert(chunk.id) {
+                return Err(Error::msg("corrupt .skin: duplicate chunk id"));
+            }
+            let start = chunk.offset as usize;
+            let end = start + chunk.size as usize;
+            if chunk.size > 0 && start < table_end {
+                return Err(Error::msg("corrupt .skin: chunk overlaps chunk table"));
+            }
+            ranges.push((start, end));
+        }
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|w| w[1].0 < w[0].1) {
+            return Err(Error::msg("corrupt .skin: overlapping chunks"));
+        }
         if !chunks.iter().any(|c| c.chunk_type == CHUNK_MESH) {
             return Err(Error::msg("could not find mesh chunk"));
         }
@@ -107,7 +134,10 @@ impl SkinFile {
     pub fn hiding_groups(&self) -> Option<u8> {
         let (_, colors_id) = self.mesh_info().ok()?;
         let colors_id = colors_id?.get();
-        let chunk = self.chunks.iter().find(|c| c.id == colors_id)?;
+        let chunk = self
+            .chunks
+            .iter()
+            .find(|c| c.id == colors_id && c.chunk_type == CHUNK_COLORS)?;
         let first = read_u32(&chunk.data, 24).ok()?;
         u8::try_from(first >> 24).ok()
     }
@@ -120,38 +150,62 @@ impl SkinFile {
             return Err(Error::msg("corrupt mesh vertex count"));
         }
         let Some(colors_id) = colors_id else {
-            self.add_colors_chunk(num_vertices, alpha);
-            return Ok(());
+            return self.add_colors_chunk(num_vertices, alpha);
         };
         let chunk = self
             .chunks
             .iter_mut()
-            .find(|c| c.id == colors_id.get())
+            .find(|c| c.id == colors_id.get() && c.chunk_type == CHUNK_COLORS)
             .ok_or_else(|| Error::msg("colors chunk referenced but missing"))?;
         let needed = 24 + num_vertices as usize * 4;
         if chunk.data.len() < needed {
             return Err(Error::msg("colors chunk smaller than vertex count"));
         }
-        for i in 0..num_vertices as usize {
-            let at = 24 + i * 4;
-            let color = read_u32(&chunk.data, at)?;
+        // Word-wise read-modify-write (measured faster
+        // than a byte-3 stride loop, which defeats
+        // vectorisation): RGB preserved, alpha replaced.
+        for vertex in chunk.data[24..needed].as_chunks_mut::<4>().0 {
+            let color = u32::from_le_bytes(*vertex);
             let patched = (color & 0x00FF_FFFF) | (u32::from(alpha) << 24);
-            chunk.data[at..at + 4].copy_from_slice(&patched.to_le_bytes());
+            vertex.copy_from_slice(&patched.to_le_bytes());
         }
         Ok(())
     }
 
-    fn add_colors_chunk(&mut self, num_vertices: i32, alpha: u8) {
+    fn add_colors_chunk(&mut self, num_vertices: i32, alpha: u8) -> Result<()> {
         // New chunk table entry shifts every payload by 16 bytes.
-        let mut new_id = 0;
-        let mut last_end = 0;
-        for chunk in &mut self.chunks {
+        // Validate/compute before mutating: a failure below
+        // must leave the file exactly as parsed.
+        let mut new_id = 0i32;
+        let mut last_end = 0i32;
+        for chunk in &self.chunks {
             new_id = new_id.max(chunk.id);
-            chunk.offset += 16;
-            last_end = last_end.max(chunk.offset + chunk.size);
+            let shifted = chunk
+                .offset
+                .checked_add(16)
+                .ok_or_else(|| Error::msg("corrupt .skin chunk offset"))?;
+            last_end = last_end.max(
+                shifted
+                    .checked_add(chunk.size)
+                    .ok_or_else(|| Error::msg("corrupt .skin chunk offset"))?,
+            );
         }
-        new_id += 1;
-        let mut data = Vec::with_capacity(24 + num_vertices as usize * 4);
+        let new_id = new_id
+            .checked_add(1)
+            .ok_or_else(|| Error::msg("corrupt .skin chunk id"))?;
+        // A lying vertex count must not turn into a multi-GB
+        // allocation abort: reserve fallibly and error instead.
+        let data_len = 24usize
+            .checked_add(
+                (num_vertices as usize)
+                    .checked_mul(4)
+                    .ok_or_else(|| Error::msg("corrupt mesh vertex count"))?,
+            )
+            .ok_or_else(|| Error::msg("corrupt mesh vertex count"))?;
+        let size = i32::try_from(data_len).map_err(|_| Error::msg("corrupt mesh vertex count"))?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(data_len)
+            .map_err(|_| Error::msg("mesh vertex count too large"))?;
         for value in [0, 3, num_vertices, 4, 0, 0] {
             data.extend_from_slice(&value.to_le_bytes());
         }
@@ -159,7 +213,9 @@ impl SkinFile {
         for _ in 0..num_vertices {
             data.extend_from_slice(&rgba.to_le_bytes());
         }
-        let size = i32::try_from(data.len()).unwrap_or(i32::MAX);
+        for chunk in &mut self.chunks {
+            chunk.offset += 16; // checked above
+        }
         self.chunks.push(Chunk {
             chunk_type: CHUNK_COLORS,
             version: 0x800,
@@ -170,6 +226,7 @@ impl SkinFile {
         });
         let mesh = self.mesh_index();
         self.chunks[mesh].data[40..44].copy_from_slice(&new_id.to_le_bytes());
+        Ok(())
     }
 
     #[must_use]
@@ -287,6 +344,26 @@ mod tests {
     fn rejects_garbage() {
         let _ = SkinFile::parse(b"nope").unwrap_err();
         let _ = SkinFile::parse(&[0u8; 64]).unwrap_err();
+    }
+
+    #[test]
+    fn rejects_overlapping_and_duplicate_chunks() {
+        // Payload aliasing the mesh chunk: re-save would
+        // clobber one with the other.
+        let mut bytes = synthetic_skin(true);
+        // Second chunk table entry (at 32): point its payload
+        // at the mesh payload (offset field at 32+12).
+        let mesh_offset = read_i32(&bytes, 16 + 12).unwrap();
+        bytes[44..48].copy_from_slice(&mesh_offset.to_le_bytes());
+        assert!(SkinFile::parse(&bytes).is_err(), "overlapping chunks");
+        // Duplicate chunk id: colors reference ambiguous.
+        let mut bytes = synthetic_skin(true);
+        bytes[36..40].copy_from_slice(&1i32.to_le_bytes());
+        assert!(SkinFile::parse(&bytes).is_err(), "duplicate id");
+        // Payload inside the chunk table region.
+        let mut bytes = synthetic_skin(false);
+        bytes[28..32].copy_from_slice(&16i32.to_le_bytes());
+        assert!(SkinFile::parse(&bytes).is_err(), "table overlap");
     }
 
     #[test]

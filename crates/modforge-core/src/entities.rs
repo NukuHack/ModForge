@@ -178,7 +178,13 @@ pub fn normalize_script_path(input: &str) -> Option<String> {
     if let Some(rest) = path.strip_prefix('/') {
         path = rest.to_owned();
     }
-    if path.len() > 5 && path[..5].eq_ignore_ascii_case("Data/") {
+    // get(..5), not [..5]: a multi-byte char straddling
+    // byte 5 made the slice panic on user-typed paths.
+    if path.len() > 5
+        && path
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("Data/"))
+    {
         path = path[5..].to_owned();
     }
     if path.is_empty() || path.split('/').any(|part| part == ".." || part.is_empty()) {
@@ -226,9 +232,17 @@ pub fn collect_entities(mod_folder: &Path) -> Vec<EntityDef> {
             EntityDef::parse(&text, inner, Some(file.to_path_buf()), None)
         },
         |pak, wanted| {
-            let Ok(entries) = crate::pak::read_entries_filtered(pak, |name| {
-                wanted.iter().any(|w| w.eq_ignore_ascii_case(name))
-            }) else {
+            // `wanted` holds this pak's exact entry names
+            // (already deduped case-insensitively against
+            // loose files and earlier paks), so membership
+            // is an exact set lookup. The old linear
+            // eq_ignore_ascii_case scan was O(entries x
+            // wanted) over the whole pak — and it re-matched
+            // case-variant duplicates the dedupe had already
+            // rejected, collecting them twice.
+            let wanted: crate::util::FastSet<String> = wanted.into_iter().collect();
+            let Ok(entries) = crate::pak::read_entries_filtered(pak, |name| wanted.contains(name))
+            else {
                 return Vec::new();
             };
             entries
@@ -376,6 +390,11 @@ mod tests {
             Some("totally/made/up.lua")
         );
         assert_eq!(normalize_script_path(""), None);
+        // Multi-byte chars straddling the Data/ check.
+        assert_eq!(
+            normalize_script_path("ééé/Scripts/X.lua").as_deref(),
+            Some("ééé/Scripts/X.lua")
+        );
         assert_eq!(normalize_script_path("../outside.lua"), None);
         assert_eq!(normalize_script_path("Scripts/../../outside.lua"), None);
         assert_eq!(
@@ -395,21 +414,29 @@ mod tests {
         )
         .unwrap();
         std::fs::write(ent_dir.join("Broken.ent"), "not xml").unwrap();
-        crate::pak::write_pak(
-            &dir.join("Data/my_mod.pak"),
-            &[
+        // Raw zip write: write_pak refuses the case-variant
+        // duplicate entry a foreign tool could ship.
+        {
+            use std::io::Write as _;
+            let file = std::fs::File::create(dir.join("Data/my_mod.pak")).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            for (name, body) in [
+                ("Entities/MyThing.ent", "<Entity Name=\"PakCopy\" />"),
                 (
-                    "Entities/MyThing.ent".into(),
-                    b"<Entity Name=\"PakCopy\" />".to_vec(),
+                    "Entities/Other.ent",
+                    "<Entity Name=\"Other\" Script=\"Scripts/Entities/Other.lua\" />",
                 ),
-                (
-                    "Entities/Other.ent".into(),
-                    b"<Entity Name=\"Other\" Script=\"Scripts/Entities/Other.lua\" />".to_vec(),
-                ),
-                ("Scripts/Entities/Other.lua".into(), b"-- lua".to_vec()),
-            ],
-        )
-        .unwrap();
+                ("Scripts/Entities/Other.lua", "-- lua"),
+                // Case-variant duplicate of Other: deduped,
+                // not collected a second time.
+                ("entities/other.ent", "<Entity Name=\"OtherCopy\" />"),
+            ] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(body.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap()
+        };
         let entities = collect_entities(&dir);
         assert_eq!(entities.len(), 2);
         let mine = entities.iter().find(|e| e.name == "MyThing").unwrap();
