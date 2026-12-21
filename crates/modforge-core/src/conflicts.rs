@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::pak::{collect_files, entry_names};
 use crate::props::Properties;
 use crate::util::{datetime_string, os_string, unescape_xml};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -106,7 +106,12 @@ fn scan_inner(
 ) -> ScanResult {
     let mut result = ScanResult::default();
     // file -> set of mod indices
-    let mut by_file: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    // FxHash map + small Vec per file (most files ship in one
+    // mod): the BTreeMap/BTreeSet pair paid tree-node allocs
+    // and string compares per entry at 100k-entry scale.
+    // Conflicts land in a BTreeMap at the end, so output order
+    // is unchanged.
+    let mut by_file: crate::util::FastMap<String, Vec<usize>> = crate::util::FastMap::default();
     let mut mods: Vec<ModRef> = Vec::new();
     let mut pak_labels: Vec<(usize, String)> = Vec::new();
 
@@ -210,12 +215,15 @@ fn scan_inner(
                         n
                     })
                     .filter(|n| !n.is_empty() && !is_patch_table(n))
-                    .map(|n| {
+                    .map(|mut n| {
+                        // Prefix in place: format! allocated a
+                        // second string and dropped the first.
                         if mount == "localization" {
-                            format!("localization/{pak_stem_lo}/{n}")
+                            n.insert_str(0, &format!("localization/{pak_stem_lo}/"));
                         } else {
-                            format!("data/{n}")
+                            n.insert_str(0, "data/");
                         }
+                        n
                     })
                     .collect();
                 if normalized.is_empty() {
@@ -225,7 +233,10 @@ fn scan_inner(
                 let stem = os_string(pak.file_stem());
                 pak_labels.push((idx, stem));
                 for entry in normalized {
-                    by_file.entry(entry).or_default().insert(idx);
+                    let indices = by_file.entry(entry).or_default();
+                    if !indices.contains(&idx) {
+                        indices.push(idx);
+                    }
                 }
             }
             // loose files outside paks (roadmap: loose-file conflicts);
@@ -234,18 +245,31 @@ fn scan_inner(
                 let Ok(rel) = file.strip_prefix(&mod_dir) else {
                     continue;
                 };
-                let rel = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+                // Normalize in place like pak entries above
+                // (replace+lowercase allocated twice more).
+                let mut rel = rel.to_string_lossy().into_owned();
+                if rel.contains('\\') {
+                    rel = rel.replace('\\', "/");
+                }
+                if rel.is_ascii() {
+                    rel.make_ascii_lowercase();
+                } else {
+                    rel = rel.to_lowercase();
+                }
                 let Some(entry) = loose_entry(&rel) else {
                     continue;
                 };
                 let idx = mod_idx!();
-                by_file.entry(entry).or_default().insert(idx);
+                let indices = by_file.entry(entry).or_default();
+                if !indices.contains(&idx) {
+                    indices.push(idx);
+                }
             }
         }
     }
 
     // disambiguate identical labels with {folder}
-    let mut label_counts: HashMap<String, usize> = HashMap::new();
+    let mut label_counts: crate::util::FastMap<String, usize> = crate::util::FastMap::default();
     for m in &mods {
         *label_counts.entry(m.label()).or_default() += 1;
     }
@@ -261,13 +285,19 @@ fn scan_inner(
         })
         .collect();
 
-    for (file, indices) in by_file {
-        if indices.len() >= 2 {
-            let ls: Vec<String> = indices.iter().map(|i| labels[*i].clone()).collect();
-            result
-                .conflicts
-                .insert(file, crate::util::sorted_unique(ls));
-        }
+    // Sort the conflict subset so output order never depends
+    // on hash iteration (result.conflicts is a BTreeMap, but
+    // keep the determinism explicit and local).
+    let mut conflict_files: Vec<(String, Vec<usize>)> = by_file
+        .into_iter()
+        .filter(|(_, indices)| indices.len() >= 2)
+        .collect();
+    conflict_files.sort_by(|a, b| a.0.cmp(&b.0));
+    for (file, indices) in conflict_files {
+        let ls: Vec<String> = indices.iter().map(|i| labels[*i].clone()).collect();
+        result
+            .conflicts
+            .insert(file, crate::util::sorted_unique(ls));
     }
     result.scanned_paks = crate::util::sorted_unique(
         pak_labels
@@ -524,20 +554,8 @@ pub fn parse_workshop_title(html: &str) -> Option<String> {
 
 #[cfg(feature = "update-check")]
 fn fetch_workshop_title(id: &str) -> Option<String> {
-    crate::update::ensure_crypto_provider();
     let url = format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}");
-    let mut resp = ureq::get(&url)
-        .header("User-Agent", "ModForge")
-        .config()
-        .timeout_global(Some(std::time::Duration::from_secs(10)))
-        .build()
-        .call()
-        .ok()?;
-    if resp.status().as_u16() != 200 {
-        return None;
-    }
-    let body = resp.body_mut().read_to_string().ok()?;
-    parse_workshop_title(&body)
+    parse_workshop_title(&crate::update::get_text(&url, None)?)
 }
 
 /// Without the `update-check` feature there is no TLS stack linked,

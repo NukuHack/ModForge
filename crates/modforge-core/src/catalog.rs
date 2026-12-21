@@ -77,11 +77,7 @@ pub struct ItemCatalog {
 /// Lookup in a lowercase-keyed map without allocating when the
 /// key is already lowercase (the common case for GUIDs).
 fn get_lower<'a, V>(map: &'a IndexMap<String, V>, key: &str) -> Option<&'a V> {
-    if key.chars().any(char::is_uppercase) {
-        map.get(&key.to_lowercase())
-    } else {
-        map.get(key)
-    }
+    map.get(crate::util::lowercase_cow(key).as_ref())
 }
 
 impl ItemCatalog {

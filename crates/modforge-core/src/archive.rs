@@ -38,10 +38,10 @@ struct Guard {
     /// Case-folded file paths already claimed: `A.txt` + `a.txt`
     /// (or an exact duplicate) would silently overwrite each other
     /// on Windows/macOS, so the second one is rejected.
-    seen_files: std::collections::HashSet<String>,
+    seen_files: crate::util::FastSet<String>,
     /// Case-folded ancestor directories of claimed files, so a
     /// file/dir name collision (`a` file + `A/b` file) is caught too.
-    seen_dirs: std::collections::HashSet<String>,
+    seen_dirs: crate::util::FastSet<String>,
     /// Staging dir, for the free-space precheck. Empty in unit
     /// tests that exercise only the caps (query fails -> proceed).
     staging: PathBuf,
@@ -98,6 +98,38 @@ fn collision_key(normalized_path: &str) -> String {
     // Resolve `.`/`..`/empty components the way safe_join
     // does, or `a/./b` and `a//b` bypass the duplicate guard
     // and overwrite `a/b`.
+    if normalized_path.is_ascii() {
+        // Fast path (nearly every entry): one allocation, no
+        // per-part String/NFC iterator. ASCII is already NFC
+        // and ASCII lowercase is the full fold. Component
+        // starts are remembered so `..` can pop the last one;
+        // a part that trims to empty (`...`, `. `) still
+        // occupies a component, exactly as the general path.
+        let mut out = String::with_capacity(normalized_path.len());
+        let mut starts: Vec<usize> = Vec::new();
+        for part in normalized_path.trim_end_matches('/').split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    if let Some(start) = starts.pop() {
+                        out.truncate(start);
+                    }
+                }
+                _ => {
+                    starts.push(out.len());
+                    if starts.len() > 1 {
+                        out.push('/');
+                    }
+                    out.extend(
+                        part.trim_end_matches(['.', ' '])
+                            .bytes()
+                            .map(|b| b.to_ascii_lowercase() as char),
+                    );
+                }
+            }
+        }
+        return out;
+    }
     let mut parts: Vec<String> = Vec::new();
     for part in normalized_path.trim_end_matches('/').split('/') {
         match part {
@@ -144,22 +176,35 @@ impl Guard {
         };
         // Case-insensitive collision check on the normalized path.
         let folded = collision_key(trimmed);
-        let mut ancestors: Vec<&str> = Vec::new();
-        let mut rest = folded.as_str();
-        while let Some((parent, _)) = rest.rsplit_once('/') {
-            ancestors.push(parent);
-            rest = parent;
-        }
-        if self.seen_files.contains(&folded)
-            || self.seen_dirs.contains(&folded)
-            || ancestors.iter().any(|a| self.seen_files.contains(*a))
+        // Ancestors are the '/'-prefixes of the folded path;
+        // walk them in place instead of collecting a Vec.
+        let ancestor_is_file = {
+            let mut rest = folded.as_str();
+            let mut found = false;
+            while let Some((parent, _)) = rest.rsplit_once('/') {
+                if self.seen_files.contains(parent) {
+                    found = true;
+                    break;
+                }
+                rest = parent;
+            }
+            found
+        };
+        if self.seen_files.contains(&folded) || self.seen_dirs.contains(&folded) || ancestor_is_file
         {
             return Err(Error::msg(format!(
                 "Archive has duplicate or case-colliding entry: {name}"
             )));
         }
-        self.seen_dirs
-            .extend(ancestors.into_iter().map(str::to_owned));
+        {
+            let mut rest = folded.as_str();
+            while let Some((parent, _)) = rest.rsplit_once('/') {
+                if !self.seen_dirs.contains(parent) {
+                    self.seen_dirs.insert(parent.to_owned());
+                }
+                rest = parent;
+            }
+        }
         self.seen_files.insert(folded);
         Ok(Some(path))
     }
@@ -1502,6 +1547,11 @@ mod tests {
         assert_eq!(collision_key("a /b "), collision_key("A/B"));
         assert_eq!(collision_key("x.../y.."), "x/y");
         assert_ne!(collision_key("a/b"), collision_key("a/c"));
+        // A part trimming to empty still occupies a component
+        // (ASCII fast path must match the general path here).
+        assert_eq!(collision_key(".../b"), "/b");
+        assert_eq!(collision_key("a/.../b"), "a//b");
+        assert_eq!(collision_key(".../../b"), "b");
     }
 
     #[test]

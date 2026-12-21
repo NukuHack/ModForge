@@ -39,11 +39,12 @@ impl CollectedAudio {
     /// `source:inner`, or just `inner` for loose files.
     #[must_use]
     pub fn location(&self) -> String {
-        if self.source.is_empty() {
-            self.inner.clone()
-        } else {
-            format!("{}:{}", self.source, self.inner)
-        }
+        crate::util::source_location(&self.source, &self.inner)
+    }
+    /// Whether `location` equals [`Self::location`], alloc-free.
+    #[must_use]
+    pub fn location_eq(&self, location: &str) -> bool {
+        crate::util::source_location_eq(&self.source, &self.inner, location)
     }
 
     /// Extension without the dot, as written ("" when none).
@@ -122,18 +123,16 @@ fn collect_audio_from_pak(pak: &Path, out: &mut Vec<CollectedAudio>) -> usize {
 /// pak entry) for playing/cloning. Missing entries are an
 /// error, never a silent empty file.
 pub fn read_audio(file: &CollectedAudio) -> Result<Vec<u8>> {
-    if let Some(path) = &file.loose {
-        return Ok(std::fs::read(path)?);
-    }
-    let Some(pak) = &file.pak else {
+    if file.loose.is_none() && file.pak.is_none() {
         return Err(Error::msg(format!("no source for {}", file.inner)));
-    };
-    crate::pak::read_entry(pak, &file.inner)?.ok_or_else(|| {
-        Error::msg(format!(
-            "{} not readable in {} (missing or over the size cap)",
-            file.inner, file.source
-        ))
-    })
+    }
+    crate::pak::read_collected_bytes(file.loose.as_deref(), file.pak.as_deref(), &file.inner)?
+        .ok_or_else(|| {
+            Error::msg(format!(
+                "{} not readable in {} (missing or over the size cap)",
+                file.inner, file.source
+            ))
+        })
 }
 
 #[cfg(test)]

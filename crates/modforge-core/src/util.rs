@@ -122,6 +122,46 @@ pub(crate) fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
         .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
+/// `source:inner`, or just `inner` when source is empty (loose
+/// files): the one home for the collected kinds' `location()`
+/// (adb/material/audio each hand-copied it).
+#[must_use]
+pub fn source_location(source: &str, inner: &str) -> String {
+    if source.is_empty() {
+        inner.to_owned()
+    } else {
+        format!("{source}:{inner}")
+    }
+}
+
+/// Whether `location` equals [`source_location`] without
+/// building it (per-frame playing/probe comparisons in Audio
+/// allocated a fresh location string per check).
+#[must_use]
+pub fn source_location_eq(source: &str, inner: &str, location: &str) -> bool {
+    if source.is_empty() {
+        location == inner
+    } else {
+        location.len() == source.len() + 1 + inner.len()
+            && location.starts_with(source)
+            && location.as_bytes()[source.len()] == b':'
+            && location[source.len() + 1..] == *inner
+    }
+}
+
+/// Lowercased copy only when needed: borrowed when already
+/// lowercase (no uppercase char), matching `to_lowercase`
+/// otherwise. For lowercase-keyed map lookups on paths that
+/// are usually already folded.
+#[must_use]
+pub fn lowercase_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.chars().any(char::is_uppercase) {
+        std::borrow::Cow::Owned(s.to_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
 /// `file_name()`/`file_stem()` as a lossy String, empty when absent.
 #[must_use]
 pub fn os_string(s: Option<&std::ffi::OsStr>) -> String {
@@ -603,6 +643,30 @@ pub(crate) fn temp_dir(name: &str) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_location_and_lowercase_cow() {
+        assert_eq!(source_location("", "a/b.lua"), "a/b.lua");
+        assert_eq!(source_location("Data.pak", "a/b.lua"), "Data.pak:a/b.lua");
+        assert!(source_location_eq("", "a/b.lua", "a/b.lua"));
+        assert!(source_location_eq(
+            "Data.pak",
+            "a/b.lua",
+            "Data.pak:a/b.lua"
+        ));
+        assert!(!source_location_eq(
+            "Data.pak",
+            "a/b.lua",
+            "Data.pak:a/c.lua"
+        ));
+        assert!(!source_location_eq("Data.pak", "a/b.lua", "a/b.lua"));
+        assert!(matches!(
+            lowercase_cow("already/lower.lua"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(lowercase_cow("Scripts/A.lua"), "scripts/a.lua");
+        assert_eq!(lowercase_cow("ČEŠTINA"), "čeština");
+    }
 
     #[test]
     fn contains_ignore_case_cases() {

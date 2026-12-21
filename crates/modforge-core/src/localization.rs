@@ -36,6 +36,27 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
     out
 }
 
+/// Load-merge priority of a localization table file name:
+/// `text__<mod>.xml` first, then `<language>_xml__<mod>.xml`,
+/// then any other name. Alloc-free (the patterns are ASCII, so
+/// ASCII-insensitive matching equals the old lowercased check);
+/// shared with the row-anchor containing-file search, which
+/// must agree with the merge or it shows the wrong file.
+#[must_use]
+pub(crate) fn table_file_rank(name: &str) -> u8 {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    if file
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("text__"))
+    {
+        0
+    } else if crate::util::contains_ignore_case(file, "_xml__") {
+        1
+    } else {
+        2
+    }
+}
+
 /// Merge localization pak entries into one map, deduped by
 /// key: the same key in several files (a mod shipping both
 /// `text__<mod>.xml` and `english_xml__<mod>.xml`, or a
@@ -48,18 +69,10 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
 pub fn merge_table_entries<'a>(
     entries: impl IntoIterator<Item = (&'a str, &'a [u8])>,
 ) -> IndexMap<String, String> {
-    fn rank(name: &str) -> u8 {
-        let file = name.rsplit('/').next().unwrap_or(name).to_lowercase();
-        if file.starts_with("text__") {
-            0
-        } else if file.contains("_xml__") {
-            1
-        } else {
-            2
-        }
-    }
     let mut sorted: Vec<(&str, &[u8])> = entries.into_iter().collect();
-    sorted.sort_by(|a, b| (rank(a.0), a.0).cmp(&(rank(b.0), b.0)));
+    // Cached key: rank() per comparison re-scanned the name
+    // (and the old rank lowercased it) O(n log n) times.
+    sorted.sort_by_cached_key(|(name, _)| (table_file_rank(name), *name));
     let mut map = IndexMap::new();
     for (_, data) in sorted {
         for (key, value) in parse_table(data) {

@@ -409,13 +409,15 @@ fn index_pak(pak: &Path, source: &str) -> (Vec<IndexedFile>, usize) {
 /// pak entry). Oversized/missing entries are an error, never
 /// a silent empty file.
 pub fn read_indexed(file: &IndexedFile) -> Result<Vec<u8>> {
-    if let Some(path) = &file.loose {
-        return Ok(std::fs::read(path)?);
-    }
-    let Some(pak) = &file.pak else {
+    if file.loose.is_none() && file.pak.is_none() {
         return Err(Error::msg(format!("no source for {}", file.inner)));
-    };
-    crate::pak::read_entry(pak, &file.inner)?.ok_or_else(|| {
+    }
+    crate::pak::read_collected_bytes(
+        file.loose.as_deref(),
+        file.pak.as_deref().map(PathBuf::as_path),
+        &file.inner,
+    )?
+    .ok_or_else(|| {
         Error::msg(format!(
             "{} not readable in {} (missing or over the size cap)",
             file.inner, file.source

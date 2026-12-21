@@ -149,11 +149,11 @@ pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
     scripts: &[LuaScript],
     known: &std::collections::HashSet<String, S>,
 ) -> Vec<String> {
-    use std::collections::{HashMap, HashSet};
     // Refs per script, keyed by lowercased inner path so the result
     // can be assembled in script order regardless of read order.
-    let mut refs_by_inner: HashMap<String, Vec<String>> = HashMap::new();
-    let mut pak_wanted: Vec<(PathBuf, HashSet<String>)> = Vec::new();
+    let mut refs_by_inner: crate::util::FastMap<String, Vec<String>> =
+        crate::util::FastMap::default();
+    let mut pak_wanted: Vec<(PathBuf, crate::util::FastSet<String>)> = Vec::new();
     for script in scripts {
         if let Some(path) = &script.loose {
             if let Ok(text) = std::fs::read_to_string(path) {
@@ -165,7 +165,10 @@ pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
                     wanted.insert(script.inner.to_lowercase());
                 }
                 None => {
-                    pak_wanted.push((pak.clone(), HashSet::from([script.inner.to_lowercase()])));
+                    pak_wanted.push((
+                        pak.clone(),
+                        [script.inner.to_lowercase()].into_iter().collect(),
+                    ));
                 }
             }
         }
@@ -175,7 +178,9 @@ pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
         // list; it cannot corrupt anything.
         let (found, _skipped) = crate::pak::map_entries_parallel(
             pak,
-            |name| wanted.contains(&name.to_lowercase()),
+            // Cow: already-lowercase entry names (the bulk of a
+            // Scripts.pak) look up without allocating.
+            |name| wanted.contains(crate::util::lowercase_cow(name).as_ref()),
             |name, data| {
                 // Most scripts never call LoadScript: skip the
                 // lossy UTF-8 conversion for those entirely.
@@ -193,13 +198,16 @@ pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
         refs_by_inner.extend(found);
     }
     let mut missing: Vec<String> = Vec::new();
-    let mut seen_missing: HashSet<String> = HashSet::new();
+    let mut seen_missing: crate::util::FastSet<String> = crate::util::FastSet::default();
     for script in scripts {
-        let Some(refs) = refs_by_inner.get(&script.inner.to_lowercase()) else {
+        let Some(refs) = refs_by_inner.get(crate::util::lowercase_cow(&script.inner).as_ref())
+        else {
             continue;
         };
         for r in refs {
-            if !known.contains(&r.to_lowercase()) && seen_missing.insert(r.clone()) {
+            if !known.contains(crate::util::lowercase_cow(r).as_ref())
+                && seen_missing.insert(r.clone())
+            {
                 missing.push(r.clone());
             }
         }
@@ -454,13 +462,18 @@ fn ident_tokens(source: &str) -> Vec<(usize, usize, &str)> {
 
 /// Identifiers a file defines: bare names (`local x`, `function f`,
 /// top-level `x =`) and members (`function t.f`, `t.f =`).
-fn defined_identifiers(source: &str) -> (Vec<String>, Vec<(String, String)>) {
+fn defined_identifiers<'a>(source: &'a str) -> (Vec<String>, Vec<(String, String)>) {
     let tokens = ident_tokens(source);
     let bytes = source.as_bytes();
     let mut bare: Vec<String> = Vec::new();
     let mut members: Vec<(String, String)> = Vec::new();
-    let mut push_bare = |name: &str| {
-        if !LUA_KEYWORDS.contains(&name) && !bare.iter().any(|b| b == name) {
+    // Dedup sets borrowing the source: linear `contains` over
+    // the output Vecs made this O(n^2) on files defining
+    // thousands of identifiers (completions run per keystroke).
+    let mut bare_seen: crate::util::FastSet<&str> = crate::util::FastSet::default();
+    let mut member_seen: crate::util::FastSet<(&str, &str)> = crate::util::FastSet::default();
+    let mut push_bare = |name: &'a str, bare: &mut Vec<String>| {
+        if !LUA_KEYWORDS.contains(&name) && bare_seen.insert(name) {
             bare.push(name.to_owned());
         }
     };
@@ -490,7 +503,7 @@ fn defined_identifiers(source: &str) -> (Vec<String>, Vec<(String, String)>) {
                     if LUA_KEYWORDS.contains(&tok) {
                         break;
                     }
-                    push_bare(tok);
+                    push_bare(tok, &mut bare);
                     if next_byte(tok_end) == Some(b',') {
                         j += 1;
                     } else {
@@ -515,13 +528,12 @@ fn defined_identifiers(source: &str) -> (Vec<String>, Vec<(String, String)>) {
                     }
                     match member {
                         Some(m) => {
-                            push_bare(first);
-                            let pair = (receiver.to_owned(), m.to_owned());
-                            if !members.contains(&pair) {
-                                members.push(pair);
+                            push_bare(first, &mut bare);
+                            if member_seen.insert((receiver, m)) {
+                                members.push((receiver.to_owned(), m.to_owned()));
                             }
                         }
-                        None => push_bare(first),
+                        None => push_bare(first, &mut bare),
                     }
                 }
             }
@@ -531,12 +543,12 @@ fn defined_identifiers(source: &str) -> (Vec<String>, Vec<(String, String)>) {
                     && bytes.get(end + 1) != Some(&b'=')
                     && matches!(prev_byte(start), None | Some(b'\n'))
                 {
-                    push_bare(name);
+                    push_bare(name, &mut bare);
                 }
                 if prev_byte(start) == Some(b'.')
                     && let Some(&(_, _, receiver)) = idx.checked_sub(1).and_then(|p| tokens.get(p))
                     && next_byte(end) == Some(b'=')
-                    && !members.iter().any(|(r, m)| r == receiver && m == name)
+                    && member_seen.insert((receiver, name))
                 {
                     members.push((receiver.to_owned(), name.to_owned()));
                 }
@@ -602,6 +614,7 @@ fn unknown_receiver_completions(source: &str, receiver: &str, prefix: &str) -> V
         .filter(|m| match_score(m, prefix).is_some())
         .collect();
     member_names.sort_unstable();
+    let member_names_set: crate::util::FastSet<&str> = member_names.iter().copied().collect();
     items.extend(member_names.into_iter().map(|m| Completion {
         insert: m.to_owned(),
         detail: format!("{receiver}.{m} (defined in this file)"),
@@ -610,12 +623,11 @@ fn unknown_receiver_completions(source: &str, receiver: &str, prefix: &str) -> V
         takes_args: true,
     }));
     let ranked = rank_api(crate::lua_api::API_FUNCTIONS.iter(), prefix);
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: crate::util::FastSet<&str> = member_names_set;
     for f in ranked {
-        if seen.contains(&f.name) || items.iter().any(|i| i.insert == f.name) {
+        if !seen.insert(f.name) {
             continue;
         }
-        seen.push(f.name);
         let tables = crate::lua_api::API_FUNCTIONS
             .iter()
             .filter(|g| g.name == f.name)
@@ -635,17 +647,21 @@ fn unknown_receiver_completions(source: &str, receiver: &str, prefix: &str) -> V
 /// then keywords.
 fn bare_completions(source: &str, prefix: &str) -> Vec<Completion> {
     fn group<'a>(
-        names: impl Iterator<Item = (&'a str, String)>,
+        names: impl Iterator<Item = &'a str>,
+        detail: impl Fn(&str) -> String,
         prefix: &str,
         kind: CompletionKind,
         takes_args: bool,
         dedup: bool,
     ) -> Vec<Completion> {
+        // Detail built only for matches: formatting one per
+        // candidate name (thousands of defined identifiers)
+        // before filtering was most of the allocs here.
         let mut items: Vec<Completion> = names
-            .filter(|(n, _)| match_score(n, prefix).is_some())
-            .map(|(n, detail)| Completion {
+            .filter(|n| match_score(n, prefix).is_some())
+            .map(|n| Completion {
                 insert: n.to_owned(),
-                detail,
+                detail: detail(n),
                 summary: String::new(),
                 kind,
                 takes_args,
@@ -660,15 +676,14 @@ fn bare_completions(source: &str, prefix: &str) -> Vec<Completion> {
     let mut items = group(
         crate::lua_api::api_tables()
             .into_iter()
-            .chain(crate::lua_api::STDLIB_TABLES.iter().copied())
-            .map(|t| {
-                let detail = if crate::lua_api::STDLIB_TABLES.contains(&t) {
-                    "Lua standard library".to_owned()
-                } else {
-                    format!("{t}.* — KCD2 Lua API table")
-                };
-                (t, detail)
-            }),
+            .chain(crate::lua_api::STDLIB_TABLES.iter().copied()),
+        |t| {
+            if crate::lua_api::STDLIB_TABLES.contains(&t) {
+                "Lua standard library".to_owned()
+            } else {
+                format!("{t}.* — KCD2 Lua API table")
+            }
+        },
         prefix,
         CompletionKind::Table,
         false,
@@ -676,24 +691,24 @@ fn bare_completions(source: &str, prefix: &str) -> Vec<Completion> {
     );
     let (bare, _) = defined_identifiers(source);
     items.extend(group(
-        bare.iter()
-            .map(|n| (n.as_str(), "defined in this file".to_owned())),
+        bare.iter().map(String::as_str),
+        |_| "defined in this file".to_owned(),
         prefix,
         CompletionKind::Identifier,
         false,
         false,
     ));
     items.extend(group(
-        LUA_GLOBALS
-            .iter()
-            .map(|g| (*g, format!("{g}(...) — Lua standard library"))),
+        LUA_GLOBALS.iter().copied(),
+        |g| format!("{g}(...) — Lua standard library"),
         prefix,
         CompletionKind::Function,
         true,
         false,
     ));
     items.extend(group(
-        LUA_KEYWORDS.iter().map(|k| (*k, "Lua keyword".to_owned())),
+        LUA_KEYWORDS.iter().copied(),
+        |_| "Lua keyword".to_owned(),
         prefix,
         CompletionKind::Keyword,
         false,

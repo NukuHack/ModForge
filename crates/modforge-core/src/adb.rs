@@ -247,10 +247,14 @@ fn take_attr(attrs: &mut Vec<(String, String)>, name: &str) -> Option<String> {
     Some(attrs.remove(pos).1)
 }
 
+// Test-only since the Fragment accessors using these were
+// removed as dead API; the parse assertions still use them.
+#[cfg(test)]
 fn parse_number(raw: Option<&str>) -> Option<f64> {
     raw.and_then(|v| v.trim().parse().ok())
 }
 
+#[cfg(test)]
 fn split_tags(raw: Option<&str>) -> Vec<&str> {
     raw.map_or_else(Vec::new, |tags| {
         tags.split('+').filter(|t| !t.is_empty()).collect()
@@ -389,23 +393,6 @@ impl FragmentGroup {
             FragmentGroupChild::Fragment(fragment) => Some(fragment),
             FragmentGroupChild::Unknown(_) => None,
         })
-    }
-}
-
-impl Fragment {
-    #[must_use]
-    pub fn blend_out_duration_secs(&self) -> Option<f64> {
-        parse_number(self.blend_out_duration.as_deref())
-    }
-    /// `Tags` split on `+`.
-    #[must_use]
-    pub fn tag_list(&self) -> Vec<&str> {
-        split_tags(self.tags.as_deref())
-    }
-    /// `FragTags` split on `+`.
-    #[must_use]
-    pub fn frag_tag_list(&self) -> Vec<&str> {
-        split_tags(self.frag_tags.as_deref())
     }
 }
 
@@ -1714,11 +1701,12 @@ impl CollectedAdb {
     /// `source:inner`, or just `inner` for loose files.
     #[must_use]
     pub fn location(&self) -> String {
-        if self.source.is_empty() {
-            self.inner.clone()
-        } else {
-            format!("{}:{}", self.source, self.inner)
-        }
+        crate::util::source_location(&self.source, &self.inner)
+    }
+    /// Whether `location` equals [`Self::location`], alloc-free.
+    #[must_use]
+    pub fn location_eq(&self, location: &str) -> bool {
+        crate::util::source_location_eq(&self.source, &self.inner, location)
     }
 }
 
@@ -1726,18 +1714,13 @@ impl CollectedAdb {
 /// entry): clone/save-as of an unedited database writes
 /// these verbatim instead of reserializing the model.
 pub fn read_collected_adb(entry: &CollectedAdb) -> crate::error::Result<Vec<u8>> {
-    if let Some(path) = &entry.loose {
-        return Ok(std::fs::read(path)?);
-    }
-    if let Some(pak) = &entry.pak
-        && let Some(data) = crate::pak::read_entry(pak, &entry.inner)?
-    {
-        return Ok(data);
-    }
-    Err(crate::error::Error::msg(format!(
-        "{} not readable (missing or over the size cap)",
-        entry.location()
-    )))
+    crate::pak::read_collected_bytes(entry.loose.as_deref(), entry.pak.as_deref(), &entry.inner)?
+        .ok_or_else(|| {
+            crate::error::Error::msg(format!(
+                "{} not readable (missing or over the size cap)",
+                entry.location()
+            ))
+        })
 }
 
 fn is_adb(name: &str) -> bool {
@@ -1877,9 +1860,18 @@ mod tests {
             fragment.guid.as_deref(),
             Some("1240edb0-1bc5-4cd8-9ba1-83b108d2ab3a")
         );
-        assert_eq!(fragment.tag_list(), ["run", "Scope_Looking"]);
-        assert_eq!(fragment.frag_tag_list(), ["doorTypeRight", "left"]);
-        assert_eq!(fragment.blend_out_duration_secs(), Some(0.2));
+        assert_eq!(
+            split_tags(fragment.tags.as_deref()),
+            ["run", "Scope_Looking"]
+        );
+        assert_eq!(
+            split_tags(fragment.frag_tags.as_deref()),
+            ["doorTypeRight", "left"]
+        );
+        assert_eq!(
+            parse_number(fragment.blend_out_duration.as_deref()),
+            Some(0.2)
+        );
         assert_eq!(fragment.layers.len(), 4);
         assert!(matches!(fragment.layers[3], Layer::Unknown(_)));
 

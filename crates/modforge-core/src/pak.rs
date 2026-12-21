@@ -816,6 +816,24 @@ pub fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// A collected Browser-kind row: display source + inner path,
 /// the two fields every kind sorts and searches by.
+/// Raw bytes behind a collected entry: loose read, else the
+/// pak entry; `None` when neither exists / the entry is
+/// missing (callers phrase their own not-readable error).
+/// The one home for the adb/material/audio/files copies.
+pub fn read_collected_bytes(
+    loose: Option<&Path>,
+    pak: Option<&Path>,
+    inner: &str,
+) -> Result<Option<Vec<u8>>> {
+    if let Some(path) = loose {
+        return Ok(Some(std::fs::read(path)?));
+    }
+    match pak {
+        Some(pak) => read_entry(pak, inner),
+        None => Ok(None),
+    }
+}
+
 pub trait Collected {
     fn source(&self) -> &str;
     fn inner(&self) -> &str;

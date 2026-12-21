@@ -170,16 +170,19 @@ impl MaterialFile {
         })
     }
 
-    /// Root + sub-materials, root first.
-    #[must_use]
-    pub fn materials(&self) -> Vec<&Material> {
-        let mut out = vec![&self.root];
-        for child in &self.root.children {
-            if let MaterialChild::SubMaterials(sub) = child {
-                out.extend(sub.materials());
-            }
-        }
-        out
+    /// Root + sub-materials, root first. Iterator, not a Vec:
+    /// the detail pane walks this every frame.
+    pub fn materials(&self) -> impl Iterator<Item = &Material> {
+        std::iter::once(&self.root).chain(
+            self.root
+                .children
+                .iter()
+                .filter_map(|child| match child {
+                    MaterialChild::SubMaterials(sub) => Some(sub),
+                    _ => None,
+                })
+                .flat_map(SubMaterials::materials),
+        )
     }
 
     /// The `index`-th material (0 = root) across every
@@ -204,7 +207,7 @@ impl MaterialFile {
     /// Material count including sub-materials.
     #[must_use]
     pub fn material_count(&self) -> usize {
-        self.materials().len()
+        self.materials().count()
     }
 
     /// Every texture file referenced, in file order.
@@ -273,14 +276,6 @@ impl Material {
         self.children.iter().flat_map(|child| match child {
             MaterialChild::Textures(textures) => textures.textures.iter(),
             _ => [].iter(),
-        })
-    }
-    /// `<PublicParams>` attributes, if present.
-    #[must_use]
-    pub fn public_params(&self) -> Option<&[(String, String)]> {
-        self.children.iter().find_map(|child| match child {
-            MaterialChild::PublicParams(attrs) => Some(attrs.as_slice()),
-            _ => None,
         })
     }
 }
@@ -1156,29 +1151,25 @@ impl crate::pak::Collected for CollectedMaterial {
 /// verbatim instead of reserializing the model (comments and
 /// layout survive), like `adb::read_collected_adb`.
 pub fn read_collected_material(entry: &CollectedMaterial) -> crate::error::Result<Vec<u8>> {
-    if let Some(path) = &entry.loose {
-        return Ok(std::fs::read(path)?);
-    }
-    if let Some(pak) = &entry.pak
-        && let Some(data) = crate::pak::read_entry(pak, &entry.inner)?
-    {
-        return Ok(data);
-    }
-    Err(crate::error::Error::msg(format!(
-        "{} not readable (missing or over the size cap)",
-        entry.location()
-    )))
+    crate::pak::read_collected_bytes(entry.loose.as_deref(), entry.pak.as_deref(), &entry.inner)?
+        .ok_or_else(|| {
+            crate::error::Error::msg(format!(
+                "{} not readable (missing or over the size cap)",
+                entry.location()
+            ))
+        })
 }
 
 impl CollectedMaterial {
     /// `source:inner`, or just `inner` for loose files.
     #[must_use]
     pub fn location(&self) -> String {
-        if self.source.is_empty() {
-            self.inner.clone()
-        } else {
-            format!("{}:{}", self.source, self.inner)
-        }
+        crate::util::source_location(&self.source, &self.inner)
+    }
+    /// Whether `location` equals [`Self::location`], alloc-free.
+    #[must_use]
+    pub fn location_eq(&self, location: &str) -> bool {
+        crate::util::source_location_eq(&self.source, &self.inner, location)
     }
 }
 
@@ -1285,7 +1276,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            file.root.public_params().map(<[(String, String)]>::len),
+            file.root.children.iter().find_map(|child| match child {
+                MaterialChild::PublicParams(attrs) => Some(attrs.len()),
+                _ => None,
+            }),
             Some(2)
         );
         assert!(file.novel_shapes().is_empty(), "{:?}", file.novel_shapes());
@@ -1294,7 +1288,10 @@ mod tests {
         let multi = MaterialFile::parse_str(MULTI).unwrap();
         assert!(!multi.has_declaration);
         assert_eq!(multi.material_count(), 2);
-        assert_eq!(multi.materials()[1].name(), Some("id_01"));
+        assert_eq!(
+            multi.materials().nth(1).and_then(Material::name),
+            Some("id_01")
+        );
         assert_eq!(MaterialFile::parse_str(&multi.serialize()), Some(multi));
     }
 

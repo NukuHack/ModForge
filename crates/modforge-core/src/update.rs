@@ -88,14 +88,17 @@ pub fn ensure_crypto_provider() {
 #[cfg(not(feature = "update-check"))]
 pub const fn ensure_crypto_provider() {}
 
+/// The one plain-text GET (update check + workshop titles):
+/// UA, 10 s global timeout, 200-only, body as text.
 #[cfg(feature = "update-check")]
 #[must_use]
-pub fn fetch_latest() -> Option<Release> {
+pub(crate) fn get_text(url: &str, accept: Option<&str>) -> Option<String> {
     ensure_crypto_provider();
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let mut resp = ureq::get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "ModForge")
+    let mut req = ureq::get(url).header("User-Agent", "ModForge");
+    if let Some(accept) = accept {
+        req = req.header("Accept", accept);
+    }
+    let mut resp = req
         .config()
         .timeout_global(Some(std::time::Duration::from_secs(10)))
         .build()
@@ -104,8 +107,14 @@ pub fn fetch_latest() -> Option<Release> {
     if resp.status().as_u16() != 200 {
         return None;
     }
-    let body = resp.body_mut().read_to_string().ok()?;
-    parse_github_release(&body)
+    resp.body_mut().read_to_string().ok()
+}
+
+#[cfg(feature = "update-check")]
+#[must_use]
+pub fn fetch_latest() -> Option<Release> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    parse_github_release(&get_text(&url, Some("application/vnd.github+json"))?)
 }
 
 /// Built without the `update-check` feature: never any network call.

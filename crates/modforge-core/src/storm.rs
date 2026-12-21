@@ -113,7 +113,7 @@ impl Storm {
                             tag: task.tag.clone(),
                             attrs: task.attrs.clone(),
                             // Non-source children ride along verbatim;
-                            // expand_task re-emits them after the sources.
+                            // render_task re-emits them after the sources.
                             children: task
                                 .children
                                 .iter()
@@ -175,79 +175,12 @@ impl Storm {
         storm
     }
 
-    #[must_use]
-    pub fn to_node(&self) -> XmlNode {
-        let mut root = XmlNode::new("storm");
-        if let Some(cat) = &self.category {
-            root.set_attr("category", cat.clone());
-        }
-        for (name, value) in &self.extra.attrs {
-            if name != "category" {
-                root.set_attr(name, value.clone());
-            }
-        }
-        // A section is emitted when it has modelled or preserved
-        // children; preserved extras ride after the modelled ones.
-        let mut push_section = |tag: &str, children: Vec<XmlNode>, extra: &[XmlNode]| {
-            if !children.is_empty() || !extra.is_empty() {
-                let mut section = XmlNode::new(tag);
-                section.children = children;
-                section.children.extend(extra.iter().cloned());
-                root.children.push(section);
-            }
-        };
-        push_section(
-            "common",
-            self.common_sources
-                .iter()
-                .map(|src| {
-                    let mut n = XmlNode::new("source");
-                    n.set_attr("path", src.clone());
-                    n
-                })
-                .collect(),
-            &self.extra.common,
-        );
-        push_section(
-            "tasks",
-            self.tasks.iter().map(expand_task).collect(),
-            &self.extra.tasks,
-        );
-        push_section("customSelectors", self.custom_selectors.clone(), &[]);
-        push_section("customOperations", self.custom_operations.clone(), &[]);
-        push_section(
-            "rules",
-            self.rules
-                .iter()
-                .map(|rule| {
-                    let mut selectors = XmlNode::new("selectors");
-                    selectors.children.clone_from(&rule.selectors);
-                    let mut operations = XmlNode::new("operations");
-                    operations.children.clone_from(&rule.operations);
-                    let mut children = Vec::with_capacity(2 + rule.extra.len());
-                    children.push(selectors);
-                    children.push(operations);
-                    children.extend(rule.extra.iter().cloned());
-                    XmlNode {
-                        tag: "rule".to_owned(),
-                        attrs: rule.attrs.clone(),
-                        children,
-                        text: String::new(),
-                    }
-                })
-                .collect(),
-            &self.extra.rules,
-        );
-        root.children.extend(self.extra.sections.iter().cloned());
-        root
-    }
-
     /// Document body without XML header/DOCTYPE (export adds those).
     #[must_use]
     pub fn serialize(&self) -> String {
-        // Render directly (no to_xml_node deep clone of every
-        // rule); mirrors to_xml_node's section order, empty
-        // section skipping and set_attr semantics exactly.
+        // Render directly, no intermediate XML tree deep-cloning
+        // every rule; sections emit only when they have modelled
+        // or preserved children, extras after the modelled ones.
         let mut out = String::new();
         let mut root_attrs: Vec<(&str, &str)> = Vec::new();
         if let Some(category) = &self.category {
@@ -356,7 +289,7 @@ impl Storm {
 }
 
 /// One task with its `sources` attribute expanded into
-/// `<source path>` children first (see `expand_task`).
+/// `<source path>` children first, then preserved children.
 fn render_task(w: &mut crate::xml::XmlWriter<'_>, task: &XmlNode, depth: usize) {
     let sources = task.attr("sources").map(str::to_owned);
     let tag = if task.tag.is_empty() {
@@ -386,28 +319,6 @@ fn render_task(w: &mut crate::xml::XmlWriter<'_>, task: &XmlNode, depth: usize) 
             w.nodes(&task.children, depth + 1);
         },
     );
-}
-
-fn expand_task(task: &XmlNode) -> XmlNode {
-    let mut node = XmlNode::new(if task.tag.is_empty() {
-        "task".to_owned()
-    } else {
-        task.tag.clone()
-    });
-    for (name, value) in &task.attrs {
-        if name == "sources" {
-            for src in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                let mut n = XmlNode::new("source");
-                n.set_attr("path", src.to_owned());
-                node.children.push(n);
-            }
-        } else if !name.starts_with('_') {
-            node.attrs.push((name.clone(), value.clone()));
-        }
-    }
-    // Preserved non-source children (see from_root).
-    node.children.extend(task.children.iter().cloned());
-    node
 }
 
 #[cfg(test)]

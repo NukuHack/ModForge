@@ -342,18 +342,13 @@ pub fn resolve_lang_file(root: &Path, lang: Language, key: &str) -> ContainingFi
     };
     // Same priority as the load merge, so the file shown is
     // the file the displayed value came from.
-    fn rank(name: &str) -> u8 {
-        let file = name.rsplit('/').next().unwrap_or(name).to_lowercase();
-        if file.starts_with("text__") {
-            0
-        } else if file.contains("_xml__") {
-            1
-        } else {
-            2
-        }
-    }
     let mut sorted: Vec<&crate::pak::PakEntry> = entries.iter().collect();
-    sorted.sort_by(|a, b| (rank(&a.name), &a.name).cmp(&(rank(&b.name), &b.name)));
+    sorted.sort_by_cached_key(|e| {
+        (
+            crate::localization::table_file_rank(&e.name),
+            e.name.as_str(),
+        )
+    });
     for entry in sorted {
         if crate::localization::parse_table(&entry.data).contains_key(key) {
             let source = pak.file_name().map_or_else(
