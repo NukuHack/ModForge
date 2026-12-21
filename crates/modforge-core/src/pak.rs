@@ -1472,7 +1472,7 @@ mod tests {
         std::fs::write(&pak, &bytes).unwrap();
         // Strict read fails whole-pak; partial keeps a.txt and
         // names the corrupt entry.
-        assert!(read_entries_filtered(&pak, |_| true).is_err());
+        read_entries_filtered(&pak, |_| true).unwrap_err();
         let (kept, failures) = read_entries_filtered_partial(&pak, |_| true, |_| None).unwrap();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].name, "a.txt");

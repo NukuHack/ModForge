@@ -59,22 +59,20 @@ fn stem(p: &Path) -> String {
         .map_or_else(|| "texture".into(), |s| s.to_string_lossy().into_owned())
 }
 
-fn write_all<F: FnOnce(&mut TiffEncoder<&mut Cursor<Vec<u8>>>) -> Result<()>>(
-    path: &Path,
+fn encode_tiff<F: FnOnce(&mut TiffEncoder<&mut Cursor<Vec<u8>>>) -> Result<()>>(
     f: F,
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     // Encode in memory, then atomic write: a disk-full error is
     // reported instead of leaving a truncated TIFF (BufWriter drop
     // swallows it). `&mut Cursor` is already Write + Seek, so the
     // encoder borrows the buffer and hands it back on drop — no
     // Rc<RefCell<..>> needed to recover it.
     let mut cursor = Cursor::new(Vec::new());
-    let mut enc = TiffEncoder::new(&mut cursor)?;
-    f(&mut enc)?;
-    write_atomic(path, cursor.get_ref())
+    f(&mut TiffEncoder::new(&mut cursor)?)?;
+    Ok(cursor.into_inner())
 }
 
-fn write_png<P>(path: &Path, w: u32, h: u32, pixels: &[P::Subpixel]) -> Result<()>
+fn encode_png<P>(w: u32, h: u32, pixels: &[P::Subpixel]) -> Result<Vec<u8>>
 where
     P: image::PixelWithColorType,
     P::Subpixel: image::Primitive,
@@ -85,17 +83,17 @@ where
     let mut buf = Cursor::new(Vec::new());
     img.write_to(&mut buf, image::ImageFormat::Png)
         .map_err(|e| TexError::msg(e.to_string()))?;
-    write_atomic(path, buf.get_ref())
+    Ok(buf.into_inner())
 }
 
 /// Float normal data as 16-bit PNG (PNG has no float; 16-bit keeps the
 /// packed values precise enough to import back).
-fn write_png_rgba_f32(path: &Path, w: u32, h: u32, pixels: &[f32]) -> Result<()> {
+fn encode_png_rgba_f32(w: u32, h: u32, pixels: &[f32]) -> Result<Vec<u8>> {
     let px16: Vec<u16> = pixels
         .iter()
         .map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
         .collect();
-    write_png::<image::Rgba<u16>>(path, w, h, &px16)
+    encode_png::<image::Rgba<u16>>(w, h, &px16)
 }
 
 /// Folder outputs land in: the explicit dir, a single file's parent,
@@ -162,7 +160,11 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             "output must be a folder to separate the gloss map",
         ));
     }
-    let mut written = Vec::new();
+    // Every output is encoded in memory first and written
+    // only once all of them succeeded: a decode/encode
+    // failure used to leave the raw DDS / gloss file behind
+    // as a partial conversion.
+    let mut outputs: Vec<(PathBuf, Vec<u8>)> = Vec::new();
 
     // raw DDS
     let mut raw_overwrote_base = false;
@@ -176,10 +178,8 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         }
         let mut bytes = Vec::with_capacity(148 + tex.color.data.len());
         tex.color.write(&mut bytes)?;
-        // atomic: a crash can never leave a half-written base texture
-        write_atomic(&target, &bytes)?;
         raw_overwrote_base = same_path(&target, input);
-        written.push(target);
+        outputs.push((target, bytes));
     }
 
     // decode colour
@@ -204,13 +204,11 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     // separate gloss
     if let (Some(a8), true) = (&alpha8, opts.separate_gloss) {
         let p = dir.join(format!("{name}_alpha.{}", opts.format.extension()));
-        match opts.format {
-            ImageFormat::Tiff => {
-                write_all(&p, |e| Ok(e.write_image::<colortype::Gray8>(w, h, a8)?))?;
-            }
-            ImageFormat::Png => write_png::<image::Luma<u8>>(&p, w, h, a8)?,
-        }
-        written.push(p);
+        let bytes = match opts.format {
+            ImageFormat::Tiff => encode_tiff(|e| Ok(e.write_image::<colortype::Gray8>(w, h, a8)?))?,
+            ImageFormat::Png => encode_png::<image::Luma<u8>>(w, h, a8)?,
+        };
+        outputs.push((p, bytes));
     }
     let merge_alpha = if opts.separate_gloss {
         None
@@ -235,12 +233,13 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
                 px[3] = f32::from(*v) / 255.0;
             }
         }
-        match opts.format {
-            ImageFormat::Tiff => write_all(&out_path, |e| {
-                Ok(e.write_image::<colortype::RGBA32Float>(w, h, &px)?)
-            })?,
-            ImageFormat::Png => write_png_rgba_f32(&out_path, w, h, &px)?,
-        }
+        let bytes = match opts.format {
+            ImageFormat::Tiff => {
+                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA32Float>(w, h, &px)?))?
+            }
+            ImageFormat::Png => encode_png_rgba_f32(w, h, &px)?,
+        };
+        outputs.push((out_path, bytes));
     } else {
         let mut img = crate::tex::codec::decode_dds_obj(&tex.color)?;
         if let Some(a) = merge_alpha {
@@ -248,14 +247,22 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
                 px[3] = *v;
             }
         }
-        match opts.format {
-            ImageFormat::Tiff => write_all(&out_path, |e| {
-                Ok(e.write_image::<colortype::RGBA8>(w, h, &img.pixels)?)
-            })?,
-            ImageFormat::Png => write_png::<image::Rgba<u8>>(&out_path, w, h, &img.pixels)?,
-        }
+        let bytes = match opts.format {
+            ImageFormat::Tiff => {
+                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA8>(w, h, &img.pixels)?))?
+            }
+            ImageFormat::Png => encode_png::<image::Rgba<u8>>(w, h, &img.pixels)?,
+        };
+        outputs.push((out_path, bytes));
     }
-    written.push(out_path);
+
+    // All encodes succeeded: write (each atomic, so a crash
+    // can never leave a half-written file).
+    let mut written = Vec::with_capacity(outputs.len());
+    for (path, bytes) in &outputs {
+        write_atomic(path, bytes)?;
+        written.push(path.clone());
+    }
 
     // cleanup only after everything succeeded
     if opts.delete_sources {
@@ -299,8 +306,9 @@ fn collect_matching(dir: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Res
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
-            // never follow symlinked dirs: cycles and outside files
-            if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            // Never follow symlinked dirs (cycles); a
+            // symlinked file is a real input, not skipped.
+            if entry.file_type().is_ok_and(|t| t.is_symlink()) && path.is_dir() {
                 continue;
             }
             if path.is_dir() {
@@ -703,6 +711,21 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             "output file is the input image; refusing to overwrite it",
         ));
     }
+    // Encode the alpha companion before writing anything:
+    // its failure used to leave the main texture (and stale
+    // parts already removed) as a partial import.
+    let alpha_dds = alpha_plane
+        .map(|plane| {
+            let rgba: Vec<u8> = plane.iter().flat_map(|v| [*v, *v, *v, 255]).collect();
+            let alpha_target = if w < 4 || h < 4 {
+                Target::Rgba8
+            } else {
+                Target::Bc4
+            };
+            encode_dds(&rgba, w, h, alpha_target, true)
+        })
+        .transpose()?;
+
     std::fs::create_dir_all(&dir)?;
 
     let mut written = Vec::new();
@@ -716,14 +739,7 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         written.extend(write_split_dds(&encoded, &base, false)?);
     }
 
-    if let Some(plane) = alpha_plane {
-        let rgba: Vec<u8> = plane.iter().flat_map(|v| [*v, *v, *v, 255]).collect();
-        let alpha_target = if w < 4 || h < 4 {
-            Target::Rgba8
-        } else {
-            Target::Bc4
-        };
-        let alpha_dds = encode_dds(&rgba, w, h, alpha_target, true)?;
+    if let Some(alpha_dds) = alpha_dds {
         if opts.save_raw_dds {
             let p = suffixed(&base, ".a");
             write_atomic(&p, &alpha_dds[4.min(alpha_dds.len())..])?;
