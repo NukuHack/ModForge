@@ -737,6 +737,28 @@ and *sum-by* (text files combined into one with a header and a section
 per mod, binary falls back to keep-all — documentation form, the game
 won't parse it). Identical files dedupe under every strategy, and the
 provenance file records the strategy and original→merged mapping.
+Any XML shipped by several mods merges in detail the same
+way (not only known table shapes): elements keyed by
+guid/id/name attributes (positional otherwise), attributes
+and text three-way against vanilla — a mod extending a file
+(e.g. extra `InventoryPresets` presets/items) and another
+shortening it (removing presets) both auto-take where they
+don't collide, distinct changes to the same element or
+attribute conflict per entry, and unparseable XML falls back
+to the whole-file pick with a warning. Lua merges per diff
+hunk against vanilla: non-overlapping hunks from several
+mods auto-merge, overlapping distinct hunks conflict; without
+a vanilla copy Lua stays a whole-file pick. Every file
+conflict and detailed diff has a collapse button at the end
+of its filename line and a collapsible **Edit merged result**
+editor (collapsed by default): write the merged file
+yourself — Lua glue code, hand-combined XML — and it ships
+exactly as written, with Lua/XML validation shown live and
+broken text warned about at build, never silently. Manual
+text is keyed by file path and survives re-analyze/reorder
+(mod-index picks do not). The merged mod's name/id fields
+only reset to defaults when they lose focus empty — deleting
+the text while typing never fights you.
 The merge form's manifest fields (name, id, author, version,
 description) are editable before merging; empty author/version/
 description keep the defaults (config user name, `1.0`, an auto

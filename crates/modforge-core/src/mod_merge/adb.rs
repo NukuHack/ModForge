@@ -1042,6 +1042,7 @@ pub(super) fn merge_adb<S: std::hash::BuildHasher>(
         deletions: ctx.deletions,
         agreed: ctx.agreed,
         identical_to_vanilla: vanilla.is_some_and(|v| *v == out),
+        preview: None,
     };
     (out, n_groups, n_fragments, n_blends, diff)
 }

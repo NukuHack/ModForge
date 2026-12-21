@@ -33,6 +33,10 @@ pub enum ConflictKey {
     /// smart .adb merge: "dest|subkey" (fragment GUID, blend
     /// key, attribute name, …)
     Adb(String),
+    /// detailed XML merge: "dest|element/path[@attr]"
+    Xml(String),
+    /// detailed Lua merge: "dest|hunkN"
+    Lua(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +49,8 @@ pub enum ConflictKind {
     DuplicateId,
     File,
     Adb,
+    Xml,
+    Lua,
 }
 
 impl ConflictKind {
@@ -59,6 +65,8 @@ impl ConflictKind {
             ConflictKind::DuplicateId => "Duplicate id",
             ConflictKind::File => "File",
             ConflictKind::Adb => "Animation DB",
+            ConflictKind::Xml => "XML",
+            ConflictKind::Lua => "Lua",
         }
     }
 }
@@ -94,6 +102,8 @@ impl Conflict {
             ConflictKey::DuplicateId(_) => ConflictKind::DuplicateId,
             ConflictKey::File(_) => ConflictKind::File,
             ConflictKey::Adb(_) => ConflictKind::Adb,
+            ConflictKey::Xml(_) => ConflictKind::Xml,
+            ConflictKey::Lua(_) => ConflictKind::Lua,
         }
     }
 }
@@ -209,6 +219,19 @@ pub struct AdbFileDiff {
     /// Merged result equals vanilla: the merged mod would do
     /// nothing for this file.
     pub identical_to_vanilla: bool,
+    /// Merged-result text preview (XML/Lua detailed merge):
+    /// seeds the manual editor. `None` for `.adb`.
+    pub preview: Option<String>,
+}
+
+/// Text variants of one file conflict, for the manual
+/// merged-result editor seed. Only single-part text files.
+#[derive(Debug, Clone)]
+pub struct FileText {
+    /// ConflictKey::File payload (lowercased dest).
+    pub key: String,
+    pub dest: String,
+    pub variants: Vec<(usize, String)>,
 }
 
 impl AdbFileDiff {
@@ -391,6 +414,12 @@ pub struct ModMergePlan {
     pub conflicts: Vec<Conflict>,
     /// Side-by-side 3-way diffs for smart-merged `.adb` files.
     pub adb_diffs: Vec<AdbFileDiff>,
+    /// Detailed XML merges (same diff shape as `.adb`).
+    pub xml_diffs: Vec<AdbFileDiff>,
+    /// Detailed Lua merges (same diff shape as `.adb`).
+    pub lua_diffs: Vec<AdbFileDiff>,
+    /// Text variants for the manual merged-result editor.
+    pub file_texts: Vec<FileText>,
     pub warnings: Vec<String>,
     pub stats: MergeStats,
 }
@@ -421,6 +450,9 @@ pub struct MergeOutput {
 struct Run {
     conflicts: Vec<Conflict>,
     adb_diffs: Vec<AdbFileDiff>,
+    xml_diffs: Vec<AdbFileDiff>,
+    lua_diffs: Vec<AdbFileDiff>,
+    file_texts: Vec<FileText>,
     warnings: Vec<String>,
     errors: Vec<String>,
     stats: MergeStats,
@@ -1600,6 +1632,42 @@ impl LooseUnit<'_> {
 /// dest names keep-all must not reuse, the vanilla `.adb` cache
 /// (game paks are not rescanned for every unit) and the strategy
 /// collision counters the summary warnings report.
+/// Vanilla (base-game) bytes for a merged destination:
+/// loose under `<game>/Data/` first, then game paks
+/// (Tables/anim-named first). `None` = no vanilla copy.
+fn vanilla_file_bytes(game_dir: &str, dest_s: &str) -> Option<Vec<u8>> {
+    if game_dir.trim().is_empty() {
+        return None;
+    }
+    let inner = dest_s
+        .strip_prefix("Data/")
+        .or_else(|| dest_s.strip_prefix("data/"))?;
+    let data = crate::paths::data_dir(game_dir);
+    if let Ok(bytes) = std::fs::read(data.join(inner)) {
+        return Some(bytes);
+    }
+    let mut paks: Vec<PathBuf> = std::fs::read_dir(&data)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")))
+        .collect();
+    paks.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().to_ascii_lowercase());
+        (
+            !(name.contains("table") || name.contains("anim") || name.contains("script")),
+            name,
+        )
+    });
+    for pak in paks {
+        if let Ok(Some(bytes)) = crate::pak::read_entry(&pak, inner) {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
 struct LooseMerge<'a, S: std::hash::BuildHasher> {
     mods: &'a [&'a ModData],
     game_dir: &'a str,
@@ -1671,7 +1739,36 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             emit_parts(r, copies, parts, None);
             return;
         }
+        // Manual merged-result text (the merge editor):
+        // exactly what the user wrote, validated loudly.
+        if let Some(Choice::Custom(text)) = self.choices.get(&ckey) {
+            let dest_s = &unit.dest_s;
+            if crate::util::ends_with_ignore_case(dest_s, ".xml")
+                && crate::xml::parse(text.as_bytes()).is_none()
+            {
+                r.warnings.push(format!(
+                    "Manual merged text for {dest_s} does not parse as XML; it ships exactly as written."
+                ));
+            }
+            if crate::util::ends_with_ignore_case(dest_s, ".lua") {
+                for problem in crate::lua::syntax_problems(text) {
+                    r.warnings.push(format!(
+                        "Manual merged text for {dest_s}: Lua {problem}; it ships exactly as written."
+                    ));
+                }
+            }
+            r.loose_notes.push(format!("manual merged text: {dest_s}"));
+            count_file(&mut r.stats, &unit.base_dest);
+            copies.push(LooseCopy::generated(
+                unit.base_dest.clone(),
+                text.clone().into_bytes(),
+            ));
+            return;
+        }
         if self.try_smart_adb_merge(r, copies, &unit, strategy) {
+            return;
+        }
+        if self.try_detail_merge(r, copies, &unit, strategy) {
             return;
         }
         self.apply_strategy(r, copies, &unit, ckey, strategy);
@@ -1715,6 +1812,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                     deletions: Vec::new(),
                     agreed: db.fragment_count(),
                     identical_to_vanilla: true,
+                    preview: None,
                 });
             }
         }
@@ -1806,6 +1904,110 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             unit.base_dest.clone(),
             merged.serialize().into_bytes(),
         ));
+        true
+    }
+
+    /// Detailed XML/Lua merge (manual strategy only, like
+    /// `.adb`): per-element/hunk three-way against vanilla.
+    /// Unparseable input falls back to the file conflict
+    /// below with a warning. Also records text variants for
+    /// the manual editor seed either way.
+    fn try_detail_merge(
+        &self,
+        r: &mut Run,
+        copies: &mut Vec<LooseCopy>,
+        unit: &LooseUnit<'_>,
+        strategy: LooseStrategy,
+    ) -> bool {
+        let dest_s = &unit.dest_s;
+        let is_xml = crate::util::ends_with_ignore_case(dest_s, ".xml");
+        let is_lua = crate::util::ends_with_ignore_case(dest_s, ".lua");
+        if strategy != LooseStrategy::Manual
+            || !(is_xml || is_lua)
+            || !unit.groups.iter().all(|g| g.1[0].1.len() == 1)
+        {
+            return false;
+        }
+        let variants: Option<Vec<(usize, Vec<u8>)>> = unit
+            .groups
+            .iter()
+            .map(|g| {
+                let (mi, parts) = g.1[0];
+                parts[0].1.read().map(|bytes| (*mi, bytes))
+            })
+            .collect();
+        let Some(variants) = variants else {
+            return false;
+        };
+        // Manual-editor seeds: every distinct text variant.
+        let texts: Vec<(usize, String)> = variants
+            .iter()
+            .filter_map(|(mi, bytes)| {
+                std::str::from_utf8(bytes)
+                    .ok()
+                    .map(|text| (*mi, text.to_owned()))
+            })
+            .collect();
+        if texts.len() == variants.len() {
+            r.file_texts.push(FileText {
+                key: unit.key.to_owned(),
+                dest: dest_s.clone(),
+                variants: texts,
+            });
+        }
+        let vanilla = vanilla_file_bytes(self.game_dir, dest_s);
+        let merged = if is_xml {
+            merge_xml(
+                unit.key,
+                dest_s,
+                &variants,
+                vanilla.as_deref(),
+                self.choices,
+                &mut r.conflicts,
+            )
+        } else {
+            merge_lua(
+                unit.key,
+                dest_s,
+                &variants,
+                vanilla.as_deref(),
+                self.choices,
+                &mut r.conflicts,
+            )
+        };
+        let Some(merged) = merged else {
+            r.warnings.push(format!(
+                "{dest_s} could not be merged in detail ({}), so it merges as a whole file instead.",
+                if is_xml {
+                    "unparseable XML or differing root element"
+                } else {
+                    "no vanilla copy to diff against, or too large"
+                }
+            ));
+            return false;
+        };
+        let (auto, conflicted) = (merged.diff.auto_count(), merged.diff.conflict_count());
+        if merged.diff.identical_to_vanilla {
+            r.warnings.push(format!(
+                "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
+            ));
+        }
+        r.loose_notes.push(format!(
+            "{} detailed merge: {dest_s} <- {} ({auto} auto-merged vs vanilla, {conflicted} conflict(s))",
+            if is_xml { "xml" } else { "lua" },
+            variants
+                .iter()
+                .map(|(mi, _)| self.mods[*mi].id.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ));
+        if is_xml {
+            r.xml_diffs.push(merged.diff);
+        } else {
+            r.lua_diffs.push(merged.diff);
+        }
+        count_file(&mut r.stats, &unit.base_dest);
+        copies.push(LooseCopy::generated(unit.base_dest.clone(), merged.merged));
         true
     }
 
@@ -2009,8 +2211,10 @@ fn unique_keep_all_base(
 }
 
 mod adb;
+mod detail;
 
 use adb::{merge_adb, vanilla_adb};
+use detail::{merge_lua, merge_xml};
 
 fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
     let names: Vec<String> = mods.iter().map(|m| mod_label(m)).collect();
@@ -2110,6 +2314,9 @@ pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> Mod
     ModMergePlan {
         conflicts: r.conflicts,
         adb_diffs: r.adb_diffs,
+        xml_diffs: r.xml_diffs,
+        lua_diffs: r.lua_diffs,
+        file_texts: r.file_texts,
         warnings,
         stats: r.stats,
     }

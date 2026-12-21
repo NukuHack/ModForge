@@ -29,6 +29,7 @@ fn diff(entries: Vec<AdbEntryDiff>) -> AdbFileDiff {
         deletions: Vec::new(),
         agreed: 0,
         identical_to_vanilla: false,
+        preview: None,
     }
 }
 
@@ -106,10 +107,10 @@ fn conflict_hunk_height_grows_with_candidates() {
         editable: false,
     };
     let labels = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
-    let one = conflict_hunk_height(&mk(1, "1 KB"), &labels, 900.0);
-    let three = conflict_hunk_height(&mk(3, "1 KB"), &labels, 900.0);
+    let one = conflict_hunk_height(&mk(1, "1 KB"), &labels, 900.0, false, false);
+    let three = conflict_hunk_height(&mk(3, "1 KB"), &labels, 900.0, false, false);
     assert!(three > one + 40.0, "{three} vs {one}");
-    let long = conflict_hunk_height(&mk(1, &"x".repeat(600)), &labels, 900.0);
+    let long = conflict_hunk_height(&mk(1, &"x".repeat(600)), &labels, 900.0, false, false);
     assert!(long > one + 40.0, "{long} vs {one}");
     assert!(
         pak_conflict_height("a/b.dds", 3, 900.0) > pak_conflict_height("a/b.dds", 1, 300.0) - 30.0

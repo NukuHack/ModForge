@@ -146,7 +146,13 @@ fn adb_entry_height(
 /// strategy/custom rows + one framed row per candidate,
 /// wrapped at `width`. Visible hunks render at natural
 /// height, so an estimate error only shifts spacers.
-fn conflict_hunk_height(c: &mm::Conflict, labels: &[String], width: f32) -> f32 {
+fn conflict_hunk_height(
+    c: &mm::Conflict,
+    labels: &[String],
+    width: f32,
+    collapsed: bool,
+    editor_open: bool,
+) -> f32 {
     let inner = (width - 36.0).max(120.0);
     let header_chars = c.kind().label().chars().count()
         + 1
@@ -154,11 +160,17 @@ fn conflict_hunk_height(c: &mm::Conflict, labels: &[String], width: f32) -> f32 
         + 1
         + c.context.chars().count();
     let mut h = 16.0 + adb_wrapped_lines_chars(header_chars, inner, 7.5) as f32 * 22.0;
+    if collapsed {
+        return h + 12.0;
+    }
+    if editor_open {
+        h += 190.0;
+    }
     if c.kind() == ConflictKind::DuplicateId {
         h += 44.0;
     }
     if c.kind() == ConflictKind::File {
-        h += 26.0;
+        h += 52.0;
     }
     for cand in &c.candidates {
         let who = labels.get(cand.mod_index).map_or("?", String::as_str);
@@ -755,8 +767,13 @@ impl App {
     fn merge_mods_reset_plan(&mut self) {
         self.merge.mod_plan = None;
         self.merge.mod_plan_ids.clear();
-        self.clear_mod_choices();
-        self.merge.mod_custom.clear();
+        // Mod-index picks die with the plan (reorder changes
+        // what an index means); manual merged text is keyed
+        // by file path and survives re-analyze/reorder.
+        self.merge
+            .mod_choices
+            .retain(|_, choice| matches!(choice, Choice::Custom(_)));
+        self.merge.choices_gen = self.merge.choices_gen.wrapping_add(1);
         self.merge.adb_show_auto = false;
         self.merge.plan_cache = None;
     }
@@ -797,12 +814,19 @@ impl App {
                 .conflicts
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.kind() != ConflictKind::Adb)
+                .filter(|(_, c)| {
+                    !matches!(
+                        c.kind(),
+                        ConflictKind::Adb | ConflictKind::Xml | ConflictKind::Lua
+                    )
+                })
                 .map(|(i, _)| i)
                 .collect(),
             diffs: plan
                 .adb_diffs
                 .iter()
+                .chain(plan.xml_diffs.iter())
+                .chain(plan.lua_diffs.iter())
                 .map(|diff| MergeDiffCache {
                     auto: diff.auto_count(),
                     conflicts: diff.conflict_count(),
@@ -1181,6 +1205,19 @@ impl App {
                     SUCCESS,
                 );
             }
+            let detail_auto: usize = plan
+                .xml_diffs
+                .iter()
+                .chain(plan.lua_diffs.iter())
+                .map(mm::AdbFileDiff::auto_count)
+                .sum();
+            if detail_auto > 0 {
+                cfg_badge(
+                    ui,
+                    &format!("{detail_auto} XML/Lua entries auto-merged vs vanilla"),
+                    SUCCESS,
+                );
+            }
             if plan.conflicts.is_empty() {
                 cfg_badge(ui, "no conflicts", SUCCESS);
             } else if unresolved == 0 {
@@ -1210,7 +1247,11 @@ impl App {
         }
 
         // ── 3. conflicts (git-diff style hunks) ─────────────────────
-        if !plan.conflicts.is_empty() || !plan.adb_diffs.is_empty() {
+        if !plan.conflicts.is_empty()
+            || !plan.adb_diffs.is_empty()
+            || !plan.xml_diffs.is_empty()
+            || !plan.lua_diffs.is_empty()
+        {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("3 · Resolve").strong().color(ACCENT));
@@ -1259,9 +1300,17 @@ impl App {
             // .adb entries get the side-by-side 3-way view
             // (one column per mod, tokens coloured vs
             // vanilla); the rest keep diff hunks.
-            for (diff_index, diff) in plan.adb_diffs.iter().enumerate() {
-                self.merge_adb_diff_ui(ui, diff_index, diff, labels);
-                ui.add_space(6.0);
+            let mut diff_index = 0;
+            for (badge, diffs) in [
+                ("Animation DB", &plan.adb_diffs),
+                ("XML", &plan.xml_diffs),
+                ("Lua", &plan.lua_diffs),
+            ] {
+                for diff in diffs {
+                    self.merge_detail_diff_ui(ui, diff_index, badge, diff, labels);
+                    ui.add_space(6.0);
+                    diff_index += 1;
+                }
             }
             let other: Vec<&mm::Conflict> = match &self.merge.plan_cache {
                 Some(cache) => cache
@@ -1289,27 +1338,37 @@ impl App {
                         cache
                             .hunk_offsets
                             .as_ref()
-                            .filter(|(bits, _)| *bits == width.to_bits())
-                            .map(|(_, offsets)| std::sync::Arc::clone(offsets))
+                            .filter(|(bits, ui_gen, _)| {
+                                *bits == width.to_bits() && *ui_gen == self.merge.ui_gen
+                            })
+                            .map(|(_, _, offsets)| std::sync::Arc::clone(offsets))
                     });
                     if let Some(offsets) = cached {
                         offsets
                     } else {
-                        let offsets = cumulative_offsets(
-                            other
-                                .iter()
-                                .map(|c| conflict_hunk_height(c, labels, width) + 4.0),
-                        );
+                        let offsets = cumulative_offsets(other.iter().map(|c| {
+                            let key = format!("{:?}", c.key);
+                            conflict_hunk_height(
+                                c,
+                                labels,
+                                width,
+                                self.merge.collapsed.contains(&key),
+                                self.merge.editor_open.contains(&key),
+                            ) + 4.0
+                        }));
                         let offsets = std::sync::Arc::new(offsets);
                         if let Some(cache) = &mut self.merge.plan_cache {
-                            cache.hunk_offsets =
-                                Some((width.to_bits(), std::sync::Arc::clone(&offsets)));
+                            cache.hunk_offsets = Some((
+                                width.to_bits(),
+                                self.merge.ui_gen,
+                                std::sync::Arc::clone(&offsets),
+                            ));
                         }
                         offsets
                     }
                 };
                 flattened_rows(ui, width, &offsets, |ui, index| {
-                    self.merge_conflict_hunk(ui, other[index], labels);
+                    self.merge_conflict_hunk(ui, other[index], labels, &plan.file_texts);
                     ui.add_space(4.0);
                 });
             }
@@ -1318,17 +1377,22 @@ impl App {
         // ── 4. merge ────────────────────────────────────────────────
         ui.add_space(8.0);
         ui.label(egui::RichText::new("4 · Merge").strong().color(ACCENT));
-        if self.merge.mod_name.trim().is_empty() {
-            self.merge.mod_name = "Merged Mod".into();
-        }
-        if self.merge.mod_id.trim().is_empty() {
-            self.merge.mod_id = generate_mod_id("merged_mod", 8);
-        }
         ui.horizontal_wrapped(|ui| {
+            // Empty is a legal transient while focused:
+            // defaults reset only on focus loss, never while
+            // the user is deleting/retyping.
             ui.label("Name:");
-            ui.add(egui::TextEdit::singleline(&mut self.merge.mod_name).desired_width(200.0));
+            let name_resp =
+                ui.add(egui::TextEdit::singleline(&mut self.merge.mod_name).desired_width(200.0));
+            if self.merge.mod_name.trim().is_empty() && !name_resp.has_focus() {
+                self.merge.mod_name = "Merged Mod".into();
+            }
             ui.label("Id:");
-            ui.add(egui::TextEdit::singleline(&mut self.merge.mod_id).desired_width(200.0));
+            let id_resp =
+                ui.add(egui::TextEdit::singleline(&mut self.merge.mod_id).desired_width(200.0));
+            if self.merge.mod_id.trim().is_empty() && !id_resp.has_focus() {
+                self.merge.mod_id = generate_mod_id("merged_mod", 8);
+            }
             if small_hover_button(ui, "↻", "New random id") {
                 let base = self.merge.mod_name.clone();
                 self.merge.mod_id = generate_mod_id(&base, 8);
@@ -1395,23 +1459,121 @@ impl App {
         merged
     }
 
+    /// Collapse/expand button at the end of a filename
+    /// line; returns true when collapsed.
+    fn merge_collapse_button(&mut self, ui: &mut egui::Ui, key: &str) -> bool {
+        let collapsed = self.merge.collapsed.contains(key);
+        let label = if collapsed { "▸" } else { "▾" };
+        if ui
+            .small_button(label)
+            .on_hover_text(if collapsed { "Expand" } else { "Collapse" })
+            .clicked()
+        {
+            if collapsed {
+                self.merge.collapsed.remove(key);
+            } else {
+                self.merge.collapsed.insert(key.to_owned());
+            }
+            self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
+            return !collapsed;
+        }
+        collapsed
+    }
+
+    /// Collapsible manual merged-result editor for one
+    /// file: collapsed by default (one button), seeded
+    /// from the detailed-merge preview or first variant,
+    /// edits become the file's Custom choice verbatim.
+    fn merge_manual_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &mm::ConflictKey,
+        dest: &str,
+        seed: Option<&str>,
+    ) {
+        let state_key = format!("{key:?}");
+        let open = self.merge.editor_open.contains(&state_key);
+        let has_manual = matches!(self.merge.mod_choices.get(key), Some(Choice::Custom(_)));
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .small_button(if open {
+                    "▾ Edit merged result"
+                } else {
+                    "▸ Edit merged result"
+                })
+                .on_hover_text(
+                    "Write the merged file yourself (glue code, hand-combined XML/Lua); ships exactly as written",
+                )
+                .clicked()
+            {
+                if open {
+                    self.merge.editor_open.remove(&state_key);
+                } else {
+                    self.merge.editor_open.insert(state_key.clone());
+                    // Seed once from preview/variant.
+                    self.merge
+                        .mod_custom
+                        .entry(key.clone())
+                        .or_insert_with(|| seed.unwrap_or_default().to_owned());
+                }
+                self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
+            }
+            if has_manual {
+                cfg_badge(ui, "manual text", ACCENT);
+                if ui.small_button("Clear manual text").clicked() {
+                    self.remove_mod_choice(key);
+                }
+            }
+        });
+        if !open {
+            return;
+        }
+        let buf = self.merge.mod_custom.entry(key.clone()).or_default();
+        let resp = ui.add(
+            egui::TextEdit::multiline(&mut *buf)
+                .code_editor()
+                .desired_rows(10)
+                .desired_width(f32::INFINITY),
+        );
+        if resp.changed() {
+            let text = buf.clone();
+            self.set_mod_choice(key.clone(), Choice::Custom(text));
+        }
+        // Validation shown live; broken text still ships
+        // only with the build warning naming it.
+        let text = self.merge.mod_custom.get(key).cloned().unwrap_or_default();
+        if dest.to_ascii_lowercase().ends_with(".lua") {
+            for problem in modforge_core::lua::syntax_problems(&text) {
+                ui.label(egui::RichText::new(format!("Lua {problem}")).color(WARNING));
+            }
+        }
+        if dest.to_ascii_lowercase().ends_with(".xml")
+            && modforge_core::xml::parse(text.as_bytes()).is_none()
+        {
+            ui.label(egui::RichText::new("Does not parse as XML").color(WARNING));
+        }
+    }
+
     /// Side-by-side 3-way view for one smart-merged `.adb`:
     /// one column per mod (tokens coloured against vanilla,
     /// no vanilla column), per differing
     /// fragment/attribute entry. Auto-merged entries (only
     /// one distinct change vs vanilla) are counted and can be
     /// listed/overridden; conflicts need a Keep pick.
-    fn merge_adb_diff_ui(
+    fn merge_detail_diff_ui(
         &mut self,
         ui: &mut egui::Ui,
         diff_index: usize,
+        badge: &str,
         diff: &mm::AdbFileDiff,
         labels: &[String],
     ) {
+        let collapse_key = format!("diff:{}", diff.dest);
+        let mut collapsed = self.merge.collapsed.contains(&collapse_key);
         filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                cfg_badge(ui, "Animation DB", ACCENT);
+                cfg_badge(ui, badge, ACCENT);
                 ui.label(
                     egui::RichText::new(&diff.dest)
                         .strong()
@@ -1440,7 +1602,15 @@ impl App {
                 if diff.identical_to_vanilla {
                     cfg_badge(ui, "identical to vanilla — changes nothing", WARNING);
                 }
+                collapsed = self.merge_collapse_button(ui, &collapse_key);
             });
+            if let Some(preview) = &diff.preview {
+                let file_key = mm::ConflictKey::File(diff.dest.to_ascii_lowercase());
+                self.merge_manual_editor(ui, &file_key, &diff.dest, Some(preview));
+            }
+            if collapsed {
+                return;
+            }
             muted_label(
                 ui,
                 if diff.vanilla_found {
@@ -1787,17 +1957,39 @@ impl App {
         );
     }
 
-    fn merge_conflict_hunk(&mut self, ui: &mut egui::Ui, c: &mm::Conflict, labels: &[String]) {
+    fn merge_conflict_hunk(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &mm::Conflict,
+        labels: &[String],
+        file_texts: &[mm::FileText],
+    ) {
         let current = self.merge.mod_choices.get(&c.key).cloned();
         filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            Self::merge_conflict_header(ui, c, current.is_some());
+            let collapse_key = format!("{:?}", c.key);
+            let mut collapsed = false;
+            ui.horizontal_wrapped(|ui| {
+                Self::merge_conflict_header(ui, c, current.is_some());
+                collapsed = self.merge_collapse_button(ui, &collapse_key);
+            });
+            if collapsed {
+                return;
+            }
             self.merge_conflict_duplicate_id_row(ui, c, current.as_ref());
             self.merge_conflict_file_strategy_row(ui, c, current.as_ref());
             for cand in &c.candidates {
                 self.merge_conflict_candidate_row(ui, c, cand, current.as_ref(), labels);
             }
             self.merge_conflict_custom_row(ui, c, current.as_ref());
+            if c.kind() == ConflictKind::File {
+                let seed = file_texts
+                    .iter()
+                    .find(|t| mm::ConflictKey::File(t.key.clone()) == c.key)
+                    .and_then(|t| t.variants.first())
+                    .map(|(_, text)| text.as_str());
+                self.merge_manual_editor(ui, &c.key, &c.title, seed);
+            }
         });
     }
 
@@ -2052,26 +2244,45 @@ impl App {
             {
                 let width = ui.available_width();
                 let offsets: std::sync::Arc<Vec<f32>> = {
-                    let cached = self.merge.pak_offsets.as_ref().and_then(|(bits, offsets)| {
-                        (*bits == width.to_bits()).then(|| std::sync::Arc::clone(offsets))
-                    });
+                    let cached =
+                        self.merge
+                            .pak_offsets
+                            .as_ref()
+                            .and_then(|(bits, ui_gen, offsets)| {
+                                (*bits == width.to_bits() && *ui_gen == self.merge.ui_gen)
+                                    .then(|| std::sync::Arc::clone(offsets))
+                            });
                     if let Some(offsets) = cached {
                         offsets
                     } else {
                         let offsets = cumulative_offsets(conflicts.iter().map(|key| {
-                            let display = plan.display_names.get(key).unwrap_or(key);
-                            pak_conflict_height(display, plan.entries[key].len(), width)
+                            if self.merge.collapsed.contains(&format!("pak:{key}")) {
+                                24.0
+                            } else {
+                                let display = plan.display_names.get(key).unwrap_or(key);
+                                pak_conflict_height(display, plan.entries[key].len(), width)
+                            }
                         }));
                         let offsets = std::sync::Arc::new(offsets);
-                        self.merge.pak_offsets =
-                            Some((width.to_bits(), std::sync::Arc::clone(&offsets)));
+                        self.merge.pak_offsets = Some((
+                            width.to_bits(),
+                            self.merge.ui_gen,
+                            std::sync::Arc::clone(&offsets),
+                        ));
                         offsets
                     }
                 };
                 flattened_rows(ui, width, &offsets, |ui, index| {
                     let key = &conflicts[index];
                     let display = plan.display_names.get(key).unwrap_or(key);
-                    ui.monospace(display.as_str());
+                    let mut collapsed = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(display.as_str());
+                        collapsed = self.merge_collapse_button(ui, &format!("pak:{key}"));
+                    });
+                    if collapsed {
+                        return;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         for candidate in &plan.entries[key] {
                             let source_name =

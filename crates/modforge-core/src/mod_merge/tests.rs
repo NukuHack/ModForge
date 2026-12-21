@@ -1188,3 +1188,139 @@ fn candidates_dedupe_per_mod_and_value() {
     ]);
     assert_eq!(cands.len(), 3);
 }
+
+#[test]
+fn detailed_xml_merge_extend_shorten_and_conflict() {
+    let dir = crate::util::temp_dir("merge-xml-detail");
+    let game = dir.to_string_lossy().into_owned();
+    // Vanilla InventoryPresets: two presets.
+    std::fs::create_dir_all(dir.join("Data/Libs/Tables")).unwrap();
+    std::fs::write(
+        dir.join("Data/Libs/Tables/InventoryPresets.xml"),
+        "<InventoryPresets><Preset name=\"guard\"><Item id=\"sword\" count=\"1\"/></Preset>\
+         <Preset name=\"merchant\"><Item id=\"coin\" count=\"10\"/></Preset></InventoryPresets>",
+    )
+    .unwrap();
+    // a extends (adds preset + item, raises coin), b shortens
+    // (removes merchant preset, keeps guard vanilla).
+    let (a, b, _c) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/Libs/Tables/InventoryPresets.xml",
+                b"<InventoryPresets><Preset name=\"guard\"><Item id=\"sword\" count=\"1\"/><Item id=\"shield\" count=\"1\"/></Preset><Preset name=\"merchant\"><Item id=\"coin\" count=\"99\"/></Preset><Preset name=\"bandit\"><Item id=\"dagger\" count=\"2\"/></Preset></InventoryPresets>",
+            ),
+            (
+                "b",
+                "Data/Libs/Tables/InventoryPresets.xml",
+                b"<InventoryPresets><Preset name=\"guard\"><Item id=\"sword\" count=\"1\"/></Preset></InventoryPresets>",
+            ),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    // merchant: a changed it, b removed it -> one conflict.
+    // guard/shield/bandit additions auto-take.
+    assert_eq!(p.xml_diffs.len(), 1, "{:?}", p.warnings);
+    let diff = &p.xml_diffs[0];
+    assert!(diff.vanilla_found);
+    assert_eq!(diff.conflict_count(), 1, "{diff:?}");
+    assert!(diff.auto_count() >= 2, "{diff:?}");
+    let preview = diff.preview.as_deref().unwrap();
+    assert!(
+        preview.contains("bandit") && preview.contains("shield"),
+        "{preview}"
+    );
+    // Pick b's removal: merchant gone, additions kept.
+    let key = p.conflicts[0].key.clone();
+    assert!(matches!(key, ConflictKey::Xml(_)));
+    let mut choices = HashMap::new();
+    choices.insert(key, Choice::Mod(1));
+    let out = build(&mods, &game, &choices, &meta()).unwrap();
+    let copy = out
+        .copies
+        .iter()
+        .find(|c| c.dest.ends_with("InventoryPresets.xml"))
+        .unwrap();
+    let LooseCopyKind::Generated(bytes) = &copy.kind else {
+        panic!("detailed merge generates content");
+    };
+    let text = String::from_utf8_lossy(bytes);
+    assert!(!text.contains("merchant"), "{text}");
+    assert!(text.contains("bandit") && text.contains("shield"), "{text}");
+    // Manual merged text wins over detailed merge, verbatim.
+    let mut choices = HashMap::new();
+    choices.insert(
+        ConflictKey::File("data/libs/tables/inventorypresets.xml".into()),
+        Choice::Custom("<InventoryPresets><!-- mine --></InventoryPresets>".into()),
+    );
+    let out = build(&mods, &game, &choices, &meta()).unwrap();
+    let copy = out
+        .copies
+        .iter()
+        .find(|c| c.dest.ends_with("InventoryPresets.xml"))
+        .unwrap();
+    let LooseCopyKind::Generated(bytes) = &copy.kind else {
+        panic!("manual text generates content");
+    };
+    assert_eq!(
+        String::from_utf8_lossy(bytes),
+        "<InventoryPresets><!-- mine --></InventoryPresets>"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn detailed_lua_merge_hunks_and_manual_glue() {
+    let dir = crate::util::temp_dir("merge-lua-detail");
+    let game = dir.to_string_lossy().into_owned();
+    std::fs::create_dir_all(dir.join("Data/Scripts")).unwrap();
+    std::fs::write(
+        dir.join("Data/Scripts/main.lua"),
+        "local a = 1\nlocal b = 2\nlocal c = 3\nlocal d = 4\n",
+    )
+    .unwrap();
+    // a changes line 1, b changes line 4: auto-merge both.
+    let (a, b, _c) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/Scripts/main.lua",
+                b"local a = 10\nlocal b = 2\nlocal c = 3\nlocal d = 4\n",
+            ),
+            (
+                "b",
+                "Data/Scripts/main.lua",
+                b"local a = 1\nlocal b = 2\nlocal c = 3\nlocal d = 40\n",
+            ),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    assert_eq!(p.lua_diffs.len(), 1);
+    let preview = p.lua_diffs[0].preview.as_deref().unwrap();
+    assert!(
+        preview.contains("a = 10") && preview.contains("d = 40"),
+        "{preview}"
+    );
+    // Manual glue text ships verbatim; broken Lua warns.
+    let mut choices = HashMap::new();
+    choices.insert(
+        ConflictKey::File("data/scripts/main.lua".into()),
+        Choice::Custom("local a = 10\n-- glue\nlocal d = 40\n".into()),
+    );
+    let out = build(&mods, &game, &choices, &meta()).unwrap();
+    let copy = out
+        .copies
+        .iter()
+        .find(|c| c.dest.ends_with("main.lua"))
+        .unwrap();
+    let LooseCopyKind::Generated(bytes) = &copy.kind else {
+        panic!("manual text generates content");
+    };
+    assert!(String::from_utf8_lossy(bytes).contains("-- glue"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

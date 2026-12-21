@@ -1170,7 +1170,7 @@ pub struct MergePlanCache {
     /// Unresolved count keyed by choices generation.
     pub unresolved: Option<(u64, usize)>,
     /// Cumulative hunk offsets keyed by width bits.
-    pub hunk_offsets: Option<(u32, std::sync::Arc<Vec<f32>>)>,
+    pub hunk_offsets: Option<(u32, u64, std::sync::Arc<Vec<f32>>)>,
 }
 
 #[derive(Default)]
@@ -1181,7 +1181,7 @@ pub struct MergeState {
     /// Pak conflict offsets keyed by width bits, and
     /// unresolved count keyed by pak choices generation;
     /// both cleared wherever the pak plan resets.
-    pub pak_offsets: Option<(u32, std::sync::Arc<Vec<f32>>)>,
+    pub pak_offsets: Option<(u32, u64, std::sync::Arc<Vec<f32>>)>,
     pub pak_choices_gen: u64,
     pub pak_unresolved: Option<(u64, usize)>,
     pub output: String,
@@ -1224,6 +1224,15 @@ pub struct MergeState {
     /// version rebuilt labels and `ends_with`-scanned every
     /// report group against every label.
     pub overlap_cache: Option<(u64, Vec<String>, u64, usize, usize)>,
+    /// Collapsed merge entries (conflict hunks, detailed
+    /// diff files, pak conflicts), keyed by entry identity.
+    pub collapsed: std::collections::HashSet<String>,
+    /// Open manual merged-result editors, same keying.
+    /// Collapsed by default: one button, no extra space.
+    pub editor_open: std::collections::HashSet<String>,
+    /// Bumped on collapse/editor toggles; keys the
+    /// virtualization offset caches.
+    pub ui_gen: u64,
 }
 
 /// Merged loose files waiting for the merged mod's first export.
