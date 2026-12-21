@@ -1487,30 +1487,17 @@ pub fn collect_adbs(root: &std::path::Path) -> (Vec<CollectedAdb>, usize) {
 }
 
 fn collect_adb_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedAdb>) -> usize {
-    let source = pak
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let Ok((entries, failures)) = crate::pak::read_entries_filtered_partial(pak, is_adb, |_| None)
-    else {
-        return 1;
-    };
-    // Corrupt entries skip individually, not the whole pak.
-    let mut skipped = failures.len();
-    for entry in entries {
-        match AnimDb::parse(&entry.data) {
-            Some(db) => out.push(CollectedAdb {
-                size: entry.data.len() as u64,
-                inner: entry.name,
-                source: source.clone(),
-                loose: None,
-                pak: Some(pak.to_path_buf()),
-                db,
-                lossy: crate::xml::lossy_warnings(&entry.data),
-            }),
-            None => skipped += 1,
-        }
-    }
-    skipped
+    crate::pak::collect_parsed_from_pak(pak, is_adb, out, |pak, source, inner, bytes| {
+        Some(CollectedAdb {
+            inner,
+            source: source.to_owned(),
+            loose: None,
+            pak: Some(pak.to_path_buf()),
+            size: bytes.len() as u64,
+            db: AnimDb::parse(bytes)?,
+            lossy: crate::xml::lossy_warnings(bytes),
+        })
+    })
 }
 
 #[cfg(test)]

@@ -1091,30 +1091,17 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
 /// directory, which measured far slower than the
 /// decompress+parse it parallelized.
 fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> usize {
-    let source = pak
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let Ok((entries, failures)) = crate::pak::read_entries_filtered_partial(pak, is_mtl, |_| None)
-    else {
-        return 1;
-    };
-    // Corrupt entries skip individually, not the whole pak.
-    let mut skipped = failures.len();
-    for entry in entries {
-        match MaterialFile::parse(&entry.data) {
-            Some(file) => out.push(CollectedMaterial {
-                inner: entry.name,
-                source: source.clone(),
-                loose: None,
-                pak: Some(pak.to_path_buf()),
-                size: entry.data.len() as u64,
-                file,
-                lossy: crate::xml::lossy_warnings(&entry.data),
-            }),
-            None => skipped += 1,
-        }
-    }
-    skipped
+    crate::pak::collect_parsed_from_pak(pak, is_mtl, out, |pak, source, inner, bytes| {
+        Some(CollectedMaterial {
+            inner,
+            source: source.to_owned(),
+            loose: None,
+            pak: Some(pak.to_path_buf()),
+            size: bytes.len() as u64,
+            file: MaterialFile::parse(bytes)?,
+            lossy: crate::xml::lossy_warnings(bytes),
+        })
+    })
 }
 
 #[cfg(test)]

@@ -917,6 +917,32 @@ pub trait Collected {
     }
 }
 
+/// One pak's parsed kind entries (`.adb`/`.mtl` twins
+/// before): central-directory filtered reads, corrupt
+/// entries skipped individually, unparseable entries
+/// counted; `make` returning `None` = unparseable.
+pub fn collect_parsed_from_pak<T>(
+    pak: &Path,
+    is_kind: fn(&str) -> bool,
+    out: &mut Vec<T>,
+    make: impl Fn(&Path, &str, String, &[u8]) -> Option<T>,
+) -> usize {
+    let source = pak
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let Ok((entries, failures)) = read_entries_filtered_partial(pak, is_kind, |_| None) else {
+        return 1;
+    };
+    let mut skipped = failures.len();
+    for entry in entries {
+        match make(pak, &source, entry.name, &entry.data) {
+            Some(row) => out.push(row),
+            None => skipped += 1,
+        }
+    }
+    skipped
+}
+
 fn sort_collected<T: Collected>(out: &mut [T]) {
     out.sort_by(|a, b| {
         crate::util::cmp_ignore_ascii_case(a.source(), b.source())
