@@ -111,7 +111,7 @@ Still missing from the original page sketch:
 
 - Preview depth: checkerboard alpha, zoom/pan, channel view
   R/G/B/A, mip-level selector, format/BC type, mip count,
-  file/part sizes, novel/odd header notes. One row per split set
+  novel/odd header notes (format/dimensions/mip count/part count/total size already in the preview note). One row per split set
   in the list (parts are listed individually today; selecting any
   part previews/clones the whole set).
 - Import/replace texture in place from PNG/TGA/TIFF/JPEG — encode
@@ -526,7 +526,7 @@ the current path hurts, then a before/after number.
 |---|---|---|
 | Perfect round-trip for everything parseable: Lua, `.ent`, `.mtl`, `.adb`, Prefab, `.cdf`, blend spaces, command lists, animation JSON, Skald, GameXml registry, cfg, localization XML, manifest, table XML (detail below) | L | Parse→serialize→parse identity everywhere; byte-level fidelity where feasible. Stage 1 done: every editor incl. manifest save and export preview/outcome flags lossy shapes; stages 2–5 (trivia tree onward, detail below) remain |
 | Per-page state structs (`PageCtx`); split giant page functions, one page at a time behind egui_kittest smoke tests | M | No `PageCtx` in tree yet (swept 2026-12-20); `scan_paks` CLI is one fn in 642-line `main.rs`, no longer a split candidate. Pure refactor; do opportunistically when touching a page |
-| Split largest files into module directories | M | Swept 2026-12-20 sizes: `app.rs` 2,883 (tests already split), `mod_merge.rs` 2,362 (tests split 2026-12-20, was 3,131), `cfg.rs` 2,086, `adb.rs` 2,000, config page 1,834, `editors.rs` 1,537, `scan.rs` 1,496. Pure moves; same opportunistic rule |
+| Split largest files into module directories | M | Pure moves, opportunistic rule. Done 2026-12-21: app state types → `app/state.rs` (app.rs 4,252→3,176), smart .adb merge → `mod_merge/adb.rs` (3,295→2,268), CLI commands → `cli_cmds.rs` (main.rs 999→242). Largest now: `app.rs` 3,176, files page 2,668, `services/export.rs` 2,639, merge page 2,161 |
 | Full typed error kinds replacing `Error::Msg(String)` catch-all | M | Only when a caller needs to match on kinds |
 | CI YAML dedup: plain-vs-packaging condition ×9, apt deps ×4, cache ×4 in `build.yml` (verified 2026-12-20; `fuzz-nightly.yml` cache ×2 separate, `coverage.yml` has none) | M | Composite setup action + `mode` job; own change with a Testing run, touches release gating |
 | Valid RAR seed fixture for cargo-fuzz archive corpus | S | Still open 2026-12-20: no `fuzz/corpus/` in tree, RAR paths in `archive.rs`/`archive_install` fuzz target unseeded. Needs a real RAR sample |

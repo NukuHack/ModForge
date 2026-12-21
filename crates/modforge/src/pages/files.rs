@@ -2347,13 +2347,14 @@ fn decode_texture_set(
     let rgba = modforge_core::tex::codec::decode_dds_obj(&dds)
         .map_err(|e| format!("Preview unavailable: {e}"))?;
     let mut note = format!(
-        "{} · {}",
+        "{} · {} · {}",
         modforge_core::tex::codec::dds_info(&dds),
         if part_count > 1 {
             format!("split set assembled from {part_count} part(s)")
         } else {
             "single DDS".to_owned()
-        }
+        },
+        modforge_core::util::human_bytes(total)
     );
     if alpha_only {
         note.push_str(" · alpha companion (no colour main in set)");
