@@ -154,11 +154,23 @@ first two before the page so preview/validation share them):
   zero dimensions, mip count beyond what the dimensions can
   hold, FourCC-less FourCC format, DX10 extension cut off or
   format-less) reading only a 148-byte prefix per texture,
-  loose + pak in one filtered pass. Split parts and
-  parts-only mip overrides are not flagged; NPOT passes.
-  Remaining: power-of-two where a profile requires it,
-  complete-chain/alpha-companion checks (need the split set
-  assembled, not just the main header).
+  loose + pak in one filtered pass. Split-set internal
+  consistency followed the same day (`incomplete-dds-set`
+  warning, loose + pak, cross-origin suppression): main
+  payload must be a declared-chain tail, shipped parts
+  exactly their mip's size, extra/inert parts named,
+  missing parts warned only when part of the chain ships,
+  shipped alpha companion valid at colour dimensions.
+  Remaining, evidence-gated: power-of-two where a profile
+  requires it (no profile encodes POT today; NPOT UI
+  textures are legit — needs a vanilla-corpus scan by
+  suffix/split presence before flagging), alpha companion
+  *absent* where expected (opaque textures legitimately
+  have none; gloss can come from material settings the
+  checker does not read), and chain completeness to 1×1
+  (a shorter declared chain is legal DDS; the game's floor
+  is unknown). Main-only and parts-only overrides stay
+  unflagged by design.
 - Open format questions stay gated: BC5 `_ddna` UNORM vs SNORM
   (GUIDE) needs a real file/`tex info`; BC4/BC7 encode quality
   vs `rc.exe` output is 🎮 in-game comparison before claiming

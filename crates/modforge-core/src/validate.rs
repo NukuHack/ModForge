@@ -43,15 +43,21 @@
 //! Main `.dds` textures are header-checked too (magic, header
 //! sizes, non-zero dimensions, a mip count the dimensions can
 //! hold, DX10 extension present): only the first 148 bytes are
-//! read, loose or pak, never the whole texture. Split parts
-//! (`.dds.1`, `.dds.a`, …) are payload and are not checked —
-//! the alpha companion's header deliberately has no magic.
+//! read, loose or pak, never the whole texture. Split sets
+//! are then checked for internal consistency (main payload
+//! is a mip-chain tail, parts are their mip's exact size, no
+//! inert/extra parts, a shipped alpha companion is valid at
+//! the colour dimensions) — see [`dds_sets`] for what is
+//! deliberately not flagged (partial vanilla overrides,
+//! NPOT, absent alpha).
 //!
 //! Nothing is rewritten: the checker only reports (an
 //! in-place fix offer is roadmap).
 //! The table classification itself ([`classify_table_entry`],
 //! [`is_patch_table_name`]) is shared with export, mod merge
 //! and the conflict checker so the three cannot drift apart.
+
+mod dds_sets;
 
 use crate::error::{Error, Result};
 use crate::paths::{existing_child_ci, is_stage_inner, is_stage_rel};
@@ -277,6 +283,11 @@ pub enum FindingKind {
     /// (see [`dds_header_problems`]). Warning: the game may
     /// still refuse it, and only the first 148 bytes were read.
     InvalidDdsHeader,
+    /// Split-DDS set whose shipped parts do not add up
+    /// (tail/part arithmetic, inert or extra parts, broken
+    /// alpha companion). Warning: the base game or another
+    /// pak may supply missing parts.
+    IncompleteDdsSet,
 }
 
 impl FindingKind {
@@ -296,7 +307,8 @@ impl FindingKind {
             | Self::BroadSupportsVersion
             | Self::MissingLangKey
             | Self::TruncatedDds
-            | Self::InvalidDdsHeader => Severity::Warning,
+            | Self::InvalidDdsHeader
+            | Self::IncompleteDdsSet => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
     }
@@ -321,6 +333,7 @@ impl FindingKind {
             Self::UnusedLangKey => "unused-lang-key",
             Self::TruncatedDds => "truncated-dds",
             Self::InvalidDdsHeader => "invalid-dds-header",
+            Self::IncompleteDdsSet => "incomplete-dds-set",
         }
     }
 
@@ -367,6 +380,10 @@ impl FindingKind {
             Self::InvalidDdsHeader => {
                 "main .dds header is invalid; it may not load as a texture \
                  (split parts .dds.1/.dds.a are payload and are not checked)"
+            }
+            Self::IncompleteDdsSet => {
+                "split-DDS set is inconsistent; the texture may load with wrong or missing \
+                 mips in game (the base game or another pak may supply missing parts)"
             }
         }
     }
@@ -1037,6 +1054,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
     // under Localization/. Staging (`_stage/`) is export
     // scratch, never shipped, so it is not checked.
     let mut lang = LangKeys::default();
+    let mut dds = dds_sets::DdsSets::default();
     let mut framework_evidence: BTreeMap<Framework, BTreeSet<String>> = BTreeMap::new();
     let mut files = Vec::new();
     crate::pak::collect_files(mod_dir, &mut files);
@@ -1070,6 +1088,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 &mut collector,
                 &mut report,
                 &mut lang,
+                &mut dds,
                 &mut framework_evidence,
                 file,
                 &rel,
@@ -1086,13 +1105,28 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }) {
             collector.push(kind, rel.clone(), Origin::Loose, String::new());
         }
+        if let Some(size) = size {
+            dds.observe(inner, size, &Origin::Loose, &rel);
+        }
         if is_main_dds(inner) && size.is_none_or(|size| size >= DDS_HEADER_BYTES) {
             check_dds_header(
                 &mut collector,
+                &mut dds,
                 file,
+                inner,
                 size.unwrap_or(u64::MAX),
                 rel.clone(),
                 Origin::Loose,
+            );
+        }
+        if dds_sets::is_alpha_dds(inner) {
+            read_dds_prefix(
+                &mut dds,
+                file,
+                inner,
+                size.unwrap_or(u64::MAX),
+                &rel,
+                &Origin::Loose,
             );
         }
         if is_table_xml(inner) {
@@ -1122,6 +1156,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             evidence: evidence.into_iter().collect(),
         })
         .collect();
+    dds.finish(&mut collector);
     lang.finish(&mut collector, &mut report);
     report.findings = collector.findings;
     // Cached key: the comparator form allocated two
@@ -1145,7 +1180,9 @@ fn strip_data_prefix(rel: &str) -> Option<&str> {
 /// read error as detail.
 fn check_dds_header(
     collector: &mut Collector,
+    dds: &mut dds_sets::DdsSets,
     file: &Path,
+    inner: &str,
     size: u64,
     path: String,
     origin: Origin,
@@ -1164,8 +1201,14 @@ fn check_dds_header(
                 size.max(DDS_DX10_HEADER_BYTES)
             };
             if let Some(problems) = dds_header_problems(&bytes, total) {
-                collector.push(FindingKind::InvalidDdsHeader, path, origin, problems);
+                collector.push(
+                    FindingKind::InvalidDdsHeader,
+                    path.clone(),
+                    origin.clone(),
+                    problems,
+                );
             }
+            dds.observe_header(inner, &bytes, total, &origin, &path);
         }
         Err(e) => collector.push(
             FindingKind::InvalidDdsHeader,
@@ -1176,10 +1219,37 @@ fn check_dds_header(
     }
 }
 
+/// Read an alpha companion's header prefix (magic trimmed,
+/// 144 bytes max) into the set checker. No finding here:
+/// a broken companion is the set finding's detail.
+fn read_dds_prefix(
+    dds: &mut dds_sets::DdsSets,
+    file: &Path,
+    inner: &str,
+    size: u64,
+    path: &str,
+    origin: &Origin,
+) {
+    use std::io::Read as _;
+    let mut bytes = Vec::with_capacity(dds_sets::ALPHA_PREFIX_BYTES as usize);
+    if std::fs::File::open(file)
+        .and_then(|f| f.take(dds_sets::ALPHA_PREFIX_BYTES).read_to_end(&mut bytes))
+        .is_ok()
+    {
+        let total = if (bytes.len() as u64) < dds_sets::ALPHA_PREFIX_BYTES {
+            bytes.len() as u64
+        } else {
+            size.max(dds_sets::ALPHA_PREFIX_BYTES)
+        };
+        dds.observe_header(inner, &bytes, total, origin, path);
+    }
+}
+
 fn check_pak(
     collector: &mut Collector,
     report: &mut ValidationReport,
     lang: &mut LangKeys,
+    dds: &mut dds_sets::DdsSets,
     framework_evidence: &mut BTreeMap<Framework, BTreeSet<String>>,
     pak_path: &Path,
     pak_rel: &str,
@@ -1217,14 +1287,26 @@ fn check_pak(
                 String::new(),
             );
         }
+        dds.observe(inner, *size, &Origin::Pak(pak_rel.to_owned()), inner);
     }
     // Decompress table XML whole and main-.dds headers as a
     // 148-byte prefix, in one pak pass; everything else stayed
     // central-directory data. A truncated .dds (<128 B) was
     // already flagged from the index and its prefix is the
     // whole entry, which dds_header_problems stays silent on.
-    let keep = |name: &str| !is_stage_inner(name) && (is_table_xml(name) || is_main_dds(name));
-    let limit = |name: &str| is_main_dds(name).then_some(DDS_DX10_HEADER_BYTES);
+    let keep = |name: &str| {
+        !is_stage_inner(name)
+            && (is_table_xml(name) || is_main_dds(name) || dds_sets::is_alpha_dds(name))
+    };
+    let limit = |name: &str| {
+        if is_main_dds(name) {
+            Some(DDS_DX10_HEADER_BYTES)
+        } else if dds_sets::is_alpha_dds(name) {
+            Some(dds_sets::ALPHA_PREFIX_BYTES)
+        } else {
+            None
+        }
+    };
     match crate::pak::read_entries_filtered_partial(pak_path, keep, limit) {
         Ok((entries, failures)) => {
             // One corrupt entry warns alone; the rest of the
@@ -1238,7 +1320,15 @@ fn check_pak(
                 );
             }
             for entry in entries {
-                if is_main_dds(&entry.name) {
+                if dds_sets::is_alpha_dds(&entry.name) {
+                    dds.observe_header(
+                        &entry.name.clone(),
+                        &entry.data,
+                        entry.data.len() as u64,
+                        &Origin::Pak(pak_rel.to_owned()),
+                        &entry.name.clone(),
+                    );
+                } else if is_main_dds(&entry.name) {
                     // Prefix length stands in for total size:
                     // under 148 it is the whole entry, at 148
                     // the entry is at least that long — exactly
@@ -1248,11 +1338,18 @@ fn check_pak(
                     {
                         collector.push(
                             FindingKind::InvalidDdsHeader,
-                            entry.name,
+                            entry.name.clone(),
                             Origin::Pak(pak_rel.to_owned()),
                             problems,
                         );
                     }
+                    dds.observe_header(
+                        &entry.name.clone(),
+                        &entry.data,
+                        entry.data.len() as u64,
+                        &Origin::Pak(pak_rel.to_owned()),
+                        &entry.name.clone(),
+                    );
                 } else {
                     check_table_xml(
                         collector,

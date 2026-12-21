@@ -592,15 +592,18 @@ fn validate_flags_invalid_dds_headers_loose_and_pak() {
     let mut loose_bad = dds_header(0);
     loose_bad[16..20].copy_from_slice(&0u32.to_le_bytes());
     write(&dir.join("Data/Libs/UI/loose_bad.dds"), &loose_bad);
-    write(&dir.join("Data/Libs/UI/good.dds"), &dds_header(4096));
-    write(&dir.join("Data/Libs/UI/good.dds.a"), &[0u8; 200]);
+    // Exact combined payload (64x64 DXT1 chain = 2744) and
+    // a valid magic-trimmed alpha companion: the set check
+    // must stay silent on both.
+    write(&dir.join("Data/Libs/UI/good.dds"), &dds_header(2744));
+    write(&dir.join("Data/Libs/UI/good.dds.a"), &dds_header(2744)[4..]);
     let mut packed_bad = dds_header(0);
     packed_bad[76..80].copy_from_slice(&16u32.to_le_bytes());
     write_pak(
         &dir.join("Data/texmod.pak"),
         &[
             ("Libs/UI/packed_bad.dds".to_owned(), packed_bad),
-            ("Libs/UI/packed_good.dds".to_owned(), dds_header(8192)),
+            ("Libs/UI/packed_good.dds".to_owned(), dds_header(2744)),
             ("Libs/UI/packed_part.dds.1".to_owned(), vec![0u8; 200]),
         ],
     )
@@ -621,6 +624,151 @@ fn validate_flags_invalid_dds_headers_loose_and_pak() {
         .any(|(p, d)| *p == "Libs/UI/packed_bad.dds" && d.contains("pixel-format size 16")));
     assert!(!report.has_errors(), "warning only: {:?}", report.findings);
     assert!(report.to_json().contains("invalid-dds-header"));
+}
+
+/// Split set for the 64x64 DXT1 header above: main tail is
+/// the smallest 3 mips (24 B), parts .1-.4 are 32/128/512/
+/// 2048. `skip`/`resize`/`extra` mutate one aspect.
+fn split_set(dir: &Path, stem: &str, skip: Option<u32>, resize: Option<(u32, usize)>) {
+    write(&dir.join(format!("Data/{stem}.dds")), &dds_header(24));
+    for (n, size) in [(1, 32), (2, 128), (3, 512), (4, 2048)] {
+        if skip == Some(n) {
+            continue;
+        }
+        let size = resize.filter(|(r, _)| *r == n).map_or(size, |(_, s)| s);
+        write(&dir.join(format!("Data/{stem}.dds.{n}")), &vec![0u8; size]);
+    }
+}
+
+fn set_findings(report: &ValidationReport) -> Vec<(&str, &str)> {
+    report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::IncompleteDdsSet)
+        .map(|f| (f.path.as_str(), f.detail.as_str()))
+        .collect()
+}
+
+#[test]
+fn validate_dds_split_set_consistency() {
+    // Complete set + complete alpha companion: silent.
+    let dir = temp("validate-dds-set-ok").join("texmod");
+    manifest(&dir, "texmod");
+    split_set(&dir, "Libs/UI/ok", None, None);
+    write(&dir.join("Data/Libs/UI/ok.dds.a"), &dds_header(24)[4..]);
+    for (n, size) in [(1, 32), (2, 128), (3, 512), (4, 2048)] {
+        write(
+            &dir.join(format!("Data/Libs/UI/ok.dds.{n}a")),
+            &vec![0u8; size],
+        );
+    }
+    // Forgiveness pins: main-only tail, parts-only override,
+    // combined unsplit, NPOT combined — all silent.
+    write(&dir.join("Data/Libs/UI/main_only.dds"), &dds_header(24));
+    write(&dir.join("Data/Libs/UI/parts_only.dds.1"), &[0u8; 32]);
+    write(&dir.join("Data/Libs/UI/combined.dds"), &dds_header(2744));
+    let mut npot = dds_header(0);
+    npot[12..16].copy_from_slice(&100u32.to_le_bytes());
+    npot[16..20].copy_from_slice(&37u32.to_le_bytes());
+    write(&dir.join("Data/Libs/UI/npot.dds"), &npot);
+    let report = validate_mod_folder(&dir).unwrap();
+    assert_eq!(set_findings(&report), [], "{:?}", report.findings);
+
+    // Hole, mis-sized part, extra + inert parts, truncated
+    // alpha, alpha dimension mismatch: one warning per set.
+    let dir = temp("validate-dds-set-bad").join("texmod");
+    manifest(&dir, "texmod");
+    split_set(&dir, "Libs/UI/gap", Some(2), None);
+    split_set(&dir, "Libs/UI/missized", None, Some((1, 100)));
+    split_set(&dir, "Libs/UI/extra", None, None);
+    write(&dir.join("Data/Libs/UI/extra.dds.5"), &[0u8; 8]);
+    write(&dir.join("Data/Libs/UI/extra.dds.0"), &[0u8; 8]);
+    write(&dir.join("Data/Libs/UI/badalpha.dds"), &dds_header(2744));
+    write(&dir.join("Data/Libs/UI/badalpha.dds.a"), &[0u8; 100]);
+    write(&dir.join("Data/Libs/UI/dimalpha.dds"), &dds_header(2744));
+    let mut alpha32 = dds_header(696);
+    alpha32[12..16].copy_from_slice(&32u32.to_le_bytes());
+    alpha32[16..20].copy_from_slice(&32u32.to_le_bytes());
+    alpha32[28..32].copy_from_slice(&6u32.to_le_bytes());
+    write(&dir.join("Data/Libs/UI/dimalpha.dds.a"), &alpha32[4..]);
+    // Truncated combined payload: tail matches no chain tail.
+    write(&dir.join("Data/Libs/UI/short.dds"), &dds_header(1000));
+    let report = validate_mod_folder(&dir).unwrap();
+    let found = set_findings(&report);
+    assert_eq!(found.len(), 6, "{found:?}");
+    let detail = |stem: &str| {
+        found
+            .iter()
+            .find(|(p, _)| p.contains(stem))
+            .map(|(_, d)| *d)
+            .unwrap_or_else(|| panic!("no finding for {stem}: {found:?}"))
+    };
+    assert!(
+        detail("gap").contains("missing part(s) .2"),
+        "{}",
+        detail("gap")
+    );
+    assert!(
+        detail("missized").contains(".1 is 100 bytes, want 32"),
+        "{}",
+        detail("missized")
+    );
+    assert!(
+        detail("extra").contains(".5 shipped"),
+        "{}",
+        detail("extra")
+    );
+    assert!(
+        detail("extra").contains(".0 is never loaded"),
+        "{}",
+        detail("extra")
+    );
+    assert!(
+        detail("badalpha").contains("shorter than its 124-byte header"),
+        "{}",
+        detail("badalpha")
+    );
+    assert!(
+        detail("dimalpha").contains("alpha companion is 32x32, colour main is 64x64"),
+        "{}",
+        detail("dimalpha")
+    );
+    assert!(
+        detail("short").contains("matching no mip-chain tail"),
+        "{}",
+        detail("short")
+    );
+    assert!(!report.has_errors(), "warning only");
+    assert!(report.to_json().contains("incomplete-dds-set"));
+}
+
+#[test]
+fn validate_dds_split_set_cross_origin_and_pak() {
+    // Main + .1 loose, .2-.4 in a pak: the VFS overlays
+    // them, so no missing-part warning. A pak-internal gap
+    // still warns.
+    let dir = temp("validate-dds-set-xorigin").join("texmod");
+    manifest(&dir, "texmod");
+    write(&dir.join("Data/Libs/UI/cross.dds"), &dds_header(24));
+    write(&dir.join("Data/Libs/UI/cross.dds.1"), &[0u8; 32]);
+    write_pak(
+        &dir.join("Data/texmod.pak"),
+        &[
+            ("Libs/UI/cross.dds.2".to_owned(), vec![0u8; 128]),
+            ("Libs/UI/cross.dds.3".to_owned(), vec![0u8; 512]),
+            ("Libs/UI/cross.dds.4".to_owned(), vec![0u8; 2048]),
+            ("Libs/UI/pakgap.dds".to_owned(), dds_header(24)),
+            ("Libs/UI/pakgap.dds.1".to_owned(), vec![0u8; 32]),
+            ("Libs/UI/pakgap.dds.3".to_owned(), vec![0u8; 512]),
+            ("Libs/UI/pakgap.dds.4".to_owned(), vec![0u8; 2048]),
+        ],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let found = set_findings(&report);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "Libs/UI/pakgap.dds");
+    assert!(found[0].1.contains("missing part(s) .2"), "{}", found[0].1);
 }
 
 #[test]
