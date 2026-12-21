@@ -615,8 +615,10 @@ pub fn write_xml(inp: &str, out_file: &Path) -> Result<()> {
 }
 
 /// Write via a temp file in the same directory + rename, so a crash or
-/// disk-full never leaves a truncated target. Temp name is unique per
-/// process/call and never follows a pre-planted symlink at a fixed path.
+/// disk-full never leaves a truncated target. The temp name is
+/// random and opened `create_new`: the old predictable
+/// `tmp-<pid>-<counter>` name could be pre-planted as a symlink
+/// and `File::create` would have followed it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write as _;
     if let Some(parent) = path.parent()
@@ -624,14 +626,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
+    let mut attempt = 0;
+    let (tmp, mut file) = loop {
+        let tmp = path.with_extension(format!("tmp-{}", random_string(12)));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
     let result = (|| -> Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
         crate::props::replace_file(&tmp, path)
     })();
     if result.is_err() {

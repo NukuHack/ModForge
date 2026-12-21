@@ -424,7 +424,14 @@ fn cleanup_stale_install_dirs(mods_dir: &Path, max_age: std::time::Duration) {
     };
     for entry in entries.filter_map(std::result::Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with(".install-") || name.starts_with(".install-old-") {
+        // Exact shapes this module creates (12 hex chars): a
+        // user folder named `.install-notes` is not staging
+        // and must never be pruned.
+        let ours = [".install-", ".install-new-"].iter().any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|rest| rest.len() == 12 && rest.bytes().all(|b| b.is_ascii_hexdigit()))
+        });
+        if !ours {
             continue;
         }
         let path = entry.path();
@@ -1808,9 +1815,10 @@ mod tests {
     fn stale_install_dirs_cleaned_backups_kept() {
         let dir = temp("archive-orphans");
         for name in [
-            ".install-aaa",
-            ".install-new-bbb",
-            ".install-old-ccc",
+            ".install-0123456789ab",
+            ".install-new-0123456789ab",
+            ".install-old-0123456789ab",
+            ".install-notes",
             "cool_mod",
         ] {
             std::fs::create_dir_all(dir.join(name)).unwrap();
@@ -1818,11 +1826,15 @@ mod tests {
         // Fresh dirs survive a day threshold; a zero threshold
         // (everything stale) still keeps backups and real mods.
         cleanup_stale_install_dirs(&dir, std::time::Duration::from_secs(24 * 60 * 60));
-        assert!(dir.join(".install-aaa").exists());
+        assert!(dir.join(".install-0123456789ab").exists());
         cleanup_stale_install_dirs(&dir, std::time::Duration::ZERO);
-        assert!(!dir.join(".install-aaa").exists());
-        assert!(!dir.join(".install-new-bbb").exists());
-        assert!(dir.join(".install-old-ccc").exists(), "backup kept");
+        assert!(!dir.join(".install-0123456789ab").exists());
+        assert!(!dir.join(".install-new-0123456789ab").exists());
+        assert!(
+            dir.join(".install-old-0123456789ab").exists(),
+            "backup kept"
+        );
+        assert!(dir.join(".install-notes").exists(), "user folder kept");
         assert!(dir.join("cool_mod").exists());
         assert!(mode_is_nonregular(0o010_644), "FIFO");
         assert!(mode_is_nonregular(0o020_644), "char device");

@@ -148,8 +148,11 @@ pub fn replace_file(tmp: &Path, target: &Path) -> Result<()> {
             target.display()
         )));
     }
-    let aside = target.with_extension("bak.tmp");
-    recover_stale_aside(&aside, target);
+    // Random aside name: the old fixed `*.bak.tmp` collided
+    // with a user's own backup file, which stale-aside
+    // recovery then deleted beside a live target.
+    let aside = aside_path(target);
+    recover_stale_asides(target);
     if std::fs::rename(tmp, target).is_err() {
         // Windows rename cannot overwrite in some cases; move the old
         // file aside first so a failed retry does not lose it.
@@ -171,23 +174,68 @@ pub fn replace_file(tmp: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A crash between "move old aside" and "move new in" leaves a
-/// `*.bak.tmp` behind. On the next replace: if the target is
-/// missing, the aside *is* the last good file — put it back; if
-/// the target exists, the aside is stale — remove it. A planted
-/// symlink/dir at the aside path is never followed or restored.
-fn recover_stale_aside(aside: &Path, target: &Path) {
-    let Ok(meta) = aside.symlink_metadata() else {
-        return;
-    };
-    if !meta.is_file() {
-        // Symlink or directory: not something replace_file left.
-        let _ = std::fs::remove_file(aside);
+/// `<file name>.modforge-bak-<12 hex>.tmp` beside `target`.
+fn aside_path(target: &Path) -> std::path::PathBuf {
+    let name = target
+        .file_name()
+        .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+    target.with_file_name(format!(
+        "{name}.modforge-bak-{}.tmp",
+        crate::util::random_string(12)
+    ))
+}
+
+fn is_aside_name(target_name: &str, name: &str) -> bool {
+    name.strip_prefix(target_name)
+        .and_then(|rest| rest.strip_prefix(".modforge-bak-"))
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|hex| hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A crash between "move old aside" and "move new in" leaves
+/// an aside behind. On the next replace: if the target is
+/// missing, an aside *is* the last good file — put one back;
+/// if the target exists, asides are stale — remove them. A
+/// planted symlink/dir is never followed or restored. The
+/// legacy fixed `*.bak.tmp` aside is only restored when the
+/// target is missing, never deleted beside a live target
+/// (it may be the user's own backup).
+fn recover_stale_asides(target: &Path) {
+    let parent = target.parent().filter(|p| !p.as_os_str().is_empty());
+    let target_name = target
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let mut asides: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(parent.unwrap_or_else(|| Path::new("."))) {
+        for entry in rd.filter_map(std::result::Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_aside_name(&target_name, &name) {
+                asides.push(entry.path());
+            }
+        }
+    }
+    asides.sort();
+    let legacy = target.with_extension("bak.tmp");
+    if target.symlink_metadata().is_err() {
+        // Restore the first regular aside (ours first, then
+        // legacy); the rest are stale duplicates.
+        let mut restored = false;
+        for aside in asides.iter().chain(std::iter::once(&legacy)) {
+            if !restored
+                && aside.symlink_metadata().is_ok_and(|m| m.is_file())
+                && std::fs::rename(aside, target).is_ok()
+            {
+                restored = true;
+            }
+        }
+        if restored {
+            for aside in &asides {
+                let _ = std::fs::remove_file(aside);
+            }
+        }
         return;
     }
-    if target.symlink_metadata().is_err() {
-        let _ = std::fs::rename(aside, target);
-    } else {
+    for aside in &asides {
         let _ = std::fs::remove_file(aside);
     }
 }
@@ -347,7 +395,7 @@ mod tests {
     fn replace_file_recovers_stale_aside() {
         let dir = crate::util::temp_dir("replace");
         let target = dir.join("config.properties");
-        let aside = dir.join("config.bak.tmp");
+        let aside = dir.join("config.properties.modforge-bak-0123456789ab.tmp");
         let tmp = dir.join("new.tmp");
         // Crash window: old file moved aside, new never landed,
         // target missing. Next replace restores the aside first,
@@ -364,6 +412,13 @@ mod tests {
         replace_file(&tmp, &target).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "newer");
         assert!(!aside.exists());
+        // A legacy fixed-name aside beside a live target may
+        // be the user's own backup: never deleted.
+        let legacy = dir.join("config.bak.tmp");
+        std::fs::write(&legacy, "mine").unwrap();
+        std::fs::write(&tmp, "newest").unwrap();
+        replace_file(&tmp, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "mine");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
