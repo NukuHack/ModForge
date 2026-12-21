@@ -6,10 +6,10 @@
 //! source loads nothing, the Load button (or Settings) does.
 
 use super::{
-    attr_rows, ensure_filtered, kind_controls, kind_count, kind_status_line, list_column,
-    list_column_ui, list_selectable, load_prompt, loading_prompt, mod_folder, muted_label,
-    muted_small, vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg, PathBuf,
-    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    attr_rows, detail_column_ui, ensure_filtered, kind_controls, kind_count, kind_status_line,
+    list_column, list_column_ui, list_selectable, load_prompt, loading_prompt, mod_folder,
+    muted_label, muted_small, vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg,
+    PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
@@ -552,8 +552,7 @@ impl App {
                 });
             });
             ui.separator();
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
+            detail_column_ui(ui, |ui| {
                 if self.kind_load_state(BrowserKind::Adb).is_loaded() {
                     self.adb_detail(ui, list_height);
                 } else {

@@ -1,10 +1,10 @@
 //! lang page.
 
 use super::{
-    combo_value, kind_controls, kind_count, kind_status_line, language_selector, list_column,
-    list_column_ui, list_selectable_font, list_width, load_prompt, loading_prompt, muted_label,
-    related_row, related_section, search_field, vscroll_min, App, BrowserKind, LangTypeFilter,
-    ListKey, RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
+    combo_value, detail_column_ui, kind_controls, kind_count, kind_status_line, language_selector,
+    list_column, list_column_ui, list_selectable_font, list_width, load_prompt, loading_prompt,
+    muted_label, related_row, related_section, search_field, vscroll_min, App, BrowserKind,
+    LangTypeFilter, ListKey, RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
 };
 
 impl App {
@@ -84,7 +84,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                ui.vertical(|ui| {
+                detail_column_ui(ui, |ui| {
                     muted_label(ui, self.t("ui_select_entry"));
                 });
             });
@@ -167,7 +167,7 @@ impl App {
                 }
             });
             ui.separator();
-            ui.vertical(|ui| {
+            detail_column_ui(ui, |ui| {
                 // take instead of cloning the row (related list and
                 // all) every frame; restored below
                 let selected = self.take_lang_selected();

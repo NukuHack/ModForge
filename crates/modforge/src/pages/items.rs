@@ -1,13 +1,13 @@
 //! items page.
 
 use super::{
-    combo_value, danger_button, icon_rgba_by_id, kind_controls, kind_count, kind_status_line,
-    list_column_ui, list_selectable, list_width, load_prompt, loading_placeholder, loading_prompt,
-    mod_folder, muted_label, muted_small, related_row, related_section, search_field,
-    section_label, small_hover_button, starting_inventory_read, starting_inventory_write,
-    truncate_ellipsis, vscroll_min, App, AttrLink, BrowserKind, BundleIds, BundleScope,
-    ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ListKey, ModItem, Modal, RelationCache,
-    RowRawRequest, RowResolve, ACCENT, MUTED, WARNING,
+    combo_value, danger_button, detail_column_ui, icon_rgba_by_id, kind_controls, kind_count,
+    kind_status_line, list_column_ui, list_selectable, list_width, load_prompt,
+    loading_placeholder, loading_prompt, mod_folder, muted_label, muted_small, related_row,
+    related_section, search_field, section_label, small_hover_button, starting_inventory_read,
+    starting_inventory_write, truncate_ellipsis, vscroll_min, App, AttrLink, BrowserKind,
+    BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry, JobMsg, ListKey, ModItem,
+    Modal, RelationCache, RowRawRequest, RowResolve, ACCENT, MUTED, WARNING,
 };
 
 /// Classify an item attribute value as a clickable Browser
@@ -258,7 +258,7 @@ impl App {
                 }
             });
             ui.separator();
-            ui.vertical(|ui| {
+            detail_column_ui(ui, |ui| {
                 self.item_detail(ui);
             });
         });

@@ -1,12 +1,12 @@
 //! scripts page.
 
 use super::{
-    combo_value, ensure_filtered, entity_form, kind_controls, kind_count, kind_status_line,
-    kind_warning_line, list_column, list_column_ui, list_selectable, list_width, load_prompt,
-    loading_prompt, mod_folder, muted_label, muted_small, primary_button, search_field,
-    truncate_ellipsis, vscroll_min, warning_line, App, BrowserKind, JobMsg, ListKey, PageSource,
-    PathBuf, ScriptsAfterLoad, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT,
-    WARNING,
+    combo_value, detail_column_ui, ensure_filtered, entity_form, kind_controls, kind_count,
+    kind_status_line, kind_warning_line, list_column, list_column_ui, list_selectable, list_width,
+    load_prompt, loading_prompt, mod_folder, muted_label, muted_small, primary_button,
+    search_field, truncate_ellipsis, vscroll_min, warning_line, App, BrowserKind, JobMsg, ListKey,
+    PageSource, PathBuf, ScriptsAfterLoad, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED,
+    SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -240,8 +240,7 @@ impl App {
                 });
             });
             ui.separator();
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
+            detail_column_ui(ui, |ui| {
                 if let Some(selected) = self.selected_index(BrowserKind::Scripts)
                     && let Some(script) = self.scripts.scripts.get(selected)
                 {

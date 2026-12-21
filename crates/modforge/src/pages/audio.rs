@@ -6,10 +6,10 @@
 //! are indexed by name+size only; bytes read on play/clone.
 
 use super::{
-    ensure_filtered, kind_controls, kind_count, kind_status_line, list_column, list_column_ui,
-    list_selectable, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
-    pick_folder, vscroll_min, App, BrowserKind, JobMsg, PageSource, PathBuf, PendingFileWrite,
-    ACCENT, LOAD_NOTE, MUTED,
+    detail_column_ui, ensure_filtered, kind_controls, kind_count, kind_status_line, list_column,
+    list_column_ui, list_selectable, load_prompt, loading_prompt, mod_folder, muted_label,
+    muted_small, pick_folder, truncated_label, vscroll_min, App, BrowserKind, JobMsg, PageSource,
+    PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 use modforge_core::pak::Collected as _;
@@ -178,22 +178,25 @@ impl App {
                             {
                                 select = Some(idx);
                             }
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} · {}",
-                                    entry.source,
-                                    modforge_core::util::human_bytes(entry.size)
-                                ))
-                                .color(MUTED)
-                                .size(11.0),
+                            let source = format!(
+                                "{} · {}",
+                                entry.source,
+                                modforge_core::util::human_bytes(entry.size)
                             );
+                            truncated_label(
+                                ui,
+                                &source,
+                                150.0,
+                                egui::FontId::proportional(11.0),
+                                MUTED,
+                            )
+                            .on_hover_text(source);
                         });
                     }
                 });
             });
             ui.separator();
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
+            detail_column_ui(ui, |ui| {
                 if self.kind_load_state(BrowserKind::Audio).is_loaded() {
                     let height = self.browser_list_height();
                     self.audio_detail(ui, height);

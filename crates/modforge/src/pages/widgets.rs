@@ -307,6 +307,57 @@ pub fn list_column_ui<R>(
     .inner
 }
 
+/// Fixed detail column: allocates exactly the remaining
+/// width and clips to it, like `list_column_ui` for the
+/// list. Plain `ui.vertical` + `set_width(available)`
+/// let a long unbreakable path (pak location in the
+/// detail header) widen the column and push the whole
+/// right side over; the allocation cannot grow.
+pub fn detail_column_ui<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let width = ui.available_width().max(0.0);
+    list_column_ui(ui, width, body)
+}
+
+/// One line of text in exactly `width` px, truncated
+/// with an ellipsis by pixel width (full text on hover
+/// at the call site). For row extras and detail headers
+/// whose long paths must never widen their column.
+pub fn truncated_label(
+    ui: &mut egui::Ui,
+    text: &str,
+    width: f32,
+    font: egui::FontId,
+    color: egui::Color32,
+) -> egui::Response {
+    let width = width.min(ui.available_width()).max(0.0);
+    let height = font.size + 4.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let mut job = egui::text::LayoutJob {
+            wrap: egui::text::TextWrapping {
+                max_width: width.max(0.0),
+                max_rows: 1,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            },
+            ..Default::default()
+        };
+        job.append(
+            text,
+            0.0,
+            egui::text::TextFormat {
+                font_id: font,
+                color,
+                ..Default::default()
+            },
+        );
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let pos = egui::pos2(rect.min.x, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, color);
+    }
+    response
+}
+
 /// One list row label in exactly `width` px: text is
 /// truncated with an ellipsis by pixel width (character
 /// budgets misjudge proportional fonts and long names
