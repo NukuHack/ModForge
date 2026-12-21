@@ -336,7 +336,7 @@ impl EntryDoc for modforge_core::material::CollectedMaterial {
         {
             return true;
         }
-        self.file.materials().iter().any(|m| {
+        self.file.materials().any(|m| {
             [m.name(), m.shader(), m.surface_type()]
                 .into_iter()
                 .flatten()
@@ -1074,6 +1074,9 @@ pub struct ScriptsState {
     /// Filtered script indices for the virtualized list, keyed by
     /// search text; cleared on reload.
     pub filtered_cache: Option<(String, IndexRows)>,
+    /// Filtered entity indices, same shape/key as
+    /// `filtered_cache`; cleared when entities reload/unload.
+    pub entities_filtered_cache: Option<(String, IndexRows)>,
     /// Syntax problems cached by (text hash, text len): the check
     /// ran over the whole editor buffer every frame.
     pub syntax_cache: Option<(u64, usize, Vec<String>)>,
@@ -1246,6 +1249,8 @@ pub struct ConfigCache {
     filtered: Vec<usize>,
     catalog_key: Option<(String, Option<&'static str>, u64)>,
     categories_key: u64,
+    /// Hash of the imported cvar dump; reset on import/clear.
+    dump_hash: Option<u64>,
     categories: Vec<&'static str>,
     entries: Vec<ConfigCatalogEntry>,
 }

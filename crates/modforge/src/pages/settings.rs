@@ -548,6 +548,7 @@ impl App {
                 self.scripts.entities_loaded = false;
                 self.set_entity_selection(None);
                 self.scripts.filtered_cache = None;
+                self.scripts.entities_filtered_cache = None;
                 self.clear_kind_selection(BrowserKind::Scripts);
                 self.scripts.text.clear();
                 self.scripts.saved_text.clear();

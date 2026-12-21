@@ -234,7 +234,12 @@ impl App {
             self.select_kind_entry(BrowserKind::Audio, idx);
             self.record_nav();
             if let Some(entry) = self.audio.entries.get(idx).cloned() {
-                if self.audio.playing.as_deref() == Some(entry.location().as_str()) {
+                if self
+                    .audio
+                    .playing
+                    .as_deref()
+                    .is_some_and(|l| entry.location_eq(l))
+                {
                     self.toggle_pause();
                 } else {
                     self.play_audio(&entry);
@@ -323,12 +328,16 @@ impl App {
     /// Seeking a file that is not playing starts it at the
     /// chosen position; unknown length disables the bar.
     pub(super) fn audio_player_bar(&mut self, ui: &mut egui::Ui, entry: &CollectedAudio) {
-        let is_current = self.audio.playing.as_deref() == Some(entry.location().as_str());
+        let is_current = self
+            .audio
+            .playing
+            .as_deref()
+            .is_some_and(|l| entry.location_eq(l));
         let paused = self.audio.sink.as_ref().is_some_and(rodio::Sink::is_paused);
         // Vorbis reports no duration: fall back to the Ogg
         // granule probe / waveform-decoded length.
         let waveform_duration = match &self.audio.waveform {
-            Some((location, _, duration)) if *location == entry.location() => *duration,
+            Some((location, _, duration)) if entry.location_eq(location) => *duration,
             _ => None,
         };
         let duration = if is_current {
@@ -389,11 +398,15 @@ impl App {
         // a plain progress track stands in.
         self.ensure_waveform(entry);
         let peaks: &[f32] = match &self.audio.waveform {
-            Some((location, peaks, _)) if *location == entry.location() => peaks,
+            Some((location, peaks, _)) if entry.location_eq(location) => peaks,
             _ => &[],
         };
         let loading = peaks.is_empty()
-            && self.audio.waveform_pending.as_deref() == Some(entry.location().as_str());
+            && self
+                .audio
+                .waveform_pending
+                .as_deref()
+                .is_some_and(|l| entry.location_eq(l));
         let width = ui.available_width();
         let height = if peaks.is_empty() { 18.0 } else { 64.0 };
         let (rect, response) =
@@ -515,7 +528,13 @@ impl App {
             .selected_index(BrowserKind::Audio)
             .and_then(|i| self.audio.entries.get(i).cloned());
         match selected {
-            Some(entry) if self.audio.playing.as_deref() != Some(entry.location().as_str()) => {
+            Some(entry)
+                if !self
+                    .audio
+                    .playing
+                    .as_deref()
+                    .is_some_and(|l| entry.location_eq(l)) =>
+            {
                 self.play_audio(&entry);
             }
             _ if self.audio.playing.is_some() => self.toggle_pause(),
@@ -540,10 +559,14 @@ impl App {
     /// and skips to the target; Restart is the same path
     /// with target zero and needs no known duration.
     fn seek_audio(&mut self, entry: &CollectedAudio, target: std::time::Duration) {
-        let is_current = self.audio.playing.as_deref() == Some(entry.location().as_str());
+        let is_current = self
+            .audio
+            .playing
+            .as_deref()
+            .is_some_and(|l| entry.location_eq(l));
         let was_paused = is_current && self.audio.sink.as_ref().is_some_and(rodio::Sink::is_paused);
         let known_total = self.audio.duration.or_else(|| match &self.audio.waveform {
-            Some((location, _, duration)) if *location == entry.location() => *duration,
+            Some((location, _, duration)) if entry.location_eq(location) => *duration,
             _ => None,
         });
         if let Some(total) = known_total
@@ -567,7 +590,7 @@ impl App {
     /// decoding its header once and cached by location.
     fn probe_duration(&mut self, entry: &CollectedAudio) -> Option<std::time::Duration> {
         if let Some((location, duration)) = &self.audio.probe
-            && *location == entry.location()
+            && entry.location_eq(location)
         {
             return *duration;
         }
@@ -736,11 +759,11 @@ impl App {
                 // waveform length fill in for Vorbis (None).
                 let duration = duration
                     .or_else(|| match &self.audio.probe {
-                        Some((location, probed)) if *location == entry.location() => *probed,
+                        Some((location, probed)) if entry.location_eq(location) => *probed,
                         _ => None,
                     })
                     .or_else(|| match &self.audio.waveform {
-                        Some((location, _, decoded)) if *location == entry.location() => *decoded,
+                        Some((location, _, decoded)) if entry.location_eq(location) => *decoded,
                         _ => None,
                     })
                     .or_else(|| probe_duration_of(entry));

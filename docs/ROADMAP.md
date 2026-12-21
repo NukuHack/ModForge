@@ -449,25 +449,26 @@ the current path hurts, then a before/after number.
   write/pack/unpack/merge all-RAM by signature (`pak.rs` — streaming
   variants exist in-file); scan/audit `by_index` local-header seek per
   entry incl. ~546k skipped binaries (`pak.rs`), typed deep-clone
-  just to count (`scan.rs`); conflict scan retains every file of
-  every mod in BTree+SipHash with `format!` keys (`conflicts.rs`);
-  archive Guard NFC+lowercase+join per entry, no ASCII fast path
-  (`archive.rs`); cfg O(n²) parse + triple-lowercase analysis
-  (`cfg.rs`, plus case-merge correctness note); `novel_shapes()`
-  formats before deduping outside the GameXml registry (alloc-free
-  there since 2026-12-19), registry linear scan (`formats.rs`);
-  Lua missing-refs lowercases every Scripts.pak entry (`lua.rs`);
-  icon lookup linear + DDS decode per call on render path
-  (`model.rs`, `services/icons.rs`); GUI per-frame: config doc
-  hashed ≥4×/frame + dump 2× (`pages/config.rs`), merge conflicts
-  rescanned/frame (`pages/merge.rs`), material
-  novel-shapes/sub-names recomputed (`pages/materials.rs`),
-  entities filter uncached and completions recomputed per frame
-  (`pages/scripts.rs`). Fixed since the audit: lang filtered rows
-  are `Arc` (no per-frame index clone), mod-form dirty check is
-  fieldwise without rebuilding the form, `has_unsaved` runs only
-  on close request. Each remaining item has an in-repo cached
-  precedent; fix opportunistically, measure the big ones.
+  just to count (`scan.rs`); cfg O(n²) parse + triple-lowercase
+  analysis (`cfg.rs`, plus case-merge correctness note);
+  `novel_shapes()` formats before deduping outside the GameXml
+  registry (alloc-free there since 2026-12-19), registry linear
+  scan (`formats.rs`); icon lookup linear + DDS decode per call
+  on render path (`model.rs`, `services/icons.rs`); GUI
+  per-frame: config doc hashed ≥4×/frame (`pages/config.rs`),
+  merge conflicts rescanned/frame (`pages/merge.rs`), material
+  novel-shapes recomputed (`pages/materials.rs`). Fixed since
+  the audit: lang filtered rows are `Arc` (no per-frame index
+  clone), mod-form dirty check is fieldwise without rebuilding
+  the form, `has_unsaved` runs only on close request; and
+  2026-12-21: conflict scan FxHash + in-place prefix keys,
+  archive Guard ASCII fast path, Lua missing-refs Cow lowercase
+  lookups, config dump hashed once per import, material
+  sub-names borrowed (no per-frame Vec<String>), entities
+  filter cached like scripts, completions computed once per
+  frame (and `defined_identifiers` dedup no longer O(n²)).
+  Each remaining item has an in-repo cached precedent; fix
+  opportunistically, measure the big ones.
 - Binary-size experiment: `opt-level = "s"` vs `3` + fat LTO,
   size against perf timings. Keep `panic = "unwind"`
   (`catch_unwind` job isolation).

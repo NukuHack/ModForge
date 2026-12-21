@@ -271,31 +271,24 @@ impl App {
                 .size(12.0),
             );
         }
-        // Sub-material selector.
-        let sub_names: Vec<String> = entry
-            .collected
-            .file
-            .materials()
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                if i == 0 {
-                    "Root".to_owned()
-                } else {
-                    m.name().unwrap_or("(unnamed)").to_owned()
-                }
-            })
-            .collect();
-        if sub_names.len() > 1 {
+        // Sub-material selector over borrowed names (a fresh
+        // Vec<String> of cloned names per frame before).
+        let sub_count = entry.collected.file.material_count();
+        if sub_count > 1 {
             ui.horizontal(|ui| {
-                for (i, name) in sub_names.iter().enumerate() {
+                for (i, material) in entry.collected.file.materials().enumerate() {
+                    let name = if i == 0 {
+                        "Root"
+                    } else {
+                        material.name().unwrap_or("(unnamed)")
+                    };
                     if ui.selectable_label(material_index == i, name).clicked() {
                         material_index = i;
                     }
                 }
             });
         }
-        if material_index >= sub_names.len() {
+        if material_index >= sub_count {
             material_index = 0;
         }
 

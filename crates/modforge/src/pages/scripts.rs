@@ -440,10 +440,19 @@ impl App {
     /// the sandbox; this needs nukuhack's eyes on a real machine.
     pub(super) fn scripts_editor(&mut self, ui: &mut egui::Ui) {
         let mut accept: Option<usize> = None;
-        if self.scripts.editor_focused
-            && let Some(comp) = self.scripts_completions()
-        {
-            let count = comp.items.len();
+        // Completions computed once per frame and reused for the
+        // key handling, the popup and accepting (this ran up to
+        // three times per frame, each rescanning the buffer and
+        // rebuilding the candidate list). Recomputed below only
+        // when the editor actually changed text/cursor this frame.
+        let mut comp = if self.scripts.editor_focused {
+            self.scripts_completions()
+        } else {
+            None
+        };
+        let pre_cursor = self.scripts.editor_cursor;
+        if let Some(comp_ref) = &comp {
+            let count = comp_ref.items.len();
             let (down, up, esc, tab, enter) = ui.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
@@ -461,7 +470,8 @@ impl App {
                     (self.scripts.completion_selected + count - 1) % count;
             }
             if esc && let Some(cursor) = self.scripts.editor_cursor {
-                self.scripts.completion_dismissed = Some((cursor, comp.prefix));
+                self.scripts.completion_dismissed = Some((cursor, comp_ref.prefix.clone()));
+                comp = None;
             }
             if tab || enter {
                 accept = Some(self.scripts.completion_selected);
@@ -536,20 +546,24 @@ impl App {
         let cursor_char = output.cursor_range.map(|r| r.primary.index.0);
         self.scripts.editor_cursor = cursor_char.map(|c| char_to_byte(&self.scripts.text, c));
 
+        if (output.response.changed() || self.scripts.editor_cursor != pre_cursor)
+            && self.scripts.editor_focused
+        {
+            comp = self.scripts_completions();
+        }
         if accept.is_none()
             && self.scripts.editor_focused
-            && let (Some(comp), Some(cursor_char)) = (self.scripts_completions(), cursor_char)
+            && let (Some(comp_ref), Some(cursor_char)) = (&comp, cursor_char)
         {
-            accept = self.scripts_completion_popup(ui, &output, &comp, cursor_char);
+            accept = self.scripts_completion_popup(ui, &output, comp_ref, cursor_char);
         }
 
         if let Some(index) = accept
-            && let (Some(cursor), Some(comp)) =
-                (self.scripts.editor_cursor, self.scripts_completions())
+            && let (Some(cursor), Some(comp)) = (self.scripts.editor_cursor, &comp)
             && let Some(item) = comp.items.get(index)
         {
             let new_cursor =
-                modforge_core::lua::apply_completion(&mut self.scripts.text, cursor, &comp, item);
+                modforge_core::lua::apply_completion(&mut self.scripts.text, cursor, comp, item);
             self.scripts.dirty = self.scripts.text != self.scripts.saved_text;
             self.scripts.editor_cursor = Some(new_cursor);
             self.scripts.completion_dismissed = None;
@@ -724,26 +738,18 @@ impl App {
         // Take the list instead of cloning every entity per frame;
         // restored at the end. Known-script set is reload-cached and
         // borrowed plainly via disjoint field borrows below.
+        // Cached filtered indices (Arc clone), like scripts:
+        // refiltering every entity per frame was the Entities
+        // tab's version of the old scripts list lag.
+        self.ensure_entities_filtered();
+        let filtered: super::IndexRows = self
+            .scripts
+            .entities_filtered_cache
+            .as_ref()
+            .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
         let entities = std::mem::take(&mut self.scripts.entities);
         let list_height = self.browser_list_height();
         let entity_selected = self.entity_index();
-        let search = self.browser.kinds[BrowserKind::Scripts].list.search.clone();
-        // Search filters entities by name/inner path, like scripts.
-        // Indices into `entities`, so selection/actions keep using
-        // the real position.
-        let filtered: Vec<usize> = if search.is_empty() {
-            (0..entities.len()).collect()
-        } else {
-            entities
-                .iter()
-                .enumerate()
-                .filter(|(_, ent)| {
-                    modforge_core::util::contains_ignore_case(&ent.name, &search)
-                        || modforge_core::util::contains_ignore_case(&ent.inner, &search)
-                })
-                .map(|(i, _)| i)
-                .collect()
-        };
         let status = format!(
             "{} · Entity classes: Data/Entities/<Name>.ent points at a Lua class script. Names and script paths can be made up.",
             kind_count(filtered.len(), entities.len(), "entities")
@@ -1322,6 +1328,7 @@ impl App {
             self.scripts.entities.clear();
             self.scripts.entities_loaded = false;
         }
+        self.scripts.entities_filtered_cache = None;
         self.scripts.entities_gate.invalidate();
         // Selection identity survives reload; gone clears.
         {
@@ -1421,6 +1428,22 @@ impl App {
             |script, needle| {
                 needle.is_empty()
                     || modforge_core::util::contains_ignore_case(&script.inner, needle)
+            },
+        );
+    }
+
+    /// Filtered entity indices for the current search text,
+    /// cached like scripts; cleared wherever `entities` is
+    /// replaced/cleared (reload, entities load, unload).
+    pub(crate) fn ensure_entities_filtered(&mut self) {
+        ensure_filtered(
+            &mut self.scripts.entities_filtered_cache,
+            &self.browser.kinds[BrowserKind::Scripts].list.search,
+            &self.scripts.entities,
+            |ent, needle| {
+                needle.is_empty()
+                    || modforge_core::util::contains_ignore_case(&ent.name, needle)
+                    || modforge_core::util::contains_ignore_case(&ent.inner, needle)
             },
         );
     }

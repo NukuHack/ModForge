@@ -25,6 +25,7 @@ impl App {
             hash,
             catalog_key: cache.catalog_key.take(),
             categories_key: cache.categories_key,
+            dump_hash: cache.dump_hash,
             categories: std::mem::take(&mut cache.categories),
             entries: std::mem::take(&mut cache.entries),
             ..Default::default()
@@ -126,14 +127,23 @@ impl App {
         }
     }
 
-    pub(super) fn config_dump_hash(&self) -> u64 {
-        fnv_hash(self.config_dump.iter().flat_map(|d| {
+    /// Dump hash, computed once per imported dump (categories +
+    /// catalog each hashed the whole dump every frame). The
+    /// dump only changes on import/clear, which reset
+    /// `dump_hash` in the cache.
+    pub(super) fn config_dump_hash(&mut self) -> u64 {
+        if let Some(hash) = self.config_cache.dump_hash {
+            return hash;
+        }
+        let hash = fnv_hash(self.config_dump.iter().flat_map(|d| {
             [
                 d.name.as_bytes(),
                 d.value().unwrap_or_default().as_bytes(),
                 if d.is_command() { &b"c"[..] } else { &b"v"[..] },
             ]
-        }))
+        }));
+        self.config_cache.dump_hash = Some(hash);
+        hash
     }
 
     pub(super) fn ensure_config_categories(&mut self) {
@@ -317,6 +327,7 @@ impl App {
                     match std::fs::read_to_string(&file) {
                         Ok(text) => {
                             self.config_dump = cfg::parse_cvar_dump(&text);
+                            self.config_cache.dump_hash = None;
                             let count = self.config_dump.len();
                             self.config_dump_path = Some(file);
                             self.success(format!("Loaded {count} cvars/commands from dump"));
@@ -1570,6 +1581,7 @@ impl App {
         let catalog_category = &mut self.config_catalog_category;
         let config_dump = &mut self.config_dump;
         let config_dump_path = &mut self.config_dump_path;
+        let dump_hash = &mut self.config_cache.dump_hash;
         ui.horizontal_wrapped(|ui| {
             ui.label("Search catalog:");
             search_field(
@@ -1590,6 +1602,7 @@ impl App {
             if !config_dump.is_empty() && ui.button("Clear dump").clicked() {
                 config_dump.clear();
                 *config_dump_path = None;
+                *dump_hash = None;
             }
         });
 

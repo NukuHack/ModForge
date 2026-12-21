@@ -3171,6 +3171,7 @@ impl App {
                         && self.scripts.loaded_source == Some(token.source)
                     {
                         self.scripts.entities = entities;
+                        self.scripts.entities_filtered_cache = None;
                         self.scripts.entities_loaded = true;
                         // Selection by identity survives reload.
                         let entities = &self.scripts.entities;
