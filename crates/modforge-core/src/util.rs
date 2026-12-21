@@ -218,6 +218,23 @@ pub fn hash_file(path: &Path) -> Result<(u64, u64)> {
     Ok((len, hash))
 }
 
+/// US-ASCII encode like the Java transformer: non-ASCII -> numeric entities.
+#[must_use]
+pub fn to_us_ascii(xml: &str) -> std::borrow::Cow<'_, str> {
+    if xml.is_ascii() {
+        return std::borrow::Cow::Borrowed(xml);
+    }
+    let mut out = String::with_capacity(xml.len());
+    for c in xml.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let _ = write!(out, "&#{};", c as u32);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub const XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>";
 pub const STORM_HEADER: &str = "<!DOCTYPE storm SYSTEM \"storm.dtd\">";
 

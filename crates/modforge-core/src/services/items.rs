@@ -8,7 +8,6 @@ use crate::util::{
 };
 use crate::xml::{parse, XmlNode};
 use indexmap::IndexMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Paks that cannot contain item tables. Scripts.pak is *not* here:
@@ -823,22 +822,6 @@ fn item_element(item: &ModItem) -> XmlNode {
     el
 }
 
-/// US-ASCII encode like the Java transformer: non-ASCII -> numeric entities.
-fn to_us_ascii(xml: &str) -> std::borrow::Cow<'_, str> {
-    if xml.is_ascii() {
-        return std::borrow::Cow::Borrowed(xml);
-    }
-    let mut out = String::with_capacity(xml.len());
-    for c in xml.chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            let _ = write!(out, "&#{};", c as u32);
-        }
-    }
-    std::borrow::Cow::Owned(out)
-}
-
 fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> {
     let entry = item.entry;
     // keep origin filename
@@ -862,7 +845,7 @@ fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -
     } else {
         item_element(item).render(0)
     };
-    let doc = format!("{STORM_HEADER}\n{}", to_us_ascii(&body));
+    let doc = format!("{STORM_HEADER}\n{}", crate::util::to_us_ascii(&body));
     write_xml(&doc, &out)
 }
 
@@ -959,7 +942,7 @@ fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
             group.children.sort_by(|a, b| a.tag.cmp(&b.tag));
         }
     }
-    write_xml(&to_us_ascii(&root.render(0)), out)
+    write_xml(&crate::util::to_us_ascii(&root.render(0)), out)
 }
 
 fn new_database(entry: &ItemEntry) -> XmlNode {

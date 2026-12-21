@@ -52,6 +52,11 @@ pub enum Command {
     Conflicts {
         json: bool,
     },
+    FixPtf {
+        folder: PathBuf,
+        apply: bool,
+        json: bool,
+    },
     Validate {
         folder: PathBuf,
         json: bool,
@@ -226,6 +231,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         Some("--conflicts") => {
             json_flag(&args[1..], "--conflicts").map(|json| Command::Conflicts { json })
         }
+        Some("--fix-ptf") => parse_fix_ptf(&args[1..]),
         Some("--validate") => crate::validate::parse_validate_args(&args[1..])
             .map(|(folder, json)| Command::Validate { folder, json })
             .ok_or_else(|| "usage: ModForge --validate <mod-folder> [--json]".to_owned()),
@@ -327,6 +333,39 @@ fn parse_save_preset(args: &[String]) -> Result<Command, String> {
         }),
         _ => Err(usage.into()),
     }
+}
+
+/// `--fix-ptf <folder> [--apply] [--json]`: dry-run plan
+/// by default; `--apply` is the explicit go-ahead.
+fn parse_fix_ptf(args: &[String]) -> Result<Command, String> {
+    let usage = "usage: ModForge --fix-ptf <mod-folder> [--apply] [--json]";
+    let mut folder: Option<PathBuf> = None;
+    let (mut apply, mut json) = (false, false);
+    for arg in args {
+        let slot = match arg.as_str() {
+            "--apply" => &mut apply,
+            "--json" => &mut json,
+            flag if flag.starts_with("--") => {
+                return Err(format!("error: unknown --fix-ptf option '{flag}'\n{usage}"));
+            }
+            _ => {
+                if folder.replace(PathBuf::from(arg)).is_some() {
+                    return Err(usage.into());
+                }
+                continue;
+            }
+        };
+        if std::mem::replace(slot, true) {
+            return Err(format!("error: {arg} given twice"));
+        }
+    }
+    folder
+        .map(|folder| Command::FixPtf {
+            folder,
+            apply,
+            json,
+        })
+        .ok_or_else(|| usage.into())
 }
 
 fn json_flag(args: &[String], cmd: &str) -> Result<bool, String> {

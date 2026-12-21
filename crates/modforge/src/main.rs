@@ -156,6 +156,11 @@ fn main() -> std::process::ExitCode {
             );
         }
         Ok(Command::DeleteExportPreset { name }) => return delete_export_preset_cli(&name),
+        Ok(Command::FixPtf {
+            folder,
+            apply,
+            json,
+        }) => return fix_ptf_cli(&folder, apply, json),
         Ok(Command::ListMods { json }) => return list_mods_cli(json),
         Ok(Command::Conflicts { json }) => return conflicts_cli(json),
         Ok(Command::Validate { folder, json }) => return validate_cli(&folder, json),
@@ -747,6 +752,94 @@ fn delete_export_preset_cli(name: &str) -> std::process::ExitCode {
         Ok(()) => {
             println!("Deleted export preset {name}");
             std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}
+
+/// `--fix-ptf <folder> [--apply]`: exact fixable entries
+/// first (dry-run default); `--apply` backs originals up
+/// under the config dir, then drops/cleans/re-packs.
+fn fix_ptf_cli(folder: &std::path::Path, apply: bool, json: bool) -> std::process::ExitCode {
+    let plan = match modforge_core::ptf_fix::plan_ptf_fix(folder) {
+        Ok(plan) => plan,
+        Err(e) => return runtime_error(&e.to_string()),
+    };
+    let described: Vec<String> = plan
+        .iter()
+        .map(modforge_core::ptf_fix::PtfFixAction::describe)
+        .collect();
+    if !apply {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"folder": folder.display().to_string(),
+                                   "plan": described, "applied": false})
+            );
+        } else if described.is_empty() {
+            println!("Nothing fixable in {}", folder.display());
+        } else {
+            for line in &described {
+                println!("would {line}");
+            }
+            println!(
+                "{} fix(es) planned; re-run with --apply to do them (originals backed up)",
+                described.len()
+            );
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    if plan.is_empty() {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"folder": folder.display().to_string(),
+                                   "plan": [], "applied": [], "skipped": []})
+            );
+        } else {
+            println!("Nothing fixable in {}", folder.display());
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    // Unique backup dir: config/Backups/ptf-fix/<folder>,
+    // suffixed rather than merged into an earlier backup.
+    let base = modforge_core::paths::config_dir()
+        .join("Backups")
+        .join("ptf-fix")
+        .join(folder.file_name().unwrap_or_default());
+    let mut backup_dir = base.clone();
+    let mut n = 2;
+    while backup_dir.exists() {
+        backup_dir = base.with_file_name(format!(
+            "{}-{n}",
+            base.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        n += 1;
+    }
+    match modforge_core::ptf_fix::apply_ptf_fix(folder, &plan, &backup_dir) {
+        Ok(outcome) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"folder": folder.display().to_string(),
+                                       "applied": outcome.applied,
+                                       "skipped": outcome.skipped,
+                                       "backup": backup_dir.display().to_string()})
+                );
+            } else {
+                for line in &outcome.applied {
+                    println!("did {line}");
+                }
+                for line in &outcome.skipped {
+                    eprintln!("{line}");
+                }
+                println!("Originals backed up in {}", backup_dir.display());
+            }
+            if outcome.skipped.is_empty() {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::FAILURE
+            }
         }
         Err(e) => runtime_error(&e.to_string()),
     }

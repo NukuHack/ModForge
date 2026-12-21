@@ -94,6 +94,23 @@ fn top_level_shapes() {
         parse_args(&argv(&["--delete-export-preset", "release"])),
         Ok(Command::DeleteExportPreset { .. })
     ));
+    assert!(matches!(
+        parse_args(&argv(&["--fix-ptf", "Mods/x"])),
+        Ok(Command::FixPtf {
+            apply: false,
+            json: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--fix-ptf", "Mods/x", "--apply", "--json"])),
+        Ok(Command::FixPtf {
+            apply: true,
+            json: true,
+            ..
+        })
+    ));
+    parse_args(&argv(&["--fix-ptf"])).unwrap_err();
     parse_args(&argv(&["--export-preset"])).unwrap_err();
     parse_args(&argv(&["--save-export-preset", "only-name"])).unwrap_err();
     parse_args(&argv(&["--delete-export-preset", "a", "b"])).unwrap_err();
