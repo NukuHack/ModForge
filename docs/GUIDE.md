@@ -643,7 +643,12 @@ original trusted the file.
 
 ### Merge mods
 
-Combine loaded mods into one new mod, git-style: unique or identical content
+Combine loaded mods into one new mod, git-style. Merge order is
+explicit: ticking a mod appends it to the order (numbered `#1`, `#2`,
+… in the pick list), ↑/↓ reorder it, **All** takes list order and
+**A–Z** sorts the selection by name; reordering invalidates the
+analysis, and the shown order is the order *whatever* and conflict
+defaults resolve in (later wins). unique or identical content
 (items, config, text, icons, loose files under `Data/`/`Localization/` and
 mod-root extras) merges on its own; disagreements are conflicts you resolve
 per key/attribute/file — nothing is silently dropped. The same item id under
@@ -725,7 +730,11 @@ edits and exports like any mod, duplicate-id rows included. What is lost is
 only per-source provenance inside the data itself (which mod each row came
 from — the provenance file lists the sources) and whatever a conflict pick
 dropped. Original mods stay untouched; a failed file copy aborts the export
-and rolls back instead of shipping a half-merged mod.
+and rolls back instead of shipping a half-merged mod. The merge
+export then runs the mod checker over the merged folder it wrote
+and summarises it in the export toasts (error/warning/info counts,
+framework dependencies); **Check mod folder** in the Mod Editor
+shows the exact entries.
 
 ### Merge Paks
 

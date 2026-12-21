@@ -431,6 +431,49 @@ struct ModRow {
     icons: usize,
 }
 
+/// Tick/untick one mod in the ordered merge selection:
+/// ticking appends (last in merge order), unticking removes
+/// without disturbing the rest. Ticking twice never dupes.
+fn toggle_merge_selection(sel: &mut Vec<String>, id: &str, on: bool) {
+    if on {
+        if !sel.iter().any(|x| x == id) {
+            sel.push(id.to_owned());
+        }
+    } else {
+        sel.retain(|x| x != id);
+    }
+}
+
+/// Move one selected mod one step in merge order (`delta`
+/// -1 = earlier, +1 = later). False at the ends / unknown
+/// id: the caller leaves the plan alone then. A real move
+/// changes `selected_mod_ids`, which invalidates the plan.
+fn move_merge_selection(sel: &mut [String], id: &str, delta: isize) -> bool {
+    let Some(pos) = sel.iter().position(|x| x == id) else {
+        return false;
+    };
+    let Some(target) = pos.checked_add_signed(delta).filter(|t| *t < sel.len()) else {
+        return false;
+    };
+    sel.swap(pos, target);
+    true
+}
+
+/// A–Z preset: order the selection by mod title (then id,
+/// so equal titles stay deterministic). Ids with no row
+/// (vanished mods) sort last by id instead of dropping.
+fn sort_merge_selection(sel: &mut [String], rows: &[ModRow]) {
+    sel.sort_by(|a, b| {
+        let key = |id: &String| {
+            rows.iter()
+                .find(|r| &r.id == id)
+                .map(|r| (0, r.title.to_lowercase(), id.clone()))
+                .unwrap_or_else(|| (1, String::new(), id.clone()))
+        };
+        key(a).cmp(&key(b))
+    });
+}
+
 impl App {
     pub(crate) fn merge_add_sources(&mut self, files: Vec<PathBuf>) {
         for f in files {
@@ -447,14 +490,18 @@ impl App {
         card(ui, "Merge mods", |ui| self.merge_mods_body(ui));
     }
 
+    /// Selected ids in explicit merge order, dropping any
+    /// that are no longer loaded. This order is what
+    /// analyze/build (and therefore *whatever*) resolve in.
     fn selected_mod_ids(&self) -> Vec<String> {
         self.forge
             .as_ref()
             .map(|f| {
-                f.mods
+                self.merge
+                    .mod_sel
                     .iter()
-                    .filter(|m| self.merge.mod_sel.contains(&m.id))
-                    .map(|m| m.id.clone())
+                    .filter(|id| f.mods.iter().any(|m| &m.id == *id))
+                    .cloned()
                     .collect()
             })
             .unwrap_or_default()
@@ -613,23 +660,54 @@ impl App {
             if small_hover_button(ui, "None", "Clear the selection") {
                 self.merge.mod_sel.clear();
             }
+            if small_hover_button(
+                ui,
+                "A–Z",
+                "Order the selection alphabetically by mod name (merge order preset)",
+            ) {
+                sort_merge_selection(&mut self.merge.mod_sel, &rows);
+            }
             cfg_badge(ui, &format!("{} selected", self.merge.mod_sel.len()), MUTED);
         });
+        muted_small(
+            ui,
+            "Merge order is the tick order, numbered below — later mods win under \
+             whatever and in conflict defaults. Use ↑/↓ to reorder; reordering \
+             invalidates the analysis.",
+        );
         let mut open_mod: Option<usize> = None;
+        let mut reorder: Option<(String, isize)> = None;
         vscroll("merge_mod_rows", 210.0).show(ui, |ui| {
             for row in &rows {
                 filled_frame(TITLEBAR, 6.0, (8, 4)).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        let mut on = self.merge.mod_sel.contains(&row.id);
+                        let pos = self.merge.mod_sel.iter().position(|id| id == &row.id);
+                        if let Some(pos) = pos {
+                            cfg_badge(ui, &format!("#{}", pos + 1), ACCENT);
+                        }
+                        let mut on = pos.is_some();
                         if ui
                             .checkbox(&mut on, egui::RichText::new(&row.title).strong())
                             .changed()
                         {
-                            if on {
-                                self.merge.mod_sel.insert(row.id.clone());
-                            } else {
-                                self.merge.mod_sel.remove(&row.id);
+                            toggle_merge_selection(&mut self.merge.mod_sel, &row.id, on);
+                        }
+                        if let Some(pos) = pos {
+                            let last = self.merge.mod_sel.len() - 1;
+                            if ui
+                                .add_enabled(pos > 0, egui::Button::new("↑").small())
+                                .on_hover_text("Earlier in merge order")
+                                .clicked()
+                            {
+                                reorder = Some((row.id.clone(), -1));
+                            }
+                            if ui
+                                .add_enabled(pos < last, egui::Button::new("↓").small())
+                                .on_hover_text("Later in merge order (wins under whatever)")
+                                .clicked()
+                            {
+                                reorder = Some((row.id.clone(), 1));
                             }
                         }
                         muted_small(ui, row.id.clone());
@@ -651,6 +729,11 @@ impl App {
                 ui.add_space(2.0);
             }
         });
+        if let Some((id, delta)) = reorder {
+            // A real move changes selected_mod_ids, so the
+            // stale-plan check below resets the analysis.
+            move_merge_selection(&mut self.merge.mod_sel, &id, delta);
+        }
         if let Some(i) = open_mod {
             self.open_mod_edit(i);
             return;
@@ -707,10 +790,10 @@ impl App {
         // Overlap data from the last Conflict Checker scan, if any.
         if let Some(report) = &self.conflict_report {
             let labels: Vec<String> = self
-                .forge()
-                .mods
+                .merge
+                .mod_sel
                 .iter()
-                .filter(|m| self.merge.mod_sel.contains(&m.id))
+                .filter_map(|id| self.forge().mods.iter().find(|m| &m.id == id))
                 .map(mod_title)
                 .collect();
             let is_sel = |l: &str| labels.iter().any(|n| l.ends_with(n.as_str()));
@@ -1868,5 +1951,35 @@ mod tests {
         for (i, _) in broken.match_indices('\u{200b}') {
             assert!(matches!(broken[..i].chars().last(), Some('(' | ',')));
         }
+    }
+
+    #[test]
+    fn merge_selection_order_is_explicit() {
+        let mut sel: Vec<String> = Vec::new();
+        toggle_merge_selection(&mut sel, "b", true);
+        toggle_merge_selection(&mut sel, "a", true);
+        toggle_merge_selection(&mut sel, "c", true);
+        toggle_merge_selection(&mut sel, "a", true); // no dupe
+        assert_eq!(sel, ["b", "a", "c"], "tick order is merge order");
+        assert!(move_merge_selection(&mut sel, "c", -1));
+        assert_eq!(sel, ["b", "c", "a"]);
+        assert!(!move_merge_selection(&mut sel, "b", -1), "already first");
+        assert!(!move_merge_selection(&mut sel, "a", 1), "already last");
+        assert!(!move_merge_selection(&mut sel, "gone", 1));
+        toggle_merge_selection(&mut sel, "c", false);
+        assert_eq!(sel, ["b", "a"], "untick keeps the rest in order");
+
+        let row = |id: &str, title: &str| ModRow {
+            index: 0,
+            id: id.into(),
+            title: title.into(),
+            items: 0,
+            config: 0,
+            text: 0,
+            icons: 0,
+        };
+        let rows = vec![row("b", "Beta"), row("a", "alpha")];
+        sort_merge_selection(&mut sel, &rows);
+        assert_eq!(sel, ["a", "b"], "A-Z by title, case-insensitive");
     }
 }

@@ -955,6 +955,7 @@ impl App {
         // Dirty-generation snapshot: edits landing while the
         // export runs keep the mod marked unexported.
         let snapshot = self.unexported_snapshot(&m.id);
+        let was_merge = prefiles.is_some();
         self.spawn_job("ui_loading", move |tx| {
             // roadmap: automatic version bump when the build changes
             let folder = m.folder_in(&game_dir);
@@ -1002,11 +1003,43 @@ impl App {
                     }
                 }
             });
+            // Post-merge validation: a merge export runs the
+            // shipped checker over the merged folder it just
+            // wrote (PTF findings, missing localisation keys,
+            // framework dependencies) and summarises it in the
+            // export toasts. Exact entries stay in Mod Editor
+            // → Check mod folder. On the worker thread, like
+            // the export itself.
+            let mut merge_check: Vec<String> = Vec::new();
+            if was_merge && exported.is_ok() {
+                match modforge_core::validate::validate_mod_folder(&folder) {
+                    Ok(report) => {
+                        use modforge_core::validate::Severity;
+                        merge_check.push(format!(
+                            "Post-merge check: {} error(s), {} warning(s), {} info — Mod Editor → Check mod folder shows the exact entries",
+                            report.count(Severity::Error),
+                            report.count(Severity::Warning),
+                            report.count(Severity::Info),
+                        ));
+                        for dep in &report.frameworks {
+                            merge_check.push(format!(
+                                "Merged mod depends on {} (KCD2Tools): {} — install it separately: {}",
+                                dep.framework.name(),
+                                dep.evidence.join(", "),
+                                dep.framework.nexus_url(),
+                            ));
+                        }
+                    }
+                    Err(e) => merge_check.push(format!(
+                        "Post-merge check could not scan the merged folder: {e}"
+                    )),
+                }
+            }
             let outcome = exported.map(|done| crate::app::ExportDone {
                 bumped_version: bumped.flatten(),
                 backup_warning: bump_warning.or(done.backup_warning),
                 lossy_warnings: done.lossy_warnings.into_iter().chain(bump_lossy).collect(),
-                warnings: done.warnings,
+                warnings: done.warnings.into_iter().chain(merge_check).collect(),
             });
             let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome));
         });
