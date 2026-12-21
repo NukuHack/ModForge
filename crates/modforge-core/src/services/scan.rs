@@ -599,33 +599,36 @@ pub fn scan_snapshot_json(reports: &[PakScanReport], totals: &PakScanTotals) -> 
 /// rather than hiding breakage behind a format error.
 #[must_use]
 pub fn scan_snapshot_new_failures(snapshot_json: &str, reports: &[PakScanReport]) -> Vec<String> {
-    let old: std::collections::HashSet<String> =
-        serde_json::from_str::<serde_json::Value>(snapshot_json)
-            .ok()
-            .and_then(|doc| doc.get("sources")?.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .flat_map(|source| {
-                let name = source
-                    .get("source")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                source
-                    .get("failures")
-                    .and_then(serde_json::Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(move |failure| {
-                        Some(format!(
-                            "{name}: {} — {}",
-                            failure.get("name")?.as_str()?,
-                            failure.get("reason")?.as_str()?
-                        ))
-                    })
-            })
-            .collect();
+    // Borrow the parsed snapshot: cloning the sources and
+    // per-source failures arrays deep-copied every failure
+    // object just to format its name/reason into the set.
+    let doc = serde_json::from_str::<serde_json::Value>(snapshot_json).ok();
+    let old: std::collections::HashSet<String> = doc
+        .as_ref()
+        .and_then(|doc| doc.get("sources")?.as_array())
+        .map_or_else(std::collections::HashSet::new, |sources| {
+            sources
+                .iter()
+                .flat_map(|source| {
+                    let name = source
+                        .get("source")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default();
+                    source
+                        .get("failures")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(move |failure| {
+                            Some(format!(
+                                "{name}: {} — {}",
+                                failure.get("name")?.as_str()?,
+                                failure.get("reason")?.as_str()?
+                            ))
+                        })
+                })
+                .collect()
+        });
     let mut new = Vec::new();
     for report in reports {
         for failure in report

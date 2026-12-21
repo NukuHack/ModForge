@@ -111,18 +111,23 @@ fn declared_mod_id(dir: &std::path::Path) -> String {
     let folder_name = dir
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    std::fs::read_to_string(existing_child_ci(dir, "mod.manifest"))
+    std::fs::read(existing_child_ci(dir, "mod.manifest"))
         .ok()
-        .and_then(|text| manifest_modid(&text))
+        .and_then(|bytes| manifest_modid(&bytes))
         .filter(|id| crate::mods::mod_id_valid(id))
         .unwrap_or(folder_name)
 }
 
-fn manifest_modid(text: &str) -> Option<String> {
-    let tag = text.find("<modid")? + "<modid".len();
-    let start = text[tag..].find('>')? + tag + 1;
-    let end = text[start..].find("</modid>")? + start;
-    Some(text[start..end].trim().to_owned())
+/// The manifest's declared id, parsed the same way
+/// `parse_manifest` reads it (first `<modid>` element,
+/// UTF-16 tolerated). The old substring scan diverged from
+/// the loaded identity: a commented-out `<modid>`, a
+/// `<modidx>`-style prefix tag, or a UTF-16 manifest made
+/// folder resolution (export/delete) disagree with the id
+/// the mod actually loads under.
+fn manifest_modid(bytes: &[u8]) -> Option<String> {
+    let root = crate::xml::parse(bytes)?;
+    Some(root.find_deep("modid")?.text.trim().to_owned())
 }
 /// Existing child of `parent` named `name`, matched
 /// case-insensitively when the exact name is absent (a mod
@@ -468,6 +473,31 @@ mod tests {
         assert_eq!(mod_folder(&game, "same_mod"), dir.join("Mods/aaa"));
         assert_eq!(mod_folder(&game, "plain_mod"), dir.join("Mods/plain_mod"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn declared_mod_id_matches_loaded_identity() {
+        // Commented-out and prefix-tag ids are not the id;
+        // UTF-16 manifests parse like load does; malformed
+        // XML falls back to the folder name like load does.
+        assert_eq!(
+            manifest_modid(
+                b"<kcd_mod><!-- <modid>old</modid> --><info><modidx>x</modidx><modid>real</modid></info></kcd_mod>"
+            )
+            .as_deref(),
+            Some("real")
+        );
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(
+                "<kcd_mod><info><modid>real</modid></info></kcd_mod>"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes),
+            )
+            .collect();
+        assert_eq!(manifest_modid(&utf16).as_deref(), Some("real"));
+        assert_eq!(manifest_modid(b"<kcd_mod><modid>real"), None);
+        assert_eq!(manifest_modid(b"<kcd_mod/>"), None);
     }
 
     #[test]
