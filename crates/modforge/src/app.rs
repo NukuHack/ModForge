@@ -44,85 +44,68 @@ pub enum Page {
     Home,
     Mods,
     ModEdit,
-    Items,
     ItemEdit,
+    /// STORM editor page (a real editor, not a Browser kind;
+    /// Browser Storm is the browse list that opens it).
     Storm,
-    Lang,
     LangEdit,
     Archive,
     KcdConverter,
     Loadouts,
     Conflicts,
-    Audio,
     Skin,
     Merge,
-    Scripts,
     Config,
     Settings,
-    Materials,
-    Files,
-    Adb,
-    /// Unified browser over the item/storm/localization/texture/
-    /// audio/material/file/adb/script kinds (see `BrowserKind`).
-    /// The old per-kind variants above stay as redirect targets:
-    /// `navigate` maps them onto Browser with the matching kind,
-    /// so internal links keep working; the sidebar lists only
-    /// Browser.
+    /// Unified browser over the files/items/storm/
+    /// localization/textures/audio/materials/adb/scripts
+    /// kinds (see `BrowserKind`). The old per-kind Page
+    /// variants were deleted in Browser rework Phase 5:
+    /// kinds are reached via `navigate_browser(kind)` /
+    /// `goto`, never via a Page redirect.
     Browser,
 }
 
 impl Page {
     /// Every page, in declaration order (smoke tests render each).
     #[cfg(test)]
-    pub const ALL: [Page; 22] = [
+    pub const ALL: [Page; 15] = [
         Page::Home,
         Page::Mods,
         Page::ModEdit,
-        Page::Items,
         Page::ItemEdit,
         Page::Storm,
-        Page::Lang,
         Page::LangEdit,
         Page::Archive,
         Page::KcdConverter,
         Page::Loadouts,
         Page::Conflicts,
-        Page::Audio,
         Page::Skin,
         Page::Merge,
-        Page::Scripts,
         Page::Config,
         Page::Settings,
-        Page::Materials,
-        Page::Files,
-        Page::Adb,
         Page::Browser,
     ];
 
     pub const fn title_key(self) -> &'static str {
         // in enum declaration order
+        // Kind title keys (ui_items/ui_files/…) live in the
+        // BrowserKind spec table, not here.
         [
             "ui_home",
             "ui_mods",
             "ui_mod_edit",
-            "ui_items",
             "ui_item_edit",
             "ui_storm",
-            "ui_localization",
             "ui_localization_edit",
             "ui_archive_title",
             "ui_kcd_title",
             "ui_loadouts",
             "ui_conflicts",
-            "ui_audio",
             "ui_skin",
             "ui_merge",
-            "ui_scripts",
             "ui_config",
             "ui_settings",
-            "ui_materials",
-            "ui_files",
-            "ui_adb",
             "ui_browser",
         ][self as usize]
     }
@@ -232,6 +215,79 @@ impl SelectionId {
     pub fn matches_file(&self, inner: &str, origin: &str) -> bool {
         matches!(self, SelectionId::File { inner: i, origin: o } if i == inner && o == origin)
     }
+}
+
+/// Whether a `goto` may start loading its target kind.
+/// Relations never load (the target's Load button is the
+/// deliberate next click); deliberate jumps (Open in …
+/// editor, Show in Files) load just that kind on the click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadPolicy {
+    Never,
+    OnClick,
+}
+
+/// Identity a navigation funnel jump (`App::goto`) aims at.
+/// Exact identities come from selections/history/editor
+/// jumps; loose ones (id only, inner-path suffix/contains)
+/// come from clickable relations, which know a name, not a
+/// row. Matching is per kind in one place
+/// (`try_select_goto`), never per caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GotoIdentity {
+    /// Item id only: origin mod pool first, then base game.
+    ItemId(String),
+    /// Exact table/STORM row (class + id, path when known).
+    ItemRow {
+        class: String,
+        id: String,
+        path: Option<String>,
+    },
+    /// Localization key.
+    LangKey(String),
+    /// Exact inner path (editor jump / Show in Files /
+    /// script or entity selection).
+    InnerExact(String),
+    /// Inner path ending with this (file relation).
+    InnerSuffix(String),
+    /// Inner path containing this (icon/audio/material/adb/
+    /// script name relation).
+    InnerContains(String),
+    /// File-backed row with origin (history restore: the
+    /// same inner path in two paks stays distinct).
+    FileRow { inner: String, origin: String },
+    /// A containing file for a row kind (table/STORM/
+    /// localization XML): landing on the kind list with the
+    /// search preset is the target; no row is invented from
+    /// a file position.
+    ContainingFile(String),
+}
+
+impl GotoIdentity {
+    /// Human label for the not-found report.
+    pub fn label(&self) -> &str {
+        match self {
+            GotoIdentity::ItemId(id) | GotoIdentity::ItemRow { id, .. } => id,
+            GotoIdentity::LangKey(key) => key,
+            GotoIdentity::InnerExact(inner)
+            | GotoIdentity::InnerSuffix(inner)
+            | GotoIdentity::InnerContains(inner)
+            | GotoIdentity::ContainingFile(inner)
+            | GotoIdentity::FileRow { inner, .. } => inner,
+        }
+    }
+}
+
+/// A `goto` selection waiting for its kind to load for its
+/// source. Applied by the Browser page once the data lands;
+/// loaded-but-absent is reported, never silently cleared,
+/// and a namesake from another source is never selected
+/// (pointed source must equal this source first).
+#[derive(Debug, Clone)]
+pub struct PendingSelection {
+    pub kind: BrowserKind,
+    pub identity: GotoIdentity,
+    pub source: crate::pages::PageSource,
 }
 
 /// One list's UI state, same shape for every kind: where
@@ -572,10 +628,11 @@ pub struct BrowserState {
     /// Location a DDS decode is running for (worker thread);
     /// stale results for a deselected texture are dropped.
     pub texture_pending: Option<String>,
-    /// Files→editor jump waiting for its kind to load:
-    /// (kind, inner path). Applied by the Browser page as
-    /// soon as the target kind's data lands, then cleared.
-    pub pending_jump: Option<(BrowserKind, String)>,
+    /// Navigation-funnel selection waiting for its kind to
+    /// load for its source (relation / editor jump / Show
+    /// in Files / history restore). One slot: a new goto
+    /// replaces it; Load-all clears it.
+    pub pending_selection: Option<PendingSelection>,
     /// Row-kind raw section state: which row's containing
     /// file was resolved (on a worker, only when the raw
     /// section is expanded), its anchor, and the typed
@@ -691,7 +748,7 @@ impl Default for BrowserState {
             last_item_kind: BrowserKind::Items,
             texture_preview: None,
             texture_pending: None,
-            pending_jump: None,
+            pending_selection: None,
             row_raw: None,
         }
     }
@@ -921,13 +978,27 @@ pub struct ItemHistoryEntry {
 }
 
 /// One unified navigation-history entry: page + Browser
-/// kind + selected item (when on Items/Storm). Covers
-/// every page, in-memory only, cleared on close.
+/// kind + selected row identity (item by mod id, other
+/// kinds by `SelectionId` + pointed source). Covers every
+/// page, in-memory only, cleared on close. Back/forward
+/// restores the row, not just the kind; a row that is gone
+/// after its kind loaded drops the entry, an unloaded kind
+/// lands on its Load button with the selection pending —
+/// never a namesake from another source.
 #[derive(Debug, Clone)]
 pub struct NavEntry {
     pub page: Page,
     pub kind: BrowserKind,
     pub item: Option<ItemHistoryEntry>,
+    /// Selected row of the current Browser kind (Browser
+    /// page only; entity selection for the Scripts
+    /// Entities tab). Item rows also fill `item` (mod-id
+    /// keyed, rescan-proof).
+    pub selection: Option<SelectionId>,
+    /// Pointed source of that kind when recorded. Mod
+    /// indices are remapped by mod id on rescan
+    /// (`remap_after_rescan`), like every stored source.
+    pub source: Option<crate::pages::PageSource>,
     /// Page scroll offset when this entry was left;
     /// restored on history back/forward (Mods list keeps
     /// its place). Not part of location identity.
@@ -936,7 +1007,11 @@ pub struct NavEntry {
 
 impl PartialEq for NavEntry {
     fn eq(&self, other: &Self) -> bool {
-        self.page == other.page && self.kind == other.kind && self.item == other.item
+        self.page == other.page
+            && self.kind == other.kind
+            && self.item == other.item
+            && self.selection == other.selection
+            && self.source == other.source
     }
 }
 impl Eq for NavEntry {}
@@ -1629,31 +1704,7 @@ impl App {
     }
 
     pub fn navigate(&mut self, page: Page) {
-        // Legacy per-kind pages redirect onto the unified
-        // Browser (matching kind), so home
-        // buttons and internal links keep working. The kind
-        // switch applies even when already on Browser.
-        let (page, kind) = match page {
-            Page::Items => (Page::Browser, Some(BrowserKind::Items)),
-            Page::Lang => (Page::Browser, Some(BrowserKind::Localization)),
-            Page::Audio => (Page::Browser, Some(BrowserKind::Audio)),
-            Page::Materials => (Page::Browser, Some(BrowserKind::Materials)),
-            Page::Files => (Page::Browser, Some(BrowserKind::Files)),
-            Page::Adb => (Page::Browser, Some(BrowserKind::Adb)),
-            Page::Scripts => (Page::Browser, Some(BrowserKind::Scripts)),
-            other => (other, None),
-        };
-        let before = self.nav_snapshot();
-        if let Some(kind) = kind {
-            let suppress = self.nav_suppress;
-            self.nav_suppress = true;
-            self.set_browser(kind);
-            self.nav_suppress = suppress;
-        }
         if page == self.page {
-            if self.nav_snapshot() != before {
-                self.record_nav();
-            }
             return;
         }
         self.source_page = self.page;
@@ -1661,6 +1712,24 @@ impl App {
         self.record_nav();
         let title = self.t(page.title_key());
         self.info_key("ui_navigate_page", &[&title]);
+    }
+
+    /// Go to a Browser kind (Home "Open items", sidebar):
+    /// the kind switch applies even when already on the
+    /// Browser page, and loads nothing.
+    pub fn navigate_browser(&mut self, kind: BrowserKind) {
+        let before = self.nav_snapshot();
+        let suppress = self.nav_suppress;
+        self.nav_suppress = true;
+        self.set_browser(kind);
+        self.nav_suppress = suppress;
+        if self.page == Page::Browser {
+            if self.nav_snapshot() != before {
+                self.record_nav();
+            }
+            return;
+        }
+        self.navigate(Page::Browser);
     }
 
     // ── Browser kind state accessors ─────────────────────────
@@ -2140,10 +2209,34 @@ impl App {
     }
 
     fn nav_snapshot(&self) -> NavEntry {
+        // Selection identity of the kind on screen (Browser
+        // page only): list selection, or the entity
+        // selection on the Scripts Entities tab.
+        let (selection, source) = if self.page == Page::Browser {
+            let kind = self.browser.kind;
+            let state = &self.browser.kinds[kind];
+            let selection = if kind == BrowserKind::Scripts
+                && self.scripts_tab() == crate::pages::ScriptsTab::Entities
+            {
+                match &state.extra {
+                    KindExtra::Scripts {
+                        entity_selection, ..
+                    } => entity_selection.clone(),
+                    _ => None,
+                }
+            } else {
+                state.list.selection.clone()
+            };
+            (selection, Some(state.list.pointed.clone()))
+        } else {
+            (None, None)
+        };
         NavEntry {
             page: self.page,
             kind: self.browser.kind,
             scroll: self.page_scroll_offset,
+            selection,
+            source,
             item: self.selected_item().map(|item| ItemHistoryEntry {
                 mod_id: self.item_source().and_then(|i| {
                     self.forge
@@ -2226,9 +2319,43 @@ impl App {
                 None => Ok(None),
                 Some(item) => self.resolve_history_entry(item).map(Some),
             };
+            // Non-item selection identity: gone after its
+            // kind loaded = drop entry and keep walking;
+            // unloaded = land on the kind with the selection
+            // pending for its Load button (no autoload, no
+            // wrong-source namesake).
+            let selection_identity = if entry.page == Page::Browser && !entry.kind.is_item_kind() {
+                entry
+                    .selection
+                    .as_ref()
+                    .map(crate::pages::browser::goto_identity_for_selection)
+            } else {
+                None
+            };
+            let selection_source = entry.source.clone();
+            let selection_outcome = match (&selection_identity, &selection_source) {
+                (Some(identity), Some(source)) => {
+                    // Peek against the entry's source: the
+                    // pointed selector moves there on landing.
+                    let pointed = self.browser.kinds[entry.kind].list.pointed.clone();
+                    self.browser.kinds[entry.kind].list.pointed = source.clone();
+                    let outcome = self.goto_outcome(entry.kind, identity, source);
+                    self.browser.kinds[entry.kind].list.pointed = pointed;
+                    Some(outcome)
+                }
+                _ => None,
+            };
             match resolved {
                 Err(()) => return,
                 Ok(None) if entry.item.is_some() => {
+                    self.nav_history.remove(pos as usize);
+                    if delta < 0 {
+                        pos -= 1;
+                    }
+                }
+                Ok(_)
+                    if selection_outcome == Some(crate::pages::browser::GotoOutcome::NotFound) =>
+                {
                     self.nav_history.remove(pos as usize);
                     if delta < 0 {
                         pos -= 1;
@@ -2246,6 +2373,31 @@ impl App {
                         };
                         self.set_item_source_for(kind, source);
                         self.set_selected_item_for(kind, Some(item));
+                    } else if let (Some(identity), Some(source)) =
+                        (selection_identity, selection_source.clone())
+                    {
+                        self.browser.kinds[entry.kind].list.pointed = source.clone();
+                        self.browser.pending_selection = Some(PendingSelection {
+                            kind: entry.kind,
+                            identity,
+                            source,
+                        });
+                        self.apply_pending_selection();
+                    } else if entry.page == Page::Browser
+                        && !entry.kind.is_item_kind()
+                        && let Some(source) = selection_source
+                    {
+                        // The recorded place had no row
+                        // selected: restore that too, instead
+                        // of leaving a later selection (or a
+                        // gone row's stale index) in place.
+                        self.browser.kinds[entry.kind].list.pointed = source;
+                        self.clear_kind_selection(entry.kind);
+                        match entry.kind {
+                            BrowserKind::Localization => self.set_lang_selected(None),
+                            BrowserKind::Scripts => self.set_entity_selection(None),
+                            _ => {}
+                        }
                     }
                     self.nav_suppress = false;
                     self.nav_history_pos = Some(pos as usize);
@@ -2743,6 +2895,44 @@ impl App {
             }
             _ => {}
         }
+        // History entries, the pending goto selection and
+        // the row-raw resolution carry pointed sources too:
+        // remap by mod id; a vanished mod clears the
+        // pending/row-raw state instead of landing on
+        // whichever mod took the index (history selection
+        // drops with its entry on restore).
+        for entry in &mut self.nav_history {
+            if let Some(source) = entry.source.take() {
+                let vanished = matches!(source, crate::pages::PageSource::Mod(_));
+                let remapped = source.remapped(remap);
+                if vanished && remapped == crate::pages::PageSource::BaseGame {
+                    entry.selection = None;
+                    entry.source = None;
+                } else {
+                    entry.source = Some(remapped);
+                }
+            }
+        }
+        if let Some(pending) = &mut self.browser.pending_selection {
+            let vanished = matches!(pending.source, crate::pages::PageSource::Mod(_));
+            pending.source = pending.source.clone().remapped(remap);
+            if vanished && pending.source == crate::pages::PageSource::BaseGame {
+                self.browser.pending_selection = None;
+            }
+        }
+        if let Some(state) = &mut self.browser.row_raw {
+            let source = match &mut state.key {
+                RowRawKey::Item { source, .. } | RowRawKey::Lang { source, .. } => source,
+            };
+            if source.is_some() {
+                *source = remap(*source);
+                if source.is_none() {
+                    // The row's mod vanished: the resolution
+                    // must not re-point at the base game.
+                    self.browser.row_raw = None;
+                }
+            }
+        }
     }
 
     /// Rescan the Mods folder on a worker (was a main-thread
@@ -2791,17 +2981,10 @@ impl App {
     // whose item is gone are dropped while walking. Sidebar
     // arrows, mouse side buttons and Alt+arrows walk it.
 
-    /// Select an item and record it in the history log (consecutive
-    /// duplicates collapse). All user-driven selection goes through here.
-    /// Select an item that came from `source` (None = base
-    /// game): the source moves with the selection, so Edit /
-    /// Delete / history act on where the row actually lives,
-    /// not on whatever source was browsed before the jump.
-    pub fn select_item_from(&mut self, source: Option<usize>, item: ModItem) {
-        self.set_item_source(source);
-        self.select_item(item);
-    }
-
+    /// Select an item and record it in the history log
+    /// (consecutive duplicates collapse). List clicks use
+    /// this; jumps go through the `goto` funnel, which sets
+    /// the row's own source with the selection.
     pub fn select_item(&mut self, item: ModItem) {
         self.set_selected_item(Some(item));
         self.record_nav();
@@ -3720,14 +3903,7 @@ impl App {
             let id = match self.page {
                 Page::Mods => "mod_search",
                 Page::Browser => self.browser.kind.search_id(),
-                Page::Items => "item_search",
-                Page::Lang => "lang_search",
                 Page::Config => "config_search",
-                Page::Scripts => "scripts_search",
-                Page::Audio => "audio_search",
-                Page::Materials => "materials_search",
-                Page::Files => "files_search",
-                Page::Adb => "adb_search",
                 _ => "",
             };
             if !id.is_empty() {

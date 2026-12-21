@@ -369,6 +369,7 @@ impl App {
         self.scripts.mod_id = mod_id;
         if let Some(i) = open {
             self.scripts_open(i);
+            self.record_nav();
         }
     }
 
@@ -867,6 +868,7 @@ impl App {
         }
         if let Some(i) = select {
             self.set_entity_selection(Some(i));
+            self.record_nav();
             if let Some(ent) = self.scripts.entities.get(i) {
                 self.scripts.entity_name.clone_from(&ent.name);
                 match &ent.script {

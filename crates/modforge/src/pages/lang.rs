@@ -3,8 +3,8 @@
 use super::{
     combo_value, kind_controls, kind_status_line, language_selector, list_column, list_column_ui,
     list_selectable_font, list_width, load_prompt, loading_prompt, muted_label, related_row,
-    related_section, search_field, vscroll_min, App, BrowserKind, LangTypeFilter, ModItem, Page,
-    RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
+    related_section, search_field, vscroll_min, App, BrowserKind, LangTypeFilter, RowRawRequest,
+    RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
 };
 
 impl App {
@@ -142,6 +142,7 @@ impl App {
                 );
                 if let Some(idx) = clicked {
                     self.set_lang_selected(Some(entries[idx].clone()));
+                    self.record_nav();
                 }
             });
             ui.separator();
@@ -181,15 +182,21 @@ impl App {
                         // default, opens to every referencing row.
                         related_section(ui, related.len(), ("lang_related", key.as_str()), |ui| {
                             for (attr, class, label, id) in related {
-                                if related_row(ui, class, label, &format!("{attr} · {id}"))
-                                    && let Some((source, item)) = self.find_item(class, id)
-                                {
-                                    // Jump within Browser to the
-                                    // Items kind (no navigate
-                                    // toast / source change).
-                                    self.page = Page::Browser;
-                                    self.set_browser(BrowserKind::Items);
-                                    self.select_item_from(source, item);
+                                if related_row(ui, class, label, &format!("{attr} · {id}")) {
+                                    // Funnel jump to the Items
+                                    // kind: lang mod pool first,
+                                    // then base game; not-found
+                                    // is reported by goto.
+                                    self.goto(
+                                        BrowserKind::Items,
+                                        crate::app::GotoIdentity::ItemRow {
+                                            class: (*class).to_owned(),
+                                            id: id.clone(),
+                                            path: None,
+                                        },
+                                        super::PageSource::from_mod_index(self.lang_source()),
+                                        crate::app::LoadPolicy::Never,
+                                    );
                                 }
                             }
                         });
@@ -266,26 +273,6 @@ impl App {
             let map = modforge_core::localization::load_one_language(&game_dir, lang);
             let _ = tx.send(super::JobMsg::LanguageLoaded(token, map));
         });
-    }
-
-    /// Referencing item with its source: the lang mod first,
-    /// then base game — the jump must land on the source the
-    /// row was actually found in, not assume the lang source.
-    pub(super) fn find_item(&self, class: &str, id: &str) -> Option<(Option<usize>, ModItem)> {
-        let forge = self.forge.as_ref()?;
-        let sources: Vec<(Option<usize>, &Vec<ModItem>)> = match self.lang_source() {
-            Some(i) => vec![
-                (Some(i), &forge.mods.get(i).unwrap_or(&forge.game).items),
-                (None, &forge.game.items),
-            ],
-            None => vec![(None, &forge.game.items)],
-        };
-        sources.into_iter().find_map(|(source, items)| {
-            items
-                .iter()
-                .find(|item| item.entry.class == class && item.id == id)
-                .map(|item| (source, item.clone()))
-        })
     }
 
     pub(super) fn ensure_lang_entries(&mut self) {

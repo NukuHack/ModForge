@@ -553,6 +553,7 @@ impl App {
         }
         if let Some(idx) = select {
             self.select_kind_entry(BrowserKind::Adb, idx);
+            self.record_nav();
         }
     }
 

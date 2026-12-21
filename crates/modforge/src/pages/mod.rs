@@ -24,7 +24,7 @@ use std::path::PathBuf;
 mod adb;
 mod archive;
 mod audio;
-mod browser;
+pub mod browser;
 mod config;
 mod conflicts;
 mod files;
@@ -1263,23 +1263,6 @@ impl App {
     }
 
     pub fn page_ui(&mut self, ui: &mut egui::Ui) {
-        // Legacy per-kind pages are Browser kinds now;
-        // navigate() redirects them, this covers direct
-        // assignment (tests) by converting once.
-        let legacy_kind = match self.page {
-            Page::Items => Some(BrowserKind::Items),
-            Page::Lang => Some(BrowserKind::Localization),
-            Page::Audio => Some(BrowserKind::Audio),
-            Page::Materials => Some(BrowserKind::Materials),
-            Page::Files => Some(BrowserKind::Files),
-            Page::Adb => Some(BrowserKind::Adb),
-            Page::Scripts => Some(BrowserKind::Scripts),
-            _ => None,
-        };
-        if let Some(kind) = legacy_kind {
-            self.page = Page::Browser;
-            self.set_browser(kind);
-        }
         match self.page {
             Page::Home => self.home_page(ui),
             Page::Mods => self.mods_page(ui),
@@ -1295,17 +1278,7 @@ impl App {
             Page::Merge => self.merge_page(ui),
             Page::Config => self.config_page(ui),
             Page::Settings => self.settings_page(ui),
-            // Legacy variants were converted to Browser
-            // above; listed so the match stays exhaustive
-            // without a wildcard hiding new pages.
-            Page::Browser
-            | Page::Items
-            | Page::Lang
-            | Page::Audio
-            | Page::Materials
-            | Page::Files
-            | Page::Adb
-            | Page::Scripts => self.browser_page(ui),
+            Page::Browser => self.browser_page(ui),
         }
     }
 
@@ -1325,7 +1298,7 @@ impl App {
                 self.navigate(Page::Mods);
             }
             if primary_button_sized(ui, &self.t("ui_open_items"), btn).clicked() {
-                self.navigate(Page::Items);
+                self.navigate_browser(BrowserKind::Items);
             }
             if sized_button(ui, btn, self.t("ui_settings")) {
                 self.open_settings();

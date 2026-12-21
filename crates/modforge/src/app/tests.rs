@@ -1228,19 +1228,14 @@ mod smoke_tests {
     }
 
     #[test]
-    fn navigate_redirects_legacy_pages_to_browser_kinds() {
+    fn navigate_browser_lands_on_kind_without_legacy_pages() {
+        // Phase 5 decision: legacy per-kind Page variants
+        // deleted; kinds are reached via navigate_browser /
+        // goto. Page::Storm stays (STORM editor page).
         let mut app = test_app();
-        for (page, kind) in [
-            (Page::Items, BrowserKind::Items),
-            (Page::Lang, BrowserKind::Localization),
-            (Page::Audio, BrowserKind::Audio),
-            (Page::Materials, BrowserKind::Materials),
-            (Page::Files, BrowserKind::Files),
-            (Page::Adb, BrowserKind::Adb),
-            (Page::Scripts, BrowserKind::Scripts),
-        ] {
-            app.navigate(page);
-            assert_eq!(app.page, Page::Browser, "{page:?} redirects");
+        for kind in BrowserKind::ALL {
+            app.navigate_browser(kind);
+            assert_eq!(app.page, Page::Browser);
             assert_eq!(app.browser.kind, kind);
         }
         // Each kind's search/type/selection is its own and
@@ -1601,35 +1596,43 @@ mod smoke_tests {
     }
 
     #[test]
-    fn pending_jump_waits_for_load_then_lands() {
+    fn pending_selection_waits_for_load_then_lands() {
         use crate::pages::PageSource;
         let mut app = test_app();
-        app.browser.pending_jump = Some((BrowserKind::Audio, "Music/b.ogg".to_owned()));
-        app.apply_pending_jump();
+        app.browser.pending_selection = Some(PendingSelection {
+            kind: BrowserKind::Audio,
+            identity: GotoIdentity::InnerExact("Music/b.ogg".to_owned()),
+            source: PageSource::BaseGame,
+        });
+        app.apply_pending_selection();
         assert!(
-            app.browser.pending_jump.is_some(),
+            app.browser.pending_selection.is_some(),
             "not loaded yet: jump waits, selects nothing"
         );
         assert_eq!(app.selected_index(BrowserKind::Audio), None);
         app.audio.entries = vec![audio_entry("Music/a.ogg"), audio_entry("Music/b.ogg")];
         app.audio.loaded_source = Some(PageSource::BaseGame);
-        app.apply_pending_jump();
+        app.apply_pending_selection();
         assert_eq!(
             app.selected_index(BrowserKind::Audio),
             Some(1),
             "lands on the named row"
         );
-        assert!(app.browser.pending_jump.is_none());
+        assert!(app.browser.pending_selection.is_none());
         // Loaded but absent: jump clears, selection untouched
         // (never a namesake / different row).
-        app.browser.pending_jump = Some((BrowserKind::Audio, "Music/missing.ogg".to_owned()));
-        app.apply_pending_jump();
-        assert!(app.browser.pending_jump.is_none());
+        app.browser.pending_selection = Some(PendingSelection {
+            kind: BrowserKind::Audio,
+            identity: GotoIdentity::InnerExact("Music/missing.ogg".to_owned()),
+            source: PageSource::BaseGame,
+        });
+        app.apply_pending_selection();
+        assert!(app.browser.pending_selection.is_none());
         assert_eq!(app.selected_index(BrowserKind::Audio), Some(1));
     }
 
     #[test]
-    fn pending_jump_never_selects_wrong_source_namesake() {
+    fn pending_selection_never_selects_wrong_source_namesake() {
         use crate::pages::PageSource;
         let mut app = test_app();
         // Entries are the base game's; the jump points at a
@@ -1637,9 +1640,13 @@ mod smoke_tests {
         app.audio.entries = vec![audio_entry("Music/b.ogg")];
         app.audio.loaded_source = Some(PageSource::BaseGame);
         app.browser.kinds[BrowserKind::Audio].list.pointed = PageSource::Mod(0);
-        app.browser.pending_jump = Some((BrowserKind::Audio, "Music/b.ogg".to_owned()));
-        app.apply_pending_jump();
-        assert!(app.browser.pending_jump.is_some(), "jump still waits");
+        app.browser.pending_selection = Some(PendingSelection {
+            kind: BrowserKind::Audio,
+            identity: GotoIdentity::InnerExact("Music/b.ogg".to_owned()),
+            source: PageSource::Mod(0),
+        });
+        app.apply_pending_selection();
+        assert!(app.browser.pending_selection.is_some(), "jump still waits");
         assert_eq!(
             app.selected_index(BrowserKind::Audio),
             None,
@@ -1648,18 +1655,209 @@ mod smoke_tests {
     }
 
     #[test]
-    #[ignore = "Phase 5: pending-jump not-found is reported (toast/status), not silently cleared"]
-    fn pending_jump_not_found_is_reported() {
+    fn pending_selection_not_found_is_reported() {
         use crate::pages::PageSource;
         let mut app = test_app();
         app.audio.entries = vec![audio_entry("Music/a.ogg")];
         app.audio.loaded_source = Some(PageSource::BaseGame);
-        app.browser.pending_jump = Some((BrowserKind::Audio, "Music/missing.ogg".to_owned()));
-        app.apply_pending_jump();
+        app.browser.pending_selection = Some(PendingSelection {
+            kind: BrowserKind::Audio,
+            identity: GotoIdentity::InnerExact("Music/missing.ogg".to_owned()),
+            source: PageSource::BaseGame,
+        });
+        app.apply_pending_selection();
         assert!(
             app.toasts.iter().any(|t| t.text.contains("missing.ogg")),
             "not-found jump must say so"
         );
+    }
+
+    #[test]
+    fn goto_relation_never_loads_and_pending_lands_after_load() {
+        use crate::pages::PageSource;
+        // Relation (Never): unloaded target keeps pending
+        // selection + Load button, selects nothing, loads
+        // nothing; deliberate load landing selects the row.
+        let mut app = test_app();
+        app.page = Page::Browser;
+        app.open_relation(&crate::pages::AttrLink::Audio("Music/b.ogg".to_owned()));
+        assert_eq!(app.browser.kind, BrowserKind::Audio);
+        assert!(app.browser.pending_selection.is_some(), "pending waits");
+        assert_eq!(app.selected_index(BrowserKind::Audio), None);
+        assert!(app.audio.loaded_source.is_none(), "relation loaded nothing");
+        app.audio.entries = vec![audio_entry("Music/a.ogg"), audio_entry("Music/b.ogg")];
+        app.audio.loaded_source = Some(PageSource::BaseGame);
+        app.apply_pending_selection();
+        assert_eq!(app.selected_index(BrowserKind::Audio), Some(1));
+        assert!(app.browser.pending_selection.is_none());
+    }
+
+    #[test]
+    fn goto_item_relation_falls_back_to_base_and_reports_missing() {
+        // Item relation: origin mod first, then base game;
+        // absent everywhere (game data loaded) is reported.
+        let mut app = populated_app();
+        app.page = Page::Browser;
+        if let Some(forge) = &mut app.forge {
+            forge.game_data_loaded = true;
+        }
+        app.set_item_source(Some(0));
+        app.open_relation(&crate::pages::AttrLink::Item("base_perk".to_owned()));
+        assert_eq!(
+            app.selected_item().map(|i| i.id.as_str()),
+            Some("base_perk"),
+            "base-game fallback row selected"
+        );
+        assert_eq!(app.item_source(), None, "source moves with the row");
+        app.open_relation(&crate::pages::AttrLink::Item("no_such_item".to_owned()));
+        assert!(
+            app.toasts
+                .iter()
+                .any(|t| t.text.contains("Not found") && t.text.contains("no_such_item")),
+            "missing relation reported: {:?}",
+            app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            app.selected_item().map(|i| i.id.as_str()),
+            Some("base_perk"),
+            "selection untouched on not-found"
+        );
+    }
+
+    #[test]
+    fn goto_lang_relation_selects_key_when_loaded() {
+        let mut app = populated_app();
+        app.page = Page::Browser;
+        if let Some(forge) = &mut app.forge {
+            forge
+                .game
+                .localizations
+                .entry(Language::ENGLISH)
+                .or_default()
+                .insert("nm_sword".to_owned(), "Sword".to_owned());
+        }
+        app.open_relation(&crate::pages::AttrLink::Localization("nm_sword".to_owned()));
+        assert_eq!(app.browser.kind, BrowserKind::Localization);
+        assert_eq!(
+            app.lang_selected()
+                .map(|(k, v, _)| (k.as_str(), v.as_str())),
+            Some(("nm_sword", "Sword")),
+            "key selected, not just search preset"
+        );
+    }
+
+    #[test]
+    fn show_in_files_lands_on_exact_inner() {
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Audio);
+        app.files.entries = vec![
+            modforge_core::files::IndexedFile::from_parts(
+                Some(PathBuf::from("Data.pak")),
+                "Data.pak".to_owned(),
+                "Music/a.ogg".to_owned(),
+                1,
+                None,
+            ),
+            modforge_core::files::IndexedFile::from_parts(
+                Some(PathBuf::from("Data.pak")),
+                "Data.pak".to_owned(),
+                "Music/b.ogg".to_owned(),
+                1,
+                None,
+            ),
+        ];
+        app.files.loaded_source = Some(PageSource::BaseGame);
+        app.show_in_files("Music/b.ogg", PageSource::BaseGame);
+        assert_eq!(app.browser.kind, BrowserKind::Files);
+        assert_eq!(app.selected_index(BrowserKind::Files), Some(1));
+        assert!(app.browser.pending_selection.is_none());
+    }
+
+    #[test]
+    fn nav_history_restores_selection_identity_across_kinds() {
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        app.page = Page::Browser;
+        // Audio row selected + recorded (list click path).
+        app.set_browser(BrowserKind::Audio);
+        app.audio.entries = vec![audio_entry("Music/a.ogg"), audio_entry("Music/b.ogg")];
+        app.audio.loaded_source = Some(PageSource::BaseGame);
+        app.select_kind_entry(BrowserKind::Audio, 1);
+        app.record_nav();
+        // Files row selected + recorded.
+        app.set_browser(BrowserKind::Files);
+        app.files.entries = vec![modforge_core::files::IndexedFile::from_parts(
+            Some(PathBuf::from("Data.pak")),
+            "Data.pak".to_owned(),
+            "Libs/Tables/perk.xml".to_owned(),
+            1,
+            None,
+        )];
+        app.files.loaded_source = Some(PageSource::BaseGame);
+        app.select_kind_entry(BrowserKind::Files, 0);
+        app.record_nav();
+        // Move selections away, then walk back: rows restore.
+        app.clear_kind_selection(BrowserKind::Audio);
+        app.clear_kind_selection(BrowserKind::Files);
+        // Kind-switch entries sit between selection entries.
+        app.navigate_history(-1);
+        app.navigate_history(-1);
+        assert_eq!(app.browser.kind, BrowserKind::Audio);
+        assert_eq!(
+            app.selected_index(BrowserKind::Audio),
+            Some(1),
+            "audio row restored by identity"
+        );
+        app.navigate_history(1);
+        app.navigate_history(1);
+        assert_eq!(app.browser.kind, BrowserKind::Files);
+        assert_eq!(
+            app.selected_index(BrowserKind::Files),
+            Some(0),
+            "files row restored by identity"
+        );
+        // Gone row: entry drops, walking continues to Audio.
+        app.audio.entries = vec![audio_entry("Music/a.ogg")];
+        app.navigate_history(-1);
+        app.navigate_history(-1);
+        assert_eq!(app.browser.kind, BrowserKind::Audio);
+        assert_eq!(
+            app.selected_index(BrowserKind::Audio),
+            None,
+            "gone row not replaced by a namesake"
+        );
+    }
+
+    #[test]
+    fn nav_history_unloaded_kind_waits_with_pending_selection() {
+        use crate::pages::PageSource;
+        let mut app = test_app();
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Audio);
+        app.audio.entries = vec![audio_entry("Music/b.ogg")];
+        app.audio.loaded_source = Some(PageSource::BaseGame);
+        app.select_kind_entry(BrowserKind::Audio, 0);
+        app.record_nav();
+        app.set_browser(BrowserKind::Files);
+        // Unload audio: history back lands on the kind with
+        // the selection pending, loading nothing.
+        app.audio.loaded_source = None;
+        app.audio.entries.clear();
+        app.clear_kind_selection(BrowserKind::Audio);
+        app.navigate_history(-1);
+        assert_eq!(app.browser.kind, BrowserKind::Audio);
+        assert!(
+            app.browser.pending_selection.is_some(),
+            "selection pending for the Load button"
+        );
+        assert!(app.audio.loaded_source.is_none(), "history loaded nothing");
+        // Deliberate load lands it.
+        app.audio.entries = vec![audio_entry("Music/b.ogg")];
+        app.audio.loaded_source = Some(PageSource::BaseGame);
+        app.apply_pending_selection();
+        assert_eq!(app.selected_index(BrowserKind::Audio), Some(0));
     }
 
     #[test]

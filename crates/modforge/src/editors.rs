@@ -185,16 +185,7 @@ impl App {
             Page::ItemEdit => self.save_item_editor(),
             Page::LangEdit => self.save_lang_editor(),
             Page::Storm => self.save_storm_editor(),
-            Page::Scripts => {
-                let mod_id = self.scripts.mod_id.clone();
-                if !mod_id.is_empty() {
-                    self.scripts_save(&mod_id);
-                }
-            }
             Page::Config => self.save_config(),
-            Page::Materials => self.save_material(),
-            Page::Files => self.save_file_xml(crate::app::FilesTarget::Shared),
-            Page::Adb => self.save_adb(),
             // Browser: save by active kind. The typed editor
             // wins while it is dirty; with typed work clean,
             // Ctrl+S saves unsaved raw XML in the detail's

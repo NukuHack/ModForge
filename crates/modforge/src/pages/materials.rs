@@ -173,6 +173,7 @@ impl App {
         if let Some(idx) = select {
             self.select_kind_entry(BrowserKind::Materials, idx);
             self.materials.material_index = 0;
+            self.record_nav();
         }
     }
 

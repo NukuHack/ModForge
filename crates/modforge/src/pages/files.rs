@@ -304,6 +304,7 @@ impl App {
         }
         if let Some(idx) = select {
             self.open_file(target, kind, idx);
+            self.record_nav();
         }
     }
 
@@ -1120,6 +1121,14 @@ impl App {
             {
                 action = Some(FileAction::OpenEditor);
             }
+            if self.browser.kind != BrowserKind::Files
+                && ui
+                    .button("Show in Files")
+                    .on_hover_text("Open this file in the Files kind, same source")
+                    .clicked()
+            {
+                action = Some(FileAction::ShowInFiles);
+            }
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(entry.inner.clone());
                 self.success("Inner path copied.".to_owned());
@@ -1169,6 +1178,10 @@ impl App {
     ) {
         match action {
             Some(FileAction::OpenEditor) => self.open_in_editor(entry),
+            Some(FileAction::ShowInFiles) => {
+                let source = self.current_source();
+                self.show_in_files(&entry.inner, source);
+            }
             Some(FileAction::Save) => self.save_file_xml_entry(target, entry),
             Some(FileAction::SaveAs) => self.save_file_xml_as_entry(target, entry),
             Some(FileAction::CopyXml) => {
@@ -2481,6 +2494,7 @@ fn xml_summary_lines(kind: BrowserKind, root: &XmlNode) -> Vec<String> {
 
 enum FileAction {
     OpenEditor,
+    ShowInFiles,
     Save,
     SaveAs,
     CopyXml,

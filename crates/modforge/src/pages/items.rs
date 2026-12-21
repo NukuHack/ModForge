@@ -402,18 +402,6 @@ impl App {
         }
     }
 
-    /// Item whose id is exactly `id`, for clickable attribute values.
-    pub(super) fn item_by_id(&mut self, id: &str) -> Option<(Option<usize>, ModItem)> {
-        self.ensure_relation_cache();
-        let pos = *self
-            .relation_cache
-            .as_ref()?
-            .index
-            .positions_with_id(id)
-            .first()?;
-        self.pool_item_with_source(pos)
-    }
-
     /// Take the (direct or whole) bundle's pool positions out of
     /// its cache for the frame; the caller puts them back. Rows are
     /// cloned only when a copy/duplicate/jump action fires —
@@ -591,9 +579,9 @@ impl App {
             ui.label(egui::RichText::new(warning).color(WARNING).size(12.0));
         }
         let related = &detail.related;
-        let mut jump: Option<(Option<usize>, ModItem)> = None;
         let mut jump_pos: Option<usize> = None;
         let mut jump_link: Option<AttrLink> = None;
+        let mut show_in_files = false;
         // One scroll area for actions + related + attributes, with its
         // own id so it never shares scroll state with the items list,
         // and auto_shrink off so the scrollbar stays at the right edge
@@ -621,6 +609,13 @@ impl App {
                     }
                     if ui.button(self.tr("ui_edit_item")).clicked() {
                         self.open_item_editor(item.clone(), self.item_source());
+                    }
+                    if ui
+                        .button("Show in Files")
+                        .on_hover_text("Open the containing file in the Files kind, same source")
+                        .clicked()
+                    {
+                        show_in_files = true;
                     }
                     if ui.button(self.tr("ui_add_to_mod")).clicked() {
                         self.modal = Some(Modal::AddToMod {
@@ -866,14 +861,6 @@ impl App {
                 "Raw file unavailable: no game directory configured (Settings).",
             );
         }
-        if let Some(link) = jump_link {
-            match link {
-                AttrLink::Item(id) => jump = self.item_by_id(&id),
-                other => self.open_relation(&other),
-            }
-        } else if let Some(pos) = jump_pos {
-            jump = self.pool_item_with_source(pos);
-        }
         self.detail_cache = Some(detail);
         if let Some((scope, selected)) = pending_bundle_modal {
             let positions = if scope == BundleScope::Direct {
@@ -903,10 +890,34 @@ impl App {
         if self.direct_bundle_cache.is_none() {
             self.direct_bundle_cache = Some((direct_key, direct_bundle));
         }
-        if let Some((source, target)) = jump {
-            self.select_item_from(source, target);
-        } else if self.selected_item().is_none() {
+        // Restore this row first so history snapshots the
+        // place the jump leaves from, then funnel the jump
+        // through goto (relation / related row alike).
+        if self.selected_item().is_none() {
             self.set_selected_item(Some(item));
+        }
+        if show_in_files {
+            let inner = self
+                .selected_item()
+                .map(|item| item.path.inner().to_owned())
+                .unwrap_or_default();
+            let source = super::PageSource::from_mod_index(self.item_source());
+            self.show_in_files(&inner, source);
+        } else if let Some(link) = jump_link {
+            self.open_relation(&link);
+        } else if let Some(pos) = jump_pos
+            && let Some((source, target)) = self.pool_item_with_source(pos)
+        {
+            self.goto(
+                crate::app::BrowserKind::Items,
+                crate::app::GotoIdentity::ItemRow {
+                    class: target.entry.class.to_owned(),
+                    id: target.id.clone(),
+                    path: Some(target.path.to_string()),
+                },
+                super::PageSource::from_mod_index(source),
+                crate::app::LoadPolicy::Never,
+            );
         }
     }
 

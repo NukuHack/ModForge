@@ -188,9 +188,11 @@ impl App {
         }
         if let Some(idx) = select {
             self.select_kind_entry(BrowserKind::Audio, idx);
+            self.record_nav();
         }
         if let Some(idx) = play {
             self.select_kind_entry(BrowserKind::Audio, idx);
+            self.record_nav();
             if let Some(entry) = self.audio.entries.get(idx).cloned() {
                 if self.audio.playing.as_deref() == Some(entry.location().as_str()) {
                     self.toggle_pause();

@@ -13,190 +13,95 @@
 //! separate; Textures here is browse/preview/clone/PNG.
 
 use super::{page_header_with_action, App, BrowserKind, FilesTarget};
+use crate::app::{GotoIdentity, LoadPolicy, PendingSelection, SelectionId};
+
+/// Whether a goto identity can land now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GotoOutcome {
+    Selected,
+    NotLoaded,
+    NotFound,
+}
+
+fn basename(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
+}
+
+/// History selection identity as a goto identity.
+pub fn goto_identity_for_selection(selection: &SelectionId) -> GotoIdentity {
+    match selection {
+        SelectionId::File { inner, origin } => GotoIdentity::FileRow {
+            inner: inner.clone(),
+            origin: origin.clone(),
+        },
+        SelectionId::Item { class, id, path } => GotoIdentity::ItemRow {
+            class: class.clone(),
+            id: id.clone(),
+            path: Some(path.clone()),
+        },
+        SelectionId::Lang { key } => GotoIdentity::LangKey(key.clone()),
+        SelectionId::Script { inner } | SelectionId::Entity { inner } => {
+            GotoIdentity::InnerExact(inner.clone())
+        }
+    }
+}
 
 impl App {
-    /// Navigate a clickable relation to its Browser kind.
-    /// Presets search/selection only: when the target kind is
-    /// not loaded, its Load button is the deliberate next
-    /// click (no autoload). When loaded, the matching row is
-    /// selected (detail loads on a worker where applicable).
-    pub(crate) fn open_relation(&mut self, link: &super::AttrLink) {
-        use super::AttrLink;
-        let basename = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_owned();
-        let origin = super::PageSource::from_mod_index(self.item_source());
-        match link {
-            AttrLink::Item(id) => {
-                self.set_browser(BrowserKind::Items);
-                id.clone_into(&mut self.browser.kinds[BrowserKind::Items].list.search);
-                self.filter_cache = None;
-                if let Some((source, item)) = self.item_by_id(id) {
-                    self.select_item_from(source, item);
-                }
-            }
-            AttrLink::Localization(key) => {
-                let source = self.item_source();
-                self.set_lang_source(source);
-                key.clone_into(&mut self.browser.kinds[BrowserKind::Localization].list.search);
-                self.set_lang_selected(None);
-                self.lang_filtered = None;
-                self.set_browser(BrowserKind::Localization);
-            }
-            AttrLink::Texture(icon) => {
-                self.set_browser(BrowserKind::Textures);
-                {
-                    let list = &mut self.browser.kinds[BrowserKind::Textures].list;
-                    list.pointed = origin;
-                    list.search = basename(icon);
-                    "dds,dds.*".clone_into(&mut list.type_filter);
-                };
-                self.textures.filter_cache = None;
-                self.textures.type_cache = None;
-                if self.kind_load_state(BrowserKind::Textures).is_loaded() {
-                    let needle = basename(icon);
-                    let stem = needle
-                        .strip_suffix(".dds")
-                        .or_else(|| needle.strip_suffix(".DDS"))
-                        .unwrap_or(&needle);
-                    let found =
-                        self.textures.entries.iter().position(|e| {
-                            modforge_core::util::contains_ignore_case(&e.inner, stem)
-                        });
-                    if let Some(idx) = found {
-                        self.open_file(FilesTarget::Textures, BrowserKind::Textures, idx);
-                    }
-                }
-            }
-            AttrLink::File(path) => {
-                self.set_browser(BrowserKind::Files);
-                {
-                    let list = &mut self.browser.kinds[BrowserKind::Files].list;
-                    list.pointed = origin;
-                    list.search = basename(path);
-                    list.type_filter.clear();
-                };
-                self.files.filter_cache = None;
-                self.files.type_cache = None;
-                if self.kind_load_state(BrowserKind::Files).is_loaded() {
-                    let needle = path.replace('\\', "/");
-                    let found = self.files.entries.iter().position(|e| {
-                        modforge_core::util::ends_with_ignore_case(
-                            &e.inner.replace('\\', "/"),
-                            &needle,
-                        )
-                    });
-                    if let Some(idx) = found {
-                        self.open_file(FilesTarget::Shared, BrowserKind::Files, idx);
-                    }
-                }
-            }
-            AttrLink::Audio(name) => {
-                self.set_browser(BrowserKind::Audio);
-                {
-                    let list = &mut self.browser.kinds[BrowserKind::Audio].list;
-                    list.pointed = origin;
-                    list.search = basename(name);
-                };
-                self.audio.filter_cache = None;
-                if self.kind_load_state(BrowserKind::Audio).is_loaded() {
-                    let needle = basename(name);
-                    if let Some(idx) =
-                        self.audio.entries.iter().position(|e| {
-                            modforge_core::util::contains_ignore_case(&e.inner, &needle)
-                        })
-                    {
-                        self.select_kind_entry(BrowserKind::Audio, idx);
-                    }
-                }
-            }
-            AttrLink::Script(name) => {
-                self.set_browser(BrowserKind::Scripts);
-                basename(name)
-                    .clone_into(&mut self.browser.kinds[BrowserKind::Scripts].list.search);
-                self.set_scripts_pointed(origin);
-            }
-            AttrLink::Material(path) => {
-                self.set_browser(BrowserKind::Materials);
-                {
-                    let list = &mut self.browser.kinds[BrowserKind::Materials].list;
-                    list.pointed = origin;
-                    list.search = basename(path);
-                };
-                self.materials.filter_cache = None;
-                if self.kind_load_state(BrowserKind::Materials).is_loaded() {
-                    let needle = basename(path);
-                    if let Some(idx) = self.materials.entries.iter().position(|e| {
-                        modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)
-                    }) {
-                        self.select_kind_entry(BrowserKind::Materials, idx);
-                        self.materials.material_index = 0;
-                    }
-                }
-            }
-            AttrLink::Adb(name) => {
-                self.set_browser(BrowserKind::Adb);
-                {
-                    let list = &mut self.browser.kinds[BrowserKind::Adb].list;
-                    list.pointed = origin;
-                    list.search = basename(name);
-                };
-                self.adb.filter_cache = None;
-                if self.kind_load_state(BrowserKind::Adb).is_loaded() {
-                    let needle = basename(name);
-                    if let Some(idx) = self.adb.entries.iter().position(|e| {
-                        modforge_core::util::contains_ignore_case(&e.collected.inner, &needle)
-                    }) {
-                        self.select_kind_entry(BrowserKind::Adb, idx);
-                    }
-                }
-            }
-            AttrLink::Unresolved => {}
-        }
-        self.page = crate::app::Page::Browser;
-        self.record_nav();
-    }
-
-    /// Source the current kind is pointed at (selector value,
-    /// loaded or not): the anchor for Load-all and jumps.
-    fn current_source(&self) -> super::PageSource {
-        self.browser.current().list.pointed.clone()
-    }
-
-    /// Jump from a Files row to its typed editor: same
-    /// source, search preset to the file, selected when the
-    /// kind is loaded — otherwise that kind loads now (the
-    /// click is the deliberate trigger) and the selection
-    /// lands with it via `pending_jump`.
-    pub(super) fn open_in_editor(&mut self, entry: &modforge_core::files::IndexedFile) {
-        let Some(kind) = editor_kind_for(&entry.inner) else {
-            return;
-        };
-        let source = self.current_source();
-        let inner = entry.inner.clone();
-        let basename = inner.rsplit('/').next().unwrap_or(&inner).to_owned();
+    /// The one navigation funnel: every relation click,
+    /// Files→editor jump, Show in Files and history restore
+    /// lands through here. Presets the target kind's pointed
+    /// source/search/type filter/tab, parks the identity as
+    /// `pending_selection`, and selects it as soon as the
+    /// kind is loaded for that source. `LoadPolicy::Never`
+    /// (relations) loads nothing — the target's Load button
+    /// is the deliberate next click and the pending selection
+    /// lands with it. `OnClick` (Open in … editor, Show in
+    /// Files) loads just that kind on the click. Loaded but
+    /// absent is reported; a namesake from another source is
+    /// never selected.
+    pub(crate) fn goto(
+        &mut self,
+        kind: BrowserKind,
+        identity: GotoIdentity,
+        source: super::PageSource,
+        policy: LoadPolicy,
+    ) {
         self.set_browser(kind);
         self.page = crate::app::Page::Browser;
+        // Pool kinds accept base/mod only; a custom-folder
+        // source normalizes to its mod index (existing
+        // editor-jump behavior), so pending source always
+        // equals the pointed source it waits on.
+        let source = match kind {
+            BrowserKind::Items
+            | BrowserKind::Storm
+            | BrowserKind::Localization
+            | BrowserKind::Scripts => super::PageSource::from_mod_index(source.mod_index()),
+            _ => source,
+        };
         // Selectors/search after the switch: set_browser
         // restores the kind's saved state, presets must win.
         {
             let list = &mut self.browser.kinds[kind].list;
-            list.pointed = match kind {
-                BrowserKind::Items
-                | BrowserKind::Storm
-                | BrowserKind::Localization
-                | BrowserKind::Scripts => super::PageSource::from_mod_index(source.mod_index()),
-                _ => source.clone(),
-            };
-            match kind {
-                BrowserKind::Textures => {
-                    list.search = basename;
-                    "dds,dds.*".clone_into(&mut list.type_filter);
+            list.pointed = source.clone();
+            match (&identity, kind) {
+                (GotoIdentity::LangKey(key), _) => list.search.clone_from(key),
+                (GotoIdentity::ContainingFile(_), BrowserKind::Localization) => {
+                    list.search.clear();
                 }
-                BrowserKind::Localization => list.search.clear(),
-                BrowserKind::Files => {}
-                _ => list.search = basename,
+                _ => list.search = basename(identity.label()),
+            }
+            match kind {
+                BrowserKind::Textures => "dds,dds.*".clone_into(&mut list.type_filter),
+                BrowserKind::Files => list.type_filter.clear(),
+                _ => {}
             }
         }
         match kind {
+            BrowserKind::Files => {
+                self.files.filter_cache = None;
+                self.files.type_cache = None;
+            }
             BrowserKind::Textures => {
                 self.textures.filter_cache = None;
                 self.textures.type_cache = None;
@@ -206,7 +111,7 @@ impl App {
             BrowserKind::Adb => self.adb.filter_cache = None,
             BrowserKind::Scripts => {
                 self.scripts.filtered_cache = None;
-                let tab = if modforge_core::util::ends_with_ignore_case(&inner, ".ent") {
+                let tab = if modforge_core::util::ends_with_ignore_case(identity.label(), ".ent") {
                     super::ScriptsTab::Entities
                 } else {
                     super::ScriptsTab::Scripts
@@ -219,22 +124,40 @@ impl App {
                 }
             }
             BrowserKind::Items | BrowserKind::Storm => self.filter_cache = None,
-            BrowserKind::Localization => self.lang_filtered = None,
-            BrowserKind::Files => {}
+            BrowserKind::Localization => {
+                self.lang_filtered = None;
+                // A relation to a key starts from no selection;
+                // the pending selection re-selects it when the
+                // language is loaded (or lands after Load).
+                if matches!(identity, GotoIdentity::LangKey(_)) {
+                    self.set_lang_selected(None);
+                }
+            }
         }
-        self.browser.pending_jump = Some((kind, inner));
-        self.apply_pending_jump();
-        // Not loaded for this source: load just that kind.
-        if self.browser.pending_jump.is_some() {
+        self.browser.pending_selection = Some(PendingSelection {
+            kind,
+            identity,
+            source: source.clone(),
+        });
+        self.apply_pending_selection();
+        if self.browser.pending_selection.is_some() && policy == LoadPolicy::OnClick {
             match kind {
+                BrowserKind::Files => {
+                    self.load_files_source(FilesTarget::Shared, BrowserKind::Files, &source);
+                }
                 BrowserKind::Textures => {
                     self.load_files_source(FilesTarget::Textures, BrowserKind::Textures, &source);
                 }
                 BrowserKind::Audio => self.load_audio_source(&source),
                 BrowserKind::Materials => self.load_materials_source(&source),
                 BrowserKind::Adb => self.load_adb_source(&source),
-                BrowserKind::Scripts => {
-                    self.scripts_reload();
+                BrowserKind::Scripts => self.scripts_reload(),
+                BrowserKind::Localization
+                    if source.mod_index().is_none() && !self.kind_load_state(kind).is_loaded() =>
+                {
+                    // The chosen language may not be in the
+                    // game-data snapshot; load it directly.
+                    self.load_language_async();
                 }
                 BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization
                     if source.mod_index().is_none() =>
@@ -247,111 +170,369 @@ impl App {
         self.record_nav();
     }
 
-    /// Select the pending jump target once its kind has the
-    /// data; called every Browser frame, no-op otherwise.
-    pub(crate) fn apply_pending_jump(&mut self) {
-        let Some((kind, inner)) = self.browser.pending_jump.clone() else {
+    /// Clickable relation → goto target. Origin is the item
+    /// source the relation was clicked from; relations never
+    /// load (`LoadPolicy::Never`).
+    pub(crate) fn open_relation(&mut self, link: &super::AttrLink) {
+        use super::AttrLink;
+        let origin = super::PageSource::from_mod_index(self.item_source());
+        let (kind, identity) = match link {
+            AttrLink::Item(id) => (BrowserKind::Items, GotoIdentity::ItemId(id.clone())),
+            AttrLink::Localization(key) => (
+                BrowserKind::Localization,
+                GotoIdentity::LangKey(key.clone()),
+            ),
+            AttrLink::Texture(icon) => {
+                let name = basename(icon);
+                let stem = name
+                    .strip_suffix(".dds")
+                    .or_else(|| name.strip_suffix(".DDS"))
+                    .unwrap_or(&name)
+                    .to_owned();
+                (BrowserKind::Textures, GotoIdentity::InnerContains(stem))
+            }
+            AttrLink::File(path) => (
+                BrowserKind::Files,
+                GotoIdentity::InnerSuffix(path.replace('\\', "/")),
+            ),
+            AttrLink::Audio(name) => (
+                BrowserKind::Audio,
+                GotoIdentity::InnerContains(basename(name)),
+            ),
+            AttrLink::Script(name) => (
+                BrowserKind::Scripts,
+                GotoIdentity::InnerContains(basename(name)),
+            ),
+            AttrLink::Material(path) => (
+                BrowserKind::Materials,
+                GotoIdentity::InnerContains(basename(path)),
+            ),
+            AttrLink::Adb(name) => (
+                BrowserKind::Adb,
+                GotoIdentity::InnerContains(basename(name)),
+            ),
+            AttrLink::Unresolved => return,
+        };
+        self.goto(kind, identity, origin, LoadPolicy::Never);
+    }
+
+    /// Jump from a file row to its typed editor: same
+    /// source, search preset to the file, selected when the
+    /// kind is loaded — otherwise that kind loads now (the
+    /// click is the deliberate trigger). Row kinds land on
+    /// their list (containing file), no row invented.
+    pub(crate) fn open_in_editor(&mut self, entry: &modforge_core::files::IndexedFile) {
+        let Some(kind) = editor_kind_for(&entry.inner) else {
             return;
         };
-        // Never select a namesake from another source: the
-        // pointed source must be the loaded one first.
+        let source = self.current_source();
+        let identity = match kind {
+            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => {
+                GotoIdentity::ContainingFile(entry.inner.clone())
+            }
+            _ => GotoIdentity::InnerExact(entry.inner.clone()),
+        };
+        self.goto(kind, identity, source, LoadPolicy::OnClick);
+    }
+
+    /// Show a file in the Files kind: exact inner path,
+    /// same source, Files loads on the click if needed.
+    pub(crate) fn show_in_files(&mut self, inner: &str, source: super::PageSource) {
+        self.goto(
+            BrowserKind::Files,
+            GotoIdentity::InnerExact(inner.to_owned()),
+            source,
+            LoadPolicy::OnClick,
+        );
+    }
+
+    /// Source the current kind is pointed at (selector value,
+    /// loaded or not): the anchor for Load-all and jumps.
+    pub(crate) fn current_source(&self) -> super::PageSource {
+        self.browser.current().list.pointed.clone()
+    }
+
+    /// Apply the pending goto selection once its kind has
+    /// the data; called every Browser frame, no-op otherwise.
+    /// Loaded-but-absent reports and clears; pointing the
+    /// selector elsewhere abandons it (deliberate), so a
+    /// later load never surprises with a stale selection.
+    pub(crate) fn apply_pending_selection(&mut self) {
+        let Some(pending) = self.browser.pending_selection.clone() else {
+            return;
+        };
+        if self.browser.kinds[pending.kind].list.pointed != pending.source {
+            self.browser.pending_selection = None;
+            return;
+        }
+        match self.goto_outcome(pending.kind, &pending.identity, &pending.source) {
+            GotoOutcome::Selected => {
+                self.browser.pending_selection = None;
+                self.select_goto(pending.kind, &pending.identity, &pending.source);
+            }
+            GotoOutcome::NotFound => {
+                self.browser.pending_selection = None;
+                self.warn(format!(
+                    "Not found in {}: {}",
+                    self.t(pending.kind.title_key()),
+                    pending.identity.label()
+                ));
+            }
+            GotoOutcome::NotLoaded => {}
+        }
+    }
+
+    /// Peek whether a goto identity can land now, without
+    /// mutating selection (history restore drops gone rows,
+    /// keeps unloaded ones).
+    pub(crate) fn goto_outcome(
+        &self,
+        kind: BrowserKind,
+        identity: &GotoIdentity,
+        source: &super::PageSource,
+    ) -> GotoOutcome {
         let loaded = self.kind_load_state(kind).is_loaded();
-        let found = match kind {
-            BrowserKind::Textures => {
+        match identity {
+            GotoIdentity::ContainingFile(_) => {
                 if loaded {
-                    if let Some(idx) = self
-                        .textures
-                        .entries
+                    GotoOutcome::Selected
+                } else {
+                    GotoOutcome::NotLoaded
+                }
+            }
+            GotoIdentity::ItemId(_) | GotoIdentity::ItemRow { .. } => {
+                if self.find_goto_item(identity, source).is_some() {
+                    GotoOutcome::Selected
+                } else if source.mod_index().is_some()
+                    && !self.forge.as_ref().is_some_and(|f| f.game_data_loaded)
+                {
+                    // Origin mod searched; base game may still
+                    // hold it once game data loads.
+                    GotoOutcome::NotLoaded
+                } else if loaded {
+                    GotoOutcome::NotFound
+                } else {
+                    GotoOutcome::NotLoaded
+                }
+            }
+            GotoIdentity::LangKey(key) => {
+                if !loaded {
+                    GotoOutcome::NotLoaded
+                } else if self
+                    .forge
+                    .as_ref()
+                    .and_then(|forge| {
+                        let data = match source.mod_index() {
+                            Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
+                            None => &forge.game,
+                        };
+                        data.localizations.get(&self.lang_choice())
+                    })
+                    .is_some_and(|map| map.contains_key(key))
+                {
+                    GotoOutcome::Selected
+                } else {
+                    GotoOutcome::NotFound
+                }
+            }
+            _ => {
+                if kind == BrowserKind::Scripts
+                    && modforge_core::util::ends_with_ignore_case(identity.label(), ".ent")
+                    && loaded
+                    && !self.scripts.entities_loaded
+                {
+                    return GotoOutcome::NotLoaded;
+                }
+                if !loaded {
+                    GotoOutcome::NotLoaded
+                } else if self.find_goto_index(kind, identity).is_some() {
+                    GotoOutcome::Selected
+                } else {
+                    GotoOutcome::NotFound
+                }
+            }
+        }
+    }
+
+    /// Item row for an item identity: origin mod pool first,
+    /// then base game — never another mod.
+    fn find_goto_item(
+        &self,
+        identity: &GotoIdentity,
+        source: &super::PageSource,
+    ) -> Option<(Option<usize>, super::ModItem)> {
+        let forge = self.forge.as_ref()?;
+        let sources: Vec<(Option<usize>, &[super::ModItem])> = match source.mod_index() {
+            Some(i) => vec![
+                (
+                    Some(i),
+                    forge.mods.get(i).map_or(&[][..], |m| m.items.as_slice()),
+                ),
+                (None, forge.game.items.as_slice()),
+            ],
+            None => vec![(None, forge.game.items.as_slice())],
+        };
+        sources.into_iter().find_map(|(found_source, items)| {
+            items
+                .iter()
+                .find(|item| match identity {
+                    GotoIdentity::ItemId(id) => &item.id == id,
+                    GotoIdentity::ItemRow { class, id, path } => {
+                        item.entry.class == class
+                            && &item.id == id
+                            && path
+                                .as_ref()
+                                .is_none_or(|path| item.path.to_string() == *path)
+                    }
+                    _ => false,
+                })
+                .map(|item| (found_source, item.clone()))
+        })
+    }
+
+    /// Entry index for a file-backed identity in its kind's
+    /// loaded list.
+    fn find_goto_index(&self, kind: BrowserKind, identity: &GotoIdentity) -> Option<usize> {
+        let matches = |inner: &str, origin: &str| match identity {
+            GotoIdentity::InnerExact(want) => modforge_core::util::eq_ignore_case(inner, want),
+            GotoIdentity::InnerSuffix(want) => {
+                modforge_core::util::ends_with_ignore_case(&inner.replace('\\', "/"), want)
+            }
+            GotoIdentity::InnerContains(want) => {
+                modforge_core::util::contains_ignore_case(inner, want)
+            }
+            GotoIdentity::FileRow {
+                inner: want,
+                origin: want_origin,
+            } => inner == want && origin == want_origin,
+            _ => false,
+        };
+        match kind {
+            BrowserKind::Files => self
+                .files
+                .entries
+                .iter()
+                .position(|e| matches(&e.inner, &e.source)),
+            BrowserKind::Textures => self
+                .textures
+                .entries
+                .iter()
+                .position(|e| matches(&e.inner, &e.source)),
+            BrowserKind::Audio => self
+                .audio
+                .entries
+                .iter()
+                .position(|e| matches(&e.inner, &e.source)),
+            BrowserKind::Materials => self
+                .materials
+                .entries
+                .iter()
+                .position(|e| matches(&e.collected.inner, &e.collected.source)),
+            BrowserKind::Adb => self
+                .adb
+                .entries
+                .iter()
+                .position(|e| matches(&e.collected.inner, &e.collected.source)),
+            BrowserKind::Scripts => {
+                if modforge_core::util::ends_with_ignore_case(identity.label(), ".ent") {
+                    self.scripts
+                        .entities
                         .iter()
-                        .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
-                    {
+                        .position(|e| matches(&e.inner, ""))
+                } else {
+                    self.scripts
+                        .scripts
+                        .iter()
+                        .position(|s| matches(&s.inner, ""))
+                }
+            }
+            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => None,
+        }
+    }
+
+    /// Select a goto identity known to be present
+    /// (`goto_outcome` said Selected).
+    fn select_goto(
+        &mut self,
+        kind: BrowserKind,
+        identity: &GotoIdentity,
+        source: &super::PageSource,
+    ) {
+        match identity {
+            GotoIdentity::ContainingFile(_) => {}
+            GotoIdentity::ItemId(_) | GotoIdentity::ItemRow { .. } => {
+                if let Some((found_source, item)) = self.find_goto_item(identity, source) {
+                    // The row's own source moves with the
+                    // selection (base-game fallback included).
+                    self.set_item_source_for(kind, found_source);
+                    self.set_selected_item_for(kind, Some(item));
+                }
+            }
+            GotoIdentity::LangKey(key) => {
+                self.ensure_lang_entries();
+                let row = self
+                    .lang_cache
+                    .as_ref()
+                    .and_then(|(_, entries)| entries.iter().find(|(k, _, _)| k == key).cloned())
+                    .or_else(|| {
+                        self.forge.as_ref().and_then(|forge| {
+                            let data = match source.mod_index() {
+                                Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
+                                None => &forge.game,
+                            };
+                            data.localizations
+                                .get(&self.lang_choice())
+                                .and_then(|map| map.get(key))
+                                .map(|value| (key.clone(), value.clone(), Vec::new()))
+                        })
+                    });
+                if let Some(row) = row {
+                    self.set_lang_selected(Some(row));
+                }
+            }
+            _ => {
+                let Some(idx) = self.find_goto_index(kind, identity) else {
+                    return;
+                };
+                match kind {
+                    BrowserKind::Files => {
+                        self.open_file(FilesTarget::Shared, BrowserKind::Files, idx);
+                    }
+                    BrowserKind::Textures => {
                         self.open_file(FilesTarget::Textures, BrowserKind::Textures, idx);
                     }
-                    true
-                } else {
-                    false
-                }
-            }
-            BrowserKind::Audio => {
-                if loaded {
-                    if let Some(idx) = self
-                        .audio
-                        .entries
-                        .iter()
-                        .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
-                    {
-                        self.select_kind_entry(BrowserKind::Audio, idx);
+                    BrowserKind::Audio | BrowserKind::Adb => {
+                        self.select_kind_entry(kind, idx);
                     }
-                    true
-                } else {
-                    false
-                }
-            }
-            BrowserKind::Materials => {
-                if loaded {
-                    if let Some(idx) = self.materials.entries.iter().position(|e| {
-                        modforge_core::util::eq_ignore_case(&e.collected.inner, &inner)
-                    }) {
-                        self.select_kind_entry(BrowserKind::Materials, idx);
+                    BrowserKind::Materials => {
+                        self.select_kind_entry(kind, idx);
                         self.materials.material_index = 0;
                     }
-                    true
-                } else {
-                    false
-                }
-            }
-            BrowserKind::Adb => {
-                if loaded {
-                    if let Some(idx) = self.adb.entries.iter().position(|e| {
-                        modforge_core::util::eq_ignore_case(&e.collected.inner, &inner)
-                    }) {
-                        self.select_kind_entry(BrowserKind::Adb, idx);
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-            BrowserKind::Scripts => {
-                if !loaded {
-                    false
-                } else if modforge_core::util::ends_with_ignore_case(&inner, ".ent") {
-                    if self.scripts.entities_loaded {
-                        if let Some(idx) = self
-                            .scripts
-                            .entities
-                            .iter()
-                            .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
-                        {
+                    BrowserKind::Scripts => {
+                        if modforge_core::util::ends_with_ignore_case(identity.label(), ".ent") {
+                            self.set_scripts_tab(super::ScriptsTab::Entities);
                             self.set_entity_selection(Some(idx));
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    if let Some(idx) = self
-                        .scripts
-                        .scripts
-                        .iter()
-                        .position(|s| modforge_core::util::eq_ignore_case(&s.inner, &inner))
-                    {
-                        if self.scripts.dirty {
+                            if let Some(ent) = self.scripts.entities.get(idx) {
+                                self.scripts.entity_name.clone_from(&ent.name);
+                                match &ent.script {
+                                    Some(script) => {
+                                        self.scripts.entity_script.clone_from(script);
+                                    }
+                                    None => self.scripts.entity_script.clear(),
+                                }
+                                self.scripts.entity_invisible = ent.invisible;
+                            }
+                        } else if self.scripts.dirty {
+                            // Selection only: opening would
+                            // discard unsaved script edits.
                             self.select_kind_entry(BrowserKind::Scripts, idx);
                         } else {
                             self.scripts_open(idx);
                         }
                     }
-                    true
+                    BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => {}
                 }
             }
-            BrowserKind::Items
-            | BrowserKind::Storm
-            | BrowserKind::Localization
-            | BrowserKind::Files => true,
-        };
-        if found {
-            self.browser.pending_jump = None;
         }
     }
 
@@ -440,7 +621,7 @@ impl App {
         self.materials.filter_cache = None;
         self.adb.filter_cache = None;
         self.scripts.filtered_cache = None;
-        self.browser.pending_jump = None;
+        self.browser.pending_selection = None;
         self.invalidate_previews();
 
         let scripts_source = self.browser.kinds[BrowserKind::Scripts]
@@ -532,7 +713,7 @@ impl App {
     }
 
     pub(super) fn browser_page(&mut self, ui: &mut egui::Ui) {
-        self.apply_pending_jump();
+        self.apply_pending_selection();
         // Scaffold: header row (title, Load all), single-line
         // note, kind selector row, then list left / detail
         // right (the kind body). Bodies do not repeat the

@@ -252,7 +252,13 @@ mod/base game and searches, type filters and selections clear, so
 every editor is ready at once. In the Files kind, a parseable file's
 detail has **Open in … editor**: DDS → Textures, Lua/.ent → Scripts,
 `.mtl` → Materials, `.adb` → ADB, audio → Audio, table XML → Items,
-storm XML → Storm, localisation XML → Localization.
+storm XML → Storm, localisation XML → Localization. Every other
+kind's file actions (and an item row's Actions) have the reverse
+**Show in Files**: the same file, same source, in the Files kind.
+Both are deliberate clicks, so they load just the target kind if it
+is not loaded yet and land on the row when it arrives; row kinds
+land on their list with the search preset (no row is invented from
+a containing-file position).
 Editing anything refreshes its previews immediately: the item
 editor's live preview recomputes from the edited item every frame,
 and saves/overwrites invalidate the item detail, relations,
@@ -262,7 +268,11 @@ detail, so no pane keeps showing the pre-edit version.
 Navigation history is unified across every page and kind: the
 **◀ ▶** arrows at the top of the sidebar (mouse side buttons and
 Alt+Left/Right too) walk back/forward through pages, kinds and
-selected items. It is in-memory only and clears when ModForge closes.
+selected rows — the row itself is restored (by identity, with its
+source), not just the kind. A row that is gone after its kind
+loaded drops out of the walk; an unloaded kind lands on its Load
+button with the selection pending, loading nothing. It is
+in-memory only and clears when ModForge closes.
 
 Each kind keeps its own search, type filter, selection, source and
 raw-section expansion — Textures and Files, Items and Storm
@@ -294,9 +304,13 @@ references open their kinds, and perk/buff/item/recipe ids open the
 referenced item; a known reference whose target is not in the loaded
 pool is shown muted with the reason instead of as a dead click.
 Material texture files, ADB animation names and script `LoadScript`
-targets are clickable the same way. Navigation only presets
-search/selection — if the target kind is not loaded, its Load button
-is the next deliberate click. Ctrl+F focuses the active kind's
+targets are clickable the same way. Relation navigation only
+presets search/selection — if the target kind is not loaded, its
+Load button is the next deliberate click and the row is selected
+when the load lands; if the target is loaded but absent, a
+"Not found" warning names it instead of silently doing nothing,
+and a same-named row from another source is never selected.
+Item relations search the origin mod first, then the base game. Ctrl+F focuses the active kind's
 search; Ctrl+S saves the active kind (typed editor first, then raw
 XML; Scripts, Materials, ADB, and Files/Textures raw XML). The KCD
 Texture Exporter/Importer page stays separate — it converts files in
@@ -984,7 +998,7 @@ tried by hand; the logic underneath is tested.
 | Update notification once per version, opt-out (Settings toggle, env, properties; `--no-default-features` removes it) | Tested |
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
-| Browser | Unified kinds (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts), one list + typed/raw detail sections per kind, legacy-page redirects; kind switches keep loaded data and dirty edits | Tested (render/redirect/isolation smoke), Manual (page) |
+| Browser | Unified kinds (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts), one list + typed/raw detail sections per kind, navigation funnel (relations/Open in editor/Show in Files/history), row-kind raw anchor; kind switches keep loaded data and dirty edits | Tested (render/isolation/goto/history smoke), Manual (page) |
 | Audio | Browse/play .ogg/.wav from game Data paks, mod folders, folders or single paks: search path/source, clone into mod / extract preserving inner path with overwrite confirm | Tested (collect), Manual (page) |
 | Files | Browse/search all pak files (names+sizes index), preview text/XML/JSON/Lua or hex, structured XML tree edit, clone into mod / extract preserving inner path with overwrite confirm | Tested (core), Manual (page) |
 | Textures (Browser kind) | DDS list preset, split-set assembly from pak/loose parts, decoded preview with dimensions, Save as PNG, whole-set clone/extract | Tested (assembly), Manual (page) |
