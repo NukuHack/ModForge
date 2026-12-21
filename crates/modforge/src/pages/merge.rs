@@ -12,15 +12,7 @@ use modforge_core::mod_merge::{
 };
 
 fn mod_title(m: &ModData) -> String {
-    mod_title_ref(m).to_owned()
-}
-
-fn mod_title_ref(m: &ModData) -> &str {
-    if m.name.trim().is_empty() {
-        &m.id
-    } else {
-        &m.name
-    }
+    m.title().to_owned()
 }
 
 /// Readable fixed column width for a side that actually
@@ -447,10 +439,16 @@ fn adb_token_job(vanilla: Option<&str>, side: &mm::AdbSide, width: f32) -> egui:
     job
 }
 
+/// Merge-overlap cache inputs: titles hash, plus the
+/// selected (title, folder) pairs on a cache miss only.
+type OverlapInputs = Option<(u64, Option<Vec<(String, String)>>)>;
 struct ModRow<'a> {
     index: usize,
     id: &'a str,
     title: &'a str,
+    /// On-disk folder name (conflict-scan labels disambiguate
+    /// duplicate titles with it); the id when not from disk.
+    folder: &'a str,
     items: usize,
     config: usize,
     text: usize,
@@ -496,6 +494,33 @@ fn sort_merge_selection(sel: &mut [String], rows: &[ModRow<'_>]) {
             .map(|r| (0, r.title.to_lowercase(), id.clone()))
             .unwrap_or_else(|| (1, String::new(), id.clone()))
     });
+}
+
+/// Is a Conflict Checker group label one of the selected
+/// mods? Labels are `[Local] <name>` / `[Workshop] <name>`,
+/// with ` {<folder>}` appended when two scanned mods share a
+/// name (core `conflicts::scan`). Match exactly: the old
+/// `label.ends_with(title)` counted an unselected
+/// "Fast Combat" as selected "Combat", and never counted a
+/// selected duplicate-title mod (its label ends with the
+/// folder). `selected` is (title, folder) per mod; the
+/// folder is also a name candidate (a manifest-less mod is
+/// labelled by folder, titled by id here).
+fn conflict_label_is_selected(label: &str, selected: &[(&str, &str)]) -> bool {
+    let name = label
+        .strip_prefix("[Local] ")
+        .or_else(|| label.strip_prefix("[Workshop] "))
+        .unwrap_or(label);
+    selected.iter().any(|&(title, folder)| {
+        [title, folder].iter().any(|&candidate| {
+            name == candidate
+                || name
+                    .strip_prefix(candidate)
+                    .and_then(|rest| rest.strip_prefix(" {"))
+                    .and_then(|rest| rest.strip_suffix('}'))
+                    == Some(folder)
+        })
+    })
 }
 
 impl App {
@@ -732,7 +757,13 @@ impl App {
             .map(|(index, m)| ModRow {
                 index,
                 id: &m.id,
-                title: mod_title_ref(m),
+                title: m.title(),
+                folder: m
+                    .source_folder
+                    .as_deref()
+                    .and_then(|f| f.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&m.id),
                 items: m.items.len(),
                 config: m.config.len(),
                 text: m.localizations.values().map(indexmap::IndexMap::len).sum(),
@@ -848,6 +879,48 @@ impl App {
             // stale-plan check below resets the analysis.
             move_merge_selection(&mut mod_sel, &id, delta);
         }
+        // Overlap inputs from the borrowed rows, owned so the
+        // rows borrow ends before the `self` calls below.
+        // Only when a Conflict Checker report exists; the
+        // selected (title, folder) pairs are built only on a
+        // cache miss, the per-frame path is just the hash.
+        // `sel_pos` lags a tick by one frame in the hash; the
+        // selection compare still forces a recount then, and
+        // the hash settles next frame.
+        let overlap_inputs: OverlapInputs =
+            self.conflict_report.as_ref().map(|_| {
+                use std::hash::{Hash as _, Hasher as _};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                for row in &rows {
+                    if sel_pos.contains_key(row.id) {
+                        row.id.hash(&mut hasher);
+                        row.title.hash(&mut hasher);
+                        row.folder.hash(&mut hasher);
+                    }
+                }
+                let titles_hash = hasher.finish();
+                let cache_hit = self.merge.overlap_cache.as_ref().is_some_and(
+                    |(report_gen, sel, hash, _, _)| {
+                        *report_gen == self.conflict_report_gen
+                            && *sel == mod_sel
+                            && *hash == titles_hash
+                    },
+                );
+                let selected = (!cache_hit).then(|| {
+                    let by_id: std::collections::HashMap<&str, &ModRow<'_>> =
+                        rows.iter().map(|r| (r.id, r)).collect();
+                    mod_sel
+                        .iter()
+                        .filter_map(|id| {
+                            by_id
+                                .get(id.as_str())
+                                .map(|r| (r.title.to_owned(), r.folder.to_owned()))
+                        })
+                        .collect()
+                });
+                (titles_hash, selected)
+            });
+        drop(rows);
         self.merge.mod_sel = mod_sel;
         if let Some(i) = open_mod {
             self.open_mod_edit(i);
@@ -906,45 +979,14 @@ impl App {
         // Cached by (report generation, selection, titles):
         // recounting scanned every report group against every
         // selected label per frame.
-        if self.conflict_report.is_some() {
-            let titles_hash = {
-                use std::hash::{Hash as _, Hasher as _};
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                let by_id: std::collections::HashMap<&str, &str> = self
-                    .forge()
-                    .mods
+        if let Some((titles_hash, selected_owned)) = &overlap_inputs {
+            let titles_hash = *titles_hash;
+            if let Some(selected_owned) = selected_owned {
+                let selected: Vec<(&str, &str)> = selected_owned
                     .iter()
-                    .map(|m| (m.id.as_str(), mod_title_ref(m)))
+                    .map(|(title, folder)| (title.as_str(), folder.as_str()))
                     .collect();
-                for id in &self.merge.mod_sel {
-                    id.hash(&mut hasher);
-                    by_id.get(id.as_str()).hash(&mut hasher);
-                }
-                hasher.finish()
-            };
-            let cache_hit =
-                self.merge
-                    .overlap_cache
-                    .as_ref()
-                    .is_some_and(|(report_gen, sel, hash, _, _)| {
-                        *report_gen == self.conflict_report_gen
-                            && *sel == self.merge.mod_sel
-                            && *hash == titles_hash
-                    });
-            if !cache_hit {
-                let by_id: std::collections::HashMap<&str, &ModData> = self
-                    .forge()
-                    .mods
-                    .iter()
-                    .map(|m| (m.id.as_str(), m))
-                    .collect();
-                let labels: Vec<&str> = self
-                    .merge
-                    .mod_sel
-                    .iter()
-                    .filter_map(|id| by_id.get(id.as_str()).map(|m| mod_title_ref(m)))
-                    .collect();
-                let is_sel = |l: &str| labels.iter().any(|n| l.ends_with(n));
+                let is_sel = |l: &str| conflict_label_is_selected(l, &selected);
                 let (mut inside, mut outside) = (0usize, 0usize);
                 if let Some(report) = &self.conflict_report {
                     for (mods, files) in &report.groups {
@@ -2226,6 +2268,7 @@ mod tests {
             index: 0,
             id,
             title,
+            folder: id,
             items: 0,
             config: 0,
             text: 0,
@@ -2234,5 +2277,32 @@ mod tests {
         let rows = vec![row("b", "Beta"), row("a", "alpha")];
         sort_merge_selection(&mut sel, &rows);
         assert_eq!(sel, ["a", "b"], "A-Z by title, case-insensitive");
+    }
+
+    #[test]
+    fn conflict_label_matching_is_exact() {
+        let selected = [("Combat", "combat_mod"), ("Same Name", "same_a")];
+        assert!(conflict_label_is_selected("[Local] Combat", &selected));
+        assert!(conflict_label_is_selected("[Workshop] Combat", &selected));
+        // Suffix titles are different mods (ends_with bug).
+        assert!(!conflict_label_is_selected(
+            "[Local] Fast Combat",
+            &selected
+        ));
+        // Duplicate titles carry the folder; only ours counts.
+        assert!(conflict_label_is_selected(
+            "[Local] Same Name {same_a}",
+            &selected
+        ));
+        assert!(!conflict_label_is_selected(
+            "[Local] Same Name {same_b}",
+            &selected
+        ));
+        // Manifest-less mod labelled by folder, titled by id.
+        assert!(conflict_label_is_selected(
+            "[Local] combat_mod",
+            &[("combat_id", "combat_mod")]
+        ));
+        assert!(!conflict_label_is_selected("[Local] Other", &selected));
     }
 }

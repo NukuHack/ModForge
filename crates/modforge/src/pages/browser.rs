@@ -29,6 +29,20 @@ fn basename(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
 }
 
+/// Pool data for a pointed source: the mod itself, or the
+/// base game. A vanished mod index is `None`, never the base
+/// game — a namesake row from another source must not be
+/// selected (or reported loaded) in its place.
+fn source_data<'a>(
+    forge: &'a modforge_core::services::Forge,
+    source: &super::PageSource,
+) -> Option<&'a modforge_core::model::ModData> {
+    match source.mod_index() {
+        Some(i) => forge.mods.get(i),
+        None => Some(&forge.game),
+    }
+}
+
 /// History selection identity as a goto identity.
 pub fn goto_identity_for_selection(selection: &SelectionId) -> GotoIdentity {
     match selection {
@@ -422,11 +436,9 @@ impl App {
                     .forge
                     .as_ref()
                     .and_then(|forge| {
-                        let data = match source.mod_index() {
-                            Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
-                            None => &forge.game,
-                        };
-                        data.localizations.get(&self.lang_choice())
+                        source_data(forge, source)?
+                            .localizations
+                            .get(&self.lang_choice())
                     })
                     .is_some_and(|map| map.contains_key(key))
                 {
@@ -496,7 +508,7 @@ impl App {
         let matches = |inner: &str, origin: &str| match identity {
             GotoIdentity::InnerExact(want) => modforge_core::util::eq_ignore_case(inner, want),
             GotoIdentity::InnerSuffix(want) => {
-                modforge_core::util::ends_with_ignore_case(&inner.replace('\\', "/"), want)
+                modforge_core::util::ends_with_path_suffix_ignore_case(inner, want)
             }
             GotoIdentity::InnerContains(want) => {
                 modforge_core::util::contains_ignore_case(inner, want)
@@ -576,11 +588,8 @@ impl App {
                     .and_then(|(_, entries)| entries.iter().find(|(k, _, _)| k == key).cloned())
                     .or_else(|| {
                         self.forge.as_ref().and_then(|forge| {
-                            let data = match source.mod_index() {
-                                Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
-                                None => &forge.game,
-                            };
-                            data.localizations
+                            source_data(forge, source)?
+                                .localizations
                                 .get(&self.lang_choice())
                                 .and_then(|map| map.get(key))
                                 .map(|value| (key.clone(), value.clone(), Vec::new()))

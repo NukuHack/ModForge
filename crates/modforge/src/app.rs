@@ -2146,8 +2146,10 @@ impl App {
             BrowserKind::Localization => {
                 let choice = self.lang_choice();
                 let loaded = self.forge.as_ref().and_then(|forge| {
+                    // A vanished mod index is not loaded; the
+                    // base game's table must not claim it is.
                     let data = match pointed.mod_index() {
-                        Some(i) => forge.mods.get(i).unwrap_or(&forge.game),
+                        Some(i) => forge.mods.get(i)?,
                         None => &forge.game,
                     };
                     data.localizations
@@ -3085,6 +3087,16 @@ impl App {
         self.conflict_report_gen = self.conflict_report_gen.wrapping_add(1);
     }
 
+    /// Show a job's report as a message modal; never clobber
+    /// an open confirm — toast instead.
+    fn show_message_modal(&mut self, title: String, body: String) {
+        if self.modal.is_some() {
+            self.success(format!("{title}: {body}"));
+        } else {
+            self.modal = Some(Modal::Message { title, body });
+        }
+    }
+
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             // Busy clears on JobDone/Failed, not on the first
@@ -3356,12 +3368,10 @@ impl App {
                         Ok(text) => (self.t("ui_archive_done_title"), text),
                         Err(e) => (self.t("ui_archive_error_title"), e.to_string()),
                     };
-                    // Never clobber an open confirm: toast instead.
-                    if self.modal.is_some() {
-                        self.success(format!("{title}: {body}"));
-                    } else {
-                        self.modal = Some(Modal::Message { title, body });
-                    }
+                    self.show_message_modal(title, body);
+                }
+                JobMsg::ModCheckDone(title, body) => {
+                    self.show_message_modal(title, body);
                 }
                 JobMsg::MergePlanDone(result) => match result {
                     Ok(plan) => {

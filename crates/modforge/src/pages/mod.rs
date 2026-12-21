@@ -747,17 +747,10 @@ fn mod_selector_ui(
     include_base: bool,
     custom_label: Option<&str>,
 ) -> bool {
-    const fn name_of(m: &ModData) -> &str {
-        if m.name.is_empty() {
-            m.id.as_str()
-        } else {
-            m.name.as_str()
-        }
-    }
     let current = custom_label.unwrap_or_else(|| {
         value
             .and_then(|i| mods.get(i))
-            .map_or(labels.base_game.as_str(), name_of)
+            .map_or(labels.base_game.as_str(), ModData::title)
     });
     // Explicit label before the combo: egui renders a
     // ComboBox's own label AFTER the button, so "Mod:" looked
@@ -778,7 +771,7 @@ fn mod_selector_ui(
                 ui.label(&labels.not_found);
             }
             for (i, m) in mods.iter().enumerate() {
-                if ui.selectable_value(value, Some(i), name_of(m)).clicked() {
+                if ui.selectable_value(value, Some(i), m.title()).clicked() {
                     clicked = true;
                 }
             }
@@ -1381,8 +1374,8 @@ impl App {
                     shown_recent = true;
                 }
                 let m = &self.forge().mods[i];
-                let name = if m.name.is_empty() { &m.id } else { &m.name };
-                if sized_button(ui, btn, name.as_str()) {
+                let name = m.title();
+                if sized_button(ui, btn, name) {
                     open = Some(i);
                 }
             }

@@ -1127,6 +1127,18 @@ impl ModData {
         m.supports_game_versions = vec!["*".to_owned()];
         m
     }
+    /// Display title: the manifest name, or the id when the
+    /// name is blank (whitespace-only counts as blank — the
+    /// merge page already treated it so, other pages showed
+    /// an empty label). The one home for this fallback.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
     /// On-disk folder for save/export: the folder the mod
     /// was loaded from while it still exists (an edited
     /// `id` must not orphan it), else resolved by id.

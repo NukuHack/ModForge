@@ -208,9 +208,6 @@ pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(&needle.to_lowercase())
 }
 
-/// ASCII case-insensitive suffix check, for file extensions: game files
-/// are not consistent about `.XML` vs `.xml`, and lowercasing the whole
-/// path just to check the end allocates.
 /// Case-insensitive equality without allocating lowercased
 /// copies (Browser pending-jump scans ran `to_lowercase()`
 /// per entry per frame while waiting for a load). ASCII fast
@@ -227,12 +224,33 @@ pub fn eq_ignore_case(a: &str, b: &str) -> bool {
     }
 }
 
+/// ASCII case-insensitive suffix check, for file extensions: game files
+/// are not consistent about `.XML` vs `.xml`, and lowercasing the whole
+/// path just to check the end allocates.
 #[must_use]
 pub fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
     // Byte-wise: slicing &text[len-suffix..] panics when a
     // multi-byte char straddles that boundary (fuzz-found).
     text.len() >= suffix.len()
         && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
+/// [`ends_with_ignore_case`] for paths: `\` in `text` counts
+/// as `/`, so a pak inner path matches a `/`-separated suffix
+/// without allocating a separator-normalized copy per entry
+/// (the Browser goto scan runs this over the whole index).
+#[must_use]
+pub fn ends_with_path_suffix_ignore_case(text: &str, suffix: &str) -> bool {
+    if text.len() < suffix.len() {
+        return false;
+    }
+    text.as_bytes()[text.len() - suffix.len()..]
+        .iter()
+        .zip(suffix.as_bytes())
+        .all(|(&a, &b)| {
+            let a = if a == b'\\' { b'/' } else { a };
+            a.eq_ignore_ascii_case(&b)
+        })
 }
 
 /// ASCII case-insensitive ordering without allocating lowercased
@@ -819,6 +837,14 @@ mod tests {
         assert!(eq_ignore_case("Čeština", "ČEŠTINA"));
         assert!(!eq_ignore_case("abc", "abd"));
         assert!(!eq_ignore_case("abc", "abcd"));
+        // Path suffix: `\` in the text counts as `/`.
+        assert!(ends_with_path_suffix_ignore_case(
+            "Libs\\Tables\\Item.XML",
+            "tables/item.xml"
+        ));
+        assert!(ends_with_path_suffix_ignore_case("a/b.lua", "b.lua"));
+        assert!(!ends_with_path_suffix_ignore_case("a/b.lua", "a\\b.lua"));
+        assert!(!ends_with_path_suffix_ignore_case("a.lua", "longer/a.lua"));
     }
 
     #[test]
