@@ -571,7 +571,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
     KindSpec {
         title_key: "ui_textures",
         note: "DDS textures with split-set preview; clone carries the whole set.",
-        default_type_filter: "dds,dds.*",
+        default_type_filter: "dds,dds.*,tif,tiff",
         sources: FILE_SOURCES,
         search_id: "files_search",
     },

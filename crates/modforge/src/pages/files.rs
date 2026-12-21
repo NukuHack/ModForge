@@ -8,11 +8,11 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_rows, kind_controls, kind_count, kind_status_line, list_column, list_column_ui,
-    list_selectable, load_prompt, loading_placeholder, loading_prompt, mod_folder, muted_label,
-    muted_small, pick_folder, search_field, vscroll_min, warning_line, App, BrowserKind,
-    ConfirmAction, FileDetail, FilePreview, FilesTarget, JobMsg, PageSource, PathBuf,
-    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    attr_rows, detail_column_ui, kind_controls, kind_count, kind_status_line, list_column,
+    list_column_ui, list_selectable, load_prompt, loading_placeholder, loading_prompt, mod_folder,
+    muted_label, muted_small, pick_folder, search_field, truncated_label, vscroll_min,
+    warning_line, App, BrowserKind, ConfirmAction, FileDetail, FilePreview, FilesTarget, JobMsg,
+    PageSource, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -146,7 +146,7 @@ impl App {
         });
         // Filtered indices cached by (search, type filter).
         // The type subset is cached separately: with the
-        // Textures preset ("dds,dds.*") search keystrokes scan
+        // Textures preset ("dds,dds.*,tif,tiff") search keystrokes scan
         // only textures, not the full ~1M-file index. Large
         // subsets filter in parallel chunks; typing that
         // extends the previous search rescans only the
@@ -299,22 +299,25 @@ impl App {
                             {
                                 select = Some(idx);
                             }
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} · {}",
-                                    entry.source,
-                                    modforge_core::util::human_bytes(entry.size)
-                                ))
-                                .color(MUTED)
-                                .size(11.0),
+                            let source = format!(
+                                "{} · {}",
+                                entry.source,
+                                modforge_core::util::human_bytes(entry.size)
                             );
+                            truncated_label(
+                                ui,
+                                &source,
+                                142.0,
+                                egui::FontId::proportional(11.0),
+                                MUTED,
+                            )
+                            .on_hover_text(source);
                         });
                     }
                 });
             });
             ui.separator();
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
+            detail_column_ui(ui, |ui| {
                 if loaded {
                     self.file_detail(ui, list_height, target, kind, textures);
                 } else {
@@ -969,21 +972,34 @@ impl App {
         textures: bool,
         entry: &IndexedFile,
     ) {
-        ui.label(egui::RichText::new(entry.location()).strong().color(ACCENT));
-        muted_small(
+        let location = entry.location();
+        truncated_label(
             ui,
-            format!(
-                "{} · {} · {}{}",
-                entry.kind(),
-                modforge_core::util::human_bytes(entry.size),
-                entry.inner,
-                if entry.loose.is_some() {
-                    " · loose file"
-                } else {
-                    " · inside a pak"
-                }
-            ),
+            &location,
+            ui.available_width(),
+            egui::FontId::proportional(14.0),
+            ACCENT,
+        )
+        .on_hover_text(location);
+        let meta = format!(
+            "{} · {} · {}{}",
+            entry.kind(),
+            modforge_core::util::human_bytes(entry.size),
+            entry.inner,
+            if entry.loose.is_some() {
+                " · loose file"
+            } else {
+                " · inside a pak"
+            }
         );
+        truncated_label(
+            ui,
+            &meta,
+            ui.available_width(),
+            egui::FontId::proportional(12.0),
+            MUTED,
+        )
+        .on_hover_text(meta);
         if let Some(detail) = &self.files_state(target).detail {
             warning_line(ui, "Novel shapes", &detail.novel);
             if let Some(xml) = &detail.xml {
@@ -991,7 +1007,7 @@ impl App {
             }
         }
         let is_dds = modforge_core::files::is_split_dds_member(&entry.inner);
-        if textures && is_dds {
+        if textures && modforge_core::files::is_texture_file(&entry.inner) {
             self.texture_preview_ui(ui, target, entry);
         } else if self.browser.kind == BrowserKind::Files {
             self.typed_preview_ui(ui, target, entry);
@@ -1043,7 +1059,7 @@ impl App {
             return;
         };
         match kind {
-            BrowserKind::Textures if modforge_core::files::is_split_dds_member(&entry.inner) => {
+            BrowserKind::Textures if modforge_core::files::is_texture_file(&entry.inner) => {
                 self.texture_preview_ui(ui, target, entry);
             }
             BrowserKind::Audio if modforge_core::audio::is_playable_audio(&entry.inner) => {
@@ -1500,6 +1516,9 @@ impl App {
             .next()
             .unwrap_or("texture")
             .split(".dds")
+            .next()
+            .unwrap_or("texture")
+            .split(".tif")
             .next()
             .unwrap_or("texture");
         let Some(path) = rfd::FileDialog::new()
@@ -2313,6 +2332,21 @@ fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
 fn decode_texture_set(
     set: Vec<IndexedFile>,
 ) -> Result<(modforge_core::tex::codec::Rgba, String), String> {
+    // Raster texture (.tif/.tiff): single file, no set.
+    if set.len() == 1 && !modforge_core::files::is_split_dds_member(&set[0].inner) {
+        let entry = &set[0];
+        if entry.size > 512 * 1024 * 1024 {
+            return Err(format!(
+                "Preview unavailable: texture is {} (clone/extract still work).",
+                modforge_core::util::human_bytes(entry.size)
+            ));
+        }
+        let bytes = read_indexed(entry).map_err(|e| format!("Preview unavailable: {e}"))?;
+        let rgba = modforge_core::tex::codec::decode_raster(&bytes)
+            .map_err(|e| format!("Preview unavailable: {e}"))?;
+        let note = format!("{}×{} · raster texture", rgba.width, rgba.height);
+        return Ok((rgba, note));
+    }
     let mut color_main = None;
     let mut alpha_main = None;
     let mut color_chunks: Vec<(u32, IndexedFile)> = Vec::new();
@@ -2371,9 +2405,8 @@ fn decode_texture_set(
     let rgba = modforge_core::tex::codec::decode_dds_obj(&dds)
         .map_err(|e| format!("Preview unavailable: {e}"))?;
     let mut note = format!(
-        "{}×{} · {}",
-        rgba.width,
-        rgba.height,
+        "{} · {}",
+        modforge_core::tex::codec::dds_info(&dds),
         if part_count > 1 {
             format!("split set assembled from {part_count} part(s)")
         } else {

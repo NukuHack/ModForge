@@ -50,7 +50,20 @@ pub fn decode_dds_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> Result<Rgba> {
             pixels,
         });
     }
-    let mut img = dds.decode_rgba8(id)?;
+    let mut img = match dds.decode_rgba8(id) {
+        Ok(img) => img,
+        Err(e) => {
+            // BC6H / float / 16-bit formats (cubemap env
+            // probes are BC6H) have no RGBA8 path; decode
+            // f32 and tonemap for preview instead of
+            // refusing. Genuinely unknown formats keep the
+            // original error, now with format/dimensions.
+            let Ok(f) = dds.decode_rgba_f32(id) else {
+                return Err(TexError::msg(format!("DDS error: {e} ({})", dds_info(dds))));
+            };
+            return Ok(tonemap_f32(f.width, f.height, &f.pixels));
+        }
+    };
     // BC4 is single-channel: present as grey, not red
     if matches!(dds.decode_content(), Ok(DecodeContent::Bc4UNorm)) {
         for px in img.pixels.as_chunks_mut::<4>().0 {
@@ -63,6 +76,98 @@ pub fn decode_dds_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> Result<Rgba> {
         width: img.width,
         height: img.height,
         pixels: img.pixels,
+    })
+}
+
+/// Human format summary for preview notes/errors:
+/// `BC6H_UF16 · 256×256 · 9 mips · cubemap (6 faces)`.
+#[must_use]
+pub fn dds_info<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> String {
+    let format = if let Some(f) = dds.get_dxgi_format() {
+        format!("{f:?}")
+    } else if let Some(f) = dds.get_d3d_format() {
+        format!("{f:?}")
+    } else {
+        "unknown format".to_owned()
+    };
+    let mut out = format!(
+        "{format} · {}×{} · {} mip(s)",
+        dds.get_width(),
+        dds.get_height(),
+        dds.get_num_mipmap_levels()
+    );
+    let layers = dds.get_num_array_layers();
+    if layers > 1 {
+        use std::fmt::Write as _;
+        let _ = write!(out, " · {layers} layer(s)/face(s)");
+    }
+    if dds.get_depth() > 1 {
+        use std::fmt::Write as _;
+        let _ = write!(out, " · depth {}", dds.get_depth());
+    }
+    out
+}
+
+/// Float pixels to preview RGBA8: HDR values (>1, env
+/// probes) get Reinhard + gamma so they don't clip to
+/// white; LDR float/16-bit values clamp directly.
+fn tonemap_f32(width: u32, height: u32, floats: &[f32]) -> Rgba {
+    let hdr = floats.iter().any(|v| *v > 1.0);
+    let map = |v: f32| {
+        let v = if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let v = if hdr {
+            (v / (1.0 + v)).powf(1.0 / 2.2)
+        } else {
+            v.min(1.0)
+        };
+        (v * 255.0).round() as u8
+    };
+    let mut pixels = Vec::with_capacity(floats.len());
+    for px in floats.as_chunks::<4>().0 {
+        pixels.extend_from_slice(&[map(px[0]), map(px[1]), map(px[2]), map(px[3])]);
+    }
+    Rgba {
+        width,
+        height,
+        pixels,
+    }
+}
+
+/// Decode a raster texture (.tif/.tiff/.png/…) to RGBA8
+/// for the Textures preview. Float TIFFs tonemap like
+/// HDR DDS instead of clipping.
+pub fn decode_raster(bytes: &[u8]) -> Result<Rgba> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| TexError::msg(format!("cannot decode image: {e}")))?;
+    use image::GenericImageView as _;
+    let (width, height) = img.dimensions();
+    if u64::from(width) * u64::from(height) > 256 * 1024 * 1024 {
+        return Err(TexError::msg(format!(
+            "image {width}×{height} too large to preview"
+        )));
+    }
+    Ok(match img {
+        image::DynamicImage::ImageRgba8(buf) => Rgba {
+            width,
+            height,
+            pixels: buf.into_raw(),
+        },
+        image::DynamicImage::ImageRgba32F(buf) => tonemap_f32(width, height, &buf.into_raw()),
+        image::DynamicImage::ImageRgb32F(buf) => {
+            let floats: Vec<f32> = buf
+                .into_raw()
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                .collect();
+            tonemap_f32(width, height, &floats)
+        }
+        img => Rgba {
+            width,
+            height,
+            pixels: img.to_rgba8().into_raw(),
+        },
     })
 }
 
@@ -161,5 +266,49 @@ mod tests {
             let dds = Dds::read_limited(bytes.as_slice(), MAX_DDS_BYTES).unwrap();
             assert_eq!(dds.get_dxgi_format(), Some(want), "{target:?}");
         }
+    }
+
+    #[test]
+    fn bc6h_cubemap_decodes_via_f32_tonemap() {
+        // Hand-built DX10 BC6H_UF16 cubemap header (env
+        // probe shape): 4x4, 1 mip, 6 faces, one 16-byte
+        // block per face. Zero blocks decode to black;
+        // the point is no UnsupportedFormat refusal.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"DDS ");
+        let mut header = [0u8; 124];
+        header[0..4].copy_from_slice(&124u32.to_le_bytes());
+        header[8..12].copy_from_slice(&4u32.to_le_bytes()); // height
+        header[12..16].copy_from_slice(&4u32.to_le_bytes()); // width
+        header[72..76].copy_from_slice(&32u32.to_le_bytes()); // pf size
+        header[76..80].copy_from_slice(&0x4u32.to_le_bytes()); // DDPF_FOURCC
+        header[80..84].copy_from_slice(b"DX10");
+        bytes.extend_from_slice(&header);
+        // dxgi BC6H_UF16=95, dimension TEXTURE2D=3,
+        // misc TEXTURECUBE=4, array_size=6, alpha=0
+        for v in [95u32, 3, 4, 6, 0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0u8; 16 * 6]);
+        let rgba = decode_dds(&bytes).unwrap();
+        assert_eq!((rgba.width, rgba.height), (4, 4));
+        assert_eq!(rgba.pixels.len(), 4 * 4 * 4);
+        let dds = DdsView::parse(&bytes).unwrap();
+        assert!(dds_info(&dds).contains("BC6H_UF16"), "{}", dds_info(&dds));
+    }
+
+    #[test]
+    fn tif_decodes_to_rgba() {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([10, 20, 30, 255]),
+        ))
+        .write_to(&mut buf, image::ImageFormat::Tiff)
+        .unwrap();
+        let rgba = decode_raster(buf.get_ref()).unwrap();
+        assert_eq!((rgba.width, rgba.height), (2, 2));
+        assert_eq!(&rgba.pixels[..4], &[10, 20, 30, 255]);
     }
 }

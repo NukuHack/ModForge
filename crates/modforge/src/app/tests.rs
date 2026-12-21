@@ -1249,7 +1249,7 @@ mod smoke_tests {
         // Textures has its own state/index, independent of Files.
         assert_eq!(
             app.browser.kinds[BrowserKind::Textures].list.type_filter,
-            "dds,dds.*"
+            "dds,dds.*,tif,tiff"
         );
         assert_eq!(app.browser.kinds[BrowserKind::Textures].list.search, "");
         app.browser.kinds[BrowserKind::Textures].list.search = "icon".to_owned();
@@ -1257,7 +1257,7 @@ mod smoke_tests {
         app.set_browser(BrowserKind::Textures);
         assert_eq!(
             app.browser.kinds[BrowserKind::Textures].list.type_filter,
-            "dds,dds.*"
+            "dds,dds.*,tif,tiff"
         );
         assert_eq!(app.browser.kinds[BrowserKind::Textures].list.search, "icon");
         app.set_browser(BrowserKind::Files);
@@ -2001,7 +2001,7 @@ mod smoke_tests {
             assert!(!app_kind_raw_expanded(kind), "{kind:?} raw collapsed");
             // Only Textures presets its own list's filter.
             let want_filter = if kind == BrowserKind::Textures {
-                "dds,dds.*"
+                "dds,dds.*,tif,tiff"
             } else {
                 ""
             };

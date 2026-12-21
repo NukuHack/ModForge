@@ -254,7 +254,7 @@ impl App {
                 _ => list.search = basename(identity.label()),
             }
             match kind {
-                BrowserKind::Textures => "dds,dds.*".clone_into(&mut list.type_filter),
+                BrowserKind::Textures => "dds,dds.*,tif,tiff".clone_into(&mut list.type_filter),
                 BrowserKind::Files => list.type_filter.clear(),
                 _ => {}
             }
@@ -742,7 +742,7 @@ impl App {
             state.list.type_filter.clear();
             state.list.clear_selection();
             if kind == BrowserKind::Textures {
-                "dds,dds.*".clone_into(&mut state.list.type_filter);
+                "dds,dds.*,tif,tiff".clone_into(&mut state.list.type_filter);
             }
             state.visited = kind == current;
             match &mut state.extra {
@@ -933,7 +933,7 @@ pub(super) fn editor_kind_for(inner: &str) -> Option<BrowserKind> {
     // replaced separators and lowercased the whole path twice
     // a frame. `\` path variants match explicitly.
     use modforge_core::util::contains_ignore_case;
-    if modforge_core::files::is_split_dds_member(inner) {
+    if modforge_core::files::is_texture_file(inner) {
         return Some(BrowserKind::Textures);
     }
     let ext = inner.rsplit('.').next().unwrap_or_default();
@@ -976,6 +976,8 @@ mod tests {
         let cases = [
             ("Libs/UI/Textures/Icons/x.dds", Some(BrowserKind::Textures)),
             ("a/b.dds.1", Some(BrowserKind::Textures)),
+            ("Objects/rock_dif.tif", Some(BrowserKind::Textures)),
+            ("Objects/rock_dif.TIFF", Some(BrowserKind::Textures)),
             ("Scripts/Mods/m.lua", Some(BrowserKind::Scripts)),
             (r"Libs\Tables\item\food.XML", Some(BrowserKind::Items)),
             (

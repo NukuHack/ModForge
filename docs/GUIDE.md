@@ -179,7 +179,7 @@ pane** for the selected row, stacked as sections:
   `.mtl`/`.adb` editors, the Lua editor with autocomplete, the DDS
   preview. Storm lists storm items through the Items body with the
   type filter preset to Storm; opening one reaches the STORM editor.
-  Textures is the Files body preset to `dds,dds.*` plus a decoded
+  Textures is the Files body preset to `dds,dds.*,tif,tiff` plus a decoded
   preview (below). Files is the general browser: its typed section is
   a preview (DDS image, audio player, material/ADB/XML summary) plus
   **Open in … editor** to jump to the kind's list for real typed
@@ -211,7 +211,7 @@ pane** for the selected row, stacked as sections:
 | Items | table rows, bundles, related | row fields, relations |
 | Storm | storm rows (Items body, Storm filter) | row fields, relations; STORM editor entry |
 | Localization | localisation keys per language | key/value, related rows |
-| Textures | DDS list (`dds,dds.*` preset) | decoded preview + Save as PNG |
+| Textures | DDS/TIF list (`dds,dds.*,tif,tiff` preset) | decoded preview + Save as PNG |
 | Audio | `.ogg`/`.wav` tracks | player + waveform |
 | Materials | `.mtl` files | typed material editor |
 | ADB | `.adb` files | typed Mannequin editor |
@@ -422,8 +422,10 @@ own, deduped by key on load (`text__<modid>.xml` wins over the
 the keys once as `text__<modid>.xml`, never as duplicated twin files.
 
 #### Textures (Browser kind)
-The Files body preset to `dds,dds.*` — main `.dds` files and their
-split parts (`.1…N` larger mips, `.a` alpha companion, `.1a…`). Select
+The Files body preset to `dds,dds.*,tif,tiff` — main `.dds` files, their
+split parts (`.1…N` larger mips, `.a` alpha companion, `.1a…`), and
+raster `.tif`/`.tiff` textures. BC6H/float DDS (cubemap env probes)
+preview via HDR tonemapping, with format/dimensions/mips noted. Select
 any part and the detail pane shows the decoded image: the split set is
 assembled from the indexed parts (pak or loose) exactly as the
 Exporter does, dimensions and part count are noted, and an alpha

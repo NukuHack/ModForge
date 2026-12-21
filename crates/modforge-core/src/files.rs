@@ -501,6 +501,15 @@ pub fn is_split_dds_member(inner: &str) -> bool {
     split_dds_base_ref(inner).is_some()
 }
 
+/// Textures-kind file: split-DDS member or a raster
+/// texture (.tif/.tiff — material sources ship as TIFF).
+#[must_use]
+pub fn is_texture_file(inner: &str) -> bool {
+    is_split_dds_member(inner)
+        || crate::util::ends_with_ignore_case(inner, ".tif")
+        || crate::util::ends_with_ignore_case(inner, ".tiff")
+}
+
 /// Files a clone/extract of `selected` must carry: a split
 /// DDS is one texture, so cloning any part clones the whole
 /// set from the same source (same pak, or same loose folder);
