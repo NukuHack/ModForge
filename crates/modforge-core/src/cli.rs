@@ -160,7 +160,15 @@ impl ScanArgs {
 pub fn parse_args(argv: &[String]) -> Result<Command, String> {
     let argv0 = argv.first().map_or("", String::as_str);
     let args = argv.get(1..).unwrap_or(&[]);
-    if argv0.contains("modforge-tex") {
+    // The tex personality is the binary's own name, not any
+    // path component: `/home/modforge-tex-backup/ModForge`
+    // is the GUI.
+    let argv0_name = argv0.rsplit(['/', '\\']).next().unwrap_or(argv0);
+    let argv0_stem = argv0_name
+        .strip_suffix(".exe")
+        .or_else(|| argv0_name.strip_suffix(".EXE"))
+        .unwrap_or(argv0_name);
+    if argv0_stem.eq_ignore_ascii_case("modforge-tex") {
         return parse_tex(args).map(Command::Tex);
     }
     // Argument-less commands reject trailing junk instead of
@@ -249,10 +257,13 @@ fn parse_scan(args: &[String]) -> Result<Command, String> {
                 let Some(value) = iter.next() else {
                     return Err(format!("error: {arg} needs a file argument"));
                 };
-                if arg == "--snapshot" {
-                    scan.snapshot = Some(value.clone());
+                let slot = if arg == "--snapshot" {
+                    &mut scan.snapshot
                 } else {
-                    scan.diff = Some(value.clone());
+                    &mut scan.diff
+                };
+                if slot.replace(value.clone()).is_some() {
+                    return Err(format!("error: {arg} given twice"));
                 }
             }
             "--grep" | "--ext" | "--skip-ext" | "--limit" => {
@@ -265,7 +276,11 @@ fn parse_scan(args: &[String]) -> Result<Command, String> {
                     return Err(format!("error: {arg} needs {what} argument"));
                 };
                 match arg.as_str() {
-                    "--grep" => scan.filter.grep = Some(value.to_lowercase()),
+                    "--grep" => {
+                        if scan.filter.grep.replace(value.to_lowercase()).is_some() {
+                            return Err("error: --grep given twice".into());
+                        }
+                    }
                     "--ext" | "--skip-ext" => {
                         let target = if arg == "--ext" {
                             &mut scan.filter.exts
@@ -280,7 +295,11 @@ fn parse_scan(args: &[String]) -> Result<Command, String> {
                         );
                     }
                     _ => match value.parse::<usize>() {
-                        Ok(n) => scan.filter.limit = Some(n),
+                        Ok(n) => {
+                            if scan.filter.limit.replace(n).is_some() {
+                                return Err("error: --limit given twice".into());
+                            }
+                        }
                         Err(_) => {
                             return Err("error: --limit needs a number argument".into());
                         }
@@ -340,11 +359,12 @@ fn parse_tex_convert(args: &[String], direction: KcdDirection) -> Result<TexComm
     while let Some(a) = it.next() {
         match a.as_str() {
             "-o" | "--output" => {
-                output = Some(
-                    it.next()
-                        .ok_or_else(|| "error: -o needs a path".to_owned())?
-                        .into(),
-                );
+                let path = it
+                    .next()
+                    .ok_or_else(|| "error: -o needs a path".to_owned())?;
+                if output.replace(path.into()).is_some() {
+                    return Err("error: -o given twice".into());
+                }
             }
             "-r" | "--recursive" => recursive = true,
             "--raw" => opts.save_raw_dds = true,
@@ -537,6 +557,32 @@ mod tests {
             parse_args(&legacy),
             Ok(Command::Tex(TexCommand::Info(_)))
         ));
+        let legacy_exe: Vec<String> = [r"C:\tools\modforge-tex.exe", "info", "a.dds"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert!(matches!(
+            parse_args(&legacy_exe),
+            Ok(Command::Tex(TexCommand::Info(_)))
+        ));
+        // A path component is not the binary name.
+        let gui: Vec<String> = ["/home/modforge-tex-backup/ModForge"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert!(matches!(parse_args(&gui), Ok(Command::Gui)));
+        // Value options given twice are usage, not last-wins.
+        parse_args(&argv(&["tex", "convert", "a", "-o", "x", "-o", "y"])).unwrap_err();
+        parse_args(&argv(&["--scan-paks", "--limit", "1", "--limit", "2"])).unwrap_err();
+        parse_args(&argv(&["--scan-paks", "--grep", "a", "--grep", "b"])).unwrap_err();
+        parse_args(&argv(&[
+            "--scan-paks",
+            "--snapshot",
+            "a",
+            "--snapshot",
+            "b",
+        ]))
+        .unwrap_err();
     }
 
     #[test]

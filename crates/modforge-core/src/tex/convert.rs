@@ -402,10 +402,11 @@ fn batch_with(
             }
         }
     }
-    let mut v: Vec<(PathBuf, Result<Vec<PathBuf>>)> =
-        done.into_iter().map(|(_, file, r)| (file, r)).collect();
-    v.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(v)
+    // Input order (collect_inputs sorts), by slot index:
+    // sorting by path again was O(n log n) path compares to
+    // reproduce the order the inputs already had.
+    done.sort_by_key(|(i, _, _)| *i);
+    Ok(done.into_iter().map(|(_, file, r)| (file, r)).collect())
 }
 
 /// Converts every texture below `input_dir` (in parallel).
