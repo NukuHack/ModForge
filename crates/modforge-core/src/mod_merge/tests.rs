@@ -1496,3 +1496,81 @@ fn detailed_xml_merge_removal_and_identity_case() {
     assert!(preview.contains("count=\"2\""), "{preview}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn detailed_xml_merge_child_reorder() {
+    let dir = crate::util::temp_dir("merge-xml-reorder");
+    let game = dir.to_string_lossy().into_owned();
+    std::fs::create_dir_all(dir.join("Data")).unwrap();
+    std::fs::write(
+        dir.join("Data/presets.xml"),
+        "<Root><Preset name=\"guard\"/><Preset name=\"merchant\"/><Preset name=\"bandit\"/></Root>",
+    )
+    .unwrap();
+    // a reorders bandit first; b only tweaks merchant.
+    let (a, b, _c) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/presets.xml",
+                b"<Root><Preset name=\"bandit\"/><Preset name=\"guard\"/><Preset name=\"merchant\"/></Root>",
+            ),
+            (
+                "b",
+                "Data/presets.xml",
+                b"<Root><Preset name=\"guard\"/><Preset name=\"merchant\" gold=\"5\"/><Preset name=\"bandit\"/></Root>",
+            ),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    let diff = &p.xml_diffs[0];
+    assert_eq!(diff.conflict_count(), 0, "{diff:?}");
+    let preview = diff.preview.as_deref().unwrap();
+    assert!(
+        preview.find("bandit").unwrap() < preview.find("guard").unwrap(),
+        "reorder auto-takes: {preview}"
+    );
+    assert!(preview.contains("gold=\"5\""), "{preview}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn detailed_lua_merge_insertion_and_crlf() {
+    let dir = crate::util::temp_dir("merge-lua-insert");
+    let game = dir.to_string_lossy().into_owned();
+    std::fs::create_dir_all(dir.join("Data/Scripts")).unwrap();
+    // CRLF vanilla; a/b insert different glue at same point.
+    std::fs::write(
+        dir.join("Data/Scripts/x.lua"),
+        "local a = 1\r\nlocal b = 2\r\n",
+    )
+    .unwrap();
+    let (a, b, _c) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/Scripts/x.lua",
+                b"local a = 1\n-- glue a\nlocal b = 2\n",
+            ),
+            (
+                "b",
+                "Data/Scripts/x.lua",
+                b"local a = 1\n-- glue b\nlocal b = 2\n",
+            ),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert_eq!(p.lua_diffs.len(), 1, "{:?}", p.warnings);
+    assert_eq!(
+        p.lua_diffs[0].conflict_count(),
+        1,
+        "same-point distinct insertions conflict: {:?}",
+        p.lua_diffs[0]
+    );
+    assert!(!p.lua_diffs[0].identical_to_vanilla);
+    let _ = std::fs::remove_dir_all(&dir);
+}

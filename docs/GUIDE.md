@@ -743,7 +743,9 @@ guid/id/name attributes (positional otherwise), attributes
 and text three-way against vanilla — a mod extending a file
 (e.g. extra `InventoryPresets` presets/items) and another
 shortening it (removing presets) both auto-take where they
-don't collide, distinct changes to the same element or
+don't collide (removal vs. change conflicts; a lone reorder
+of vanilla children auto-takes, distinct reorders conflict),
+distinct changes to the same element or
 attribute conflict per entry, and unparseable XML falls back
 to the whole-file pick with a warning. Lua merges per diff
 hunk against vanilla: non-overlapping hunks from several

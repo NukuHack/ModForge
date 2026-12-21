@@ -344,6 +344,7 @@ impl<S: std::hash::BuildHasher> XmlMerge<'_, S> {
                 keys.push(key.clone());
             }
         }
+        let mut merged_children: Vec<(String, XmlNode)> = Vec::new();
         for key in &keys {
             let vanilla_child = vanilla_children
                 .iter()
@@ -384,10 +385,89 @@ impl<S: std::hash::BuildHasher> XmlMerge<'_, S> {
                     .pick(&child_path, &child_path, vanilla_value.as_ref(), &sides)
             };
             if let Some(child) = merged_child {
-                out.children.push(child);
+                merged_children.push((key.clone(), child));
             }
         }
+        self.apply_child_order(path, &vanilla_children, &mod_children, &mut merged_children);
+        out.children = merged_children
+            .into_iter()
+            .map(|(_, child)| child)
+            .collect();
         out
+    }
+
+    /// Child order is content (preset/item order): a mod
+    /// that reorders vanilla children relative to each
+    /// other auto-takes when it is the only distinct
+    /// reorder, conflicts when several mods reorder
+    /// differently. Only children present in vanilla and
+    /// every mod take part; additions keep union position.
+    fn apply_child_order(
+        &mut self,
+        path: &str,
+        vanilla_children: &[(String, &XmlNode)],
+        mod_children: &[(usize, Vec<(String, &XmlNode)>)],
+        merged: &mut [(String, XmlNode)],
+    ) {
+        if !self.vanilla_found || mod_children.len() < 2 {
+            return;
+        }
+        let common: Vec<&String> = vanilla_children
+            .iter()
+            .map(|(key, _)| key)
+            .filter(|key| {
+                mod_children
+                    .iter()
+                    .all(|(_, children)| children.iter().any(|(k, _)| k == *key))
+            })
+            .collect();
+        if common.len() < 2 {
+            return;
+        }
+        let vanilla_seq: Vec<String> = common.iter().map(|key| (*key).clone()).collect();
+        let sides: Vec<(usize, Option<Vec<String>>, String)> = mod_children
+            .iter()
+            .map(|(mi, children)| {
+                let seq: Vec<String> = children
+                    .iter()
+                    .map(|(key, _)| key)
+                    .filter(|key| common.contains(key))
+                    .cloned()
+                    .collect();
+                let summary = seq.join(", ");
+                (*mi, Some(seq), summary)
+            })
+            .collect();
+        if sides
+            .iter()
+            .all(|(_, seq, _)| seq.as_ref() == Some(&vanilla_seq))
+        {
+            return;
+        }
+        let vanilla_value = (Some(vanilla_seq.clone()), vanilla_seq.join(", "));
+        let Some(picked) = self.picker.pick(
+            &format!("{path}#order"),
+            &format!("{path} (child order)"),
+            Some(&vanilla_value),
+            &sides,
+        ) else {
+            return;
+        };
+        // Re-sort only the common children among their
+        // own positions; additions keep union position.
+        let positions: Vec<usize> = merged
+            .iter()
+            .enumerate()
+            .filter(|(_, (key, _))| common.contains(&key))
+            .map(|(index, _)| index)
+            .collect();
+        let mut common_children: Vec<(String, XmlNode)> =
+            positions.iter().map(|&i| merged[i].clone()).collect();
+        common_children
+            .sort_by_key(|(key, _)| picked.iter().position(|k| k == key).unwrap_or(usize::MAX));
+        for (position, child) in positions.into_iter().zip(common_children) {
+            merged[position] = child;
+        }
     }
 }
 
@@ -641,7 +721,15 @@ pub(super) fn merge_lua<S: std::hash::BuildHasher>(
             entries: picker.entries,
             deletions: Vec::new(),
             agreed: picker.agreed,
-            identical_to_vanilla: text == vanilla_text,
+            // Line-ending normalization is not a change:
+            // CRLF vanilla merged unchanged is identical.
+            identical_to_vanilla: {
+                let mut normalized = vanilla_lines.join("\n");
+                if !normalized.is_empty() {
+                    normalized.push('\n');
+                }
+                text == normalized
+            },
             preview: Some(text.clone()),
         },
         merged: text.into_bytes(),
