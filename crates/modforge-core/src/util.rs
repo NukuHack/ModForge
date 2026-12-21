@@ -322,19 +322,63 @@ pub fn os_string(s: Option<&std::ffi::OsStr>) -> String {
     s.map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
+/// A region whose bytes are content, not markup: blank
+/// lines inside it are kept and `/>` inside it is text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verbatim {
+    Cdata,
+    Comment,
+}
+
+impl Verbatim {
+    const fn open(self) -> &'static str {
+        match self {
+            Self::Cdata => "<![CDATA[",
+            Self::Comment => "<!--",
+        }
+    }
+    const fn close(self) -> &'static str {
+        match self {
+            Self::Cdata => "]]>",
+            Self::Comment => "-->",
+        }
+    }
+}
+
+/// Verbatim state after scanning `text` from `state`: markers
+/// take effect in order, and the other kind's markers inside
+/// a region are content (`<!--` in CDATA opens nothing).
+/// The old contains-checks ended a line that closed one
+/// CDATA and opened another as "not in CDATA", so the next
+/// blank line — content — was dropped.
+fn verbatim_after(mut state: Option<Verbatim>, text: &str) -> Option<Verbatim> {
+    let mut rest = text;
+    loop {
+        if let Some(kind) = state {
+            let Some(i) = rest.find(kind.close()) else {
+                return state;
+            };
+            rest = &rest[i + kind.close().len()..];
+            state = None;
+        } else {
+            let (i, kind) = [Verbatim::Cdata, Verbatim::Comment]
+                .into_iter()
+                .filter_map(|kind| rest.find(kind.open()).map(|i| (i, kind)))
+                .min_by_key(|(i, _)| *i)?;
+            rest = &rest[i + kind.open().len()..];
+            state = Some(kind);
+        }
+    }
+}
+
 #[must_use]
 pub fn remove_blank_lines(inp: &str) -> String {
     let mut out = String::with_capacity(inp.len());
-    let mut in_cdata = false;
+    let mut verbatim = None;
     for line in inp.lines().filter(|l| {
-        // Blank lines inside CDATA are content, not formatting.
-        let keep = in_cdata || !l.trim().is_empty();
-        if l.contains("<![CDATA[") {
-            in_cdata = true;
-        }
-        if l.contains("]]>") {
-            in_cdata = false;
-        }
+        // Blank lines inside CDATA/comments are content.
+        let keep = verbatim.is_some() || !l.trim().is_empty();
+        verbatim = verbatim_after(verbatim, l);
         keep
     }) {
         if !out.is_empty() {
@@ -459,13 +503,21 @@ pub enum XmlFileNaming {
 }
 
 /// `<stem>__<id>.xml`, or `<stem>.xml` for [`XmlFileNaming::Base`].
+/// The extension match is case-insensitive (`item.XML` is the
+/// same table file; the old exact `.xml` strip produced
+/// `item.XML__<mod>.xml`), and only a `__` with a table and a
+/// suffix around it is a patch suffix.
 #[must_use]
 pub fn mod_xml_file(file_name: &str, mod_id: &str, naming: XmlFileNaming) -> String {
-    let stem = file_name
-        .find("__")
-        .map(|i| &file_name[..i])
-        .or_else(|| file_name.strip_suffix(".xml"))
-        .unwrap_or(file_name);
+    let stem = if ends_with_ignore_case(file_name, ".xml") {
+        &file_name[..file_name.len() - 4]
+    } else {
+        file_name
+    };
+    let stem = stem
+        .rsplit_once("__")
+        .filter(|(table, suffix)| !table.is_empty() && !suffix.is_empty())
+        .map_or(stem, |(table, _)| table);
     match naming {
         XmlFileNaming::Base => format!("{stem}.xml"),
         XmlFileNaming::ModSuffixed => format!("{stem}__{mod_id}.xml"),
@@ -474,7 +526,10 @@ pub fn mod_xml_file(file_name: &str, mod_id: &str, naming: XmlFileNaming) -> Str
 
 /// Write XML the way the game files look: us-ascii header, no blank lines,
 /// ` />` before self-closing tags. Unlike the Java version the `"/>`
-/// replacement is not applied inside attribute values or text.
+/// replacement is not applied inside attribute values, text,
+/// CDATA or comments — the old scan treated CDATA/comment
+/// bodies as tag content, so `<![CDATA[a/>b]]>` saved back
+/// as `a />b`, changing the text.
 #[must_use]
 pub fn normalize_xml(inp: &str) -> String {
     let body = remove_blank_lines(inp);
@@ -485,8 +540,35 @@ pub fn normalize_xml(inp: &str) -> String {
     }
     let mut in_tag = false;
     let mut quote: Option<char> = None;
-    let mut chars = body.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut verbatim: Option<Verbatim> = None;
+    let mut rest = body.as_str();
+    while !rest.is_empty() {
+        if let Some(kind) = verbatim {
+            // Copy through the close marker untouched.
+            let found = rest.find(kind.close());
+            let end = found.map_or(rest.len(), |i| i + kind.close().len());
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            if found.is_some() {
+                verbatim = None;
+                in_tag = false;
+            }
+            continue;
+        }
+        if quote.is_none()
+            && rest.starts_with('<')
+            && let Some(kind) = [Verbatim::Cdata, Verbatim::Comment]
+                .into_iter()
+                .find(|kind| rest.starts_with(kind.open()))
+        {
+            out.push_str(kind.open());
+            rest = &rest[kind.open().len()..];
+            verbatim = Some(kind);
+            continue;
+        }
+        let c = rest.chars().next().expect("rest non-empty");
+        let next = rest[c.len_utf8()..].chars().next();
+        rest = &rest[c.len_utf8()..];
         match quote {
             Some(q) => {
                 out.push(c);
@@ -507,7 +589,7 @@ pub fn normalize_xml(inp: &str) -> String {
                     quote = Some(c);
                     out.push(c);
                 }
-                '/' if in_tag && chars.peek() == Some(&'>') => {
+                '/' if in_tag && next == Some('>') => {
                     if !out.ends_with(' ') {
                         out.push(' ');
                     }
@@ -853,6 +935,20 @@ mod tests {
         let out = normalize_xml(doc);
         assert_eq!(out.matches("<?xml").count(), 1, "{out}");
         assert!(out.contains("x\n\ny"), "CDATA blank line is content: {out}");
+        // `/>` inside CDATA/comments is text, not a self-close.
+        let out = normalize_xml("<a><![CDATA[x/>y]]><!-- c/>d --><b/></a>");
+        assert!(out.contains("<![CDATA[x/>y]]>"), "{out}");
+        assert!(out.contains("<!-- c/>d -->"), "{out}");
+        assert!(out.contains("<b />"), "{out}");
+        // Close-then-open on one line: the blank line after
+        // is still CDATA content.
+        let out = normalize_xml("<a><![CDATA[x]]><![CDATA[\n\ny]]></a>");
+        assert!(out.contains("<![CDATA[\n\ny]]>"), "{out}");
+        // Comment markers inside CDATA (and vice versa) open
+        // nothing; blank lines in comments are kept too.
+        let out = normalize_xml("<a><![CDATA[<!--\n\n]]></a><!-- x\n\ny -->");
+        assert!(out.contains("<!--\n\n]]>"), "{out}");
+        assert!(out.contains("<!-- x\n\ny -->"), "{out}");
     }
 
     #[test]
@@ -893,6 +989,18 @@ mod tests {
         assert_eq!(
             mod_xml_file("item.xml", "mymod", XmlFileNaming::Base),
             "item.xml"
+        );
+        assert_eq!(
+            mod_xml_file("item.XML", "mymod", XmlFileNaming::ModSuffixed),
+            "item__mymod.xml"
+        );
+        assert_eq!(
+            mod_xml_file("item__x.XML", "mymod", XmlFileNaming::Base),
+            "item.xml"
+        );
+        assert_eq!(
+            mod_xml_file("__x.xml", "mymod", XmlFileNaming::Base),
+            "__x.xml"
         );
         assert_eq!(format_double(30.0), "30");
         assert_eq!(format_double(f64::NAN), "1");
