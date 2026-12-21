@@ -829,11 +829,22 @@ impl App {
             return false;
         };
         let ids = self.merge.mod_plan_ids.clone();
+        let author = self.merge.mod_author.trim();
+        let version = self.merge.mod_version.trim();
         let meta = MergeMeta {
             id: self.merge.mod_id.trim().to_owned(),
             name: self.merge.mod_name.trim().to_owned(),
-            author: self.forge().user_config.user_name.clone(),
-            version: "1.0".into(),
+            description: self.merge.mod_description.trim().to_owned(),
+            author: if author.is_empty() {
+                self.forge().user_config.user_name.clone()
+            } else {
+                author.to_owned()
+            },
+            version: if version.is_empty() {
+                "1.0".into()
+            } else {
+                version.to_owned()
+            },
             created: modforge_core::util::today(),
         };
         let result = {
@@ -873,6 +884,9 @@ impl App {
                 self.merge.mod_sel.clear();
                 self.merge.mod_id.clear();
                 self.merge.mod_name.clear();
+                self.merge.mod_author.clear();
+                self.merge.mod_version.clear();
+                self.merge.mod_description.clear();
                 self.success(format!(
                     "Merged into {id} — exporting it now. Pick mods to merge again."
                 ));
@@ -1319,6 +1333,26 @@ impl App {
                 let base = self.merge.mod_name.clone();
                 self.merge.mod_id = generate_mod_id(&base, 8);
             }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Author:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.merge.mod_author)
+                    .desired_width(160.0)
+                    .hint_text("config user name"),
+            );
+            ui.label("Version:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.merge.mod_version)
+                    .desired_width(70.0)
+                    .hint_text("1.0"),
+            );
+            ui.label("Description:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.merge.mod_description)
+                    .desired_width(260.0)
+                    .hint_text("Merged from: …"),
+            );
         });
         let id = self.merge.mod_id.trim().to_owned();
         let problem: Option<String> = if !modforge_core::mods::mod_id_valid(&id) {

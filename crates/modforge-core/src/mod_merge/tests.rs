@@ -35,6 +35,7 @@ fn config_conflict_pick_and_custom() {
     let meta = MergeMeta {
         id: "m".into(),
         name: "m".into(),
+        description: String::new(),
         author: String::new(),
         version: "1".into(),
         created: String::new(),
@@ -44,12 +45,23 @@ fn config_conflict_pick_and_custom() {
     ch.insert(p.conflicts[0].key.clone(), Choice::Custom("5".into()));
     let out = build(&mods, "", &ch, &meta).unwrap();
     assert_eq!(out.data.config.get("x").map(String::as_str), Some("5"));
+    // Empty description = auto source listing; a given one wins.
+    assert!(
+        out.data.description.starts_with("Merged from:"),
+        "{}",
+        out.data.description
+    );
     assert_eq!(out.data.config.len(), 3);
+    let mut custom = meta;
+    custom.description = "My bundle".into();
+    let out = build(&[&b, &c], "", &HashMap::new(), &custom).unwrap();
+    assert_eq!(out.data.description, "My bundle");
 }
 fn meta() -> MergeMeta {
     MergeMeta {
         id: "merged".into(),
         name: "Merged".into(),
+        description: String::new(),
         author: "me".into(),
         version: "1.0".into(),
         created: "2026".into(),

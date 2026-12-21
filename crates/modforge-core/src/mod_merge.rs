@@ -398,6 +398,8 @@ pub struct ModMergePlan {
 pub struct MergeMeta {
     pub id: String,
     pub name: String,
+    /// Empty = auto "Merged from: …" listing the sources.
+    pub description: String,
     pub author: String,
     pub version: String,
     pub created: String,
@@ -3047,10 +3049,15 @@ fn merge_adb<S: std::hash::BuildHasher>(
 
 fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
     let names: Vec<String> = mods.iter().map(|m| mod_label(m)).collect();
+    let auto_description = format!("Merged from: {}", names.join(", "));
     let mut out = ModData::new(
         &meta.id,
         &meta.name,
-        &format!("Merged from: {}", names.join(", ")),
+        if meta.description.trim().is_empty() {
+            &auto_description
+        } else {
+            &meta.description
+        },
         &meta.author,
         &meta.version,
         &meta.created,
@@ -3093,6 +3100,7 @@ pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> Mod
     let meta = MergeMeta {
         id: "merged".into(),
         name: "merged".into(),
+        description: String::new(),
         author: String::new(),
         version: "1.0".into(),
         created: String::new(),

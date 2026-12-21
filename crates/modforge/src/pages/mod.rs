@@ -1204,6 +1204,11 @@ pub struct MergeState {
     pub loose_strategy: modforge_core::mod_merge::LooseStrategy,
     pub mod_name: String,
     pub mod_id: String,
+    /// Merge manifest fields; empty = the old defaults
+    /// (config user name / "1.0" / auto source listing).
+    pub mod_author: String,
+    pub mod_version: String,
+    pub mod_description: String,
     /// Loose files the next export of this mod must copy first.
     pub pending_copies: Option<PendingMergeCopies>,
     /// Side-by-side .adb diff: also list auto-merged entries

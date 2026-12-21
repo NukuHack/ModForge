@@ -737,7 +737,11 @@ and *sum-by* (text files combined into one with a header and a section
 per mod, binary falls back to keep-all — documentation form, the game
 won't parse it). Identical files dedupe under every strategy, and the
 provenance file records the strategy and original→merged mapping.
-Supported game versions keep only what every source claims. The merged mod
+The merge form's manifest fields (name, id, author, version,
+description) are editable before merging; empty author/version/
+description keep the defaults (config user name, `1.0`, an auto
+"Merged from: …" source listing). Supported game versions keep
+only what every source claims. The merged mod
 is a normal mod folder (manifest, patch tables, localization, loose files,
 plus a `merge-provenance.txt` the game ignores): it reopens in the editor,
 edits and exports like any mod, duplicate-id rows included. What is lost is
