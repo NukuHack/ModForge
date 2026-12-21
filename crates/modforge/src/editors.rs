@@ -5,9 +5,7 @@
 //! toasting success, STORM "Save to Mod" actually saves, language switching
 //! does not silently discard edits.
 
-use crate::app::{
-    App, BrowserKind, BrowserView, ConfirmAction, Page, ACCENT, MUTED, SUCCESS, WARNING,
-};
+use crate::app::{App, BrowserKind, ConfirmAction, Page, ACCENT, MUTED, SUCCESS, WARNING};
 use crate::pages::{
     card, danger_button, header, language_selector, primary_button, removable_list, section_label,
     undo_redo_buttons, vscroll_min,
@@ -202,36 +200,34 @@ impl App {
             // Ctrl+S saves unsaved raw XML in the detail's
             // raw section (Items/Storm/Localization/Audio
             // save through their editors/actions, not Ctrl+S).
-            Page::Browser => match (self.browser.kind, self.browser.view) {
-                (BrowserKind::Textures, _) => {
+            Page::Browser => match self.browser.kind {
+                BrowserKind::Textures => {
                     self.save_file_xml(crate::app::FilesTarget::Textures);
                 }
-                (_, BrowserView::Generic) | (BrowserKind::Files, BrowserView::Specific) => {
+                BrowserKind::Files => {
                     self.save_file_xml(crate::app::FilesTarget::Shared);
                 }
-                (BrowserKind::Scripts, BrowserView::Specific) if self.scripts.dirty => {
+                BrowserKind::Scripts if self.scripts.dirty => {
                     let mod_id = self.scripts.mod_id.clone();
                     if !mod_id.is_empty() {
                         self.scripts_save(&mod_id);
                     }
                 }
-                (BrowserKind::Materials, BrowserView::Specific) if self.materials.dirty => {
-                    self.save_material();
-                }
-                (BrowserKind::Adb, BrowserView::Specific) if self.adb.dirty => self.save_adb(),
-                (BrowserKind::Scripts | BrowserKind::Materials | BrowserKind::Adb, _)
+                BrowserKind::Materials if self.materials.dirty => self.save_material(),
+                BrowserKind::Adb if self.adb.dirty => self.save_adb(),
+                BrowserKind::Scripts | BrowserKind::Materials | BrowserKind::Adb
                     if self.files.dirty() =>
                 {
                     self.save_file_xml(crate::app::FilesTarget::Shared);
                 }
-                (BrowserKind::Scripts, BrowserView::Specific) => {
+                BrowserKind::Scripts => {
                     let mod_id = self.scripts.mod_id.clone();
                     if !mod_id.is_empty() {
                         self.scripts_save(&mod_id);
                     }
                 }
-                (BrowserKind::Materials, BrowserView::Specific) => self.save_material(),
-                (BrowserKind::Adb, BrowserView::Specific) => self.save_adb(),
+                BrowserKind::Materials => self.save_material(),
+                BrowserKind::Adb => self.save_adb(),
                 _ => {}
             },
             _ => {}

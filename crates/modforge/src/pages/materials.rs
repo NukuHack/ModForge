@@ -6,8 +6,8 @@
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui,
     list_selectable, load_prompt, loading_prompt, muted_label, muted_small, vscroll_min,
-    warning_line, App, BrowserKind, EntryDoc as _, JobMsg, ListSlot, PathBuf, ACCENT, LOAD_NOTE,
-    MUTED, WARNING,
+    warning_line, App, BrowserKind, EntryDoc as _, JobMsg, PathBuf, ACCENT, LOAD_NOTE, MUTED,
+    WARNING,
 };
 use modforge_core::material::{Material, MaterialChild, MaterialFile};
 
@@ -16,7 +16,7 @@ fn material_mut(file: &mut MaterialFile, index: usize) -> Option<&mut Material> 
 }
 
 impl App {
-    pub(super) fn materials_page(&mut self, ui: &mut egui::Ui, generic: bool) {
+    pub(super) fn materials_page(&mut self, ui: &mut egui::Ui) {
         kind_controls(ui, |ui| {
             let mods: &[modforge_core::model::ModData] =
                 self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
@@ -41,7 +41,7 @@ impl App {
                     file_filter: ("Materials", &["pak", "mtl", "zip"]),
                 },
             );
-            let selected = self.selected_index(BrowserKind::Materials, ListSlot::List);
+            let selected = self.selected_index(BrowserKind::Materials);
             let can_save = selected
                 .and_then(|i| self.materials.entries.get(i))
                 .is_some_and(|e| e.collected.loose.is_some() && e.dirty());
@@ -102,7 +102,7 @@ impl App {
             let (list_width, _) = list_column(ui, 90.0, 16, 80);
             list_column_ui(ui, list_width, |ui| {
                 let entries = &self.materials.entries;
-                let selected = self.selected_index(BrowserKind::Materials, ListSlot::List);
+                let selected = self.selected_index(BrowserKind::Materials);
                 let indices: &[usize] = self
                     .materials
                     .filter_cache
@@ -157,27 +157,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if self.kind_load_state(BrowserKind::Materials).is_loaded() {
-                    if generic {
-                        match self
-                            .selected_index(BrowserKind::Materials, ListSlot::List)
-                            .and_then(|i| self.materials.entries.get(i))
-                        {
-                            Some(entry) => {
-                                let c = &entry.collected;
-                                let file = modforge_core::files::IndexedFile::from_parts(
-                                    c.pak.clone(),
-                                    c.source.clone(),
-                                    c.inner.clone(),
-                                    c.size,
-                                    c.loose.clone(),
-                                );
-                                self.generic_detail_ui(ui, list_height, &file);
-                            }
-                            None => muted_label(ui, "Select a material to inspect it."),
-                        }
-                    } else {
-                        self.material_detail(ui, list_height);
-                    }
+                    self.material_detail(ui, list_height);
                 } else {
                     muted_label(ui, "Select a material to inspect it.");
                 }
@@ -197,7 +177,7 @@ impl App {
     }
 
     fn material_detail(&mut self, ui: &mut egui::Ui, height: f32) {
-        let Some(selected) = self.selected_index(BrowserKind::Materials, ListSlot::List) else {
+        let Some(selected) = self.selected_index(BrowserKind::Materials) else {
             muted_label(ui, "Select a material to inspect it.");
             return;
         };
@@ -504,7 +484,7 @@ impl App {
 
     /// Ctrl+S / Save button: write the selected loose material.
     pub fn save_material(&mut self) {
-        let Some(selected) = self.selected_index(BrowserKind::Materials, ListSlot::List) else {
+        let Some(selected) = self.selected_index(BrowserKind::Materials) else {
             return;
         };
         if let Some(entry) = self.materials.entries.get(selected) {
@@ -546,7 +526,7 @@ impl App {
     }
 
     pub(super) fn save_material_as(&mut self) {
-        let Some(selected) = self.selected_index(BrowserKind::Materials, ListSlot::List) else {
+        let Some(selected) = self.selected_index(BrowserKind::Materials) else {
             return;
         };
         let Some(entry) = self.materials.entries.get_mut(selected) else {

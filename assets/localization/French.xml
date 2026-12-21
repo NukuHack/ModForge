@@ -1351,16 +1351,6 @@
 		<Cell>Textures</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_browser_specific</Cell>
-		<Cell/>
-		<Cell>Spécifique</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_browser_generic</Cell>
-		<Cell/>
-		<Cell>Générique</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_browser_raw_file</Cell>
 		<Cell/>
 		<Cell>Fichier brut</Cell>

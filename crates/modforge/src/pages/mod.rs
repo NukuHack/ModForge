@@ -2,9 +2,9 @@
 //! Image Convert, KCD Converter, Loadouts, Conflicts, Settings.
 
 use crate::app::{
-    open_in_file_manager, App, BrowserKind, BrowserView, BundleIds, ConfirmAction, FilesTarget,
-    GameRunningGate, IncompleteLoadGate, JobMsg, LangTypeFilter, ListSlot, Modal, Page,
-    UnloadTarget, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
+    open_in_file_manager, App, BrowserKind, BundleIds, ConfirmAction, FilesTarget, GameRunningGate,
+    IncompleteLoadGate, JobMsg, LangTypeFilter, Modal, Page, UnloadTarget, ACCENT, DANGER, MUTED,
+    SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;
@@ -627,7 +627,7 @@ impl MaterialsState {
         self.dirty = self.entries.iter().any(|e| e.cached_dirty);
     }
     /// Fingerprint of the dirty state a load would discard
-    /// (dirty entries + the shared Generic detail), captured
+    /// (dirty entries + the shared raw detail), captured
     /// when the user confirms the discard: the landing load
     /// applies only if this still matches, so edits made
     /// while loading are kept. `None` = nothing dirty.
@@ -889,7 +889,7 @@ pub struct FilesState {
     pub filter_cache: Option<((String, String), IndexRows)>,
     pub source_label: String,
     pub detail: Option<FileDetail>,
-    /// Entry `detail` belongs to: the Generic detail of a
+    /// Entry `detail` belongs to: the raw detail of a
     /// kind (Materials/ADB/Audio/Scripts) shares this slot, so
     /// the Files detail must not render another kind's file —
     /// and Ctrl+S must write to this entry, never to whatever
@@ -1278,7 +1278,7 @@ impl App {
         };
         if let Some(kind) = legacy_kind {
             self.page = Page::Browser;
-            self.set_browser(kind, BrowserView::Specific);
+            self.set_browser(kind);
         }
         match self.page {
             Page::Home => self.home_page(ui),

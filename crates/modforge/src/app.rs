@@ -128,10 +128,9 @@ impl Page {
     }
 }
 
-/// What the unified Browser page is browsing. Each kind reuses
-/// its old page body as the Specific view; the Generic view is
-/// the Files page with a type-filter preset (see
-/// `App::set_browser`).
+/// What the unified Browser page is browsing. Each kind has
+/// one list and one detail pane (typed section + collapsible
+/// raw file section); there is no view mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BrowserKind {
     #[default]
@@ -168,48 +167,19 @@ impl BrowserKind {
         self.spec().title_key
     }
 
-    /// Files-page type filter preset for the Generic view
-    /// (first visit only). `xml` matches the whole XML kind
-    /// (mtl/adb/ent included), so Materials and Adb narrow
-    /// to their own extension; `audio` is the kind name
-    /// (ogg/wav/bank/fsb/mp3).
-    pub const fn generic_type_filter(self) -> &'static str {
-        self.spec().default_type_filter
-    }
-
     pub const fn is_item_kind(self) -> bool {
         matches!(self, BrowserKind::Items | BrowserKind::Storm)
     }
 
-    /// Ctrl+F target: the search field of the list actually
-    /// shown. File-backed kinds keep their own list in
-    /// Generic (only the detail swaps), so their search id
-    /// is view-independent; row kinds' Generic view is the
-    /// Files list, with the Files search field.
-    pub const fn search_id(self, view: BrowserView) -> &'static str {
-        match (self, view) {
-            (
-                BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization,
-                BrowserView::Generic,
-            ) => "files_search",
-            _ => self.spec().search_id,
-        }
+    /// Ctrl+F target: the search field of this kind's list.
+    pub const fn search_id(self) -> &'static str {
+        self.spec().search_id
     }
-}
-
-/// Specific = the kind's own editor page body; Generic = the
-/// Files page (XML tree editor / text / hex / clone / extract)
-/// preset to the kind's file types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BrowserView {
-    #[default]
-    Specific,
-    Generic,
 }
 
 /// Which file index/detail slot a Files-body render or
 /// action targets: the shared Files index (Files kind and
-/// every kind's Generic detail) or the Textures kind's own
+/// every kind's raw section) or the Textures kind's own
 /// independent index. Threaded explicitly everywhere the
 /// old code swapped the Textures state into `files`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,16 +192,6 @@ impl FilesTarget {
     pub const fn is_textures(self) -> bool {
         matches!(self, FilesTarget::Textures)
     }
-}
-
-/// Which of a kind's two lists a state/action belongs to
-/// while the Specific/Generic toggle exists: the kind's own
-/// list, or its Generic Files list. Phase 3 deletes the
-/// Generic slot with the toggle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListSlot {
-    List,
-    Generic,
 }
 
 /// Stable identity of a selected row, per kind — never a
@@ -360,23 +320,18 @@ pub enum KindExtra {
     },
 }
 
-/// Per-kind Browser state: the kind's own list, its Generic
-/// Files list (until Phase 3), raw-section expansion
-/// (remembered per kind, collapsed by default), and extras.
+/// Per-kind Browser state: the kind's one list, raw-section
+/// expansion (remembered per kind, collapsed by default),
+/// and extras.
 /// Stored in an array indexed by kind and rendered in
 /// place — switching kinds changes only which state is
 /// shown, nothing is saved/restored or swapped.
 pub struct KindState {
     pub list: ListState,
-    pub generic: ListState,
-    #[allow(
-        dead_code,
-        reason = "Phase 3 raw section expansion, remembered per kind"
-    )]
     pub raw_expanded: bool,
-    /// First-visit presets applied (Generic type filter,
-    /// Textures DDS filter, Storm type filter); afterwards
-    /// the user's own text wins.
+    /// First-visit presets applied (Textures DDS filter,
+    /// Storm type filter); afterwards the user's own text
+    /// wins.
     pub visited: bool,
     pub extra: KindExtra,
 }
@@ -385,7 +340,6 @@ impl KindState {
     fn new(kind: BrowserKind) -> Self {
         KindState {
             list: ListState::default(),
-            generic: ListState::default(),
             raw_expanded: false,
             visited: false,
             extra: match kind {
@@ -406,18 +360,6 @@ impl KindState {
                 },
                 _ => KindExtra::None,
             },
-        }
-    }
-    pub const fn slot(&self, slot: ListSlot) -> &ListState {
-        match slot {
-            ListSlot::List => &self.list,
-            ListSlot::Generic => &self.generic,
-        }
-    }
-    pub const fn slot_mut(&mut self, slot: ListSlot) -> &mut ListState {
-        match slot {
-            ListSlot::List => &mut self.list,
-            ListSlot::Generic => &mut self.generic,
         }
     }
 }
@@ -519,17 +461,14 @@ pub struct SourceCapabilities {
 /// stays as match arms in one place each.
 pub struct KindSpec {
     pub title_key: &'static str,
-    /// One-line scaffold note (Specific view).
+    /// One-line scaffold note.
     pub note: &'static str,
-    /// First-visit Generic type-filter preset.
+    /// First-visit type-filter preset for the kind's own
+    /// list (Textures DDS only; empty elsewhere).
     pub default_type_filter: &'static str,
     pub sources: SourceCapabilities,
-    /// Ctrl+F search field id for the kind's own list.
+    /// Ctrl+F search field id for the kind's list.
     pub search_id: &'static str,
-    /// Raw-file section in the detail pane: every kind
-    /// has one (row kinds show the containing file
-    /// read-only until the row-anchor phase).
-    pub has_raw_section: bool,
 }
 
 const FILE_SOURCES: SourceCapabilities = SourceCapabilities {
@@ -550,31 +489,27 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "",
         sources: FILE_SOURCES,
         search_id: "files_search",
-        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_items",
         note: "Items, perks, buffs and table rows; references are clickable.",
-        default_type_filter: "xml",
+        default_type_filter: "",
         sources: POOL_SOURCES,
         search_id: "item_search",
-        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_storm",
         note: "STORM documents; opening a row reaches the STORM editor.",
-        default_type_filter: "xml",
+        default_type_filter: "",
         sources: POOL_SOURCES,
         search_id: "item_search",
-        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_localization",
         note: "Localization keys; related rows jump to their items.",
-        default_type_filter: "xml",
+        default_type_filter: "",
         sources: POOL_SOURCES,
         search_id: "lang_search",
-        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_textures",
@@ -582,39 +517,34 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "dds,dds.*",
         sources: FILE_SOURCES,
         search_id: "files_search",
-        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_audio",
         note: "Browse and play audio; waveform seek, Space pauses.",
-        default_type_filter: "audio",
+        default_type_filter: "",
         sources: FILE_SOURCES,
         search_id: "audio_search",
-        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_materials",
         note: "Browse and edit .mtl materials.",
-        default_type_filter: "mtl",
+        default_type_filter: "",
         sources: FILE_SOURCES,
         search_id: "materials_search",
-        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_adb",
         note: "Browse and edit .adb Mannequin animation databases.",
-        default_type_filter: "adb",
+        default_type_filter: "",
         sources: FILE_SOURCES,
         search_id: "adb_search",
-        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_scripts",
         note: "Browse and edit Lua scripts and .ent entities.",
-        default_type_filter: "lua,ent",
+        default_type_filter: "",
         sources: POOL_SOURCES,
         search_id: "scripts_search",
-        has_raw_section: true,
     },
 ];
 
@@ -628,7 +558,6 @@ pub enum UnloadTarget {
 
 pub struct BrowserState {
     pub kind: BrowserKind,
-    pub view: BrowserView,
     /// Per-kind list state, indexed by kind. No swapping:
     /// switching kinds renders a different entry.
     pub kinds: KindStates,
@@ -643,7 +572,7 @@ pub struct BrowserState {
     /// Location a DDS decode is running for (worker thread);
     /// stale results for a deselected texture are dropped.
     pub texture_pending: Option<String>,
-    /// Files→Specific jump waiting for its kind to load:
+    /// Files→editor jump waiting for its kind to load:
     /// (kind, inner path). Applied by the Browser page as
     /// soon as the target kind's data lands, then cleared.
     pub pending_jump: Option<(BrowserKind, String)>,
@@ -659,7 +588,6 @@ impl Default for BrowserState {
     fn default() -> Self {
         BrowserState {
             kind: BrowserKind::Files,
-            view: BrowserView::Specific,
             kinds: KindStates::default(),
             last_item_kind: BrowserKind::Items,
             texture_preview: None,
@@ -831,11 +759,11 @@ pub enum PendingDiscard {
     NewMod,
     LoadMaterials(PathBuf, String),
     /// (path, label, index target, kind, list slot)
-    LoadFiles(PathBuf, String, FilesTarget, BrowserKind, ListSlot),
+    LoadFiles(PathBuf, String, FilesTarget, BrowserKind),
     LoadAdb(PathBuf, String),
     /// (index, index target, kind, list slot, expected
     /// source, expected inner path — verified on confirm)
-    OpenFile(usize, FilesTarget, BrowserKind, ListSlot, String, String),
+    OpenFile(usize, FilesTarget, BrowserKind, String, String),
 }
 
 /// Window-close lifecycle: unsaved-changes guard, then confirmed close.
@@ -893,13 +821,12 @@ pub struct ItemHistoryEntry {
 }
 
 /// One unified navigation-history entry: page + Browser
-/// kind/view + selected item (when on Items/Storm). Covers
+/// kind + selected item (when on Items/Storm). Covers
 /// every page, in-memory only, cleared on close.
 #[derive(Debug, Clone)]
 pub struct NavEntry {
     pub page: Page,
     pub kind: BrowserKind,
-    pub view: BrowserView,
     pub item: Option<ItemHistoryEntry>,
     /// Page scroll offset when this entry was left;
     /// restored on history back/forward (Mods list keeps
@@ -909,10 +836,7 @@ pub struct NavEntry {
 
 impl PartialEq for NavEntry {
     fn eq(&self, other: &Self) -> bool {
-        self.page == other.page
-            && self.kind == other.kind
-            && self.view == other.view
-            && self.item == other.item
+        self.page == other.page && self.kind == other.kind && self.item == other.item
     }
 }
 impl Eq for NavEntry {}
@@ -1171,7 +1095,7 @@ pub struct App {
     pub settings_usage: Option<((u64, usize), (u64, usize))>,
     pub audio: crate::pages::AudioState,
     pub materials: crate::pages::MaterialsState,
-    /// Shared file index/detail (Files kind + Generic views).
+    /// Shared file index/detail (Files kind + raw sections).
     pub files: crate::pages::FilesState,
     /// Textures kind's own index/detail, independent of
     /// Files: loading/unloading one never affects the
@@ -1606,7 +1530,7 @@ impl App {
 
     pub fn navigate(&mut self, page: Page) {
         // Legacy per-kind pages redirect onto the unified
-        // Browser (matching kind, Specific view), so home
+        // Browser (matching kind), so home
         // buttons and internal links keep working. The kind
         // switch applies even when already on Browser.
         let (page, kind) = match page {
@@ -1623,7 +1547,7 @@ impl App {
         if let Some(kind) = kind {
             let suppress = self.nav_suppress;
             self.nav_suppress = true;
-            self.set_browser(kind, BrowserView::Specific);
+            self.set_browser(kind);
             self.nav_suppress = suppress;
         }
         if page == self.page {
@@ -1644,22 +1568,6 @@ impl App {
     // `browser.kinds[kind]`; these helpers are the one place
     // that knows which extra variant / index slot a kind
     // uses, so bodies never swap state in and out.
-
-    pub fn kind_state(&self, kind: BrowserKind) -> &KindState {
-        &self.browser.kinds[kind]
-    }
-
-    pub fn kind_state_mut(&mut self, kind: BrowserKind) -> &mut KindState {
-        &mut self.browser.kinds[kind]
-    }
-
-    pub fn list_state(&self, kind: BrowserKind, slot: ListSlot) -> &ListState {
-        self.kind_state(kind).slot(slot)
-    }
-
-    pub fn list_state_mut(&mut self, kind: BrowserKind, slot: ListSlot) -> &mut ListState {
-        self.kind_state_mut(kind).slot_mut(slot)
-    }
 
     /// File index/detail slot for a target (shared Files
     /// index vs Textures' own), without swapping.
@@ -1945,8 +1853,8 @@ impl App {
         }
     }
 
-    pub fn selected_index(&self, kind: BrowserKind, slot: ListSlot) -> Option<usize> {
-        self.browser.kinds[kind].slot(slot).selected_index
+    pub fn selected_index(&self, kind: BrowserKind) -> Option<usize> {
+        self.browser.kinds[kind].list.selected_index
     }
 
     /// Select entry `index` of a file-backed kind's own
@@ -1992,12 +1900,12 @@ impl App {
         }
     }
 
-    pub fn clear_kind_selection(&mut self, kind: BrowserKind, slot: ListSlot) {
-        self.browser.kinds[kind].slot_mut(slot).clear_selection();
+    pub fn clear_kind_selection(&mut self, kind: BrowserKind) {
+        self.browser.kinds[kind].list.clear_selection();
     }
 
     /// Derived load state of a file index for a pointed
-    /// source (Files/Textures bodies, Generic lists).
+    /// source (Files/Textures bodies).
     pub fn index_load_state(
         &self,
         target: FilesTarget,
@@ -2072,10 +1980,10 @@ impl App {
         }
     }
 
-    /// After a file index lands: re-resolve every list
+    /// After a file index lands: re-resolve the list
     /// selection that reads from it by identity. Shared
-    /// index = Files list + every Generic list; Textures
-    /// index = Textures list only (independent indexes).
+    /// index = Files list; Textures index = Textures list
+    /// only (independent indexes).
     pub fn reresolve_file_selections(&mut self, target: FilesTarget) {
         // Disjoint field borrows: the entry list and the
         // kind states are separate App fields, so resolving
@@ -2084,58 +1992,40 @@ impl App {
             FilesTarget::Shared => &self.files.entries,
             FilesTarget::Textures => &self.textures.entries,
         };
-        let lists: Vec<(BrowserKind, ListSlot)> = match target {
-            FilesTarget::Textures => vec![(BrowserKind::Textures, ListSlot::List)],
-            FilesTarget::Shared => BrowserKind::ALL
-                .into_iter()
-                .flat_map(|kind| match kind {
-                    BrowserKind::Files => vec![(kind, ListSlot::List)],
-                    BrowserKind::Textures => vec![],
-                    _ => vec![(kind, ListSlot::Generic)],
-                })
-                .collect(),
+        let kind = match target {
+            FilesTarget::Shared => BrowserKind::Files,
+            FilesTarget::Textures => BrowserKind::Textures,
         };
-        for (kind, slot) in lists {
-            self.browser.kinds[kind]
-                .slot_mut(slot)
-                .reresolve(entries, |selection, entry| {
-                    selection.matches_file(&entry.inner, &entry.source)
-                });
-        }
+        self.browser.kinds[kind]
+            .list
+            .reresolve(entries, |selection, entry| {
+                selection.matches_file(&entry.inner, &entry.source)
+            });
     }
 
-    /// Switch Browser kind/view. Each kind's state lives in
+    /// Switch Browser kind. Each kind's state lives in
     /// `browser.kinds[kind]` and is rendered in place:
     /// switching changes only which state is shown (plus
     /// first-visit filter presets), never saves/restores or
     /// swaps anything, and loads nothing — Load buttons stay
     /// the deliberate trigger. Loaded data and dirty edits
     /// persist across switches.
-    pub fn set_browser(&mut self, kind: BrowserKind, view: BrowserView) {
+    pub fn set_browser(&mut self, kind: BrowserKind) {
         if kind.is_item_kind() {
             self.browser.last_item_kind = kind;
         }
         if self.browser.kind == kind {
-            // Specific/Generic toggle: only the right-side view
-            // changes. List, search, type filter, selection and
-            // source are exactly as they were.
-            if self.browser.view != view {
-                self.browser.view = view;
-                self.record_nav();
-            }
             return;
         }
         self.browser.kind = kind;
-        self.browser.view = view;
         if !self.browser.kinds[kind].visited {
             self.browser.kinds[kind].visited = true;
-            // First visit only: preset the Generic type
-            // filter to the kind's types; afterwards the
-            // user's own filter text is what stays.
-            kind.generic_type_filter()
-                .clone_into(&mut self.browser.kinds[kind].generic.type_filter);
+            // First visit only: preset the kind's own type
+            // filter (Textures DDS); afterwards the user's
+            // own filter text is what stays.
             if kind == BrowserKind::Textures {
-                kind.generic_type_filter()
+                kind.spec()
+                    .default_type_filter
                     .clone_into(&mut self.browser.kinds[kind].list.type_filter);
             }
             if kind == BrowserKind::Storm {
@@ -2153,7 +2043,6 @@ impl App {
         NavEntry {
             page: self.page,
             kind: self.browser.kind,
-            view: self.browser.view,
             scroll: self.page_scroll_offset,
             item: self.selected_item().map(|item| ItemHistoryEntry {
                 mod_id: self.item_source().and_then(|i| {
@@ -2192,9 +2081,7 @@ impl App {
             self.nav_history.truncate(pos + 1);
             // A new page/kind starts at the top; selecting
             // another item in the same view keeps the place.
-            let same_view = previous.is_some_and(|p| {
-                p.page == entry.page && p.kind == entry.kind && p.view == entry.view
-            });
+            let same_view = previous.is_some_and(|p| p.page == entry.page && p.kind == entry.kind);
             if !same_view {
                 entry.scroll = 0.0;
                 self.pending_scroll_restore = Some((0.0, 10));
@@ -2250,7 +2137,7 @@ impl App {
                 Ok(item) => {
                     self.nav_suppress = true;
                     self.page = entry.page;
-                    self.set_browser(entry.kind, entry.view);
+                    self.set_browser(entry.kind);
                     if let Some(Some((source, item))) = item {
                         let kind = if entry.kind.is_item_kind() {
                             entry.kind
@@ -2421,7 +2308,7 @@ impl App {
         }
         if self.scripts.dirty {
             let inner = self
-                .selected_index(BrowserKind::Scripts, ListSlot::List)
+                .selected_index(BrowserKind::Scripts)
                 .and_then(|i| self.scripts.scripts.get(i))
                 .map_or("<unknown script>", |s| s.inner.as_str());
             let _ = writeln!(
@@ -2547,7 +2434,6 @@ impl App {
         self.pending_discard = None;
         for (_, state) in self.browser.kinds.iter_mut() {
             state.list.pending_source = None;
-            state.generic.pending_source = None;
         }
         self.files.pending_write = None;
         self.textures.pending_write = None;
@@ -2572,9 +2458,9 @@ impl App {
         self.browser.texture_pending = None;
         self.audio.waveform = None;
         self.audio.probe = None;
-        // Generic detail of a file edited in its Specific
-        // editor (or overwritten) must re-read, not show the
-        // pre-edit XML. Dirty Generic edits are the user's
+        // Raw detail of a file edited in its typed editor
+        // (or overwritten) must re-read, not show the
+        // pre-edit XML. Dirty raw edits are the user's
         // current version — never drop those.
         if !self.files.dirty() {
             self.files.detail = None;
@@ -2653,31 +2539,23 @@ impl App {
         ] {
             *clone_mod = remap(*clone_mod);
         }
-        // Every kind's pointed/pending sources (own list +
-        // Generic list) remap by mod id. A vanished mod
+        // Every kind's pointed/pending source remaps by
+        // mod id. A vanished mod
         // falls back to base game and clears that list's
         // selection (identity included) instead of pointing
         // at whichever mod took the index; a remapped index
         // for the same mod keeps the selection.
         for (_, state) in self.browser.kinds.iter_mut() {
-            let mut list_vanished = false;
-            for (slot, list) in [
-                (ListSlot::List, &mut state.list),
-                (ListSlot::Generic, &mut state.generic),
-            ] {
-                let before = list.pointed.clone();
-                let taken = std::mem::take(&mut list.pointed);
-                list.pointed = taken.remapped(remap);
-                if matches!(before, crate::pages::PageSource::Mod(_))
-                    && list.pointed == crate::pages::PageSource::BaseGame
-                {
-                    list.clear_selection();
-                    if slot == ListSlot::List {
-                        list_vanished = true;
-                    }
-                }
-                list.pending_source = list.pending_source.take().map(|s| s.remapped(remap));
+            let list = &mut state.list;
+            let before = list.pointed.clone();
+            let taken = std::mem::take(&mut list.pointed);
+            list.pointed = taken.remapped(remap);
+            let list_vanished = matches!(before, crate::pages::PageSource::Mod(_))
+                && list.pointed == crate::pages::PageSource::BaseGame;
+            if list_vanished {
+                list.clear_selection();
             }
+            list.pending_source = list.pending_source.take().map(|s| s.remapped(remap));
             // Snapshots follow their list selection: a
             // vanished mod's item/lang/entity selection goes
             // with it, never onto a namesake.
@@ -3265,7 +3143,7 @@ impl App {
                                 .as_ref()
                                 .is_none_or(|(loc, probed)| *loc != location || probed.is_none())
                                 && self
-                                    .selected_index(BrowserKind::Audio, ListSlot::List)
+                                    .selected_index(BrowserKind::Audio)
                                     .and_then(|i| self.audio.entries.get(i))
                                     .is_some_and(|e| e.location() == location)
                             {
@@ -3319,7 +3197,7 @@ impl App {
                     }
                     let source = token.source;
                     // Edits made while loading win over the
-                    // landing result (Specific or Generic),
+                    // landing result (typed or raw),
                     // unless they are exactly the dirty state
                     // the user confirmed discarding at spawn.
                     let dirty = self.materials.dirty || self.files.dirty();
@@ -3358,7 +3236,7 @@ impl App {
                         self.materials.loaded_source = Some(source);
                         self.materials.dirty = false;
                         if self.files.dirty() {
-                            // The confirmed-discarded Generic
+                            // The confirmed-discarded raw
                             // detail goes with the old entries.
                             self.files.detail = None;
                             self.files.detail_entry = None;
@@ -3408,32 +3286,21 @@ impl App {
                         // Selections reading this index follow
                         // row identity across the reload.
                         self.reresolve_file_selections(target);
-                        // If visible selection preserved, reopen detail.
-                        let (kind, slot, visible_target) =
-                            match (self.browser.kind, self.browser.view) {
-                                (BrowserKind::Textures, _) => {
-                                    (BrowserKind::Textures, ListSlot::List, FilesTarget::Textures)
-                                }
-                                (BrowserKind::Files, _) => {
-                                    (BrowserKind::Files, ListSlot::List, FilesTarget::Shared)
-                                }
-                                (kind, BrowserView::Generic) => {
-                                    (kind, ListSlot::Generic, FilesTarget::Shared)
-                                }
-                                (kind, BrowserView::Specific) => {
-                                    (kind, ListSlot::List, FilesTarget::Shared)
-                                }
-                            };
-                        if visible_target == target
-                            && matches!(
-                                (kind, self.browser.view),
-                                (BrowserKind::Files | BrowserKind::Textures, _)
-                                    | (_, BrowserView::Generic)
-                            )
-                            && let Some(index) = self.selected_index(kind, slot)
+                        // If the visible Files/Textures
+                        // selection survived, reopen its detail.
+                        let visible = match self.browser.kind {
+                            BrowserKind::Textures => {
+                                Some((BrowserKind::Textures, FilesTarget::Textures))
+                            }
+                            BrowserKind::Files => Some((BrowserKind::Files, FilesTarget::Shared)),
+                            _ => None,
+                        };
+                        if let Some((kind, visible_target)) = visible
+                            && visible_target == target
+                            && let Some(index) = self.selected_index(kind)
                             && index < self.files_state(target).entries.len()
                         {
-                            self.open_file(target, kind, slot, index);
+                            self.open_file(target, kind, index);
                         }
                     }
                 }
@@ -3734,7 +3601,7 @@ impl App {
         if find {
             let id = match self.page {
                 Page::Mods => "mod_search",
-                Page::Browser => self.browser.kind.search_id(self.browser.view),
+                Page::Browser => self.browser.kind.search_id(),
                 Page::Items => "item_search",
                 Page::Lang => "lang_search",
                 Page::Config => "config_search",

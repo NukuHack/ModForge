@@ -1351,16 +1351,6 @@
 		<Cell>纹理</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_browser_specific</Cell>
-		<Cell/>
-		<Cell>专用</Cell>
-	</Row>
-	<Row>
-		<Cell>ui_browser_generic</Cell>
-		<Cell/>
-		<Cell>通用</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_browser_raw_file</Cell>
 		<Cell/>
 		<Cell>原始文件</Cell>

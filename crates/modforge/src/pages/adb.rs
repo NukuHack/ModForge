@@ -8,8 +8,8 @@
 use super::{
     attr_rows, ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui,
     list_selectable, load_prompt, loading_prompt, mod_folder, muted_label, muted_small,
-    vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg, ListSlot, PathBuf,
-    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    vscroll_min, warning_line, App, BrowserKind, EntryDoc as _, JobMsg, PathBuf, PendingFileWrite,
+    ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::adb::{
     AnimDb, AnimEntry, Animation, BlendTiming, BlendVariant, Fragment, FragmentBlend,
@@ -399,7 +399,7 @@ fn variant_ui(
 }
 
 impl App {
-    pub(super) fn adb_page(&mut self, ui: &mut egui::Ui, generic: bool) {
+    pub(super) fn adb_page(&mut self, ui: &mut egui::Ui) {
         kind_controls(ui, |ui| {
             let mods: &[modforge_core::model::ModData] =
                 self.forge.as_ref().map_or(&[], |f| f.mods.as_slice());
@@ -424,7 +424,7 @@ impl App {
                     file_filter: ("Animation databases", &["pak", "adb", "zip"]),
                 },
             );
-            let selected = self.selected_index(BrowserKind::Adb, ListSlot::List);
+            let selected = self.selected_index(BrowserKind::Adb);
             let can_save = selected
                 .and_then(|i| self.adb.entries.get(i))
                 .is_some_and(|e| e.collected.loose.is_some() && e.dirty());
@@ -481,7 +481,7 @@ impl App {
             let (list_width, _) = list_column(ui, 90.0, 16, 80);
             list_column_ui(ui, list_width, |ui| {
                 let entries = &self.adb.entries;
-                let selected = self.selected_index(BrowserKind::Adb, ListSlot::List);
+                let selected = self.selected_index(BrowserKind::Adb);
                 let indices: &[usize] = self
                     .adb
                     .filter_cache
@@ -541,27 +541,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if self.kind_load_state(BrowserKind::Adb).is_loaded() {
-                    if generic {
-                        match self
-                            .selected_index(BrowserKind::Adb, ListSlot::List)
-                            .and_then(|i| self.adb.entries.get(i))
-                        {
-                            Some(entry) => {
-                                let c = &entry.collected;
-                                let file = modforge_core::files::IndexedFile::from_parts(
-                                    c.pak.clone(),
-                                    c.source.clone(),
-                                    c.inner.clone(),
-                                    c.size,
-                                    c.loose.clone(),
-                                );
-                                self.generic_detail_ui(ui, list_height, &file);
-                            }
-                            None => muted_label(ui, "Select an .adb file to inspect it."),
-                        }
-                    } else {
-                        self.adb_detail(ui, list_height);
-                    }
+                    self.adb_detail(ui, list_height);
                 } else {
                     muted_label(ui, "Select an .adb file to inspect it.");
                 }
@@ -577,7 +557,7 @@ impl App {
     }
 
     fn adb_detail(&mut self, ui: &mut egui::Ui, height: f32) {
-        let Some(selected) = self.selected_index(BrowserKind::Adb, ListSlot::List) else {
+        let Some(selected) = self.selected_index(BrowserKind::Adb) else {
             muted_label(ui, "Select an .adb file to inspect it.");
             return;
         };
@@ -803,7 +783,7 @@ impl App {
         self.adb.new_attr_name = draft_name;
         self.adb.new_attr_value = draft_value;
         // Animation names are clickable relations to Browser
-        // Files (generic): the .caf/.anim file behind the name.
+        // Files: the .caf/.anim file behind the name.
         let anim_names: Vec<String> = self
             .adb
             .entries
@@ -829,7 +809,7 @@ impl App {
                     for name in &anim_names {
                         if ui
                             .link(name)
-                            .on_hover_text("Open in Browser Files (generic)")
+                            .on_hover_text("Open in Browser Files")
                             .clicked()
                         {
                             open_anim = Some(name.clone());
@@ -921,7 +901,7 @@ impl App {
 
     /// Ctrl+S / Save button: write the selected loose .adb.
     pub fn save_adb(&mut self) {
-        let Some(selected) = self.selected_index(BrowserKind::Adb, ListSlot::List) else {
+        let Some(selected) = self.selected_index(BrowserKind::Adb) else {
             return;
         };
         if let Some(entry) = self.adb.entries.get(selected) {
@@ -960,7 +940,7 @@ impl App {
     }
 
     fn save_adb_as(&mut self) {
-        let Some(selected) = self.selected_index(BrowserKind::Adb, ListSlot::List) else {
+        let Some(selected) = self.selected_index(BrowserKind::Adb) else {
             return;
         };
         let Some(entry) = self.adb.entries.get_mut(selected) else {
@@ -999,7 +979,7 @@ impl App {
             return;
         };
         let Some(entry) = self
-            .selected_index(BrowserKind::Adb, ListSlot::List)
+            .selected_index(BrowserKind::Adb)
             .and_then(|i| self.adb.entries.get(i))
         else {
             return;

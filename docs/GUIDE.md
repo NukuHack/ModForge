@@ -170,57 +170,57 @@ cached (can be turned off).
 ### Browser
 One sidebar entry for everything you browse and edit in place. The kind
 row at the top picks what you are looking at — **Files, Items, Storm,
-Localization, Textures, Audio, Materials, ADB, Scripts** — and the big
-**Specific / Generic** toggle picks how:
+Localization, Textures, Audio, Materials, ADB, Scripts**. There is no
+view mode: each kind has **one list** (its own rows) and **one detail
+pane** for the selected row, stacked as sections:
 
-- **Specific** is the kind's own editor (the subsections below): the
-  items table with bundles and related rows, the audio player, the
-  typed `.mtl`/`.adb` editors, the Lua editor with autocomplete, the
-  DDS preview. Storm lists storm items through the Items body with the
+- the **typed section**: the kind's own editor or preview — the items
+  table with bundles and related rows, the audio player, the typed
+  `.mtl`/`.adb` editors, the Lua editor with autocomplete, the DDS
+  preview. Storm lists storm items through the Items body with the
   type filter preset to Storm; opening one reaches the STORM editor.
   Textures is the Files body preset to `dds,dds.*` plus a decoded
-  preview (below).
-- **Generic** shows the selected thing as a plain file: structured XML
-  tree editor, text preview, hex dump with **Load next** paging, clone
-  into mod, extract, save / save-as, copy path. For the file-backed
-  kinds (Audio, Materials, ADB, Scripts) the list on the left is the
-  kind's own list either way — the toggle swaps only the detail on the
-  right. Items/Storm/Localization rows are not files, so their Generic
-  view is the Files body preset to the containing table/lang XML; the
-  preset is applied on a kind's first visit only and lives in the type
-  field, where you can edit or clear it (comma-separated alternatives
-  match any: `lua,ent`). The Entities tab keeps its form in Generic
-  for now (`.ent` XML via the Files kind).
+  preview (below). Files is the general browser: its typed section is
+  a preview (DDS image, audio player, material/ADB/XML summary) plus
+  **Open in … editor** to jump to the kind's list for real typed
+  editing, same source, with the file selected (that kind loads first
+  if needed — the click is the deliberate trigger).
+- the **Raw file** section, collapsible and collapsed by default
+  (remembered per kind): the selected thing as a plain file —
+  structured XML tree editor, text preview, hex dump with **Load
+  next** paging, clone into mod, extract, save / save-as, copy path.
+  Expanding it loads the file in the background (placeholder +
+  spinner); collapsing it never touches the list, search, selection
+  or source. A Lua script's raw section is hex only (the editor above
+  is its text view), Textures lists its split-DDS parts above the
+  hex (clone/extract still carry the whole set), and
+  Items/Storm/Localization rows show their containing file read-only
+  for now — opening the containing XML at the row is a later phase,
+  and the row list stays exactly where it was meanwhile.
 
-| Kind | Specific | Generic type preset |
+| Kind | List rows | Typed section |
 |---|---|---|
-| Files | every file in the paks | *(none — everything)* |
-| Items | table rows, bundles, related | `xml` |
-| Storm | storm rows (Items body, Storm filter) | `xml` |
-| Localization | localisation keys per language | `xml` |
-| Textures | DDS list + decoded preview + Save as PNG | `dds,dds.*` |
-| Audio | `.ogg`/`.wav` player + waveform | `audio` (incl. `.bank`/`.fsb`) |
-| Materials | typed `.mtl` editor | `mtl` |
-| ADB | typed `.adb` editor | `adb` |
-| Scripts | Lua + Entities (.ent) editor | `lua,ent` |
+| Files | every file in the paks | preview + Open in … editor |
+| Items | table rows, bundles, related | row fields, relations |
+| Storm | storm rows (Items body, Storm filter) | row fields, relations; STORM editor entry |
+| Localization | localisation keys per language | key/value, related rows |
+| Textures | DDS list (`dds,dds.*` preset) | decoded preview + Save as PNG |
+| Audio | `.ogg`/`.wav` tracks | player + waveform |
+| Materials | `.mtl` files | typed material editor |
+| ADB | `.adb` files | typed Mannequin editor |
+| Scripts | Lua scripts / Entities (.ent) tab | Lua editor / entity form |
 
-Every kind's detail also carries a collapsible **Raw file** section
-(collapsed by default, remembered per kind): the selected file as a
-plain file — XML tree editor, text, hex paging, clone/extract, save /
-save-as, copy path — under the typed editor, without leaving the
-kind's list, search or selection. Expanding it loads the file in the
-background; a Lua script's raw section is hex only (the editor above
-is its text view), Textures lists its split-DDS parts above the hex,
-and Items/Storm/Localization show the row's containing file
-read-only for now. The Files detail shows a typed preview first
-(DDS image, audio player, material/ADB/XML summary) with
-**Open in … editor** for real typed editing. Unsaved typed edits and
-unsaved raw edits for the same file guard each other: clone/extract
-disable while typed edits are unsaved, and neither side's Save
-overwrites the other's unsaved work.
+Unsaved typed edits and unsaved raw edits for the same file guard
+each other: clone/extract disable while typed edits are unsaved
+(they would copy the saved file, not the edits), neither side's
+**Save** overwrites the other's unsaved work, and Ctrl+S saves the
+typed editor while it is dirty, otherwise the raw XML. Saving raw
+XML refreshes the typed kind (when already loaded and clean) so its
+form shows the saved version; saving typed edits re-reads the raw
+section. Nothing is silently stale or silently dropped.
 
 Every kind shares the same scaffold by default: header row (title,
-**Load all kinds**), one-line note, kind/toggle row, fixed-height
+**Load all kinds**), one-line note, kind row, fixed-height
 controls row, one always-allocated status line under it (source/count,
 or Scripts warnings, truncated with the full text on hover), then the
 fixed list/detail columns at the same position and height. A kind
@@ -231,16 +231,14 @@ its explanatory note under it.
 **Load all kinds** (right end of the Browser header row) loads every kind for the
 current source in one background job: all selectors move to that
 mod/base game and searches, type filters and selections clear, so
-every editor is ready at once. In the Files kind (and any Generic
-view), a parseable file's detail has **Open in … editor**: DDS →
-Textures, Lua/.ent → Scripts, `.mtl` → Materials, `.adb` → ADB,
-audio → Audio, table XML → Items, storm XML → Storm, localisation
-XML → Localization, same source, with the file selected (that kind
-loads first if needed — the click is the deliberate trigger).
+every editor is ready at once. In the Files kind, a parseable file's
+detail has **Open in … editor**: DDS → Textures, Lua/.ent → Scripts,
+`.mtl` → Materials, `.adb` → ADB, audio → Audio, table XML → Items,
+storm XML → Storm, localisation XML → Localization.
 Editing anything refreshes its previews immediately: the item
 editor's live preview recomputes from the edited item every frame,
 and saves/overwrites invalidate the item detail, relations,
-localisation rows, icons, DDS preview, waveform and generic file
+localisation rows, icons, DDS preview, waveform and raw file
 detail, so no pane keeps showing the pre-edit version.
 
 Navigation history is unified across every page and kind: the
@@ -248,44 +246,43 @@ Navigation history is unified across every page and kind: the
 Alt+Left/Right too) walk back/forward through pages, kinds and
 selected items. It is in-memory only and clears when ModForge closes.
 
-Each kind keeps its own search, type filter, selection and source —
-Textures and Files, Items and Storm included — so visiting one kind
-never rewrites another's filter, and the Specific/Generic toggle
-changes only the right-side view of the current row (list, search,
-selection and source untouched). Selection follows the row itself
-across a reload (reordered lists keep the same file/row selected;
-if it is gone, the selection clears rather than landing on a
-different row), and a jump to a row in another source waits for
-that source to load instead of selecting a same-named row from the
-currently loaded one. Textures Specific shows the DDS
-preview only; the hex dump is Generic-view only. Each kind's loaded
-data and unsaved edits stay put across switches, and dirty-discard confirms on reload
-still guard them. Nothing loads by itself — opening Browser, picking a
-kind or a source loads nothing; each kind's **Load** button where its
-list would be (or Settings **Load now** / a startup toggle) is the
+Each kind keeps its own search, type filter, selection, source and
+raw-section expansion — Textures and Files, Items and Storm
+included — so visiting one kind never rewrites another's filter.
+Selection follows the row itself across a reload (reordered lists
+keep the same file/row selected; if it is gone, the selection clears
+rather than landing on a different row), and a jump to a row in
+another source waits for that source to load instead of selecting a
+same-named row from the currently loaded one. Each kind's loaded
+data and unsaved edits stay put across switches, and dirty-discard
+confirms on reload (and unload refusals in Settings) still guard
+them. Nothing loads by itself — opening Browser, picking a kind or a
+source loads nothing; each kind's **Load** button where its list
+would be (or Settings **Load now** / a startup toggle) is the
 deliberate trigger, and loads run in the background with only the
 sidebar spinner showing. Every load carries a source+generation
-token: a result that lands after a newer load for the same kind
-began, or after that kind was unloaded in Settings, is dropped
-instead of overwriting the newer state or resurrecting the kind
-(game data, mods and language loads are gated the same way). Clicking a row never blocks the window either:
-DDS previews, generic XML parses and the item relation index build on
-workers, with a blank placeholder, spinner and "(Loading)" in the
-detail pane until the result swaps in (stale results for a deselected
-row are dropped) — the same pattern as the audio waveform. Reference
-values in item details are clickable relations: `IconId` opens Browser
-Textures, `UIName`/`UIDesc`/`UIInfo` open Localization, `Model` (`.cgf`)
-opens Files (generic), sound/script/material/adb references open their
-kinds, and perk/buff/item/recipe ids open the referenced item; a known
-reference whose target is not in the loaded pool is shown muted with the
-reason instead of as a dead click. Material texture files, ADB
-animation names and script `LoadScript` targets are clickable the same
-way. Navigation only presets search/selection — if the target kind is
-not loaded, its Load button is the next deliberate click. Ctrl+F focuses the active kind/view search;
-Ctrl+S saves the active kind/view (Scripts, Materials, ADB, and
-Files/Textures/Generic XML). The KCD Texture Exporter/Importer page
-stays separate — it converts files in and out; Browser Textures
-browses what is in the paks.
+token: a result that lands after a newer load began, or after that
+kind was unloaded in Settings, is dropped instead of overwriting the
+newer state or resurrecting the kind (game data, mods and language
+loads are gated the same way). Clicking a row never blocks the
+window either: DDS previews, raw XML parses and the item relation
+index build on workers, with a blank placeholder, spinner and
+"(Loading)" in the detail pane until the result swaps in (stale
+results for a deselected row are dropped) — the same pattern as the
+audio waveform. Reference values in item details are clickable
+relations: `IconId` opens Browser Textures, `UIName`/`UIDesc`/`UIInfo`
+open Localization, `Model` (`.cgf`) opens Files, sound/script/material/adb
+references open their kinds, and perk/buff/item/recipe ids open the
+referenced item; a known reference whose target is not in the loaded
+pool is shown muted with the reason instead of as a dead click.
+Material texture files, ADB animation names and script `LoadScript`
+targets are clickable the same way. Navigation only presets
+search/selection — if the target kind is not loaded, its Load button
+is the next deliberate click. Ctrl+F focuses the active kind's
+search; Ctrl+S saves the active kind (typed editor first, then raw
+XML; Scripts, Materials, ADB, and Files/Textures raw XML). The KCD
+Texture Exporter/Importer page stays separate — it converts files in
+and out; Browser Textures browses what is in the paks.
 
 #### Items (Browser kind)
 
@@ -377,7 +374,8 @@ previews the alpha). **Save as PNG…** converts the assembled texture.
 Clone into mod / Extract carry the whole split set as one unit
 (every target is checked before the first file writes, so a blocked
 member cannot leave a half-cloned set), and
-the hex preview below still shows the raw selected part. For
+the **Raw file** section below shows the split parts and the hex
+dump of the raw selected part. For
 TIFF/PNG ⇄ split-DDS conversion with format profiles, gloss
 split/merge and batch mode, use the KCD Texture Exporter/Importer
 page; replacing a texture in place is not here yet (ROADMAP).
@@ -410,7 +408,7 @@ startup** in Settings does the game-Data collect automatically; opening the
 kind loads nothing. For checking voiceover and sound files before packing
 them (export packs `Localization/Dialog/**.ogg` into the right language pak
 automatically). Only `.ogg`/`.wav` are listed — what the player can decode;
-`.bank`/`.fsb` show in the Audio Generic view (and the Files kind), where they clone/extract but do not play.
+`.bank`/`.fsb` containers are not in the Audio list; they show in the Files kind, where the preview says so and they clone/extract but do not play.
 
 #### Materials (Browser kind)
 
@@ -432,17 +430,21 @@ outside the known vanilla set are flagged on the selected material.
 in file order, unknown elements preserved; semantic round-trip); `--scan-paks` counts materials
 including sub-materials, and `--audit-unused` reports novel `.mtl` shapes.
 
-#### Files (Browser kind, and every Generic view)
+#### Files (Browser kind; the raw section every kind shares)
 
 Browse **every** file in the paks: the **Mod:** selector picks base game
 Data or one mod's folder, or open a folder / single pak. The index is pak
 entry names + sizes only (nothing decompressed) plus loose files; search
 filters by path, the type field by extension or kind (`xml`, `dds`, `Lua`;
 comma-separated alternatives like `lua,ent` match any).
-Selecting a file reads it (8 MiB text/XML preview cap; bigger files still
-clone/extract) and shows metadata plus a preview: text for XML/JSON/Lua/text,
-a hex dump for binary — **Load next [N] KB** pages more binary bytes into
-the dump (the KB amount is remembered; the button disappears at EOF). XML files — the generic game-XML registry roots and
+Selecting a file shows metadata plus a typed preview (DDS image,
+audio player, XML/material/ADB summary, Lua note) with
+**Open in … editor** where a typed kind owns the file; the
+collapsible **Raw file** section under it reads the file itself
+(8 MiB text/XML preview cap; bigger files still clone/extract):
+text for XML/JSON/Lua/text, a hex dump for binary — **Load next
+[N] KB** pages more binary bytes into the dump (the KB amount is
+remembered; the button disappears at EOF). XML files — the generic game-XML registry roots and
 any other well-formed XML — get a structured tree editor: expand elements,
 edit attributes and text, add/remove attributes and elements; shapes
 outside the known registry are flagged, never rejected. Round-trip is
@@ -853,7 +855,7 @@ Exit codes for the headless commands are listed under
   resizing the window actually gives the content room. Search/filter fields
   (Mods, Browser kinds, Config, catalog) have an ✕
   clear button when they contain text; Ctrl+F focuses the page search
-  (in Browser, the active kind/view search).
+  (in Browser, the active kind's search).
 
 - **Nothing is written until export/apply.** Editing happens in memory; closing
   with unexported changes asks first. Export keeps rollback copies.
@@ -964,7 +966,7 @@ tried by hand; the logic underneath is tested.
 | Update notification once per version, opt-out (Settings toggle, env, properties; `--no-default-features` removes it) | Tested |
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
-| Browser | Unified kinds (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts) with Specific/Generic views, filter presets, legacy-page redirects; kind/view switches keep loaded data and dirty edits | Tested (render/redirect/preset smoke), Manual (page) |
+| Browser | Unified kinds (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts), one list + typed/raw detail sections per kind, legacy-page redirects; kind switches keep loaded data and dirty edits | Tested (render/redirect/isolation smoke), Manual (page) |
 | Audio | Browse/play .ogg/.wav from game Data paks, mod folders, folders or single paks: search path/source, clone into mod / extract preserving inner path with overwrite confirm | Tested (collect), Manual (page) |
 | Files | Browse/search all pak files (names+sizes index), preview text/XML/JSON/Lua or hex, structured XML tree edit, clone into mod / extract preserving inner path with overwrite confirm | Tested (core), Manual (page) |
 | Textures (Browser kind) | DDS list preset, split-set assembly from pak/loose parts, decoded preview with dimensions, Save as PNG, whole-set clone/extract | Tested (assembly), Manual (page) |

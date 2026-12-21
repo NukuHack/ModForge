@@ -43,9 +43,8 @@ pub struct IndexedFile {
 
 impl IndexedFile {
     /// Build from a kind collector's parts (Materials/ADB/
-    /// Audio/Scripts entries), so the Browser Generic detail
-    /// can render the same file the Specific list selected —
-    /// same list, only the right side changes.
+    /// Audio/Scripts entries), so the kind detail's raw
+    /// section renders the same file its list selected.
     #[must_use]
     pub fn from_parts(
         pak: Option<PathBuf>,

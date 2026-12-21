@@ -243,7 +243,7 @@ mod smoke_tests {
     }
 
     #[test]
-    fn dirty_generic_xml_clones_only_for_its_own_entry() {
+    fn dirty_raw_xml_clones_only_for_its_own_entry() {
         // The Generic detail is shared across kinds: dirty
         // edits for file A must clone/extract as A's edited
         // text, but file B clones as B's raw bytes — never
@@ -949,19 +949,17 @@ mod smoke_tests {
 
     #[test]
     fn browser_kinds_render_populated_and_empty() {
-        // Every kind in both views: populated fixture (items/
-        // audio/adb rows) and empty app (Load-button states).
+        // Every kind: populated fixture (items/audio/adb
+        // rows) and empty app (Load-button states).
         for kind in BrowserKind::ALL {
-            for view in [BrowserView::Specific, BrowserView::Generic] {
-                let mut app = populated_app();
-                app.page = Page::Browser;
-                app.set_browser(kind, view);
-                render(app);
-                let mut app = test_app();
-                app.page = Page::Browser;
-                app.set_browser(kind, view);
-                render(app);
-            }
+            let mut app = populated_app();
+            app.page = Page::Browser;
+            app.set_browser(kind);
+            render(app);
+            let mut app = test_app();
+            app.page = Page::Browser;
+            app.set_browser(kind);
+            render(app);
         }
     }
 
@@ -978,7 +976,7 @@ mod smoke_tests {
             for state_kind in BrowserKind::ALL {
                 app.browser.kinds[state_kind].raw_expanded = true;
             }
-            app.set_browser(kind, BrowserView::Specific);
+            app.set_browser(kind);
             render(app);
         }
         // Files typed previews: DDS (populated selection)
@@ -986,7 +984,7 @@ mod smoke_tests {
         // the Files list.
         let mut app = populated_app();
         app.page = Page::Browser;
-        app.set_browser(BrowserKind::Files, BrowserView::Specific);
+        app.set_browser(BrowserKind::Files);
         render(app);
     }
 
@@ -1005,19 +1003,15 @@ mod smoke_tests {
             app.navigate(page);
             assert_eq!(app.page, Page::Browser, "{page:?} redirects");
             assert_eq!(app.browser.kind, kind);
-            assert_eq!(app.browser.view, BrowserView::Specific);
         }
-        // First visit presets the kind's type filter; after
-        // that each kind's search/type/selection is its own
-        // and switches restore it instead of overwriting.
-        app.set_browser(BrowserKind::Scripts, BrowserView::Generic);
-        assert_eq!(
-            app.browser.kinds[BrowserKind::Scripts].generic.type_filter,
-            "lua,ent"
-        );
-        app.browser.kinds[BrowserKind::Scripts].generic.search = "quest".to_owned();
-        app.browser.kinds[BrowserKind::Scripts].generic.type_filter = "lua".to_owned();
-        app.set_browser(BrowserKind::Textures, BrowserView::Specific);
+        // Each kind's search/type/selection is its own and
+        // switches restore it instead of overwriting. Only
+        // Textures gets a first-visit type-filter preset.
+        app.set_browser(BrowserKind::Scripts);
+        assert_eq!(app.browser.kinds[BrowserKind::Scripts].list.type_filter, "");
+        app.browser.kinds[BrowserKind::Scripts].list.search = "quest".to_owned();
+        app.browser.kinds[BrowserKind::Scripts].list.type_filter = "lua".to_owned();
+        app.set_browser(BrowserKind::Textures);
         // Textures has its own state/index, independent of Files.
         assert_eq!(
             app.browser.kinds[BrowserKind::Textures].list.type_filter,
@@ -1025,48 +1019,45 @@ mod smoke_tests {
         );
         assert_eq!(app.browser.kinds[BrowserKind::Textures].list.search, "");
         app.browser.kinds[BrowserKind::Textures].list.search = "icon".to_owned();
-        // Toggle changes only the view, nothing else.
-        app.set_browser(BrowserKind::Textures, BrowserView::Generic);
+        // Re-selecting the current kind changes nothing.
+        app.set_browser(BrowserKind::Textures);
         assert_eq!(
             app.browser.kinds[BrowserKind::Textures].list.type_filter,
             "dds,dds.*"
         );
         assert_eq!(app.browser.kinds[BrowserKind::Textures].list.search, "icon");
-        app.set_browser(BrowserKind::Files, BrowserView::Specific);
+        app.set_browser(BrowserKind::Files);
         assert_eq!(app.browser.kinds[BrowserKind::Files].list.type_filter, "");
         assert_eq!(app.browser.kinds[BrowserKind::Files].list.search, "");
         // Back to Textures/Scripts: their own state returns,
         // Files state was never modified by visiting them.
-        app.set_browser(BrowserKind::Textures, BrowserView::Specific);
+        app.set_browser(BrowserKind::Textures);
         assert_eq!(app.browser.kinds[BrowserKind::Textures].list.search, "icon");
-        app.set_browser(BrowserKind::Scripts, BrowserView::Specific);
+        app.set_browser(BrowserKind::Scripts);
+        assert_eq!(app.browser.kinds[BrowserKind::Scripts].list.search, "quest");
         assert_eq!(
-            app.browser.kinds[BrowserKind::Scripts].generic.search,
-            "quest"
-        );
-        assert_eq!(
-            app.browser.kinds[BrowserKind::Scripts].generic.type_filter,
+            app.browser.kinds[BrowserKind::Scripts].list.type_filter,
             "lua"
         );
         // Items vs Storm: separate search/type state.
-        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        app.set_browser(BrowserKind::Items);
         app.browser.kinds[BrowserKind::Items].list.search = "sword".to_owned();
-        app.set_browser(BrowserKind::Storm, BrowserView::Specific);
+        app.set_browser(BrowserKind::Storm);
         assert!(app
             .item_type_filter()
             .is_some_and(modforge_core::model::ItemEntry::is_storm));
         assert_eq!(app.browser.kinds[BrowserKind::Storm].list.search, "");
         app.browser.kinds[BrowserKind::Storm].list.search = "rain".to_owned();
-        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        app.set_browser(BrowserKind::Items);
         assert!(app.item_type_filter().is_none());
         assert_eq!(app.browser.kinds[BrowserKind::Items].list.search, "sword");
-        app.set_browser(BrowserKind::Storm, BrowserView::Specific);
+        app.set_browser(BrowserKind::Storm);
         assert_eq!(app.browser.kinds[BrowserKind::Storm].list.search, "rain");
-        // Dirty state survives kind/view switches untouched.
+        // Dirty state survives kind switches untouched.
         app.scripts.dirty = true;
         app.materials.dirty = true;
-        app.set_browser(BrowserKind::Audio, BrowserView::Generic);
-        app.set_browser(BrowserKind::Files, BrowserView::Specific);
+        app.set_browser(BrowserKind::Audio);
+        app.set_browser(BrowserKind::Files);
         assert!(app.scripts.dirty && app.materials.dirty);
     }
 
@@ -1092,19 +1083,12 @@ mod smoke_tests {
         use crate::pages::PageSource;
         let mut app = test_app();
         app.page = Page::Browser;
-        // The list actually shown in Generic per kind: own
-        // list for file-backed kinds, Generic Files list for
-        // row kinds. Set user's search/type/selection/source.
-        let shown_slot = |kind: BrowserKind| match kind {
-            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => {
-                ListSlot::Generic
-            }
-            _ => ListSlot::List,
-        };
+        // One list per kind. Set user's
+        // search/type/selection/source on each.
         for kind in BrowserKind::ALL {
-            app.set_browser(kind, BrowserView::Generic);
-            let list = app.browser.kinds[kind].slot_mut(shown_slot(kind));
-            list.search = format!("generic-{kind:?}");
+            app.set_browser(kind);
+            let list = &mut app.browser.kinds[kind].list;
+            list.search = format!("kind-{kind:?}");
             list.type_filter = format!("type-{kind:?}");
             list.set_selection(
                 SelectionId::file(&format!("{kind:?}.xml"), "Tables.pak"),
@@ -1113,9 +1097,9 @@ mod smoke_tests {
             list.pointed = PageSource::Mod(kind as usize);
         }
         for kind in BrowserKind::ALL {
-            app.set_browser(kind, BrowserView::Generic);
-            let list = app.browser.kinds[kind].slot(shown_slot(kind));
-            assert_eq!(list.search, format!("generic-{kind:?}"), "{kind:?} search");
+            app.set_browser(kind);
+            let list = &app.browser.kinds[kind].list;
+            assert_eq!(list.search, format!("kind-{kind:?}"), "{kind:?} search");
             assert_eq!(
                 list.type_filter,
                 format!("type-{kind:?}"),
@@ -1132,8 +1116,8 @@ mod smoke_tests {
                 "{kind:?} source"
             );
         }
-        // Specific extras/snapshots: switching through every
-        // kind/view must not rewrite any of it.
+        // Kind extras/snapshots: switching through every
+        // kind must not rewrite any of it.
         app.set_lang_source(Some(1));
         app.browser.kinds[BrowserKind::Localization].list.search = "lang-q".to_owned();
         app.set_lang_selected(Some((
@@ -1142,14 +1126,14 @@ mod smoke_tests {
             Vec::new(),
         )));
         let perk = modforge_core::model::ItemEntry::by_class("Perk").expect("Perk entry");
-        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        app.set_browser(BrowserKind::Items);
         app.browser.kinds[BrowserKind::Items].list.search = "sword".to_owned();
         app.set_item_source_for(BrowserKind::Items, Some(1));
         app.set_selected_item_for(
             BrowserKind::Items,
             Some(ModItem::new(perk, "item_sel", "Tables.pak:x.xml")),
         );
-        app.set_browser(BrowserKind::Storm, BrowserView::Specific);
+        app.set_browser(BrowserKind::Storm);
         app.browser.kinds[BrowserKind::Storm].list.search = "rain".to_owned();
         app.set_item_source_for(BrowserKind::Storm, Some(2));
         app.set_selected_item_for(
@@ -1157,9 +1141,7 @@ mod smoke_tests {
             Some(ModItem::new(perk, "storm_sel", "Tables.pak:y.xml")),
         );
         for kind in BrowserKind::ALL {
-            for view in [BrowserView::Specific, BrowserView::Generic] {
-                app.set_browser(kind, view);
-            }
+            app.set_browser(kind);
         }
         assert_eq!(
             app.browser.kinds[BrowserKind::Localization].list.search,
@@ -1170,11 +1152,11 @@ mod smoke_tests {
             app.lang_selected().map(|(k, _, _)| k.as_str()),
             Some("lang_key_x")
         );
-        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        app.set_browser(BrowserKind::Items);
         assert_eq!(app.browser.kinds[BrowserKind::Items].list.search, "sword");
         assert_eq!(app.item_source(), Some(1));
         assert_eq!(app.selected_item().map(|i| i.id.as_str()), Some("item_sel"));
-        app.set_browser(BrowserKind::Storm, BrowserView::Specific);
+        app.set_browser(BrowserKind::Storm);
         assert_eq!(app.browser.kinds[BrowserKind::Storm].list.search, "rain");
         assert_eq!(app.item_source(), Some(2));
         assert_eq!(
@@ -1187,7 +1169,7 @@ mod smoke_tests {
     }
 
     #[test]
-    fn browser_toggle_preserves_file_kind_list_state() {
+    fn browser_kind_switch_preserves_list_state() {
         use crate::pages::PageSource;
         let mut app = test_app();
         app.page = Page::Browser;
@@ -1202,42 +1184,52 @@ mod smoke_tests {
             list.search = search.to_owned();
             list.selected_index = Some(selected);
             list.pointed = PageSource::Mod(1);
-            app.set_browser(kind, BrowserView::Specific);
-            app.set_browser(kind, BrowserView::Generic);
-            // Same list in Generic: user text there is the
-            // kind list's text, selection/source untouched.
-            app.browser.kinds[kind].list.search = format!("generic-{kind:?}");
-            app.set_browser(kind, BrowserView::Specific);
-            app.set_browser(kind, BrowserView::Generic);
-            assert_eq!(
-                app.browser.kinds[kind].list.search,
-                format!("generic-{kind:?}"),
-                "{kind:?}"
-            );
-            assert_eq!(app.selected_index(kind, ListSlot::List), Some(selected));
+            app.browser.kinds[kind].raw_expanded = true;
+            app.set_browser(kind);
+            // Away and back: list/search/selection/source
+            // and raw-section expansion are exactly as left.
+            app.set_browser(BrowserKind::Files);
+            app.set_browser(kind);
+            assert_eq!(app.browser.kinds[kind].list.search, search, "{kind:?}");
+            assert_eq!(app.selected_index(kind), Some(selected));
             assert_eq!(
                 app.browser.kinds[kind].list.pointed,
                 PageSource::Mod(1),
                 "{kind:?} source"
             );
-            app.set_browser(kind, BrowserView::Specific);
+            assert!(app.browser.kinds[kind].raw_expanded, "{kind:?} raw");
         }
     }
 
     #[test]
-    #[ignore = "Phase 3: row kinds keep their list; raw section replaces the Generic Files list + xml preset"]
-    fn row_kind_generic_keeps_its_own_list() {
+    fn row_kinds_keep_their_own_list() {
+        // No Files-list fallback for row kinds: their one
+        // list keeps search/type/selection across switches,
+        // no xml type preset is applied, and raw-section
+        // expansion is remembered per kind.
         let mut app = test_app();
         app.page = Page::Browser;
-        app.set_browser(BrowserKind::Items, BrowserView::Specific);
-        app.browser.kinds[BrowserKind::Items].list.search = "sword".to_owned();
-        app.set_browser(BrowserKind::Items, BrowserView::Generic);
-        assert_eq!(app.browser.kinds[BrowserKind::Items].list.search, "sword");
-        assert_ne!(
-            app.browser.kinds[BrowserKind::Items].generic.type_filter,
-            "xml",
-            "Generic must not preset a Files list for row kinds"
-        );
+        for kind in [
+            BrowserKind::Items,
+            BrowserKind::Storm,
+            BrowserKind::Localization,
+        ] {
+            app.set_browser(kind);
+            app.browser.kinds[kind].list.search = "sword".to_owned();
+            app.browser.kinds[kind].raw_expanded = true;
+            app.set_browser(BrowserKind::Files);
+            app.set_browser(kind);
+            assert_eq!(app.browser.kinds[kind].list.search, "sword", "{kind:?}");
+            assert_eq!(
+                app.browser.kinds[kind].list.type_filter, "",
+                "{kind:?} no Files preset"
+            );
+            assert!(app.browser.kinds[kind].raw_expanded, "{kind:?} raw");
+            assert!(
+                !app.browser.kinds[BrowserKind::Files].raw_expanded,
+                "raw expansion is per kind"
+            );
+        }
     }
 
     #[test]
@@ -1265,9 +1257,7 @@ mod smoke_tests {
             );
         };
         for kind in BrowserKind::ALL {
-            for view in [BrowserView::Specific, BrowserView::Generic] {
-                app.set_browser(kind, view);
-            }
+            app.set_browser(kind);
         }
         assert_unloaded(&app);
         // Selector changes only point at a source.
@@ -1275,7 +1265,7 @@ mod smoke_tests {
             app.browser.kinds[kind].list.pointed = PageSource::Mod(0);
         }
         for kind in BrowserKind::ALL {
-            app.set_browser(kind, BrowserView::Specific);
+            app.set_browser(kind);
         }
         assert_unloaded(&app);
         // Relation jumps preset search/selection only; the
@@ -1381,12 +1371,12 @@ mod smoke_tests {
             app.browser.pending_jump.is_some(),
             "not loaded yet: jump waits, selects nothing"
         );
-        assert_eq!(app.selected_index(BrowserKind::Audio, ListSlot::List), None);
+        assert_eq!(app.selected_index(BrowserKind::Audio), None);
         app.audio.entries = vec![audio_entry("Music/a.ogg"), audio_entry("Music/b.ogg")];
         app.audio.loaded_source = Some(PageSource::BaseGame);
         app.apply_pending_jump();
         assert_eq!(
-            app.selected_index(BrowserKind::Audio, ListSlot::List),
+            app.selected_index(BrowserKind::Audio),
             Some(1),
             "lands on the named row"
         );
@@ -1396,10 +1386,7 @@ mod smoke_tests {
         app.browser.pending_jump = Some((BrowserKind::Audio, "Music/missing.ogg".to_owned()));
         app.apply_pending_jump();
         assert!(app.browser.pending_jump.is_none());
-        assert_eq!(
-            app.selected_index(BrowserKind::Audio, ListSlot::List),
-            Some(1)
-        );
+        assert_eq!(app.selected_index(BrowserKind::Audio), Some(1));
     }
 
     #[test]
@@ -1415,7 +1402,7 @@ mod smoke_tests {
         app.apply_pending_jump();
         assert!(app.browser.pending_jump.is_some(), "jump still waits");
         assert_eq!(
-            app.selected_index(BrowserKind::Audio, ListSlot::List),
+            app.selected_index(BrowserKind::Audio),
             None,
             "no wrong-source namesake"
         );
@@ -1461,7 +1448,7 @@ mod smoke_tests {
             .expect("send audio");
         app.poll_jobs(&ctx);
         assert_eq!(
-            app.selected_index(BrowserKind::Audio, ListSlot::List),
+            app.selected_index(BrowserKind::Audio),
             Some(2),
             "selection follows b.ogg"
         );
@@ -1477,32 +1464,26 @@ mod smoke_tests {
             .expect("send audio");
         app.poll_jobs(&ctx);
         assert_eq!(
-            app.selected_index(BrowserKind::Audio, ListSlot::List),
+            app.selected_index(BrowserKind::Audio),
             None,
             "gone selection clears"
         );
     }
 
     #[test]
-    fn nav_history_restores_kind_view_and_item() {
+    fn nav_history_restores_kind_and_item() {
         let mut app = populated_app();
         app.page = Page::Browser;
-        app.set_browser(BrowserKind::Items, BrowserView::Specific);
+        app.set_browser(BrowserKind::Items);
         let item = app.forge.as_ref().expect("forge").game.items[0].clone();
         app.set_selected_item(Some(item));
         app.record_nav();
-        app.set_browser(BrowserKind::Audio, BrowserView::Generic);
-        app.set_browser(BrowserKind::Textures, BrowserView::Specific);
+        app.set_browser(BrowserKind::Audio);
+        app.set_browser(BrowserKind::Textures);
         app.navigate_history(-1);
-        assert_eq!(
-            (app.browser.kind, app.browser.view),
-            (BrowserKind::Audio, BrowserView::Generic)
-        );
+        assert_eq!(app.browser.kind, BrowserKind::Audio);
         app.navigate_history(-1);
-        assert_eq!(
-            (app.browser.kind, app.browser.view),
-            (BrowserKind::Items, BrowserView::Specific)
-        );
+        assert_eq!(app.browser.kind, BrowserKind::Items);
         assert_eq!(
             app.selected_item().map(|i| i.id.as_str()),
             Some("base_perk"),
@@ -1522,7 +1503,7 @@ mod smoke_tests {
         app.record_nav(); // initial Home
         app.navigate(Page::Mods);
         app.navigate(Page::Browser);
-        app.set_browser(BrowserKind::Audio, BrowserView::Specific);
+        app.set_browser(BrowserKind::Audio);
         app.navigate(Page::Settings);
         assert!(app.can_nav_back() && !app.can_nav_forward());
         app.navigate_history(-1);
@@ -1574,11 +1555,20 @@ mod smoke_tests {
     fn kind_spec_table_and_load_state() {
         use crate::pages::PageSource;
         assert_eq!(KIND_SPECS.len(), BrowserKind::ALL.len());
+        let fresh = test_app();
+        let app_kind_raw_expanded = |kind: BrowserKind| fresh.browser.kinds[kind].raw_expanded;
         for (i, kind) in BrowserKind::ALL.into_iter().enumerate() {
             assert_eq!(kind as usize, i);
             assert_eq!(kind.spec().title_key, kind.title_key());
-            assert!(kind.spec().has_raw_section, "{kind:?} raw section");
-            assert_eq!(kind.spec().default_type_filter, kind.generic_type_filter());
+            // Raw section collapsed by default, every kind.
+            assert!(!app_kind_raw_expanded(kind), "{kind:?} raw collapsed");
+            // Only Textures presets its own list's filter.
+            let want_filter = if kind == BrowserKind::Textures {
+                "dds,dds.*"
+            } else {
+                ""
+            };
+            assert_eq!(kind.spec().default_type_filter, want_filter, "{kind:?}");
         }
         assert!(BrowserKind::Files.spec().sources.custom);
         assert!(BrowserKind::Textures.spec().sources.custom);

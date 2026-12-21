@@ -1,5 +1,6 @@
-//! Files body (Browser Files/Textures kinds and every kind's
-//! Generic view): browse/search every file in the game Data
+//! Files body (Browser Files/Textures kinds, plus the raw
+//! file section every kind detail shares): browse/search
+//! every file in the game Data
 //! paks (or a mod folder), preview it, edit XML structurally,
 //! and clone/extract it preserving its inner path. Indexing reads
 //! pak central directories only; a file's bytes are read on
@@ -10,8 +11,8 @@ use super::{
     attr_rows, kind_controls, kind_status_line, list_column, list_column_ui, list_selectable,
     load_prompt, loading_placeholder, loading_prompt, mod_folder, muted_label, muted_small,
     pick_folder, search_field, vscroll_min, warning_line, App, BrowserKind, ConfirmAction,
-    FileDetail, FilePreview, FilesTarget, JobMsg, ListSlot, PageSource, PathBuf, PendingFileWrite,
-    ACCENT, LOAD_NOTE, MUTED, WARNING,
+    FileDetail, FilePreview, FilesTarget, JobMsg, PageSource, PathBuf, PendingFileWrite, ACCENT,
+    LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -95,17 +96,15 @@ fn filter_indices(
 }
 
 impl App {
-    /// Files list/detail body (Files kind, Textures kind via
-    /// its swapped-in state, and row kinds' Generic view);
-    /// `textures` marks the Textures specific view (DDS
-    /// preview in the detail pane). The Browser scaffold
+    /// Files list/detail body (Files and Textures kinds;
+    /// `textures` marks the Textures kind, whose typed
+    /// section is the DDS preview). The Browser scaffold
     /// owns the heading above this body.
     pub(super) fn files_page(
         &mut self,
         ui: &mut egui::Ui,
         target: FilesTarget,
         kind: BrowserKind,
-        slot: ListSlot,
         textures: bool,
     ) {
         kind_controls(ui, |ui| {
@@ -116,10 +115,7 @@ impl App {
                 base_game: self.t("ui_base_game"),
                 not_found: self.t("ui_mods_not_Found"),
             };
-            let list = match slot {
-                ListSlot::List => &mut self.browser.kinds[kind].list,
-                ListSlot::Generic => &mut self.browser.kinds[kind].generic,
-            };
+            let list = &mut self.browser.kinds[kind].list;
             let open = super::kind_toolbar(
                 ui,
                 mods,
@@ -144,7 +140,7 @@ impl App {
             );
             if let Some(path) = open {
                 let label = path.display().to_string();
-                self.load_files_from(target, kind, slot, path, label);
+                self.load_files_from(target, kind, path, label);
             }
         });
         let status = (!self.files_state(target).source_label.is_empty()).then(|| {
@@ -169,8 +165,8 @@ impl App {
         // extends the previous search rescans only the
         // previous result. Caches live on the index state,
         // keyed by this list's search/type text.
-        let search = self.list_state(kind, slot).search.clone();
-        let type_filter = self.list_state(kind, slot).type_filter.clone();
+        let search = self.browser.kinds[kind].list.search.clone();
+        let type_filter = self.browser.kinds[kind].list.type_filter.clone();
         {
             let state = self.files_state_mut(target);
             if state
@@ -222,7 +218,7 @@ impl App {
         }
 
         let list_height = self.browser_list_height();
-        let pointed = self.list_state(kind, slot).pointed.clone();
+        let pointed = self.browser.kinds[kind].list.pointed.clone();
         let loaded = self.index_load_state(target, &pointed).is_loaded();
         let loading = self.files_state(target).load_gate.is_loading() || self.busy.is_some();
         let loading_label = self.t("ui_loading");
@@ -236,7 +232,7 @@ impl App {
                     FilesTarget::Textures => &self.textures,
                 };
                 let entries = &state.entries;
-                let selected = self.selected_index(kind, slot);
+                let selected = self.selected_index(kind);
                 let indices: &[usize] = state
                     .filter_cache
                     .as_ref()
@@ -297,17 +293,17 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if loaded {
-                    self.file_detail(ui, list_height, target, kind, slot, textures);
+                    self.file_detail(ui, list_height, target, kind, textures);
                 } else {
                     muted_label(ui, "Select a file to preview it.");
                 }
             });
         });
         if load_clicked {
-            self.load_files_source(target, kind, slot, &pointed);
+            self.load_files_source(target, kind, &pointed);
         }
         if let Some(idx) = select {
-            self.open_file(target, kind, slot, idx);
+            self.open_file(target, kind, idx);
         }
     }
 
@@ -317,10 +313,9 @@ impl App {
         height: f32,
         target: FilesTarget,
         kind: BrowserKind,
-        slot: ListSlot,
         textures: bool,
     ) {
-        let Some(selected) = self.selected_index(kind, slot) else {
+        let Some(selected) = self.selected_index(kind) else {
             muted_label(ui, "Select a file to preview it.");
             return;
         };
@@ -349,18 +344,6 @@ impl App {
         // cannot discard edits.)
         let _ = self.ensure_file_detail(target, &entry, false);
         self.file_detail_entry(ui, height, target, textures, &entry);
-    }
-
-    /// Generic detail for a kind entry (the old Generic
-    /// view, kept until the toggle is deleted): header,
-    /// actions and raw body for the selected file.
-    pub(super) fn generic_detail_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        height: f32,
-        entry: &IndexedFile,
-    ) {
-        self.file_detail_entry(ui, height, FilesTarget::Shared, false, entry);
     }
 
     /// Raw-file section for a kind detail: file actions,
@@ -648,12 +631,7 @@ impl App {
                 .detail_entry
                 .as_ref()
                 .is_some_and(|d| d.same_location(entry));
-        // The old Generic view is this same detail with
-        // the raw body already open (until the toggle is
-        // deleted); every other detail collapses it.
-        if self.browser.view == crate::app::BrowserView::Generic
-            || self.raw_header_ui(ui, kind, raw_dirty)
-        {
+        if self.raw_header_ui(ui, kind, raw_dirty) {
             if self.ensure_file_detail(target, entry, false) {
                 // Split DDS: list the set parts above the
                 // hex of the selected part; clone/extract
@@ -687,7 +665,7 @@ impl App {
     /// Summaries derive from the loaded detail each frame,
     /// so raw XML edits update them live.
     fn typed_preview_ui(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
-        let Some(kind) = super::browser::specific_kind_for(&entry.inner) else {
+        let Some(kind) = super::browser::editor_kind_for(&entry.inner) else {
             return;
         };
         match kind {
@@ -802,13 +780,13 @@ impl App {
             {
                 action = Some(FileAction::CopyXml);
             }
-            if let Some(kind) = super::browser::specific_kind_for(&entry.inner)
+            if let Some(kind) = super::browser::editor_kind_for(&entry.inner)
                 && kind != self.browser.kind
                 && ui
                     .button(format!("Open in {} editor", self.t(kind.title_key())))
                     .clicked()
             {
-                action = Some(FileAction::OpenSpecific);
+                action = Some(FileAction::OpenEditor);
             }
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(entry.inner.clone());
@@ -858,7 +836,7 @@ impl App {
         action: Option<&FileAction>,
     ) {
         match action {
-            Some(FileAction::OpenSpecific) => self.open_specific(entry),
+            Some(FileAction::OpenEditor) => self.open_in_editor(entry),
             Some(FileAction::Save) => self.save_file_xml_entry(target, entry),
             Some(FileAction::SaveAs) => self.save_file_xml_as_entry(target, entry),
             Some(FileAction::CopyXml) => {
@@ -1138,12 +1116,11 @@ impl App {
         &mut self,
         target: FilesTarget,
         kind: BrowserKind,
-        slot: ListSlot,
         source: &PageSource,
     ) {
-        self.list_state_mut(kind, slot).pending_source = Some(source.clone());
+        self.browser.kinds[kind].list.pending_source = Some(source.clone());
         if let Some((path, label)) = self.resolve_load_source(source) {
-            self.load_files_from(target, kind, slot, path, label);
+            self.load_files_from(target, kind, path, label);
         }
     }
 
@@ -1151,14 +1128,13 @@ impl App {
         &mut self,
         target: FilesTarget,
         kind: BrowserKind,
-        slot: ListSlot,
         path: PathBuf,
         label: String,
     ) {
         let dirty = self.files_state(target).dirty();
         let discard_confirmed = self.discard_confirmed;
         {
-            let list = self.list_state_mut(kind, slot);
+            let list = &mut self.browser.kinds[kind].list;
             super::take_pending_source(
                 &mut list.pending_source,
                 &mut list.pointed,
@@ -1168,14 +1144,14 @@ impl App {
         };
         if dirty && !self.discard_confirmed {
             self.confirm_discard(crate::app::PendingDiscard::LoadFiles(
-                path, label, target, kind, slot,
+                path, label, target, kind,
             ));
             return;
         }
         // loaded_source is set when the result lands (payload
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
-        let source = self.list_state(kind, slot).pointed.clone();
+        let source = self.browser.kinds[kind].list.pointed.clone();
         // Fingerprint of the confirmed-discarded dirty state:
         // dirty flags stay set until the load lands and
         // matches, so a refused/failed spawn loses nothing.
@@ -1218,13 +1194,7 @@ impl App {
     /// thread (placeholder + spinner meanwhile, stale results
     /// dropped), never on the click frame. Dirty XML asks
     /// before being discarded.
-    pub fn open_file(
-        &mut self,
-        target: FilesTarget,
-        kind: BrowserKind,
-        slot: ListSlot,
-        index: usize,
-    ) {
+    pub fn open_file(&mut self, target: FilesTarget, kind: BrowserKind, index: usize) {
         if self.files_state(target).dirty() && !self.discard_confirmed {
             let (source, inner) = self
                 .files_state(target)
@@ -1233,14 +1203,14 @@ impl App {
                 .map(|entry| (entry.source.to_string(), entry.inner.clone()))
                 .unwrap_or_default();
             self.confirm_discard(crate::app::PendingDiscard::OpenFile(
-                index, target, kind, slot, source, inner,
+                index, target, kind, source, inner,
             ));
             return;
         }
         let Some(entry) = self.files_state(target).entries.get(index).cloned() else {
             return;
         };
-        self.list_state_mut(kind, slot).set_selection(
+        self.browser.kinds[kind].list.set_selection(
             crate::app::SelectionId::file(&entry.inner, &entry.source),
             index,
         );
@@ -1345,7 +1315,7 @@ impl App {
     /// Never loads an unloaded kind.
     fn after_raw_save(&mut self, entry: &IndexedFile) {
         self.invalidate_previews();
-        match super::browser::specific_kind_for(&entry.inner) {
+        match super::browser::editor_kind_for(&entry.inner) {
             Some(BrowserKind::Materials)
                 if !self.materials.dirty
                     && self.materials.loaded_source.is_some()
@@ -1875,7 +1845,7 @@ fn xml_summary_lines(kind: BrowserKind, root: &XmlNode) -> Vec<String> {
 }
 
 enum FileAction {
-    OpenSpecific,
+    OpenEditor,
     Save,
     SaveAs,
     CopyXml,

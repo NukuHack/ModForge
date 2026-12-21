@@ -3,8 +3,8 @@
 use super::{
     combo_value, kind_controls, kind_status_line, language_selector, list_column, list_column_ui,
     list_selectable_font, list_width, load_prompt, loading_prompt, muted_label, related_row,
-    related_section, search_field, vscroll_min, App, BrowserKind, BrowserView, LangTypeFilter,
-    ModItem, Page, LANG_ATTR_HINTS, MUTED,
+    related_section, search_field, vscroll_min, App, BrowserKind, LangTypeFilter, ModItem, Page,
+    LANG_ATTR_HINTS, MUTED,
 };
 
 impl App {
@@ -180,7 +180,7 @@ impl App {
                                     // Items kind (no navigate
                                     // toast / source change).
                                     self.page = Page::Browser;
-                                    self.set_browser(BrowserKind::Items, BrowserView::Specific);
+                                    self.set_browser(BrowserKind::Items);
                                     self.select_item_from(source, item);
                                 }
                             }

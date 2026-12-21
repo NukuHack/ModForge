@@ -398,13 +398,13 @@ impl App {
                     Some(PendingDiscard::LoadMaterials(path, label)) => {
                         self.load_materials_from(path, label);
                     }
-                    Some(PendingDiscard::LoadFiles(path, label, target, kind, slot)) => {
-                        self.load_files_from(target, kind, slot, path, label);
+                    Some(PendingDiscard::LoadFiles(path, label, target, kind)) => {
+                        self.load_files_from(target, kind, path, label);
                     }
                     Some(PendingDiscard::LoadAdb(path, label)) => {
                         self.load_adb_from(path, label);
                     }
-                    Some(PendingDiscard::OpenFile(index, target, kind, slot, source, inner)) => {
+                    Some(PendingDiscard::OpenFile(index, target, kind, source, inner)) => {
                         if self
                             .files_state(target)
                             .entries
@@ -413,7 +413,7 @@ impl App {
                                 entry.source.as_ref() == source && entry.inner == inner
                             })
                         {
-                            self.open_file(target, kind, slot, index);
+                            self.open_file(target, kind, index);
                         } else {
                             self.error(format!("file list changed; {inner} not opened"));
                         }

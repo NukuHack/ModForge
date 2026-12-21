@@ -4,8 +4,8 @@ use super::{
     combo_value, ensure_filtered, entity_form, kind_controls, kind_status_line, kind_warning_line,
     list_column, list_column_ui, list_selectable, list_width, load_prompt, loading_prompt,
     mod_folder, muted_label, muted_small, primary_button, search_field, truncate_ellipsis,
-    vscroll_min, warning_line, App, BrowserKind, JobMsg, ListSlot, PageSource, PathBuf,
-    ScriptsAfterLoad, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
+    vscroll_min, warning_line, App, BrowserKind, JobMsg, PageSource, PathBuf, ScriptsAfterLoad,
+    ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT, WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -36,7 +36,7 @@ pub(super) fn collect_scripts_payload(
 }
 
 impl App {
-    pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui, generic: bool) {
+    pub(super) fn scripts_page(&mut self, ui: &mut egui::Ui) {
         if !self.scripts_source_chosen() {
             self.set_scripts_pointed(PageSource::from_mod_index(self.edit_mod));
         }
@@ -114,13 +114,9 @@ impl App {
         }
         let mod_id = std::mem::take(&mut self.scripts.mod_id);
         if self.scripts_tab() == ScriptsTab::Entities {
-            let status = if generic {
-                "Generic .ent XML view lives in the Files kind for now; this tab keeps the entity form."
-            } else {
-                "Entity classes: Data/Entities/<Name>.ent points at a Lua class script. Names and script paths can be made up."
-            };
+            let status = "Entity classes: Data/Entities/<Name>.ent points at a Lua class script. Names and script paths can be made up.";
             kind_status_line(ui, Some((status, MUTED)));
-            self.entities_section(ui, &mod_id, generic);
+            self.entities_section(ui, &mod_id);
             self.scripts.mod_id = mod_id;
             return;
         }
@@ -201,7 +197,7 @@ impl App {
                             } else {
                                 ""
                             };
-                            let selected = self.selected_index(BrowserKind::Scripts, ListSlot::List) == Some(i);
+                            let selected = self.selected_index(BrowserKind::Scripts) == Some(i);
                             let full = format!("{}{tag}", script.inner);
                             if list_selectable(ui, selected, &full, list_width)
                                 .on_hover_text(full.clone())
@@ -216,7 +212,7 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if let Some(selected) = self.selected_index(BrowserKind::Scripts, ListSlot::List)
+                if let Some(selected) = self.selected_index(BrowserKind::Scripts)
                     && let Some(script) = self.scripts.scripts.get(selected)
                 {
                     let full = format!(
@@ -245,7 +241,7 @@ impl App {
                 // Clickable LoadScript relations: present
                 // targets open that script; missing ones are
                 // muted with the reason (also listed above).
-                if let Some(selected) = self.selected_index(BrowserKind::Scripts, ListSlot::List) {
+                if let Some(selected) = self.selected_index(BrowserKind::Scripts) {
                     use std::hash::{Hash as _, Hasher as _};
                     let mut hasher = std::collections::hash_map::DefaultHasher::new();
                     self.scripts.text.hash(&mut hasher);
@@ -299,88 +295,57 @@ impl App {
                         });
                     }
                 }
-                if generic {
-                    // Same list/selection; only the right side
-                    // is the generic file view of this script.
-                    match self.selected_index(BrowserKind::Scripts, ListSlot::List).and_then(|i| self.scripts.scripts.get(i))
-                    {
-                        Some(script) => {
-                            let size = script
-                                .loose
-                                .as_ref()
-                                .and_then(|path| std::fs::metadata(path).ok())
-                                .map_or(self.scripts.text.len() as u64, |m| m.len());
-                            let source = script
-                                .pak
-                                .as_ref()
-                                .and_then(|path| path.file_name())
-                                .map_or_else(String::new, |n| {
-                                    n.to_string_lossy().into_owned()
-                                });
-                            let file = modforge_core::files::IndexedFile::from_parts(
-                                script.pak.clone(),
-                                source,
-                                script.inner.clone(),
-                                size,
-                                script.loose.clone(),
-                            );
-                            let height = self.browser_list_height();
-                            self.generic_detail_ui(ui, height, &file);
-                        }
-                        None => muted_label(ui, "Select a script to inspect it."),
-                    }
-                } else {
-                    self.scripts_editor(ui);
-                    for problem in self.scripts_syntax_problems() {
-                        ui.colored_label(DANGER, problem);
-                    }
-                    if self.scripts.saved_text.contains("\r\n")
-                        || self.scripts.saved_text.starts_with('\u{feff}')
-                    {
-                        muted_small(
+                self.scripts_editor(ui);
+                for problem in self.scripts_syntax_problems() {
+                    ui.colored_label(DANGER, problem);
+                }
+                if self.scripts.saved_text.contains("\r\n")
+                    || self.scripts.saved_text.starts_with('\u{feff}')
+                {
+                    muted_small(
+                        ui,
+                        "BOM/CRLF preserved byte-exact while unedited; \
+                         editing may normalize line endings.",
+                    );
+                }
+                ui.horizontal(|ui| {
+                    if is_base {
+                        muted_label(
                             ui,
-                            "BOM/CRLF preserved byte-exact while unedited; \
-                             editing may normalize line endings.",
+                            "Base game scripts are read-only — copy one into a mod to change it",
                         );
+                    } else if primary_button(ui, "Save").clicked() {
+                        self.scripts_save(&mod_id);
                     }
-                    ui.horizontal(|ui| {
-                        if is_base {
-                            muted_label(
-                                ui,
-                                "Base game scripts are read-only — copy one into a mod to change it",
-                            );
-                        } else if primary_button(ui, "Save").clicked() {
-                            self.scripts_save(&mod_id);
-                        }
-                    });
-                    // Raw section: hex only — the editor
-                    // above is the text view, a second copy
-                    // of the buffer would only diverge.
-                    // Clone/extract/copy path live here.
-                    if let Some(script) = self
-                        .selected_index(BrowserKind::Scripts, ListSlot::List)
-                        .and_then(|i| self.scripts.scripts.get(i))
-                    {
-                        let size = script
-                            .loose
-                            .as_ref()
-                            .and_then(|path| std::fs::metadata(path).ok())
-                            .map_or(self.scripts.text.len() as u64, |m| m.len());
-                        let source = script
-                            .pak
-                            .as_ref()
-                            .and_then(|path| path.file_name())
-                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                        let file = modforge_core::files::IndexedFile::from_parts(
-                            script.pak.clone(),
-                            source,
-                            script.inner.clone(),
-                            size,
-                            script.loose.clone(),
-                        );
-                        let height = self.browser_list_height();
-                        let typed_dirty = self.scripts.dirty;
-                        self.raw_section_ui(
+                });
+                // Raw section: hex only — the editor
+                // above is the text view, a second copy
+                // of the buffer would only diverge.
+                // Clone/extract/copy path live here.
+                if let Some(script) = self
+                    .selected_index(BrowserKind::Scripts)
+                    .and_then(|i| self.scripts.scripts.get(i))
+                {
+                    let size = script
+                        .loose
+                        .as_ref()
+                        .and_then(|path| std::fs::metadata(path).ok())
+                        .map_or(self.scripts.text.len() as u64, |m| m.len());
+                    let source = script
+                        .pak
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    let file = modforge_core::files::IndexedFile::from_parts(
+                        script.pak.clone(),
+                        source,
+                        script.inner.clone(),
+                        size,
+                        script.loose.clone(),
+                    );
+                    let height = self.browser_list_height();
+                    let typed_dirty = self.scripts.dirty;
+                    self.raw_section_ui(
  ui,
  super::RawSection {
  kind: BrowserKind::Scripts,
@@ -391,7 +356,6 @@ impl App {
  },
  &file,
  );
-                    }
                 }
             });
         });
@@ -500,7 +464,7 @@ impl App {
         let editor_id = (
             "script_editor",
             self.scripts.mod_id.clone(),
-            self.selected_index(BrowserKind::Scripts, ListSlot::List)
+            self.selected_index(BrowserKind::Scripts)
                 .and_then(|i| self.scripts.scripts.get(i))
                 .map(|s| s.inner.clone())
                 .unwrap_or_default(),
@@ -632,7 +596,7 @@ impl App {
     /// A script path that does not exist yet is a warning with a
     /// "Create script" button, never a rejection — the .ent can be
     /// made first and the Lua second, with made-up names throughout.
-    pub(super) fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str, generic: bool) {
+    pub(super) fn entities_section(&mut self, ui: &mut egui::Ui, mod_id: &str) {
         use modforge_core::entities::{default_script_path, normalize_script_path};
         // Entities belong to loaded_source: after a selector
         // switch the previous mod's entities must not render
@@ -709,7 +673,6 @@ impl App {
         let detail_offset = list_width(ui);
         // Generic/entity note is the status line in
         // scripts_page (same position as every kind).
-        let _ = generic;
         // Take the list instead of cloning every entity per frame;
         // restored at the end. Known-script set is reload-cached and
         // borrowed plainly via disjoint field borrows below.
@@ -1285,7 +1248,7 @@ impl App {
         };
         if after.is_none()
             && prior_script.is_some()
-            && let Some(index) = self.selected_index(BrowserKind::Scripts, ListSlot::List)
+            && let Some(index) = self.selected_index(BrowserKind::Scripts)
         {
             // Reopen so editor text matches preserved selection.
             self.scripts.dirty = false;
@@ -1428,7 +1391,7 @@ impl App {
             Err(e) => {
                 // Keep no stale text under a new selection: Save
                 // would write the previous script over this file.
-                self.clear_kind_selection(BrowserKind::Scripts, ListSlot::List);
+                self.clear_kind_selection(BrowserKind::Scripts);
                 self.scripts.text.clear();
                 self.scripts.saved_text.clear();
                 self.scripts.dirty = false;
@@ -1495,7 +1458,7 @@ impl App {
             self.warn("Load this source before saving".to_owned());
             return;
         }
-        let Some(selected) = self.selected_index(BrowserKind::Scripts, ListSlot::List) else {
+        let Some(selected) = self.selected_index(BrowserKind::Scripts) else {
             return;
         };
         let Some(script) = self.scripts.scripts.get(selected) else {

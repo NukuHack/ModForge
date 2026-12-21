@@ -3,7 +3,7 @@
 use super::{
     author_name_problem, card, game_dir_problems, grid_row, language_selector, muted_label,
     page_header, path_pick_button, pick_folder, primary_button, wide_text, App, BrowserKind,
-    ConfirmAction, FilesTarget, JobMsg, ListSlot, PageSource, PathPick, UnloadTarget, MUTED,
+    ConfirmAction, FilesTarget, JobMsg, PageSource, PathPick, UnloadTarget, MUTED,
 };
 
 /// Browser-kind autoload toggles (JSON keys): settings save
@@ -192,7 +192,7 @@ impl App {
                          Some("Collect .mtl materials from the game Data folder when ModForge starts, so the Browser Materials kind is ready. Works even when Load game data at startup is off."),
                          |c| &mut c.load_materials, LoadNow::Materials),
                         ("", std::borrow::Cow::Borrowed("Load files at startup"),
-                         Some("Index every file in the game Data paks when ModForge starts, so the Browser Files kind (and every Generic view) is ready. Works even when Load game data at startup is off."),
+                         Some("Index every file in the game Data paks when ModForge starts, so the Browser Files kind (and every raw file section) is ready. Works even when Load game data at startup is off."),
                          |c| &mut c.load_files, LoadNow::Files),
                         ("", std::borrow::Cow::Borrowed("Load adb at startup"),
                          Some("Collect .adb animation databases from the game Data folder when ModForge starts, so the Browser ADB kind is ready. Works even when Load game data at startup is off."),
@@ -241,12 +241,7 @@ impl App {
             }
             Some(LoadAction::Load(LoadNow::Files)) => {
                 let source = self.browser.kinds[BrowserKind::Files].list.pointed.clone();
-                self.load_files_source(
-                    FilesTarget::Shared,
-                    BrowserKind::Files,
-                    ListSlot::List,
-                    &source,
-                );
+                self.load_files_source(FilesTarget::Shared, BrowserKind::Files, &source);
             }
             Some(LoadAction::Load(LoadNow::Adb)) => {
                 let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
@@ -274,12 +269,7 @@ impl App {
                     .list
                     .pointed
                     .clone();
-                self.load_files_source(
-                    FilesTarget::Textures,
-                    BrowserKind::Textures,
-                    ListSlot::List,
-                    &source,
-                );
+                self.load_files_source(FilesTarget::Textures, BrowserKind::Textures, &source);
             }
             Some(LoadAction::Unload(kind)) => self.unload_kind(match kind {
                 LoadNow::GameData => UnloadTarget::Game,
@@ -452,14 +442,11 @@ impl App {
                     .pointed
                     .mod_index()
                     .is_some();
-                for (kind, state) in self.browser.kinds.iter_mut() {
-                    for list in [&mut state.list, &mut state.generic] {
-                        if list.pointed.mod_index().is_some() {
-                            list.pointed = PageSource::BaseGame;
-                            list.clear_selection();
-                        }
+                for (_, state) in self.browser.kinds.iter_mut() {
+                    if state.list.pointed.mod_index().is_some() {
+                        state.list.pointed = PageSource::BaseGame;
+                        state.list.clear_selection();
                     }
-                    let _ = kind;
                 }
                 // Snapshots whose selection was cleared above.
                 for kind in [BrowserKind::Items, BrowserKind::Storm] {
@@ -494,7 +481,7 @@ impl App {
                 }
                 self.materials.load_gate.invalidate();
                 self.materials.entries.clear();
-                self.clear_kind_selection(BrowserKind::Materials, ListSlot::List);
+                self.clear_kind_selection(BrowserKind::Materials);
                 self.materials.loaded_source = None;
                 self.materials.filter_cache = None;
                 self.materials.source_label.clear();
@@ -506,7 +493,7 @@ impl App {
                 }
                 self.adb.load_gate.invalidate();
                 self.adb.entries.clear();
-                self.clear_kind_selection(BrowserKind::Adb, ListSlot::List);
+                self.clear_kind_selection(BrowserKind::Adb);
                 self.adb.loaded_source = None;
                 self.adb.filter_cache = None;
                 self.adb.source_label.clear();
@@ -515,7 +502,7 @@ impl App {
                 self.audio.load_gate.invalidate();
                 self.stop_audio();
                 self.audio.entries.clear();
-                self.clear_kind_selection(BrowserKind::Audio, ListSlot::List);
+                self.clear_kind_selection(BrowserKind::Audio);
                 self.audio.loaded_source = None;
                 self.audio.filter_cache = None;
                 self.audio.source_label.clear();
@@ -541,7 +528,7 @@ impl App {
                 state.filter_cache = None;
                 state.type_cache = None;
                 state.source_label.clear();
-                self.clear_kind_selection(kind, ListSlot::List);
+                self.clear_kind_selection(kind);
                 if kind == BrowserKind::Textures {
                     self.browser.texture_preview = None;
                     self.browser.texture_pending = None;
@@ -561,7 +548,7 @@ impl App {
                 self.scripts.entities_loaded = false;
                 self.set_entity_selection(None);
                 self.scripts.filtered_cache = None;
-                self.clear_kind_selection(BrowserKind::Scripts, ListSlot::List);
+                self.clear_kind_selection(BrowserKind::Scripts);
                 self.scripts.text.clear();
                 self.scripts.saved_text.clear();
                 self.scripts.loaded_source = None;

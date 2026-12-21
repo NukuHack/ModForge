@@ -1,20 +1,18 @@
 //! Unified Browser page: one sidebar entry over the Files,
 //! Items, Storm, Localization, Textures, Audio, Materials,
-//! ADB and Scripts kinds. The Specific view embeds the kind's
-//! own page body unchanged; the Generic view is the Files page
-//! with a type-filter preset for the kind, giving every kind
-//! the XML tree editor / text / hex paging / clone / extract /
-//! save / save-as / copy path. Switching kind or view only
-//! moves filter presets — loaded data and dirty edits persist
-//! in their own state, and nothing loads by itself (each
-//! body's Load button stays the deliberate trigger). The KCD
-//! Texture Exporter/Importer page stays separate; Textures
-//! here is browse/preview/clone/convert-to-PNG.
+//! ADB and Scripts kinds. One list per kind, one detail pane
+//! per selected row: the kind's typed section plus a
+//! collapsible raw file section (XML tree editor / text /
+//! hex paging / clone / extract / save / save-as / copy
+//! path; row kinds show the containing file read-only until
+//! the row-anchor phase). No view mode. Switching kinds only
+//! changes which state is shown — loaded data and dirty
+//! edits persist in their own state, and nothing loads by
+//! itself (each body's Load button stays the deliberate
+//! trigger). The KCD Texture Exporter/Importer page stays
+//! separate; Textures here is browse/preview/clone/PNG.
 
-use super::{
-    page_header_with_action, App, BrowserKind, BrowserView, FilesTarget, ListSlot, ACCENT, SURFACE,
-    TEXT, TITLEBAR,
-};
+use super::{page_header_with_action, App, BrowserKind, FilesTarget};
 
 impl App {
     /// Navigate a clickable relation to its Browser kind.
@@ -28,7 +26,7 @@ impl App {
         let origin = super::PageSource::from_mod_index(self.item_source());
         match link {
             AttrLink::Item(id) => {
-                self.set_browser(BrowserKind::Items, BrowserView::Specific);
+                self.set_browser(BrowserKind::Items);
                 id.clone_into(&mut self.browser.kinds[BrowserKind::Items].list.search);
                 self.filter_cache = None;
                 if let Some((source, item)) = self.item_by_id(id) {
@@ -41,10 +39,10 @@ impl App {
                 key.clone_into(&mut self.browser.kinds[BrowserKind::Localization].list.search);
                 self.set_lang_selected(None);
                 self.lang_filtered = None;
-                self.set_browser(BrowserKind::Localization, BrowserView::Specific);
+                self.set_browser(BrowserKind::Localization);
             }
             AttrLink::Texture(icon) => {
-                self.set_browser(BrowserKind::Textures, BrowserView::Specific);
+                self.set_browser(BrowserKind::Textures);
                 {
                     let list = &mut self.browser.kinds[BrowserKind::Textures].list;
                     list.pointed = origin;
@@ -64,17 +62,12 @@ impl App {
                             modforge_core::util::contains_ignore_case(&e.inner, stem)
                         });
                     if let Some(idx) = found {
-                        self.open_file(
-                            FilesTarget::Textures,
-                            BrowserKind::Textures,
-                            ListSlot::List,
-                            idx,
-                        );
+                        self.open_file(FilesTarget::Textures, BrowserKind::Textures, idx);
                     }
                 }
             }
             AttrLink::File(path) => {
-                self.set_browser(BrowserKind::Files, BrowserView::Generic);
+                self.set_browser(BrowserKind::Files);
                 {
                     let list = &mut self.browser.kinds[BrowserKind::Files].list;
                     list.pointed = origin;
@@ -92,17 +85,12 @@ impl App {
                         )
                     });
                     if let Some(idx) = found {
-                        self.open_file(
-                            FilesTarget::Shared,
-                            BrowserKind::Files,
-                            ListSlot::List,
-                            idx,
-                        );
+                        self.open_file(FilesTarget::Shared, BrowserKind::Files, idx);
                     }
                 }
             }
             AttrLink::Audio(name) => {
-                self.set_browser(BrowserKind::Audio, BrowserView::Specific);
+                self.set_browser(BrowserKind::Audio);
                 {
                     let list = &mut self.browser.kinds[BrowserKind::Audio].list;
                     list.pointed = origin;
@@ -121,13 +109,13 @@ impl App {
                 }
             }
             AttrLink::Script(name) => {
-                self.set_browser(BrowserKind::Scripts, BrowserView::Specific);
+                self.set_browser(BrowserKind::Scripts);
                 basename(name)
                     .clone_into(&mut self.browser.kinds[BrowserKind::Scripts].list.search);
                 self.set_scripts_pointed(origin);
             }
             AttrLink::Material(path) => {
-                self.set_browser(BrowserKind::Materials, BrowserView::Specific);
+                self.set_browser(BrowserKind::Materials);
                 {
                     let list = &mut self.browser.kinds[BrowserKind::Materials].list;
                     list.pointed = origin;
@@ -145,7 +133,7 @@ impl App {
                 }
             }
             AttrLink::Adb(name) => {
-                self.set_browser(BrowserKind::Adb, BrowserView::Specific);
+                self.set_browser(BrowserKind::Adb);
                 {
                     let list = &mut self.browser.kinds[BrowserKind::Adb].list;
                     list.pointed = origin;
@@ -173,19 +161,19 @@ impl App {
         self.browser.current().list.pointed.clone()
     }
 
-    /// Jump from a Files row to its Specific editor: same
+    /// Jump from a Files row to its typed editor: same
     /// source, search preset to the file, selected when the
     /// kind is loaded — otherwise that kind loads now (the
     /// click is the deliberate trigger) and the selection
     /// lands with it via `pending_jump`.
-    pub(super) fn open_specific(&mut self, entry: &modforge_core::files::IndexedFile) {
-        let Some(kind) = specific_kind_for(&entry.inner) else {
+    pub(super) fn open_in_editor(&mut self, entry: &modforge_core::files::IndexedFile) {
+        let Some(kind) = editor_kind_for(&entry.inner) else {
             return;
         };
         let source = self.current_source();
         let inner = entry.inner.clone();
         let basename = inner.rsplit('/').next().unwrap_or(&inner).to_owned();
-        self.set_browser(kind, BrowserView::Specific);
+        self.set_browser(kind);
         self.page = crate::app::Page::Browser;
         // Selectors/search after the switch: set_browser
         // restores the kind's saved state, presets must win.
@@ -240,12 +228,7 @@ impl App {
         if self.browser.pending_jump.is_some() {
             match kind {
                 BrowserKind::Textures => {
-                    self.load_files_source(
-                        FilesTarget::Textures,
-                        BrowserKind::Textures,
-                        ListSlot::List,
-                        &source,
-                    );
+                    self.load_files_source(FilesTarget::Textures, BrowserKind::Textures, &source);
                 }
                 BrowserKind::Audio => self.load_audio_source(&source),
                 BrowserKind::Materials => self.load_materials_source(&source),
@@ -282,12 +265,7 @@ impl App {
                         .iter()
                         .position(|e| modforge_core::util::eq_ignore_case(&e.inner, &inner))
                     {
-                        self.open_file(
-                            FilesTarget::Textures,
-                            BrowserKind::Textures,
-                            ListSlot::List,
-                            idx,
-                        );
+                        self.open_file(FilesTarget::Textures, BrowserKind::Textures, idx);
                     }
                     true
                 } else {
@@ -420,13 +398,11 @@ impl App {
             } else {
                 super::PageSource::from_mod_index(mod_index)
             };
-            for list in [&mut state.list, &mut state.generic] {
-                list.pointed = pointed.clone();
-                list.pending_source = None;
-                list.search.clear();
-                list.type_filter.clear();
-                list.clear_selection();
-            }
+            state.list.pointed = pointed;
+            state.list.pending_source = None;
+            state.list.search.clear();
+            state.list.type_filter.clear();
+            state.list.clear_selection();
             if kind == BrowserKind::Textures {
                 "dds,dds.*".clone_into(&mut state.list.type_filter);
             }
@@ -558,24 +534,15 @@ impl App {
     pub(super) fn browser_page(&mut self, ui: &mut egui::Ui) {
         self.apply_pending_jump();
         // Scaffold: header row (title, Load all), single-line
-        // note, kind/toggle selector row, then list left /
-        // detail right (the kind body). Bodies do not repeat
-        // the heading; they render controls/status/columns.
+        // note, kind selector row, then list left / detail
+        // right (the kind body). Bodies do not repeat the
+        // heading; they render controls/status/columns.
         let title = format!(
             "{} — {}",
             self.t("ui_browser"),
             self.t(self.browser.kind.title_key())
         );
-        let note = if self.browser.view == BrowserView::Generic
-            && !self.browser.kind.spec().has_raw_section
-        {
-            "Generic file view: XML tree editor, text, hex paging, clone/extract."
-        } else {
-            self.browser.kind.spec().note
-        };
-        // Scaffold header owned here: title + note + Load-all
-        // on the header row; kind bodies render only their
-        // controls row, status line and list/detail columns.
+        let note = self.browser.kind.spec().note;
         let load_all = page_header_with_action(
             ui,
             &title,
@@ -583,8 +550,7 @@ impl App {
             "Load all kinds",
             "Load every Browser kind for the current mod/base game; selectors move there, searches/filters clear",
         );
-        // Kind selector row + big Specific/Generic toggle.
-        let mut switch: Option<(BrowserKind, BrowserView)> = None;
+        let mut switch: Option<BrowserKind> = None;
         ui.horizontal_wrapped(|ui| {
             for kind in BrowserKind::ALL {
                 let label = self.tr(kind.title_key());
@@ -592,71 +558,38 @@ impl App {
                     .selectable_label(self.browser.kind == kind, label.as_ref())
                     .clicked()
                 {
-                    switch = Some((kind, self.browser.view));
-                }
-            }
-            ui.separator();
-            for (view, key) in [
-                (BrowserView::Specific, "ui_browser_specific"),
-                (BrowserView::Generic, "ui_browser_generic"),
-            ] {
-                let selected = self.browser.view == view;
-                let label = self.tr(key);
-                if ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new(label.as_ref())
-                                .size(15.0)
-                                .strong()
-                                .color(if selected { TITLEBAR } else { TEXT }),
-                        )
-                        .fill(if selected { ACCENT } else { SURFACE })
-                        .min_size(egui::vec2(110.0, 30.0)),
-                    )
-                    .clicked()
-                {
-                    switch = Some((self.browser.kind, view));
+                    switch = Some(kind);
                 }
             }
         });
-        if let Some((kind, view)) = switch {
-            self.set_browser(kind, view);
+        if let Some(kind) = switch {
+            self.set_browser(kind);
         }
         if load_all {
             self.load_all_kinds();
         }
         ui.add_space(4.0);
 
-        // Specific/Generic changes only the right side: for
-        // file-backed kinds the kind body renders its own
-        // list either way and swaps just the detail. Items/
-        // Storm/Localization rows are not files, so their
-        // Generic view is the Files list preset to table/lang
-        // XML (containing file), documented in GUIDE.
-        let generic = self.browser.view == BrowserView::Generic;
+        // One list per kind, one detail pane: the kind body
+        // renders its typed section plus the raw section.
         let kind = self.browser.kind;
         match kind {
-            BrowserKind::Textures => {
-                self.files_page(ui, FilesTarget::Textures, kind, ListSlot::List, !generic);
-            }
-            BrowserKind::Audio => self.audio_page(ui, generic),
-            BrowserKind::Materials => self.materials_page(ui, generic),
-            BrowserKind::Adb => self.adb_page(ui, generic),
-            BrowserKind::Scripts => self.scripts_page(ui, generic),
-            BrowserKind::Items | BrowserKind::Storm if !generic => self.items_page(ui),
-            BrowserKind::Localization if !generic => self.lang_page(ui),
-            BrowserKind::Files => {
-                self.files_page(ui, FilesTarget::Shared, kind, ListSlot::List, false);
-            }
-            _ => self.files_page(ui, FilesTarget::Shared, kind, ListSlot::Generic, false),
+            BrowserKind::Files => self.files_page(ui, FilesTarget::Shared, kind, false),
+            BrowserKind::Textures => self.files_page(ui, FilesTarget::Textures, kind, true),
+            BrowserKind::Items | BrowserKind::Storm => self.items_page(ui),
+            BrowserKind::Localization => self.lang_page(ui),
+            BrowserKind::Audio => self.audio_page(ui),
+            BrowserKind::Materials => self.materials_page(ui),
+            BrowserKind::Adb => self.adb_page(ui),
+            BrowserKind::Scripts => self.scripts_page(ui),
         }
     }
 }
 
-/// Which Specific editor a file belongs to, by extension and
-/// (for XML) location. `None` = Generic Files view is its
-/// editor already.
-pub(super) fn specific_kind_for(inner: &str) -> Option<BrowserKind> {
+/// Which typed editor a file belongs to, by extension and
+/// (for XML) location. `None` = the Files detail (preview +
+/// raw section) is its editor already.
+pub(super) fn editor_kind_for(inner: &str) -> Option<BrowserKind> {
     let lower = inner.replace('\\', "/").to_lowercase();
     if modforge_core::files::split_dds_base(&lower).is_some() {
         return Some(BrowserKind::Textures);
@@ -678,10 +611,10 @@ pub(super) fn specific_kind_for(inner: &str) -> Option<BrowserKind> {
 
 #[cfg(test)]
 mod tests {
-    use super::{specific_kind_for, BrowserKind, BrowserView};
+    use super::{editor_kind_for, BrowserKind};
 
     #[test]
-    fn specific_kind_classification() {
+    fn editor_kind_classification() {
         let cases = [
             ("Libs/UI/Textures/Icons/x.dds", Some(BrowserKind::Textures)),
             ("a/b.dds.1", Some(BrowserKind::Textures)),
@@ -700,30 +633,23 @@ mod tests {
             ("readme.txt", None),
         ];
         for (path, want) in cases {
-            assert_eq!(specific_kind_for(path), want, "{path}");
+            assert_eq!(editor_kind_for(path), want, "{path}");
         }
     }
     #[test]
-    fn ctrl_f_targets_the_list_actually_shown() {
-        // File-backed kinds keep their own list in Generic;
-        // row kinds land in the Files list there.
-        for (kind, specific, generic) in [
-            (BrowserKind::Files, "files_search", "files_search"),
-            (BrowserKind::Items, "item_search", "files_search"),
-            (BrowserKind::Storm, "item_search", "files_search"),
-            (BrowserKind::Localization, "lang_search", "files_search"),
-            (BrowserKind::Textures, "files_search", "files_search"),
-            (BrowserKind::Audio, "audio_search", "audio_search"),
-            (
-                BrowserKind::Materials,
-                "materials_search",
-                "materials_search",
-            ),
-            (BrowserKind::Adb, "adb_search", "adb_search"),
-            (BrowserKind::Scripts, "scripts_search", "scripts_search"),
+    fn ctrl_f_targets_each_kinds_own_list() {
+        for (kind, search_id) in [
+            (BrowserKind::Files, "files_search"),
+            (BrowserKind::Items, "item_search"),
+            (BrowserKind::Storm, "item_search"),
+            (BrowserKind::Localization, "lang_search"),
+            (BrowserKind::Textures, "files_search"),
+            (BrowserKind::Audio, "audio_search"),
+            (BrowserKind::Materials, "materials_search"),
+            (BrowserKind::Adb, "adb_search"),
+            (BrowserKind::Scripts, "scripts_search"),
         ] {
-            assert_eq!(kind.search_id(BrowserView::Specific), specific, "{kind:?}");
-            assert_eq!(kind.search_id(BrowserView::Generic), generic, "{kind:?}");
+            assert_eq!(kind.search_id(), search_id, "{kind:?}");
         }
     }
 }

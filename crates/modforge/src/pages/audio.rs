@@ -8,13 +8,12 @@
 use super::{
     ensure_filtered, kind_controls, kind_status_line, list_column, list_column_ui, list_selectable,
     load_prompt, loading_prompt, mod_folder, muted_label, muted_small, pick_folder, vscroll_min,
-    App, BrowserKind, JobMsg, ListSlot, PageSource, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE,
-    MUTED,
+    App, BrowserKind, JobMsg, PageSource, PathBuf, PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
 };
 use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
 
 impl App {
-    pub(super) fn audio_page(&mut self, ui: &mut egui::Ui, generic: bool) {
+    pub(super) fn audio_page(&mut self, ui: &mut egui::Ui) {
         // Natural end: sink drains, clear playing so the row
         // button returns to the play triangle. Repaint while
         // playing so this is noticed without input.
@@ -110,7 +109,7 @@ impl App {
             // list width (scrollbar stays put).
             list_column_ui(ui, list_width, |ui| {
                 let entries = &self.audio.entries;
-                let selected = self.selected_index(BrowserKind::Audio, ListSlot::List);
+                let selected = self.selected_index(BrowserKind::Audio);
                 let playing = &self.audio.playing;
                 let indices: &[usize] = self
                     .audio
@@ -176,28 +175,8 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if self.kind_load_state(BrowserKind::Audio).is_loaded() {
-                    if generic {
-                        match self
-                            .selected_index(BrowserKind::Audio, ListSlot::List)
-                            .and_then(|i| self.audio.entries.get(i))
-                        {
-                            Some(entry) => {
-                                let file = modforge_core::files::IndexedFile::from_parts(
-                                    entry.pak.clone(),
-                                    entry.source.clone(),
-                                    entry.inner.clone(),
-                                    entry.size,
-                                    entry.loose.clone(),
-                                );
-                                let height = self.browser_list_height();
-                                self.generic_detail_ui(ui, height, &file);
-                            }
-                            None => muted_label(ui, "Select an audio file to inspect it."),
-                        }
-                    } else {
-                        let height = self.browser_list_height();
-                        self.audio_detail(ui, height);
-                    }
+                    let height = self.browser_list_height();
+                    self.audio_detail(ui, height);
                 } else {
                     muted_label(ui, "Select an audio file to inspect it.");
                 }
@@ -223,7 +202,7 @@ impl App {
     }
 
     fn audio_detail(&mut self, ui: &mut egui::Ui, height: f32) {
-        let Some(selected) = self.selected_index(BrowserKind::Audio, ListSlot::List) else {
+        let Some(selected) = self.selected_index(BrowserKind::Audio) else {
             muted_label(ui, "Select an audio file to inspect it.");
             return;
         };
@@ -491,7 +470,7 @@ impl App {
     /// toggles whatever is playing.
     fn space_toggle_audio(&mut self) {
         let selected = self
-            .selected_index(BrowserKind::Audio, ListSlot::List)
+            .selected_index(BrowserKind::Audio)
             .and_then(|i| self.audio.entries.get(i).cloned());
         match selected {
             Some(entry) if self.audio.playing.as_deref() != Some(entry.location().as_str()) => {
@@ -582,7 +561,7 @@ impl App {
             return;
         };
         let Some(entry) = self
-            .selected_index(BrowserKind::Audio, ListSlot::List)
+            .selected_index(BrowserKind::Audio)
             .and_then(|i| self.audio.entries.get(i).cloned())
         else {
             return;
@@ -611,7 +590,7 @@ impl App {
 
     fn extract_selected_audio(&mut self) {
         let Some(entry) = self
-            .selected_index(BrowserKind::Audio, ListSlot::List)
+            .selected_index(BrowserKind::Audio)
             .and_then(|i| self.audio.entries.get(i).cloned())
         else {
             return;

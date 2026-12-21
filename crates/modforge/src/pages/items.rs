@@ -790,7 +790,7 @@ impl App {
                             AttrLink::Item(_) => "Open the referenced item",
                             AttrLink::Localization(_) => "Open in Browser Localization",
                             AttrLink::Texture(_) => "Open in Browser Textures",
-                            AttrLink::File(_) => "Open in Browser Files (generic)",
+                            AttrLink::File(_) => "Open in Browser Files",
                             AttrLink::Audio(_) => "Open in Browser Audio",
                             AttrLink::Script(_) => "Open in Browser Scripts",
                             AttrLink::Material(_) => "Open in Browser Materials",

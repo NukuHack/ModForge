@@ -77,7 +77,7 @@ lifecycle doesn't.
 Parsers are done for almost everything (`--scan-paks
 --audit-unused` on full game data flags only genuinely novel
 shapes); what's left is editing UX per family. Generic XML
-view/edit/clone already works via the Browser Generic view, so
+view/edit/clone already works via the Browser raw file section, so
 bespoke editors must beat that to justify themselves.
 
 | Item | Effort | Gate / done means |
@@ -87,7 +87,7 @@ bespoke editors must beat that to justify themselves.
 | DDS handling hardening + texture replace/compare/cross-links (detail below): browse/preview/clone/convert-to-PNG landed as the Browser Textures kind; replace in place, compare, bulk and back-links remain | M | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
 | Prefab editor; `.cdf` editor | M each | 🖥️ GUI eyeball |
 | BehaviorTree / level-Objects / database-table / Mannequin-companion editors on the generic registry | M each | Only where generic editor is demonstrably painful |
-| Skald quest/dialog graph editor | L | Graph UX is its own project; Browser Generic viewer covers inspection meanwhile |
+| Skald quest/dialog graph editor | L | Graph UX is its own project; Browser raw file section covers inspection meanwhile |
 | More `.xsd`-derived editors + schema validation beyond item.xsd | M | Schema-driven, not hand-written per file |
 | Parse `.gfx` / `.bk2` (binary payloads) | M | Read-only metadata first |
 | Model export MVP: static `.cgf` (+ `.cgfm` companion) → GLB / Open in Blender via an external converter (detail below) | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
@@ -478,7 +478,7 @@ the current path hurts, then a before/after number.
 
 | Item | Effort | Notes |
 |---|---|---|
-| Simplification, big: page list/detail scaffold; CLI/GUI shared conflict/export logic | M–L | Landed since measured 2026-12-17: PageSource + `Custom(PathBuf)` source resolution, `EntryState<T>` twin-state unification, Browser kind collectors in core, shared kind toolbar + list-column scaffold (2026-12-20); Browser detail allocs trimmed same day (single-buffer `XmlNode::summary`, reused XML-tree path buffer, `location_eq` pending checks). Browser rework Phases 0–2 landed 2026-12-21: characterization tests, scaffold extraction, `KindState`/`LoadState`/`SelectionId` unification (no state swapping, one `PageSource`, kind spec table). Remaining: Browser rework Phases 3–7 (eliminate Specific/Generic into typed + raw sections, row-kind raw anchor, navigation funnel incl. Show in Files and not-found reporting, polish, deletion audit) — plan outside repo until then; CLI/GUI shared conflict/export logic; per-kind detail bodies deliberately not forced into one abstraction |
+| Simplification, big: page list/detail scaffold; CLI/GUI shared conflict/export logic | M–L | Landed since measured 2026-12-17: PageSource + `Custom(PathBuf)` source resolution, `EntryState<T>` twin-state unification, Browser kind collectors in core, shared kind toolbar + list-column scaffold (2026-12-20); Browser detail allocs trimmed same day (single-buffer `XmlNode::summary`, reused XML-tree path buffer, `location_eq` pending checks). Browser rework Phases 0–3 landed 2026-12-21: characterization tests, scaffold extraction, `KindState`/`LoadState`/`SelectionId` unification (no state swapping, one `PageSource`, kind spec table), Specific/Generic eliminated into typed + collapsible raw sections with Files typed previews. Remaining: Browser rework Phases 4–7 (row-kind raw anchor into containing XML, navigation funnel incl. Show in Files and not-found reporting, polish, deletion audit) — plan outside repo until then; CLI/GUI shared conflict/export logic; per-kind detail bodies deliberately not forced into one abstraction |
 
 | Item | Effort | Notes |
 |---|---|---|
@@ -590,7 +590,7 @@ per format until zero (or explicitly waived per shape). Fuzz
 round-trip (existing seeded parser fuzz) extended to
 serialize→parse identity. Until a format is perfect, its
 editor detects lossy shapes on load and warns before save
-(stage 1, done for Generic/Materials/ADB/`.ent`/cfg/manifest/export), and
+(stage 1, done for raw XML/Materials/ADB/`.ent`/cfg/manifest/export), and
 unedited clone/extract copies original bytes, never a
 re-serialization.
 
