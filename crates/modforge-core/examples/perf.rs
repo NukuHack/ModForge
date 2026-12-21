@@ -148,4 +148,35 @@ fn main() {
         std::hint::black_box(modforge_core::localization::UiStrings::load_for(hu));
     }
     println!("UiStrings::load_for(hu+en) x200: {:?}", t.elapsed());
+
+    // Merge plan: two 15k-row mods, 3k ids duplicated across
+    // two paths with identical bodies (the duplicate-id pass
+    // used to rescan + retain over all merged items per group).
+    let mut a = ModData::new("a", "a", "", "me", "1.0", "2026");
+    let mut b = ModData::new("b", "b", "", "me", "1.0", "2026");
+    for i in 0..15_000 {
+        a.items.push(ModItem::new(
+            perk,
+            format!("perk_{i:05}"),
+            "Tables.pak:Libs/Tables/rpg/perk.xml",
+        ));
+        let path = if i < 3_000 {
+            "Other.pak:Libs/Tables/rpg/perk.xml"
+        } else {
+            "Tables.pak:Libs/Tables/rpg/perk.xml"
+        };
+        b.items
+            .push(ModItem::new(perk, format!("perk_{i:05}"), path));
+    }
+    let t = Instant::now();
+    let mut dup = 0;
+    for _ in 0..5 {
+        dup = modforge_core::mod_merge::plan(&[&a, &b], "")
+            .stats
+            .duplicate_ids;
+    }
+    println!(
+        "merge plan 2x15k rows, 3k dup ids x5: {:?} ({dup} dup)",
+        t.elapsed()
+    );
 }

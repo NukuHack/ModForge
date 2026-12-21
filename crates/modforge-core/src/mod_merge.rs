@@ -790,18 +790,23 @@ fn run<S: std::hash::BuildHasher>(
     }
 
     // ── items ────────────────────────────────────────────────────────
-    let mut item_order: Vec<(String, String, ItemPath)> = Vec::new();
-    let mut items: HashMap<(String, String, ItemPath), Vec<(usize, usize)>> = HashMap::new();
-    let mut by_id: HashMap<(String, String), Vec<(usize, ItemPath)>> = HashMap::new();
+    // Borrowed keys: cloning class+id strings per row into
+    // both maps was two allocations per item per merge.
+    type ItemKey<'a> = (&'a str, &'a str, ItemPath);
+    let mut item_order: Vec<ItemKey<'_>> = Vec::new();
+    let mut items: crate::util::FastMap<ItemKey<'_>, Vec<(usize, usize)>> =
+        crate::util::FastMap::default();
+    let mut by_id: crate::util::FastMap<(&str, &str), Vec<(usize, ItemPath)>> =
+        crate::util::FastMap::default();
     for (mi, m) in mods.iter().enumerate() {
         for (ii, item) in m.items.iter().enumerate() {
-            let key = (item.entry.class.to_owned(), item.id.clone(), item.path);
+            let key = (item.entry.class, item.id.as_str(), item.path);
             if !items.contains_key(&key) {
-                item_order.push(key.clone());
+                item_order.push(key);
             }
             items.entry(key).or_default().push((mi, ii));
             by_id
-                .entry((item.entry.class.to_owned(), item.id.clone()))
+                .entry((item.entry.class, item.id.as_str()))
                 .or_default()
                 .push((mi, item.path));
         }
@@ -865,7 +870,7 @@ fn run<S: std::hash::BuildHasher>(
             push_rows(out, &mut r.stats, *m, rows);
             continue;
         }
-        let ikey = item_key(&key.0, &key.1, &key.2);
+        let ikey = item_key(key.0, key.1, &key.2);
         if per_mod.iter().any(|(_, rows)| rows.len() > 1) {
             // Non-unique id in at least one mod and the sets
             // differ: rows cannot be matched across mods, so
@@ -881,7 +886,7 @@ fn run<S: std::hash::BuildHasher>(
                 r.conflicts.push(Conflict {
                     key: ckey,
                     kind: ConflictKind::ItemBody,
-                    title: key.1.clone(),
+                    title: key.1.to_owned(),
                     context: format!(
                         "{} · {} · id shared by several rows; pick one mod's set",
                         key.0, key.2
@@ -917,7 +922,7 @@ fn run<S: std::hash::BuildHasher>(
                 r.conflicts.push(Conflict {
                     key: ckey,
                     kind: ConflictKind::ItemBody,
-                    title: key.1.clone(),
+                    title: key.1.to_owned(),
                     context: format!("{} · {}", key.0, key.2),
                     candidates: dedupe_candidates(
                         refs.iter()
@@ -1022,37 +1027,40 @@ fn run<S: std::hash::BuildHasher>(
     // version, so this is never silently dropped. Identical
     // bodies dedupe to one; differing bodies are a conflict —
     // keep both paths, or keep only one mod's version.
-    let mut dup_keys: Vec<(String, String)> = by_id.keys().cloned().collect();
-    dup_keys.sort();
+    // One index over the merged items + one retain at the
+    // end: rescanning and retaining over all items per
+    // duplicate group was O(groups x items). Groups are
+    // disjoint by (class, id), so the union of drops is
+    // exactly what the sequential retains removed.
+    let mut out_by_id: crate::util::FastMap<(&str, &str), Vec<usize>> =
+        crate::util::FastMap::default();
+    for (i, it) in out.items.iter().enumerate() {
+        out_by_id
+            .entry((it.entry.class, it.id.as_str()))
+            .or_default()
+            .push(i);
+    }
+    let mut dup_keys: Vec<(&str, &str)> = by_id
+        .iter()
+        .filter(|(_, list)| list.iter().map(|(_, p)| p).collect::<HashSet<_>>().len() >= 2)
+        .map(|(key, _)| *key)
+        .collect();
+    dup_keys.sort_unstable();
+    let mut drop: crate::util::FastSet<usize> = crate::util::FastSet::default();
     for (class, id) in dup_keys {
-        let list = &by_id[&(class.clone(), id.clone())];
-        let paths: HashSet<&ItemPath> = list.iter().map(|(_, p)| p).collect();
-        if paths.len() < 2 {
+        let list = &by_id[&(class, id)];
+        let Some(idxs) = out_by_id.get(&(class, id)) else {
             continue;
-        }
-        let idxs: Vec<usize> = out
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| it.entry.class == class && it.id == id)
-            .map(|(i, _)| i)
-            .collect();
+        };
         if idxs.len() < 2 {
             continue;
         }
         r.stats.duplicate_ids += 1;
-        let first_body = out.items[idxs[0]].body.clone();
-        if idxs.iter().all(|i| out.items[*i].body == first_body) {
+        let first_body = &out.items[idxs[0]].body;
+        if idxs.iter().all(|i| &out.items[*i].body == first_body) {
             // identical under several paths: one copy is enough
             r.stats.identical += 1;
-            let drop: HashSet<usize> = idxs[1..].iter().copied().collect();
-            let mut n = 0;
-            out.items.retain(|_| {
-                let keep = !drop.contains(&n);
-                n += 1;
-                keep
-            });
-            r.stats.items -= drop.len();
+            drop.extend(idxs[1..].iter().copied());
             continue;
         }
         let ckey = ConflictKey::DuplicateId(format!("{class}|{id}"));
@@ -1069,11 +1077,11 @@ fn run<S: std::hash::BuildHasher>(
                     .filter(|(m, _)| m == want)
                     .map(|(_, p)| *p)
                     .collect();
-                let before = out.items.len();
-                out.items.retain(|it| {
-                    !(it.entry.class == class && it.id == id) || keep_paths.contains(&it.path)
-                });
-                r.stats.items -= before - out.items.len();
+                drop.extend(
+                    idxs.iter()
+                        .filter(|i| !keep_paths.contains(&out.items[**i].path))
+                        .copied(),
+                );
             }
             _ => {
                 let mut cands: Vec<Candidate> = Vec::new();
@@ -1091,7 +1099,7 @@ fn run<S: std::hash::BuildHasher>(
                 r.conflicts.push(Conflict {
                     key: ckey,
                     kind: ConflictKind::DuplicateId,
-                    title: id.clone(),
+                    title: id.to_owned(),
                     context: format!(
                         "{class} · same id under {} paths; keep both or one mod's",
                         idxs.len()
@@ -1101,6 +1109,15 @@ fn run<S: std::hash::BuildHasher>(
                 });
             }
         }
+    }
+    if !drop.is_empty() {
+        r.stats.items -= drop.len();
+        let mut n = 0;
+        out.items.retain(|_| {
+            let keep = !drop.contains(&n);
+            n += 1;
+            keep
+        });
     }
 
     // ── loose files ──────────────────────────────────────────────────
