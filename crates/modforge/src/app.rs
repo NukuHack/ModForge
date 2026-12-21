@@ -3686,8 +3686,8 @@ impl App {
                                 Some(&format!("{}.pak", m.id)),
                                 &format!("Libs/UI/Textures/Icons/{}.dds", icon_id.to_lowercase()),
                             );
-                            m.icons.retain(|i| i.path != path);
-                            m.icons.push(modforge_core::model::Icon { data: dds, path });
+                            m.retain_icons(|i| i.path != path);
+                            m.push_icon(modforge_core::model::Icon { data: dds, path });
                             if let Some(by_id) = self.icon_cache.get_mut(&Some(mod_index)) {
                                 by_id.remove(&icon_id);
                                 by_id.remove(&icon_id.to_lowercase());

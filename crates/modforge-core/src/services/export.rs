@@ -556,7 +556,7 @@ fn represented_origins(mod_data: &ModData, stem: &str) -> HashSet<String> {
         .items
         .iter()
         .map(|i| &i.path)
-        .chain(mod_data.icons.iter().map(|i| &i.path))
+        .chain(mod_data.icons().iter().map(|i| &i.path))
     {
         if export_stem(path, &mod_data.id).eq_ignore_ascii_case(stem) {
             origins.insert(canonical_inner_path(path.inner()).to_lowercase());
@@ -951,7 +951,7 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
             add_stem(export_stem(&item.path, &mod_data.id), &mut staged_stems);
         }
     }
-    for icon in &mod_data.icons {
+    for icon in mod_data.icons() {
         add_stem(export_stem(&icon.path, &mod_data.id), &mut staged_stems);
     }
     let starting_inventory = starting_inventory_read(&source_folder(mod_data, game_dir));
@@ -2215,7 +2215,7 @@ fn generated_inners(mod_data: &ModData, game_dir: &str) -> HashSet<String> {
             }
         }
     }
-    for icon in &mod_data.icons {
+    for icon in mod_data.icons() {
         inners.insert(canonical_inner_path(icon.path.inner()).to_lowercase());
     }
     inners

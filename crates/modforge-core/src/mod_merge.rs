@@ -733,7 +733,7 @@ fn run<S: std::hash::BuildHasher>(
     let mut icon_order: Vec<ItemPath> = Vec::new();
     let mut icons: HashMap<ItemPath, Vec<(usize, usize)>> = HashMap::new();
     for (mi, m) in mods.iter().enumerate() {
-        for (ii, icon) in m.icons.iter().enumerate() {
+        for (ii, icon) in m.icons().iter().enumerate() {
             if !icons.contains_key(&icon.path) {
                 icon_order.push(icon.path);
             }
@@ -745,11 +745,11 @@ fn run<S: std::hash::BuildHasher>(
             continue;
         };
         let (fm, fi) = refs[0];
-        let first = &mods[fm].icons[fi];
+        let first = &mods[fm].icons()[fi];
         let fp = fingerprint(&first.data);
         let same = refs
             .iter()
-            .all(|(m, i)| fingerprint(&mods[*m].icons[*i].data) == fp);
+            .all(|(m, i)| fingerprint(&mods[*m].icons()[*i].data) == fp);
         let chosen = if same {
             if refs.len() > 1 {
                 r.stats.identical += 1;
@@ -764,7 +764,7 @@ fn run<S: std::hash::BuildHasher>(
                         .find(|(m, _)| m == want)
                         .copied()
                         .unwrap_or((fm, fi));
-                    &mods[m].icons[i]
+                    &mods[m].icons()[i]
                 }
                 _ => {
                     r.conflicts.push(Conflict {
@@ -778,8 +778,8 @@ fn run<S: std::hash::BuildHasher>(
                                     mod_index: *m,
                                     value: format!(
                                         "{} bytes · #{:08x}",
-                                        mods[*m].icons[*i].data.len(),
-                                        fingerprint(&mods[*m].icons[*i].data) & 0xffff_ffff
+                                        mods[*m].icons()[*i].data.len(),
+                                        fingerprint(&mods[*m].icons()[*i].data) & 0xffff_ffff
                                     ),
                                 })
                                 .collect(),
@@ -790,7 +790,7 @@ fn run<S: std::hash::BuildHasher>(
                 }
             }
         };
-        out.icons.push(chosen.clone());
+        out.push_icon(chosen.clone());
         r.stats.icons += 1;
     }
 
@@ -1218,7 +1218,7 @@ fn run<S: std::hash::BuildHasher>(
                     || (top == "Data"
                         && low.starts_with("libs/ui/textures")
                         && crate::util::ends_with_ignore_case(&low, ".dds")
-                        && m.icons
+                        && m.icons()
                             .iter()
                             .any(|i| i.path.inner().eq_ignore_ascii_case(&rel_s)));
                 if represented {
@@ -2798,7 +2798,7 @@ pub fn plan_with(mods: &[&ModData], game_dir: &str, options: MergeOptions) -> Mo
             m.items.is_empty()
                 && m.config.is_empty()
                 && m.localizations.is_empty()
-                && m.icons.is_empty()
+                && m.icons().is_empty()
         })
         .map(|(i, _)| i)
         .collect();

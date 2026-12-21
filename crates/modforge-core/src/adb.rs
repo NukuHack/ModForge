@@ -1383,25 +1383,25 @@ impl AnimDb {
     /// is not a shape and never reported.
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = crate::util::ShapeSet::new();
         if self.frag_def.is_none() {
-            out.insert("AnimDB without FragDef".to_owned());
+            out.add_const("AnimDB without FragDef");
         }
         if self.tag_def.is_none() {
-            out.insert("AnimDB without TagDef".to_owned());
+            out.add_const("AnimDB without TagDef");
         }
         for (name, _) in &self.extra_attrs {
-            out.insert(format!("AnimDB attribute @{name}"));
+            out.add("AnimDB attribute @{}", name);
         }
         for section in &self.sections {
             match section {
                 AnimDbSection::FragmentList(list) => {
                     for (name, _) in &list.extra_attrs {
-                        out.insert(format!("FragmentList attribute @{name}"));
+                        out.add("FragmentList attribute @{}", name);
                     }
                     for group in &list.groups {
                         for (name, _) in &group.extra_attrs {
-                            out.insert(format!("fragment group attribute @{name}"));
+                            out.add("fragment group attribute @{}", name);
                         }
                         for child in &group.children {
                             match child {
@@ -1409,10 +1409,7 @@ impl AnimDb {
                                     novel_fragment(fragment, false, &mut out);
                                 }
                                 FragmentGroupChild::Unknown(node) => {
-                                    out.insert(format!(
-                                        "unknown element <{}> in fragment group",
-                                        node.tag
-                                    ));
+                                    out.add("unknown element <{}> in fragment group", &node.tag);
                                 }
                             }
                         }
@@ -1420,32 +1417,26 @@ impl AnimDb {
                 }
                 AnimDbSection::FragmentBlendList(list) => {
                     for (name, _) in &list.extra_attrs {
-                        out.insert(format!("FragmentBlendList attribute @{name}"));
+                        out.add("FragmentBlendList attribute @{}", name);
                     }
                     for node in &list.extra_children {
-                        out.insert(format!(
-                            "unknown element <{}> in FragmentBlendList",
-                            node.tag
-                        ));
+                        out.add("unknown element <{}> in FragmentBlendList", &node.tag);
                     }
                     for blend in &list.blends {
                         for (name, _) in &blend.extra_attrs {
-                            out.insert(format!("Blend (blend list) attribute @{name}"));
+                            out.add("Blend (blend list) attribute @{}", name);
                         }
                         for node in &blend.extra_children {
-                            out.insert(format!(
-                                "unknown element <{}> in Blend (blend list)",
-                                node.tag
-                            ));
+                            out.add("unknown element <{}> in Blend (blend list)", &node.tag);
                         }
                         for variant in &blend.variants {
                             for (name, _) in &variant.extra_attrs {
                                 if name != "toFrag" {
-                                    out.insert(format!("Variant attribute @{name}"));
+                                    out.add("Variant attribute @{}", name);
                                 }
                             }
                             for node in &variant.extra_children {
-                                out.insert(format!("unknown element <{}> in Variant", node.tag));
+                                out.add("unknown element <{}> in Variant", &node.tag);
                             }
                             for fragment in &variant.fragments {
                                 novel_fragment(fragment, true, &mut out);
@@ -1455,45 +1446,45 @@ impl AnimDb {
                 }
                 AnimDbSection::SubAdbs(list) => {
                     for (name, _) in &list.extra_attrs {
-                        out.insert(format!("SubADBs attribute @{name}"));
+                        out.add("SubADBs attribute @{}", name);
                     }
                     for node in &list.extra_children {
-                        out.insert(format!("unknown element <{}> in SubADBs", node.tag));
+                        out.add("unknown element <{}> in SubADBs", &node.tag);
                     }
                     for sub in &list.sub_dbs {
                         for (name, _) in &sub.extra_attrs {
-                            out.insert(format!("SubADB attribute @{name}"));
+                            out.add("SubADB attribute @{}", name);
                         }
                         for node in &sub.extra_children {
-                            out.insert(format!("unknown element <{}> in SubADB", node.tag));
+                            out.add("unknown element <{}> in SubADB", &node.tag);
                         }
                     }
                 }
                 AnimDbSection::Unknown(node) => {
-                    out.insert(format!("unknown AnimDB section <{}>", node.tag));
+                    out.add("unknown AnimDB section <{}>", &node.tag);
                 }
             }
         }
-        out.into_iter().collect()
+        out.finish()
     }
 }
 
-fn novel_fragment(
-    fragment: &Fragment,
+fn novel_fragment<'a>(
+    fragment: &'a Fragment,
     in_blend_list: bool,
-    out: &mut std::collections::BTreeSet<String>,
+    out: &mut crate::util::ShapeSet<'a>,
 ) {
     // GUID/BlendOutDuration are optional in vanilla (a few
     // fragments omit each), so their absence is not novel.
     if !in_blend_list && fragment.tags.is_none() {
-        out.insert("group Fragment without Tags".to_owned());
+        out.add_const("group Fragment without Tags");
     }
     if in_blend_list && (fragment.select_time.is_none() || fragment.enter_time.is_none()) {
-        out.insert("blend-list Fragment without selectTime/enterTime".to_owned());
+        out.add_const("blend-list Fragment without selectTime/enterTime");
     }
     for (name, _) in &fragment.extra_attrs {
         if name != "flags" {
-            out.insert(format!("Fragment attribute @{name}"));
+            out.add("Fragment attribute @{}", name);
         }
     }
     // Examples: AnimLayers first (if any), then ProcLayers.
@@ -1501,7 +1492,7 @@ fn novel_fragment(
     for layer in &fragment.layers {
         match layer {
             Layer::Anim(_) if seen_proc => {
-                out.insert("AnimLayer after ProcLayer".to_owned());
+                out.add_const("AnimLayer after ProcLayer");
             }
             Layer::Proc(_) => seen_proc = true,
             _ => {}
@@ -1511,94 +1502,94 @@ fn novel_fragment(
         match layer {
             Layer::Anim(layer) => {
                 for (name, _) in &layer.extra_attrs {
-                    out.insert(format!("AnimLayer attribute @{name}"));
+                    out.add("AnimLayer attribute @{}", name);
                 }
                 // Examples alternate Blend, Animation, Blend, …
                 for (i, entry) in layer.entries.iter().enumerate() {
                     match entry {
                         AnimEntry::Blend(blend) => {
                             if i % 2 == 1 {
-                                out.insert("AnimLayer entry sequence".to_owned());
+                                out.add_const("AnimLayer entry sequence");
                             }
                             novel_blend_timing(blend, out);
                         }
                         AnimEntry::Animation(animation) => {
                             if i % 2 == 0 {
-                                out.insert("AnimLayer entry sequence".to_owned());
+                                out.add_const("AnimLayer entry sequence");
                             }
                             if let Some(flags) = &animation.flags
                                 && flags != "Loop"
                                 && flags != "FullRootPriority"
                             {
-                                out.insert("Animation @flags value".to_owned());
+                                out.add_const("Animation @flags value");
                             }
                             for (name, _) in &animation.extra_attrs {
                                 if !["speed", "weight", "weightList"].contains(&name.as_str()) {
-                                    out.insert(format!("Animation attribute @{name}"));
+                                    out.add("Animation attribute @{}", name);
                                 }
                             }
                             for node in &animation.children {
-                                out.insert(format!("unknown element <{}> in Animation", node.tag));
+                                out.add("unknown element <{}> in Animation", &node.tag);
                             }
                         }
                         AnimEntry::Unknown(node) => {
-                            out.insert(format!("unknown element <{}> in AnimLayer", node.tag));
+                            out.add("unknown element <{}> in AnimLayer", &node.tag);
                         }
                     }
                 }
             }
             Layer::Proc(layer) => {
                 for (name, _) in &layer.extra_attrs {
-                    out.insert(format!("ProcLayer attribute @{name}"));
+                    out.add("ProcLayer attribute @{}", name);
                 }
                 // Examples alternate Blend, Procedural, Blend, …
                 for (i, entry) in layer.entries.iter().enumerate() {
                     match entry {
                         ProcEntry::Blend(blend) => {
                             if i % 2 == 1 {
-                                out.insert("ProcLayer entry sequence".to_owned());
+                                out.add_const("ProcLayer entry sequence");
                             }
                             novel_blend_timing(blend, out);
                         }
                         ProcEntry::Procedural(procedural) => {
                             if i % 2 == 0 {
-                                out.insert("ProcLayer entry sequence".to_owned());
+                                out.add_const("ProcLayer entry sequence");
                             }
                             novel_procedural(procedural, out);
                         }
                         ProcEntry::Unknown(node) => {
-                            out.insert(format!("unknown element <{}> in ProcLayer", node.tag));
+                            out.add("unknown element <{}> in ProcLayer", &node.tag);
                         }
                     }
                 }
             }
             Layer::Unknown(node) => {
-                out.insert(format!("unknown layer <{}>", node.tag));
+                out.add("unknown layer <{}>", &node.tag);
             }
         }
     }
 }
 
-fn novel_blend_timing(blend: &BlendTiming, out: &mut std::collections::BTreeSet<String>) {
+fn novel_blend_timing<'a>(blend: &'a BlendTiming, out: &mut crate::util::ShapeSet<'a>) {
     if blend.exit_time.is_none() || blend.start_time.is_none() || blend.duration.is_none() {
-        out.insert("Blend without ExitTime/StartTime/Duration".to_owned());
+        out.add_const("Blend without ExitTime/StartTime/Duration");
     }
     if let Some(terminal) = &blend.terminal
         && terminal != "1"
     {
-        out.insert("Blend @terminal value".to_owned());
+        out.add_const("Blend @terminal value");
     }
     for (name, _) in &blend.extra_attrs {
         if name != "flags" {
-            out.insert(format!("Blend attribute @{name}"));
+            out.add("Blend attribute @{}", name);
         }
     }
     for node in &blend.children {
-        out.insert(format!("unknown element <{}> in Blend", node.tag));
+        out.add("unknown element <{}> in Blend", &node.tag);
     }
 }
 
-fn novel_procedural(procedural: &Procedural, out: &mut std::collections::BTreeSet<String>) {
+fn novel_procedural<'a>(procedural: &'a Procedural, out: &mut crate::util::ShapeSet<'a>) {
     // One vanilla LayerManualUpdate uses the legacy form:
     // @anim/@string attributes and an empty <Params /> child
     // instead of <ProceduralParams>.
@@ -1609,61 +1600,68 @@ fn novel_procedural(procedural: &Procedural, out: &mut std::collections::BTreeSe
             .any(|node| node.tag == "Params");
     for (name, _) in &procedural.extra_attrs {
         if !(legacy_layer_manual && ["anim", "string"].contains(&name.as_str())) {
-            out.insert(format!("Procedural attribute @{name}"));
+            out.add("Procedural attribute @{}", name);
         }
     }
     for node in &procedural.extra_children {
         if !(legacy_layer_manual && node.tag == "Params") {
-            out.insert(format!("unknown element <{}> in Procedural", node.tag));
+            out.add("unknown element <{}> in Procedural", &node.tag);
         }
     }
-    let Some((_, known_params)) = KNOWN_PROCEDURALS
-        .iter()
-        .find(|(kind, _)| *kind == procedural.kind)
+    let Ok(i) = KNOWN_PROCEDURALS.binary_search_by(|(kind, _)| kind.cmp(&procedural.kind.as_str()))
     else {
-        out.insert(format!("procedural type {:?}", procedural.kind));
+        out.add_quoted("procedural type {}", &procedural.kind);
         return;
     };
+    let known_params = KNOWN_PROCEDURALS[i].1;
     // Empty type omits <ProceduralParams>; every other known kind
     // carries it, even when it has no params.
     if !legacy_layer_manual && procedural.has_params == procedural.kind.is_empty() {
-        out.insert(format!(
-            "procedural {:?} {} ProceduralParams",
-            procedural.kind,
+        out.add_quoted(
             if procedural.has_params {
-                "with"
+                "procedural {} with ProceduralParams"
             } else {
-                "without"
-            }
-        ));
+                "procedural {} without ProceduralParams"
+            },
+            &procedural.kind,
+        );
     }
-    let param_names: Vec<&str> = procedural.params.iter().map(|p| p.name.as_str()).collect();
-    if !legacy_layer_manual && param_names != *known_params {
-        out.insert(format!(
+    // Compare names in place; collecting a Vec<&str> per
+    // procedural just to compare was the common-case cost.
+    let params_match = procedural.params.len() == known_params.len()
+        && procedural
+            .params
+            .iter()
+            .zip(known_params.iter())
+            .all(|(param, known)| param.name == *known);
+    if !legacy_layer_manual && !params_match {
+        out.add_owned(format!(
             "procedural {:?} params [{}]",
             procedural.kind,
-            param_names.join(", ")
+            procedural
+                .params
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     for param in &procedural.params {
         for (name, _) in &param.extra_attrs {
-            out.insert(format!("procedural param attribute @{name}"));
+            out.add("procedural param attribute @{}", name);
         }
         for node in &param.children {
             // Vector params (PosOffset/RotOffset) carry
             // <Element value="…"> children.
             if node.tag != "Element" {
-                out.insert(format!(
-                    "unknown element <{}> in procedural param",
-                    node.tag
-                ));
+                out.add("unknown element <{}> in procedural param", &node.tag);
             }
         }
         if param.name == "ColliderMode"
             && let Some(value) = &param.value
-            && !KNOWN_COLLIDER_MODES.contains(&value.as_str())
+            && !crate::util::sorted_contains(KNOWN_COLLIDER_MODES, value)
         {
-            out.insert("ColliderMode @value".to_owned());
+            out.add_const("ColliderMode @value");
         }
     }
 }
@@ -1786,6 +1784,12 @@ fn collect_adb_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedAdb>) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_shape_tables_stay_sorted_for_binary_search() {
+        assert!(KNOWN_COLLIDER_MODES.is_sorted());
+        assert!(KNOWN_PROCEDURALS.iter().map(|(kind, _)| *kind).is_sorted());
+    }
 
     // Synthetic document covering every shape in the vanilla
     // examples: groups, optional FragTags, multi-animation layers,

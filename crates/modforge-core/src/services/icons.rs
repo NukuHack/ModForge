@@ -86,14 +86,14 @@ pub fn icon_rgba_by_id(
     let key: std::borrow::Cow<'_, str> = if raw == "0" || raw.eq_ignore_ascii_case("replaceme") {
         FALLBACK_ICON_ID.into()
     } else {
-        raw.to_lowercase().into()
+        crate::util::lowercase_cow(raw)
     };
     let icon = mod_data.get_icon(&key).or_else(|| game.get_icon(&key))?;
     crate::tex::codec::decode_dds(&icon.data).ok()
 }
 
 pub(super) fn write_mod_icons(mod_data: &ModData, game_dir: &str) -> Result<()> {
-    for icon in &mod_data.icons {
+    for icon in mod_data.icons() {
         let out = output_file_in(&mod_data.folder_in(game_dir), &icon.path, &mod_data.id);
         // Atomic (tmp+rename): a crash must not leave a truncated
         // icon staged for packing. Creates the parent itself.

@@ -327,25 +327,34 @@ pub fn ini_syntax_problems(text: &str) -> Vec<String> {
 pub fn parse_config(text: &str) -> Config {
     // A UTF-8 BOM (Windows editors) must not eat the first key.
     let text = text.trim_start_matches('\u{feff}');
-    let mut map = Config::new();
+    // Cvar names are case-insensitive and the last assignment
+    // wins, at the last assignment's position with its casing.
+    // Slots + a lowercased-key index keep that O(n): the old
+    // position scan + shift-remove per line was O(n^2) and
+    // took ~1.5 s on a synthetic 10k-key config.
+    let mut slots: Vec<Option<(String, String)>> = Vec::new();
+    let mut index: crate::util::FastMap<String, usize> = Default::default();
     let mut in_block = false;
     for line in text.lines() {
         if block_comment_step(line, &mut in_block) {
             continue;
         }
         // Java crashed on malformed lines; skipping is the sane fix.
-        // Cvar names are case-insensitive and the last assignment wins.
         if let Some((k, v)) = parse_setting(line) {
-            if let Some(old) = map
-                .keys()
-                .position(|existing| existing.eq_ignore_ascii_case(&k))
-            {
-                map.shift_remove_index(old);
+            let lower = crate::util::ascii_lowercase_cow(&k);
+            match index.get_mut(lower.as_ref()) {
+                Some(slot) => {
+                    slots[*slot] = None;
+                    *slot = slots.len();
+                }
+                None => {
+                    index.insert(lower.into_owned(), slots.len());
+                }
             }
-            map.insert(k, v);
+            slots.push(Some((k, v)));
         }
     }
-    map
+    slots.into_iter().flatten().collect()
 }
 
 /// The game's own `system.cfg` (engine defaults shipped
@@ -378,19 +387,26 @@ pub fn load_game_config(game_dir: &str) -> Config {
     if game_dir.trim().is_empty() {
         return Config::new();
     }
-    let mut map = load_config_file(&Path::new(game_dir).join("autoexec.cfg"));
-    // Case-insensitive merge: `Foo` in autoexec and `foo` in
-    // user.cfg are one cvar (user wins), not two entries.
-    for (k, v) in load_config_file(&Path::new(game_dir).join("user.cfg")) {
-        if let Some(old) = map
-            .keys()
-            .position(|existing| existing.eq_ignore_ascii_case(&k))
-        {
-            map.shift_remove_index(old);
-        }
-        map.insert(k, v);
+    let base = load_config_file(&Path::new(game_dir).join("autoexec.cfg"));
+    let overlay = load_config_file(&Path::new(game_dir).join("user.cfg"));
+    merge_configs(base, overlay)
+}
+
+/// Case-insensitive overlay merge: `Foo` in base and `foo`
+/// in overlay are one cvar (overlay wins, with its casing,
+/// at the overlay position), not two entries. That is
+/// exactly retained base entries followed by the overlay —
+/// the old remove-and-append per key was O(n^2).
+fn merge_configs(base: Config, overlay: Config) -> Config {
+    if overlay.is_empty() {
+        return base;
     }
-    map
+    let overlay_keys: crate::util::FastSet<String> =
+        overlay.keys().map(|k| k.to_ascii_lowercase()).collect();
+    base.into_iter()
+        .filter(|(k, _)| !overlay_keys.contains(crate::util::ascii_lowercase_cow(k).as_ref()))
+        .chain(overlay)
+        .collect()
 }
 
 #[must_use]
@@ -433,31 +449,26 @@ pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> Result<()> 
         return Ok(());
     }
     if let Some(text) = &existing {
-        let on_disk: BTreeMap<String, String> = parse_config(text)
-            .into_iter()
-            .map(|(k, v)| (k.to_lowercase(), v))
-            .collect();
-        let wanted: BTreeMap<String, String> = config
+        // Case-insensitive equality without cloning both
+        // sides into ordered maps (last duplicate wins, as
+        // the old BTreeMap collect did).
+        let on_disk = parse_config(text);
+        let wanted: crate::util::FastMap<std::borrow::Cow<'_, str>, &str> = config
             .iter()
-            .map(|(k, v)| (k.to_lowercase(), v.clone()))
+            .map(|(k, v)| (crate::util::lowercase_cow(k), v.as_str()))
             .collect();
-        if on_disk == wanted {
+        let same = on_disk.len() == wanted.len()
+            && on_disk.iter().all(|(k, v)| {
+                wanted
+                    .get(crate::util::lowercase_cow(k).as_ref())
+                    .is_some_and(|w| *w == v.as_str())
+            });
+        if same {
             return Ok(());
         }
     }
     let mut doc = CfgDocument::parse(existing.as_deref().unwrap_or(""));
-    let stale: Vec<String> = doc
-        .lines
-        .iter()
-        .filter_map(|l| l.setting_key().map(str::to_owned))
-        .filter(|key| !config.keys().any(|k| k.eq_ignore_ascii_case(key)))
-        .collect();
-    for key in stale {
-        doc.remove(&key);
-    }
-    for (key, value) in config {
-        doc.set(key, value, None);
-    }
+    doc.sync_settings(config);
     let rendered = doc.to_string();
     let out = if rendered.trim().is_empty() {
         HEADER.to_owned()
@@ -768,23 +779,44 @@ impl CfgLine {
     /// The line as it is written to the file (no trailing newline).
     #[must_use]
     pub fn render(&self) -> String {
-        let (base, comment) = match self {
-            CfgLine::Raw(text) => return text.clone(),
+        let mut out = String::new();
+        self.render_into(&mut out);
+        out
+    }
+    /// [`Self::render`] into a reused buffer: rendering a
+    /// whole document allocated two strings per line before.
+    pub fn render_into(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        let comment = match self {
+            CfgLine::Raw(text) => {
+                out.push_str(text);
+                return;
+            }
             CfgLine::Setting {
                 key,
                 value,
                 comment,
-            } => (format!("{key}={value}"), comment),
+            } => {
+                let _ = write!(out, "{key}={value}");
+                comment
+            }
             CfgLine::Bind {
                 key,
                 command,
                 comment,
-            } => (format!("bind {key} {command}"), comment),
+            } => {
+                let _ = write!(out, "bind {key} {command}");
+                comment
+            }
         };
         match comment {
-            Some(c) if c.starts_with("//") || c.starts_with("--") => format!("{base} {c}"),
-            Some(c) => format!("{base} ; {c}"),
-            None => base,
+            Some(c) if c.starts_with("//") || c.starts_with("--") => {
+                let _ = write!(out, " {c}");
+            }
+            Some(c) => {
+                let _ = write!(out, " ; {c}");
+            }
+            None => {}
         }
     }
     #[must_use]
@@ -994,7 +1026,12 @@ impl CfgDocument {
     fn attach_original(&mut self, bytes: &[u8]) {
         // Keep the snapshot only when the normalized
         // rendering differs from the original bytes.
-        self.original = (self.to_string().as_bytes() != bytes).then(|| {
+        let mut rendered = String::with_capacity(bytes.len());
+        for line in &self.lines {
+            line.render_into(&mut rendered);
+            rendered.push('\n');
+        }
+        self.original = (rendered.as_bytes() != bytes).then(|| {
             Box::new(CfgOriginal {
                 bytes: bytes.to_vec(),
                 lines: self.lines.clone(),
@@ -1057,14 +1094,40 @@ impl CfgDocument {
         })
     }
     #[must_use]
+    /// Setting line indices stable-sorted by key
+    /// (case-insensitive): equal keys form a run in file
+    /// order, so duplicate analysis needs no lowercased-key
+    /// maps at all (the old analysis lowercased every key
+    /// three-plus times into BTreeMaps).
+    fn setting_indices_by_key(&self) -> Vec<usize> {
+        let mut indices: Vec<usize> = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.setting_key().is_some())
+            .map(|(i, _)| i)
+            .collect();
+        indices.sort_by(|&a, &b| {
+            crate::util::cmp_ignore_ascii_case(
+                self.lines[a].setting_key().unwrap_or(""),
+                self.lines[b].setting_key().unwrap_or(""),
+            )
+        });
+        indices
+    }
+    #[must_use]
     pub fn active_key_counts(&self) -> BTreeMap<String, usize> {
-        self.lines.iter().filter_map(|l| l.setting_key()).fold(
-            BTreeMap::new(),
-            |mut counts, key| {
-                *counts.entry(key.to_ascii_lowercase()).or_insert(0) += 1;
-                counts
-            },
-        )
+        let mut counts: crate::util::FastMap<String, usize> = Default::default();
+        for key in self.lines.iter().filter_map(|l| l.setting_key()) {
+            let lower = crate::util::ascii_lowercase_cow(key);
+            match counts.get_mut(lower.as_ref()) {
+                Some(count) => *count += 1,
+                None => {
+                    counts.insert(lower.into_owned(), 1);
+                }
+            }
+        }
+        counts.into_iter().collect()
     }
     #[must_use]
     pub fn commented_keys(&self) -> BTreeSet<String> {
@@ -1084,74 +1147,72 @@ impl CfgDocument {
                 commented_setting(text).map(|(key, _)| key)
             };
             if let Some(key) = key {
-                keys.insert(key.to_ascii_lowercase());
+                let lower = crate::util::ascii_lowercase_cow(&key);
+                if !keys.contains(lower.as_ref()) {
+                    keys.insert(lower.into_owned());
+                }
             }
         }
         keys
     }
     #[must_use]
     pub fn analysis(&self) -> Vec<CfgLineAnalysis> {
-        self.analysis_with_counts(&self.active_key_counts())
-    }
-    fn analysis_with_counts(&self, counts: &BTreeMap<String, usize>) -> Vec<CfgLineAnalysis> {
-        // Last occurrence per key, from the same pass shape as
-        // counts; the old code lowercased every key three times
-        // (counts, last-index, per-line lookup).
-        let mut last_index: BTreeMap<String, usize> = BTreeMap::new();
-        for (i, line) in self.lines.iter().enumerate() {
-            if let Some(k) = line.setting_key() {
-                match last_index.get_mut(&k.to_ascii_lowercase()) {
-                    Some(slot) => *slot = i,
-                    None => {
-                        last_index.insert(k.to_ascii_lowercase(), i);
-                    }
+        let mut out: Vec<CfgLineAnalysis> = self
+            .lines
+            .iter()
+            .map(|line| CfgLineAnalysis {
+                empty_value: line.is_empty_value(),
+                ..CfgLineAnalysis::default()
+            })
+            .collect();
+        let indices = self.setting_indices_by_key();
+        for run in indices.chunk_by(|&a, &b| {
+            self.lines[a]
+                .setting_key()
+                .unwrap_or("")
+                .eq_ignore_ascii_case(self.lines[b].setting_key().unwrap_or(""))
+        }) {
+            if run.len() > 1 {
+                for &i in &run[..run.len() - 1] {
+                    out[i].duplicate = DuplicateState::Shadowed;
                 }
+                out[run[run.len() - 1]].duplicate = DuplicateState::Effective;
             }
         }
         let mut in_block = false;
-        self.lines
-            .iter()
-            .enumerate()
-            .map(|(i, line)| {
-                let mut analysis = CfgLineAnalysis {
-                    empty_value: line.is_empty_value(),
-                    ..CfgLineAnalysis::default()
+        for (line, analysis) in self.lines.iter().zip(&mut out) {
+            if let CfgLine::Raw(text) = line {
+                let was_in_block = in_block;
+                let block_line = block_comment_step(text, &mut in_block);
+                analysis.in_block_comment = block_line;
+                analysis.commented_key = if was_in_block || block_line {
+                    parse_setting(text.trim()).map(|(key, _)| key)
+                } else {
+                    commented_setting(text).map(|(key, _)| key)
                 };
-                match line {
-                    CfgLine::Setting { key, .. } => {
-                        let lower = key.to_ascii_lowercase();
-                        analysis.duplicate = if counts.get(&lower).copied().unwrap_or(0) <= 1 {
-                            DuplicateState::Unique
-                        } else if last_index.get(&lower) == Some(&i) {
-                            DuplicateState::Effective
-                        } else {
-                            DuplicateState::Shadowed
-                        };
-                    }
-                    CfgLine::Bind { .. } => {}
-                    CfgLine::Raw(text) => {
-                        let was_in_block = in_block;
-                        let block_line = block_comment_step(text, &mut in_block);
-                        analysis.in_block_comment = block_line;
-                        if was_in_block || block_line {
-                            analysis.commented_key = parse_setting(text.trim()).map(|(key, _)| key);
-                        } else {
-                            analysis.commented_key = commented_setting(text).map(|(key, _)| key);
-                        }
-                    }
-                }
-                analysis
-            })
-            .collect()
+            }
+        }
+        out
     }
     #[must_use]
     pub fn summary(&self) -> CfgSummary {
-        let counts = self.active_key_counts();
-        let analysis = self.analysis_with_counts(&counts);
+        // Derived from the one analysis pass: a duplicated
+        // key has exactly one Effective line and n-1 Shadowed.
+        let analysis = self.analysis();
         CfgSummary {
-            active_settings: counts.values().sum(),
-            duplicate_keys: counts.values().filter(|&&n| n > 1).count(),
-            duplicate_lines: counts.values().map(|&n| n.saturating_sub(1)).sum(),
+            active_settings: self
+                .lines
+                .iter()
+                .filter(|l| l.setting_key().is_some())
+                .count(),
+            duplicate_keys: analysis
+                .iter()
+                .filter(|a| a.duplicate == DuplicateState::Effective)
+                .count(),
+            duplicate_lines: analysis
+                .iter()
+                .filter(|a| a.duplicate == DuplicateState::Shadowed)
+                .count(),
             empty_values: analysis.iter().filter(|a| a.empty_value).count(),
             commented_settings: analysis
                 .iter()
@@ -1191,6 +1252,52 @@ impl CfgDocument {
             |l| !matches!(l, CfgLine::Setting { key: k, .. } if k.eq_ignore_ascii_case(key)),
         );
     }
+    /// Bulk [`Self::set`]/[`Self::remove`] to match `config`
+    /// exactly: stale keys deleted (every occurrence),
+    /// wanted keys updated at their last occurrence in
+    /// place (comments/casing kept, earlier duplicates
+    /// untouched), missing keys appended in config order.
+    /// One index pass instead of a document scan per key
+    /// (save_mod_config was O(keys x lines)).
+    fn sync_settings(&mut self, config: &Config) {
+        let wanted: crate::util::FastSet<String> =
+            config.keys().map(|k| k.to_ascii_lowercase()).collect();
+        self.lines.retain(|line| match line.setting_key() {
+            Some(key) => wanted.contains(crate::util::ascii_lowercase_cow(key).as_ref()),
+            None => true,
+        });
+        // Last occurrence per wanted key, after the retain.
+        let mut last: crate::util::FastMap<String, usize> = Default::default();
+        for (i, line) in self.lines.iter().enumerate() {
+            if let Some(key) = line.setting_key() {
+                let lower = crate::util::ascii_lowercase_cow(key);
+                match last.get_mut(lower.as_ref()) {
+                    Some(slot) => *slot = i,
+                    None => {
+                        last.insert(lower.into_owned(), i);
+                    }
+                }
+            }
+        }
+        for (key, value) in config {
+            let lower = crate::util::ascii_lowercase_cow(key);
+            match last.get(lower.as_ref()) {
+                Some(&i) => {
+                    if let CfgLine::Setting { value: slot, .. } = &mut self.lines[i] {
+                        value.clone_into(slot);
+                    }
+                }
+                None => {
+                    last.insert(lower.into_owned(), self.lines.len());
+                    self.lines.push(CfgLine::Setting {
+                        key: key.clone(),
+                        value: value.clone(),
+                        comment: None,
+                    });
+                }
+            }
+        }
+    }
     /// Remove every duplicate assignment except the effective last one
     /// for each key. Returns how many lines were removed.
     pub fn remove_earlier_duplicates(&mut self) -> usize {
@@ -1207,43 +1314,45 @@ impl CfgDocument {
     /// Duplicate groups in first-occurrence order, for the merge view.
     #[must_use]
     pub fn duplicate_groups(&self) -> Vec<CfgDuplicateGroup> {
-        // Count first: cloning key/value/comment of every setting
-        // to then discard the unique ones was the common case.
-        let counts = self.active_key_counts();
-        let mut order: Vec<String> = Vec::new();
-        let mut groups: BTreeMap<String, Vec<CfgDuplicateOccurrence>> = BTreeMap::new();
-        for (index, line) in self.lines.iter().enumerate() {
-            if let CfgLine::Setting {
-                key,
-                value,
-                comment,
-            } = line
-            {
-                let lower = key.to_ascii_lowercase();
-                if counts.get(&lower).copied().unwrap_or(0) < 2 {
-                    continue;
-                }
-                if !groups.contains_key(&lower) {
-                    order.push(lower.clone());
-                }
-                groups
-                    .entry(lower)
-                    .or_default()
-                    .push(CfgDuplicateOccurrence {
+        // Sorted-index runs: key/value/comment are cloned
+        // only for actual duplicates, and no lowercased-key
+        // map is built (the old shape did both, plus a full
+        // active_key_counts pass first).
+        let indices = self.setting_indices_by_key();
+        let mut groups: Vec<(usize, CfgDuplicateGroup)> = Vec::new();
+        for run in indices.chunk_by(|&a, &b| {
+            self.lines[a]
+                .setting_key()
+                .unwrap_or("")
+                .eq_ignore_ascii_case(self.lines[b].setting_key().unwrap_or(""))
+        }) {
+            if run.len() < 2 {
+                continue;
+            }
+            let mut occurrences: Vec<CfgDuplicateOccurrence> = run
+                .iter()
+                .map(|&index| match &self.lines[index] {
+                    CfgLine::Setting {
+                        key,
+                        value,
+                        comment,
+                    } => CfgDuplicateOccurrence {
                         index,
                         key: key.clone(),
                         value: value.clone(),
                         comment: comment.clone(),
                         effective: false,
-                    });
-            }
-        }
-        let mut out = Vec::new();
-        for lower in order {
-            let mut occurrences = groups.remove(&lower).unwrap_or_default();
-            if occurrences.len() < 2 {
-                continue;
-            }
+                    },
+                    // setting_indices_by_key only yields settings.
+                    _ => CfgDuplicateOccurrence {
+                        index,
+                        key: String::new(),
+                        value: String::new(),
+                        comment: None,
+                        effective: false,
+                    },
+                })
+                .collect();
             if let Some(last) = occurrences.last_mut() {
                 last.effective = true;
             }
@@ -1253,13 +1362,17 @@ impl CfgDocument {
             let key = occurrences
                 .last()
                 .map_or_else(String::new, |occurrence| occurrence.key.clone());
-            out.push(CfgDuplicateGroup {
-                key,
-                occurrences,
-                same_value,
-            });
+            groups.push((
+                run[0],
+                CfgDuplicateGroup {
+                    key,
+                    occurrences,
+                    same_value,
+                },
+            ));
         }
-        out
+        groups.sort_by_key(|(first, _)| *first);
+        groups.into_iter().map(|(_, group)| group).collect()
     }
 
     /// Resolve one duplicate group git-diff style: `keep_index` is the
@@ -1404,8 +1517,11 @@ impl CfgDocument {
 
 impl std::fmt::Display for CfgDocument {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut buf = String::new();
         for line in &self.lines {
-            writeln!(f, "{}", line.render())?;
+            buf.clear();
+            line.render_into(&mut buf);
+            writeln!(f, "{buf}")?;
         }
         Ok(())
     }
@@ -1664,7 +1780,7 @@ pub fn cvar_catalog() -> &'static [CvarInfo] {
             })
             .collect();
         // Cached key: sort_by_key would re-lowercase (alloc) per comparison.
-        rows.sort_by_cached_key(|row| row.key.to_ascii_lowercase());
+        rows.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(&a.key, &b.key));
         rows
     })
 }
@@ -1756,7 +1872,7 @@ impl DumpedCvar {
 #[must_use]
 pub fn parse_cvar_dump(text: &str) -> Vec<DumpedCvar> {
     let mut out: Vec<DumpedCvar> = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen: crate::util::FastSet<String> = Default::default();
     for line in text.lines() {
         let s = line.trim().trim_start_matches(['-', '*', ' ']);
         if s.is_empty() || s.starts_with('#') {
@@ -1794,19 +1910,43 @@ pub fn parse_cvar_dump(text: &str) -> Vec<DumpedCvar> {
                 flags,
             })
         };
-        if let Some(entry) = parsed
-            && seen.insert(entry.name.to_ascii_lowercase())
-        {
-            out.push(entry);
+        if let Some(entry) = parsed {
+            let lower = crate::util::ascii_lowercase_cow(&entry.name);
+            if !seen.contains(lower.as_ref()) {
+                seen.insert(lower.into_owned());
+                out.push(entry);
+            }
         }
     }
-    out.sort_by_cached_key(|entry| entry.name.to_ascii_lowercase());
+    out.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(&a.name, &b.name));
     out
 }
 
 #[cfg(test)]
 mod document_tests {
     use super::*;
+
+    #[test]
+    fn parse_config_last_assignment_wins_at_its_position() {
+        let map = parse_config("Foo=1\nbar=2\nFOO=3\nbaz=4\nBar=5\n");
+        let pairs: Vec<(&str, &str)> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(pairs, [("FOO", "3"), ("baz", "4"), ("Bar", "5")]);
+    }
+
+    #[test]
+    fn merge_configs_overlay_wins_at_overlay_position() {
+        let base = parse_config("Foo=1\nbar=2\nbaz=3\n");
+        let overlay = parse_config("foo=9\nqux=4\n");
+        let merged = merge_configs(base, overlay);
+        let pairs: Vec<(&str, &str)> = merged
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [("bar", "2"), ("baz", "3"), ("foo", "9"), ("qux", "4")]
+        );
+    }
 
     #[test]
     fn document_round_trip_preserves_comments() {

@@ -999,64 +999,60 @@ impl MaterialFile {
     /// Values (colors, paths, numbers) are data, never reported.
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = crate::util::ShapeSet::new();
         novel_material(&self.root, true, &mut out);
-        out.into_iter().collect()
+        out.finish()
     }
 }
 
-fn novel_attrs(
-    attrs: &[(String, String)],
+fn novel_attrs<'a>(
+    attrs: &'a [(String, String)],
     known: &[&str],
-    what: &str,
-    out: &mut std::collections::BTreeSet<String>,
+    what: &'static str,
+    out: &mut crate::util::ShapeSet<'a>,
 ) {
     for (name, _) in attrs {
-        if !known.contains(&name.as_str()) {
-            out.insert(format!("{what} attribute @{name}"));
+        if !crate::util::sorted_contains(known, name) {
+            out.add2("{} attribute @{}", what, name);
         }
     }
 }
 
-fn novel_material(
-    material: &Material,
-    is_root: bool,
-    out: &mut std::collections::BTreeSet<String>,
-) {
+fn novel_material<'a>(material: &'a Material, is_root: bool, out: &mut crate::util::ShapeSet<'a>) {
     novel_attrs(&material.attrs, KNOWN_MATERIAL_ATTRS, "Material", out);
     if let Some(shader) = material.shader()
-        && !KNOWN_SHADERS.contains(&shader)
+        && !crate::util::sorted_contains(KNOWN_SHADERS, shader)
     {
-        out.insert(format!("Shader {shader:?}"));
+        out.add_quoted("Shader {}", shader);
     }
     for child in &material.children {
         match child {
             MaterialChild::Textures(textures) => {
                 novel_attrs(&textures.extra_attrs, &[], "Textures", out);
                 for node in &textures.extra_children {
-                    out.insert(format!("unknown element <{}> in Textures", node.tag));
+                    out.add("unknown element <{}> in Textures", &node.tag);
                 }
                 for texture in &textures.textures {
                     novel_attrs(&texture.attrs, KNOWN_TEXTURE_ATTRS, "Texture", out);
                     if let Some(map) = texture.map()
-                        && !KNOWN_TEXTURE_MAPS.contains(&map)
+                        && !crate::util::sorted_contains(KNOWN_TEXTURE_MAPS, map)
                     {
-                        out.insert(format!("Texture Map {map:?}"));
+                        out.add_quoted("Texture Map {}", map);
                     }
                     if let Some(tex_mod) = &texture.tex_mod {
                         novel_attrs(&tex_mod.attrs, KNOWN_TEXMOD_ATTRS, "TexMod", out);
                         for node in &tex_mod.children {
-                            out.insert(format!("unknown element <{}> in TexMod", node.tag));
+                            out.add("unknown element <{}> in TexMod", &node.tag);
                         }
                     }
                     for node in &texture.extra_children {
-                        out.insert(format!("unknown element <{}> in Texture", node.tag));
+                        out.add("unknown element <{}> in Texture", &node.tag);
                     }
                 }
             }
             MaterialChild::SubMaterials(sub) => {
                 if !is_root {
-                    out.insert("nested SubMaterials".to_owned());
+                    out.add_const("nested SubMaterials");
                 }
                 novel_attrs(&sub.extra_attrs, &[], "SubMaterials", out);
                 for entry in &sub.entries {
@@ -1068,7 +1064,7 @@ fn novel_material(
                             novel_attrs(attrs, &["Name"], "MaterialRef", out);
                         }
                         SubEntry::Unknown(node) => {
-                            out.insert(format!("unknown element <{}> in SubMaterials", node.tag));
+                            out.add("unknown element <{}> in SubMaterials", &node.tag);
                         }
                     }
                 }
@@ -1080,14 +1076,14 @@ fn novel_material(
                 novel_attrs(attrs, KNOWN_VERTEX_DEFORM_ATTRS, "VertexDeform", out);
                 for node in children {
                     if node.tag != "WaveX" && node.tag != "WaveY" {
-                        out.insert(format!("unknown element <{}> in VertexDeform", node.tag));
+                        out.add("unknown element <{}> in VertexDeform", &node.tag);
                     }
                 }
             }
             MaterialChild::FeatureSlots(attrs) => {
                 for (name, _) in attrs {
                     if !name.starts_with("Slot") {
-                        out.insert(format!("FeatureSlots attribute @{name}"));
+                        out.add("FeatureSlots attribute @{}", name);
                     }
                 }
             }
@@ -1105,11 +1101,11 @@ fn novel_material(
                     );
                 }
                 for node in &decals.extra_children {
-                    out.insert(format!("unknown element <{}> in Decals", node.tag));
+                    out.add("unknown element <{}> in Decals", &node.tag);
                 }
             }
             MaterialChild::Unknown(node) => {
-                out.insert(format!("unknown element <{}> in Material", node.tag));
+                out.add("unknown element <{}> in Material", &node.tag);
             }
         }
     }
@@ -1237,6 +1233,21 @@ fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_shape_tables_stay_sorted_for_binary_search() {
+        for table in [
+            KNOWN_MATERIAL_ATTRS,
+            KNOWN_SHADERS,
+            KNOWN_TEXTURE_ATTRS,
+            KNOWN_TEXTURE_MAPS,
+            KNOWN_PUBLIC_PARAMS,
+            KNOWN_TEXMOD_ATTRS,
+            KNOWN_VERTEX_DEFORM_ATTRS,
+        ] {
+            assert!(table.is_sorted(), "{table:?}");
+        }
+    }
 
     const SAMPLE: &str = r#"<?xml version="1.0" encoding="us-ascii"?>
 <Material MtlFlags="524288" Shader="Illum" GenMask="1" StringGenMask="%ALLOW_POM" SurfaceType="mat_fabric" MatTemplate="" Diffuse="0,0,0" Specular="0,0,0" Shininess="10" Opacity="1">

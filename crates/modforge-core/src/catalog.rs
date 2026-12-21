@@ -70,6 +70,11 @@ pub struct VanillaItem {
 #[derive(Debug, Default)]
 pub struct ItemCatalog {
     schemas: IndexMap<String, Vec<AttrSpec>>,
+    /// tag -> attr name -> index into `schemas[tag]` (first
+    /// spec wins, matching the old linear `find`). Per-attr
+    /// linear spec scans ran for every vanilla row at load
+    /// (extending the schema) and every validated attribute.
+    spec_index: crate::util::FastMap<String, crate::util::FastMap<String, usize>>,
     by_guid: IndexMap<String, VanillaItem>,
     by_name: IndexMap<String, String>, // lowercased name -> guid
 }
@@ -172,6 +177,11 @@ impl ItemCatalog {
                 });
             }
             if !specs.is_empty() {
+                let mut index = crate::util::FastMap::default();
+                for (i, spec) in specs.iter().enumerate() {
+                    index.entry(spec.name.clone()).or_insert(i);
+                }
+                self.spec_index.insert(name.to_owned(), index);
                 self.schemas.insert(name.to_owned(), specs);
             }
         }
@@ -193,16 +203,23 @@ impl ItemCatalog {
                 .attr("Name")
                 .filter(|n| !n.is_empty())
                 .map(str::to_owned);
-            // extend schema with attributes vanilla uses but XSD omits
-            // (get_mut first: entry() clones the tag on every row)
+            // Extend schema with attributes vanilla uses but
+            // XSD omits, via the spec index (a linear scan of
+            // the specs per attribute per row was O(rows x
+            // attrs x specs) at catalog load).
             if !self.schemas.contains_key(&row.tag) {
                 self.schemas.insert(row.tag.clone(), Vec::new());
+                self.spec_index.insert(row.tag.clone(), Default::default());
             }
-            let Some(specs) = self.schemas.get_mut(&row.tag) else {
+            let (Some(specs), Some(index)) = (
+                self.schemas.get_mut(&row.tag),
+                self.spec_index.get_mut(&row.tag),
+            ) else {
                 continue;
             };
             for attr_name in attrs.keys() {
-                if !specs.iter().any(|s| &s.name == attr_name) {
+                if !index.contains_key(attr_name) {
+                    index.insert(attr_name.clone(), specs.len());
                     specs.push(AttrSpec {
                         name: attr_name.clone(),
                         ..AttrSpec::default()
@@ -232,17 +249,16 @@ impl ItemCatalog {
     fn infer_numeric(&mut self) {
         // One pass aggregating (lo, hi, is_float, all_numeric) per
         // (tag, attr); no observed-value lists are materialized.
-        // Items stay guid-sorted so float min/max see a stable order.
+        // Min/max/OR over finite values are order-independent,
+        // so no guid sort is needed for a stable result.
         struct Agg {
             lo: f64,
             hi: f64,
             is_float: bool,
             all_numeric: bool,
         }
-        let mut agg: IndexMap<(&str, &str), Agg> = IndexMap::new();
-        let mut items: Vec<&VanillaItem> = self.by_guid.values().collect();
-        items.sort_by(|a, b| a.guid.cmp(&b.guid));
-        for item in items {
+        let mut agg: crate::util::FastMap<(&str, &str), Agg> = Default::default();
+        for item in self.by_guid.values() {
             for (n, v) in &item.attrs {
                 let entry = agg.entry((item.tag.as_str(), n.as_str())).or_insert(Agg {
                     lo: f64::INFINITY,
@@ -297,6 +313,12 @@ impl ItemCatalog {
     pub fn schema(&self, tag: &str) -> Option<&[AttrSpec]> {
         self.schemas.get(tag).map(Vec::as_slice)
     }
+    /// One attribute's spec by tag + name, via the index.
+    #[must_use]
+    pub fn spec(&self, tag: &str, attr: &str) -> Option<&AttrSpec> {
+        let index = *self.spec_index.get(tag)?.get(attr)?;
+        self.schemas.get(tag)?.get(index)
+    }
     #[must_use]
     pub fn size(&self) -> usize {
         self.by_guid.len()
@@ -318,8 +340,20 @@ pub struct FieldInfo {
 
 #[must_use]
 pub fn field_info(attribute: &str) -> FieldInfo {
-    // label falls back to the attribute name itself via label_or(attribute)
-    FIELD_INFO.iter().find(|e| e.attribute == attribute).map_or(
+    // Indexed once: the grouped table is not sorted (group
+    // order is display order), and this runs per attribute
+    // row per frame in the item editor. Label falls back to
+    // the attribute name itself via label_or(attribute).
+    static INDEX: std::sync::OnceLock<crate::util::FastMap<&'static str, usize>> =
+        std::sync::OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        FIELD_INFO
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.attribute, i))
+            .collect()
+    });
+    index.get(attribute).map(|&i| &FIELD_INFO[i]).map_or(
         FieldInfo {
             label: None,
             group: "Other",
@@ -432,13 +466,15 @@ impl std::fmt::Display for Issue {
 }
 
 fn is_canonical_guid(s: &str) -> bool {
-    let parts: Vec<&str> = s.split('-').collect();
-    parts.len() == 5
-        && [8, 4, 4, 4, 12].iter().zip(&parts).all(|(len, p)| {
+    // Alloc-free: this runs per validated item.
+    let mut parts = s.split('-');
+    [8, 4, 4, 4, 12].iter().all(|len| {
+        parts.next().is_some_and(|p| {
             p.len() == *len
-                && p.chars()
-                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+                && p.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
         })
+    }) && parts.next().is_none()
 }
 
 fn is_ncname(s: &str) -> bool {
@@ -478,30 +514,30 @@ pub fn validate_item(
         )];
     };
     let mut issues = Vec::new();
-    let guid = attrs.get("Id").cloned().unwrap_or_default();
-    let name = attrs.get("Name").cloned().unwrap_or_default();
-    if !is_canonical_guid(&guid) {
+    let guid = attrs.get("Id").map_or("", String::as_str);
+    let name = attrs.get("Name").map_or("", String::as_str);
+    if !is_canonical_guid(guid) {
         issues.push(Issue::error(
             Check::Guid,
             format!("'{guid}' is not a canonical lowercase GUID."),
             Some("Id"),
         ));
     }
-    if !name.is_empty() && !is_ncname(&name) {
+    if !name.is_empty() && !is_ncname(name) {
         issues.push(Issue::error(
             Check::Name,
             format!("Internal name '{name}' may only contain letters, digits, '_', '-' and '.'."),
             Some("Name"),
         ));
     }
-    match catalog.item(&guid) {
+    match catalog.item(guid) {
         Some(vanilla) if vanilla.tag != tag => issues.push(Issue::error(
             Check::Override,
             format!("The original item is a {}, not a {tag}.", vanilla.tag),
             Some("Id"),
         )),
         None if !name.is_empty() => {
-            if let Some(clash) = catalog.by_name(&name) {
+            if let Some(clash) = catalog.by_name(name) {
                 issues.push(Issue::error(
                     Check::Name,
                     format!(
@@ -515,7 +551,7 @@ pub fn validate_item(
         _ => {}
     }
     for attr in attrs.keys() {
-        if !schema.iter().any(|s| &s.name == attr) {
+        if catalog.spec(tag, attr).is_none() {
             issues.push(Issue::error(
                 Check::Attribute,
                 format!(
@@ -538,7 +574,7 @@ pub fn validate_item(
         if attr == "Id" || attr == "Name" {
             continue;
         }
-        let Some(spec) = schema.iter().find(|s| &s.name == attr) else {
+        let Some(spec) = catalog.spec(tag, attr) else {
             continue;
         };
         let info = field_info(attr);
@@ -606,9 +642,15 @@ pub fn validate_item(
 /// Duplicate GUID/name within a mod. Items are (tag, attrs).
 #[must_use]
 pub fn validate_mod(items: &[(&str, IndexMap<String, String>)]) -> Vec<Issue> {
+    // Borrowed keys/labels (name lowercased only when it has
+    // uppercase): cloning every guid/name/label into ordered
+    // maps was the whole cost at mod scale. Issue order is
+    // item order either way.
     let mut issues = Vec::new();
-    let mut guids: IndexMap<String, String> = IndexMap::with_capacity(items.len());
-    let mut names: IndexMap<String, String> = IndexMap::with_capacity(items.len());
+    let mut guids: crate::util::FastMap<&str, &str> =
+        crate::util::FastMap::with_capacity_and_hasher(items.len(), Default::default());
+    let mut names: crate::util::FastMap<std::borrow::Cow<'_, str>, &str> =
+        crate::util::FastMap::with_capacity_and_hasher(items.len(), Default::default());
     for (_tag, attrs) in items {
         let guid = attrs.get("Id").map_or("", String::as_str);
         let name = attrs.get("Name").map_or("", String::as_str);
@@ -620,16 +662,16 @@ pub fn validate_mod(items: &[(&str, IndexMap<String, String>)]) -> Vec<Issue> {
                 Some("Id"),
             ));
         }
-        guids.insert(guid.to_owned(), label.to_owned());
-        let name_lo = name.to_lowercase();
-        if let Some(first) = names.get(&name_lo) {
+        guids.insert(guid, label);
+        let name_lo = crate::util::lowercase_cow(name);
+        if let Some(first) = names.get(name_lo.as_ref()) {
             issues.push(Issue::error(
                 Check::Duplicate,
                 format!("'{label}' and '{first}' share an internal name."),
                 Some("Name"),
             ));
         }
-        names.insert(name_lo, label.to_owned());
+        names.insert(name_lo, label);
     }
     issues
 }

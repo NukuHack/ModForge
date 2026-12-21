@@ -176,7 +176,7 @@ pub fn check_mod_items(mod_data: &ModData, game_dir: &str) -> Vec<Finding> {
                 }
             }
         }
-        for icon in &mod_data.icons {
+        for icon in mod_data.icons() {
             if icon.data.is_empty() {
                 findings.push(Finding {
                     item_id: None,
@@ -254,7 +254,7 @@ mod tests {
             .push(ModItem::new(perk, "dup", "Tables.pak:Libs/Tables/perk.xml"));
         m.items
             .push(ModItem::new(perk, "", "Tables.pak:Libs/Tables/perk.xml"));
-        m.icons.push(Icon {
+        m.push_icon(Icon {
             data: Vec::new(),
             path: ItemPath::parse("data.pak:Libs/UI/Textures/Icons/x.dds"),
         });

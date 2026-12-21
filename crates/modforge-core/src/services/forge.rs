@@ -132,7 +132,7 @@ impl Forge {
             self.game.localizations.insert(lang, map);
         }
         self.game.items = data.items;
-        self.game.icons = data.icons;
+        self.game.set_icons(data.icons);
         self.game.load_warnings = data.load_warnings;
         self.game_data_loaded = true;
     }

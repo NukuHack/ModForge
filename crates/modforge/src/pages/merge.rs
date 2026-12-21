@@ -637,7 +637,7 @@ impl App {
                 items: m.items.len(),
                 config: m.config.len(),
                 text: m.localizations.values().map(indexmap::IndexMap::len).sum(),
-                icons: m.icons.len(),
+                icons: m.icons().len(),
             })
             .collect();
         if rows.len() < 2 {

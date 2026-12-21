@@ -811,8 +811,8 @@ mod smoke_tests {
             .expect("send icon");
         app.poll_jobs(&ctx);
         let forge = app.forge.as_ref().expect("forge");
-        assert!(forge.mods[0].icons.is_empty());
-        assert_eq!(forge.mods[1].icons.len(), 1);
+        assert!(forge.mods[0].icons().is_empty());
+        assert_eq!(forge.mods[1].icons().len(), 1);
         assert!(app.unexported.contains_key("y_mod"));
         app.tx
             .send(JobMsg::IconReplaced {
@@ -824,7 +824,7 @@ mod smoke_tests {
         app.poll_jobs(&ctx);
         assert!(!app.unexported.contains_key("gone_mod"));
         assert_eq!(
-            app.forge.as_ref().expect("forge").mods[1].icons.len(),
+            app.forge.as_ref().expect("forge").mods[1].icons().len(),
             1,
             "gone target: nothing applied"
         );

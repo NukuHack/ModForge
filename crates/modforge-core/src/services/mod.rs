@@ -1520,7 +1520,7 @@ mod tests {
 
         let mut m = load_mod(&mod_dir).unwrap();
         assert_eq!(m.items.len(), 1, "{:?}", m.items.len());
-        assert_eq!(m.icons.len(), 1);
+        assert_eq!(m.icons().len(), 1);
         export_mod(&m, game.to_str().unwrap(), &config).unwrap();
 
         // Canonical pak stem, old casing gone (on
@@ -1590,7 +1590,7 @@ mod tests {
         // Deleting the last item/icon must not prune the pak
         // whole: represented entries go, the rest stays.
         m.items.clear();
-        m.icons.clear();
+        m.clear_icons();
         export_mod(&m, game.to_str().unwrap(), &config).unwrap();
         let entries = read_entries(&mod_dir.join("Data/Tables.pak")).unwrap();
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
@@ -1625,7 +1625,7 @@ mod tests {
             ));
         }
         // Icon in its own (vanilla) stem.
-        m.icons.push(crate::model::Icon {
+        m.push_icon(crate::model::Icon {
             data: b"ICON".to_vec(),
             path: ItemPath::new(Some("Textures.pak"), "Libs/UI/Textures/Icons/apple.dds"),
         });

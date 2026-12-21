@@ -12,6 +12,130 @@ pub type FastSet<T> = std::collections::HashSet<T, rustc_hash::FxBuildHasher>;
 pub type FastIndexMap<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
 pub type FastIndexSet<T> = indexmap::IndexSet<T, rustc_hash::FxBuildHasher>;
 
+/// Membership in a sorted known-shape table (the `KNOWN_*`
+/// registries are kept sorted; module tests assert it).
+/// Linear `contains` over e.g. the 306-entry public-params
+/// table ran per attribute per material at collect time.
+#[must_use]
+pub(crate) fn sorted_contains(sorted: &[&str], value: &str) -> bool {
+    // Small tables: linear scan beats binary-search branch
+    // mispredicts (measured on the 13-entry prefab table);
+    // large ones (306 public params) need the search.
+    if sorted.len() <= 16 {
+        sorted.contains(&value)
+    } else {
+        sorted.binary_search(&value).is_ok()
+    }
+}
+
+/// Dedup-before-format set for `novel_shapes()` reports.
+/// A shape is a static template (`"unknown element <{}> in
+/// Object"`) plus borrowed names; repeats are recognised
+/// against a small seen-cache by template identity + name
+/// equality, so the ten-thousandth repeat of an unknown
+/// element costs a few pointer/string compares instead of
+/// a `format!` allocation into a `BTreeSet`. Only a first
+/// occurrence is formatted. When distinct shapes overflow
+/// the cache, later shapes format-and-insert directly
+/// (the old behaviour) — output is the same sorted,
+/// deduplicated `Vec<String>` either way.
+///
+/// A wide borrowed key in a hash/tree set was tried first
+/// and measured ~70x slower than this on a synthetic
+/// 20k-object prefab (73 ms vs ~1 ms per call): the
+/// 113-byte key copy/compare dominates at this scale.
+#[derive(Default)]
+pub(crate) struct ShapeSet<'a> {
+    seen: Vec<(&'static str, [&'a str; 3], bool)>,
+    out: std::collections::BTreeSet<String>,
+}
+
+impl<'a> ShapeSet<'a> {
+    /// Distinct shapes kept in the seen-cache; real reports
+    /// have a handful, and overflow degrades gracefully.
+    const CACHE: usize = 64;
+
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+    #[inline(always)]
+    fn add_shape(&mut self, template: &'static str, names: [&'a str; 3], quote_first: bool) {
+        // Template identity first: most cache entries are
+        // other templates and die on the pointer compare.
+        // Same text from another literal is a cache miss,
+        // never a wrong hit — the formatted set dedups.
+        for (t, n, q) in &self.seen {
+            if std::ptr::eq(*t, template)
+                && *q == quote_first
+                && n[0] == names[0]
+                && n[1] == names[1]
+                && n[2] == names[2]
+            {
+                return;
+            }
+        }
+        self.add_shape_miss(template, names, quote_first);
+    }
+    #[cold]
+    fn add_shape_miss(&mut self, template: &'static str, names: [&'a str; 3], quote_first: bool) {
+        if self.seen.len() < Self::CACHE {
+            self.seen.push((template, names, quote_first));
+        }
+        let mut text = String::with_capacity(
+            template.len() + names.iter().map(|n| n.len()).sum::<usize>() + 2,
+        );
+        let mut segments = template.split("{}");
+        if let Some(first) = segments.next() {
+            text.push_str(first);
+        }
+        for (i, segment) in segments.enumerate() {
+            if let Some(name) = names.get(i) {
+                if quote_first && i == 0 {
+                    let _ = write!(text, "{name:?}");
+                } else {
+                    text.push_str(name);
+                }
+            }
+            text.push_str(segment);
+        }
+        self.out.insert(text);
+    }
+    /// One `{}` in `template`.
+    #[inline(always)]
+    pub(crate) fn add(&mut self, template: &'static str, a: &'a str) {
+        self.add_shape(template, [a, "", ""], false);
+    }
+    /// Two `{}` in `template`.
+    #[inline(always)]
+    pub(crate) fn add2(&mut self, template: &'static str, a: &'a str, b: &'a str) {
+        self.add_shape(template, [a, b, ""], false);
+    }
+    /// Three `{}` in `template`.
+    #[inline(always)]
+    pub(crate) fn add3(&mut self, template: &'static str, a: &'a str, b: &'a str, c: &'a str) {
+        self.add_shape(template, [a, b, c], false);
+    }
+    /// One `{}` in `template`, Debug-quoted — as the old
+    /// `format!("Shader {shader:?}")` shapes were.
+    #[inline(always)]
+    pub(crate) fn add_quoted(&mut self, template: &'static str, a: &'a str) {
+        self.add_shape(template, [a, "", ""], true);
+    }
+    #[inline(always)]
+    pub(crate) fn add_const(&mut self, text: &'static str) {
+        self.add_shape(text, ["", "", ""], false);
+    }
+    /// Rare shapes whose text is not borrowed names (a
+    /// joined param list); formatted by the caller.
+    pub(crate) fn add_owned(&mut self, text: String) {
+        self.out.insert(text);
+    }
+    #[must_use]
+    pub(crate) fn finish(self) -> Vec<String> {
+        self.out.into_iter().collect()
+    }
+}
+
 /// Join a scoped worker, propagating its panic. The
 /// `join().unwrap_or_default()` idiom silently dropped a
 /// panicked chunk's whole share of the work (items, index
@@ -157,6 +281,18 @@ pub fn source_location_eq(source: &str, inner: &str, location: &str) -> bool {
 pub fn lowercase_cow(s: &str) -> std::borrow::Cow<'_, str> {
     if s.chars().any(char::is_uppercase) {
         std::borrow::Cow::Owned(s.to_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+/// ASCII-only [`lowercase_cow`]: cfg cvar names are ASCII
+/// and compared with `eq_ignore_ascii_case`, so Unicode
+/// folding would change which keys merge.
+#[must_use]
+pub(crate) fn ascii_lowercase_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
     } else {
         std::borrow::Cow::Borrowed(s)
     }

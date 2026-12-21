@@ -145,9 +145,9 @@ impl BlendSpace {
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = crate::util::ShapeSet::new();
         for (name, _) in &self.extra_attrs {
-            out.insert(format!("blend space root attribute @{name}"));
+            out.add("blend space root attribute @{}", name);
         }
         for section in &self.sections {
             let known_entries: &[&str] = match section.tag.as_str() {
@@ -157,42 +157,41 @@ impl BlendSpace {
                 "BlendSpaces" => &["BlendSpace"],
                 "VEGPARAMS" | "JointList" | "ExamplePseudo" | "VGrid" => &[],
                 other => {
-                    out.insert(format!("unknown blend space section <{other}>"));
+                    out.add("unknown blend space section <{}>", other);
                     continue;
                 }
             };
             for child in &section.children {
                 if !known_entries.contains(&child.tag.as_str()) {
-                    out.insert(format!(
-                        "unknown element <{}> in {}",
-                        child.tag, section.tag
-                    ));
+                    out.add2("unknown element <{}> in {}", &child.tag, &section.tag);
                 }
                 for (name, _) in &child.attrs {
                     let known = match child.tag.as_str() {
-                        "Param" => [
-                            "Name",
-                            "name",
-                            "Min",
-                            "min",
-                            "Max",
-                            "max",
-                            "Cells",
-                            "cells",
-                            "Scale",
-                            "ParaScale",
-                            "locked",
-                            "deltaextraction",
-                            "scale",
-                            "ChooseBlendSpace",
-                            "SKey",
-                            "EKey",
-                            "JointName",
-                            "ekey",
-                            "skey",
-                            "Locked",
-                        ]
-                        .contains(&name.as_str()),
+                        "Param" => crate::util::sorted_contains(
+                            &[
+                                "Cells",
+                                "ChooseBlendSpace",
+                                "EKey",
+                                "JointName",
+                                "Locked",
+                                "Max",
+                                "Min",
+                                "Name",
+                                "ParaScale",
+                                "SKey",
+                                "Scale",
+                                "cells",
+                                "deltaextraction",
+                                "ekey",
+                                "locked",
+                                "max",
+                                "min",
+                                "name",
+                                "scale",
+                                "skey",
+                            ],
+                            name,
+                        ),
                         "Example" => {
                             name == "AName"
                                 || name == "PlaybackScale"
@@ -204,12 +203,12 @@ impl BlendSpace {
                         _ => true,
                     };
                     if !known {
-                        out.insert(format!("{} attribute @{name}", child.tag));
+                        out.add2("{} attribute @{}", &child.tag, name);
                     }
                 }
             }
         }
-        out.into_iter().collect()
+        out.finish()
     }
 }
 
@@ -278,10 +277,10 @@ impl Prefab {
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = crate::util::ShapeSet::new();
         for (name, _) in &self.attrs {
-            if !["Id", "GenerateHLod"].contains(&name.as_str()) {
-                out.insert(format!("Prefab attribute @{name}"));
+            if !["GenerateHLod", "Id"].contains(&name.as_str()) {
+                out.add("Prefab attribute @{}", name);
             }
         }
         for section in &self.sections {
@@ -290,43 +289,41 @@ impl Prefab {
                 "Tags" => &["Tag"],
                 "NestedLinks" => &["Link"],
                 other => {
-                    out.insert(format!("unknown Prefab section <{other}>"));
+                    out.add("unknown Prefab section <{}>", other);
                     continue;
                 }
             };
             for child in &section.children {
                 if !known_entries.contains(&child.tag.as_str()) {
-                    out.insert(format!(
-                        "unknown element <{}> in {}",
-                        child.tag, section.tag
-                    ));
+                    out.add2("unknown element <{}> in {}", &child.tag, &section.tag);
                 }
                 if child.tag == "Object" {
                     for grandchild in &child.children {
-                        if ![
-                            "Properties",
-                            "EntityLinks",
-                            "BBoxProxy",
-                            "Area",
-                            "Brush",
-                            "Points",
-                            "SoundData",
-                            "CollisionFiltering",
-                            "Mesh",
-                            "DofParams",
-                            "FlowGraph",
-                            "Advanced",
-                            "Rope",
-                        ]
-                        .contains(&grandchild.tag.as_str())
-                        {
-                            out.insert(format!("unknown element <{}> in Object", grandchild.tag));
+                        if !crate::util::sorted_contains(
+                            &[
+                                "Advanced",
+                                "Area",
+                                "BBoxProxy",
+                                "Brush",
+                                "CollisionFiltering",
+                                "DofParams",
+                                "EntityLinks",
+                                "FlowGraph",
+                                "Mesh",
+                                "Points",
+                                "Properties",
+                                "Rope",
+                                "SoundData",
+                            ],
+                            &grandchild.tag,
+                        ) {
+                            out.add("unknown element <{}> in Object", &grandchild.tag);
                         }
                     }
                 }
             }
         }
-        out.into_iter().collect()
+        out.finish()
     }
 }
 
@@ -427,33 +424,35 @@ impl CommandList {
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = crate::util::ShapeSet::new();
         for command in &self.commands {
-            if !KNOWN_COMMANDS.contains(&command.tag.as_str()) {
-                out.insert(format!("command <{}>", command.tag));
+            if !crate::util::sorted_contains(KNOWN_COMMANDS, &command.tag) {
+                out.add("command <{}>", &command.tag);
             }
             for (name, _) in &command.attrs {
                 let known = match command.tag.as_str() {
                     "Console" | "Shell" => name == "command",
                     "Wait" => ["seconds", "secondary"].contains(&name.as_str()),
-                    "WaitUntil" => [
-                        "cvar",
-                        "value",
-                        "worldTimeHour",
-                        "quest",
-                        "objectiveName",
-                        "state",
-                        "init",
-                    ]
-                    .contains(&name.as_str()),
+                    "WaitUntil" => crate::util::sorted_contains(
+                        &[
+                            "cvar",
+                            "init",
+                            "objectiveName",
+                            "quest",
+                            "state",
+                            "value",
+                            "worldTimeHour",
+                        ],
+                        name,
+                    ),
                     _ => true,
                 };
                 if !known {
-                    out.insert(format!("{} attribute @{name}", command.tag));
+                    out.add2("{} attribute @{}", &command.tag, name);
                 }
             }
         }
-        out.into_iter().collect()
+        out.finish()
     }
 }
 
@@ -496,31 +495,31 @@ impl AnimJson {
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = crate::util::ShapeSet::new();
         for (key, _) in &self.extra {
-            out.insert(format!("top-level key {key:?}"));
+            out.add_quoted("top-level key {}", key);
         }
         for entry in &self.entries {
             let Some(object) = entry.as_object() else {
-                out.insert("entry is not an object".to_owned());
+                out.add_const("entry is not an object");
                 continue;
             };
             for key in object.keys() {
-                if !["name", "path", "condition", "settings"].contains(&key.as_str()) {
-                    out.insert(format!("entry key {key:?}"));
+                if !["condition", "name", "path", "settings"].contains(&key.as_str()) {
+                    out.add_quoted("entry key {}", key);
                 }
             }
             if let Some(condition) = object.get("condition") {
                 novel_condition(condition, &mut out);
             }
         }
-        out.into_iter().collect()
+        out.finish()
     }
 }
 
-fn novel_condition(value: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+fn novel_condition<'a>(value: &'a serde_json::Value, out: &mut crate::util::ShapeSet<'a>) {
     let Some(object) = value.as_object() else {
-        out.insert("condition is not an object".to_owned());
+        out.add_const("condition is not an object");
         return;
     };
     for (key, inner) in object {
@@ -535,7 +534,7 @@ fn novel_condition(value: &serde_json::Value, out: &mut std::collections::BTreeS
             "not" => novel_condition(inner, out),
             "inFolder" | "nameContains" | "pathContains" | "hasTags" => {}
             other => {
-                out.insert(format!("condition operator {other:?}"));
+                out.add_quoted("condition operator {}", other);
             }
         }
     }
@@ -544,6 +543,22 @@ fn novel_condition(value: &serde_json::Value, out: &mut std::collections::BTreeS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_shape_tables_stay_sorted_for_binary_search() {
+        assert!(KNOWN_COMMANDS.is_sorted());
+        assert!(GAME_XML_REGISTRY.iter().map(|s| s.root).is_sorted());
+        for shape in GAME_XML_REGISTRY {
+            assert!(shape.children.is_sorted(), "{}", shape.root);
+            assert!(shape.rows.is_sorted(), "{}", shape.root);
+            // Every registry root must find itself.
+            assert_eq!(known_game_xml(shape.root).map(|s| s.root), Some(shape.root));
+        }
+        assert!(SKALD_SECTIONS.iter().map(|(kind, _)| *kind).is_sorted());
+        for (kind, sections) in SKALD_SECTIONS {
+            assert!(sections.is_sorted(), "{kind}");
+        }
+    }
 
     #[test]
     fn blend_space_round_trips() {
@@ -678,12 +693,9 @@ impl CharacterDefinition {
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
         // Same registry row the generic GameXml check uses, so
-        // both paths agree (Modifiers/ShapeDeformation included).
-        let doc = GameXml {
-            has_declaration: self.has_declaration,
-            root: self.to_xml_node(),
-        };
-        doc.novel_shapes()
+        // both paths agree (Modifiers/ShapeDeformation included)
+        // — without deep-cloning the whole tree into a GameXml.
+        game_xml_novel_shapes("CharacterDefinition", &self.sections)
     }
 }
 // ── Generic game XML ──────────────────────────────────────────────────────
@@ -740,38 +752,54 @@ impl GameXml {
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
-        let Some(shape) = known_game_xml(&self.root.tag) else {
-            return vec![format!("unknown root <{}>", self.root.tag)];
-        };
-        // Split registry rows once; per-row check is a hash
-        // lookup on borrowed pairs, no format! allocation for
-        // the (overwhelmingly common) known rows.
-        let known_rows: crate::util::FastSet<(&str, &str)> = shape
-            .rows
-            .iter()
-            .filter_map(|row| row.split_once('/'))
-            .collect();
-        let mut out = std::collections::BTreeSet::new();
-        for child in &self.root.children {
-            if !shape.children_open && !shape.children.contains(&child.tag.as_str()) {
-                out.insert(format!(
-                    "unknown element <{}> in {}",
-                    child.tag, self.root.tag
-                ));
-            }
-            for grandchild in &child.children {
-                if !shape.rows_open
-                    && !known_rows.contains(&(child.tag.as_str(), grandchild.tag.as_str()))
-                {
-                    out.insert(format!(
-                        "unknown row {}/{} in {}",
-                        child.tag, grandchild.tag, self.root.tag
-                    ));
-                }
+        game_xml_novel_shapes(&self.root.tag, &self.root.children)
+    }
+}
+
+/// Registry check shared by [`GameXml`] and
+/// `CharacterDefinition`. Children and rows are sorted
+/// tables, so membership is a binary search — building a
+/// hash set of up to ~2k registry rows per call (the old
+/// shape) cost more than the check on small documents, and
+/// unknown rows repeated per row formatted before deduping.
+fn game_xml_novel_shapes(root_tag: &str, children: &[XmlNode]) -> Vec<String> {
+    let Some(shape) = known_game_xml(root_tag) else {
+        return vec![format!("unknown root <{root_tag}>")];
+    };
+    let mut out = crate::util::ShapeSet::new();
+    for child in children {
+        if !shape.children_open && !crate::util::sorted_contains(shape.children, &child.tag) {
+            out.add2("unknown element <{}> in {}", &child.tag, root_tag);
+        }
+        if shape.rows_open {
+            continue;
+        }
+        for grandchild in &child.children {
+            // Compare each registry row against the virtual
+            // `child/grandchild` string without building it.
+            let known = shape
+                .rows
+                .binary_search_by(|row| {
+                    row.bytes().cmp(
+                        child
+                            .tag
+                            .bytes()
+                            .chain(std::iter::once(b'/'))
+                            .chain(grandchild.tag.bytes()),
+                    )
+                })
+                .is_ok();
+            if !known {
+                out.add3(
+                    "unknown row {}/{} in {}",
+                    &child.tag,
+                    &grandchild.tag,
+                    root_tag,
+                );
             }
         }
-        out.into_iter().collect()
     }
+    out.finish()
 }
 
 /// Known child/row shapes per root tag, from the full-game
@@ -779,7 +807,12 @@ impl GameXml {
 /// shows new families; novel shapes are findings, not failures.
 #[must_use]
 pub fn known_game_xml(root: &str) -> Option<&'static GameXmlShape> {
-    GAME_XML_REGISTRY.iter().find(|shape| shape.root == root)
+    // Registry is kept sorted by root (test-asserted); this
+    // runs per XML file at collect/scan time.
+    GAME_XML_REGISTRY
+        .binary_search_by(|shape| shape.root.cmp(root))
+        .ok()
+        .map(|i| &GAME_XML_REGISTRY[i])
 }
 
 /// Known shapes for one root tag. `children_open`/`rows_open`
@@ -876,8 +909,8 @@ static GAME_XML_REGISTRY: &[GameXmlShape] = &[
     GameXmlShape { root: "SmartObjectsLibrary", children: &["Class", "Helper", "State"], rows: &[], children_open: false, rows_open: false },
     GameXmlShape { root: "SoulPoolDefinitions", children: &["pools"], rows: &["pools/pool"], children_open: false, rows_open: false },
     GameXmlShape { root: "SplineDistrLibrary", children: &["SplineDistr"], rows: &["SplineDistr/Objects"], children_open: false, rows_open: false },
-    GameXmlShape { root: "StatsConfig", children: &["category", "group"], rows: &["category/value", "group/stat"], children_open: false, rows_open: false },
     GameXmlShape { root: "StaticLinksInfo", children: &["StreamableTargets", "WaitingLinks"], rows: &["StreamableTargets/StreamableTarget", "WaitingLinks/WaitingLink"], children_open: false, rows_open: false },
+    GameXmlShape { root: "StatsConfig", children: &["category", "group"], rows: &["category/value", "group/stat"], children_open: false, rows_open: false },
     GameXmlShape { root: "Substitutions", children: &["Node"], rows: &["Node/InputPort", "Node/OutputPort"], children_open: false, rows_open: false },
     GameXmlShape { root: "SurfaceTypes", children: &["SurfaceType"], rows: &["SurfaceType/AI", "SurfaceType/Barrier", "SurfaceType/Physics"], children_open: false, rows_open: false },
     GameXmlShape { root: "TCPServices", children: &["TCPService"], rows: &[], children_open: false, rows_open: false },
@@ -1017,29 +1050,25 @@ impl SkaldDatabase {
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = crate::util::ShapeSet::new();
         for node in &self.extra_children {
-            out.insert(format!("unknown element <{}> in Database", node.tag));
+            out.add("unknown element <{}> in Database", &node.tag);
         }
         for entry in &self.entries {
-            let Some(sections) = SKALD_SECTIONS
-                .iter()
-                .find(|(kind, _)| *kind == entry.tag)
-                .map(|(_, sections)| *sections)
+            // Kinds and section lists are sorted tables.
+            let Ok(i) = SKALD_SECTIONS.binary_search_by(|(kind, _)| kind.cmp(&entry.tag.as_str()))
             else {
-                out.insert(format!("Skald entry kind <{}>", entry.tag));
+                out.add("Skald entry kind <{}>", &entry.tag);
                 continue;
             };
+            let sections = SKALD_SECTIONS[i].1;
             for child in &entry.children {
-                if !sections.contains(&child.tag.as_str()) {
-                    out.insert(format!(
-                        "unknown section <{}> in Skald {}",
-                        child.tag, entry.tag
-                    ));
+                if !crate::util::sorted_contains(sections, &child.tag) {
+                    out.add2("unknown section <{}> in Skald {}", &child.tag, &entry.tag);
                 }
             }
         }
-        out.into_iter().collect()
+        out.finish()
     }
 }
 

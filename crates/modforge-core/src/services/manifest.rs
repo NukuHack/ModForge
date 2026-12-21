@@ -436,9 +436,11 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Opti
             mod_data.id
         ));
     }
-    mod_data.icons = data_dirs
-        .iter()
-        .flat_map(|dir| load_mod_icons_mode(dir, loading))
-        .collect();
+    mod_data.set_icons(
+        data_dirs
+            .iter()
+            .flat_map(|dir| load_mod_icons_mode(dir, loading))
+            .collect(),
+    );
     Some(mod_data)
 }
