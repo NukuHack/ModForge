@@ -192,6 +192,27 @@ pub fn read_entries_filtered_limited(
     keep: impl Fn(&str) -> bool,
     limit: impl Fn(&str) -> Option<u64>,
 ) -> Result<Vec<PakEntry>> {
+    let (entries, failures) = read_entries_filtered_partial(path, keep, limit)?;
+    match failures.into_iter().next() {
+        Some((_, detail)) => Err(Error::msg(detail)),
+        None => Ok(entries),
+    }
+}
+
+/// `(entry name, detail)` for entries a partial read skipped.
+pub type EntryFailures = Vec<(String, String)>;
+
+/// [`read_entries_filtered_limited`] keeping the readable
+/// entries when some are corrupt/oversized: failures come
+/// back as `(entry name, detail)` instead of poisoning the
+/// whole pak. Browsing/validation callers use this so one
+/// bad entry cannot hide every other check; whole-pak
+/// readers (merge/export) keep the strict form above.
+pub fn read_entries_filtered_partial(
+    path: &Path,
+    keep: impl Fn(&str) -> bool,
+    limit: impl Fn(&str) -> Option<u64>,
+) -> Result<(Vec<PakEntry>, EntryFailures)> {
     let mut zip = open_pak(path)?;
     // Two phases: scan names via by_index_data (central directory only; by_index_raw would seek to every local header
     // only, no seek per entry), then read just the wanted
@@ -216,23 +237,36 @@ pub fn read_entries_filtered_limited(
         }
     }
     let mut out = Vec::with_capacity(wanted.len());
+    let mut failures: Vec<(String, String)> = Vec::new();
     let mut total: u64 = 0;
-    for (i, name, cap) in wanted {
-        let mut entry = zip.by_index(i)?;
-        let Some(data) = read_capped_limit(&mut entry, cap)? else {
-            return Err(Error::LimitExceeded {
-                detail: format!("pak entry too large: {name}"),
-            });
+    let mut wanted = wanted.into_iter();
+    while let Some((i, name, cap)) = wanted.next() {
+        let data = zip
+            .by_index(i)
+            .map_err(Error::from)
+            .and_then(|mut entry| read_capped_limit(&mut entry, cap));
+        let data = match data {
+            Ok(Some(data)) => data,
+            Ok(None) => {
+                failures.push((name.clone(), format!("pak entry too large: {name}")));
+                continue;
+            }
+            Err(e) => {
+                failures.push((name, e.to_string()));
+                continue;
+            }
         };
         total += data.len() as u64;
         if total > MAX_PAK_TOTAL_BYTES {
-            return Err(Error::LimitExceeded {
-                detail: "pak expands beyond the allowed size".to_owned(),
-            });
+            failures.push((name, "pak expands beyond the allowed size".to_owned()));
+            for (_, rest, _) in wanted.by_ref() {
+                failures.push((rest, "pak expands beyond the allowed size".to_owned()));
+            }
+            break;
         }
         out.push(PakEntry { name, data });
     }
-    Ok(out)
+    Ok((out, failures))
 }
 
 /// Decompress filtered entries in parallel across cores, mapping
@@ -1417,6 +1451,33 @@ mod tests {
         let bytes_a = std::fs::read(&a).unwrap();
         assert_eq!(bytes_a, std::fs::read(&b).unwrap(), "order/separators");
         assert_eq!(bytes_a, std::fs::read(&c).unwrap(), "repeat write");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_filtered_read_keeps_good_entries() {
+        let dir = crate::util::temp_dir("pak-partial");
+        let entries: Vec<(String, Vec<u8>)> = vec![
+            ("a.txt".into(), b"alpha".to_vec()),
+            ("audio/voice.ogg".into(), b"VOICEDATA-0123456789".to_vec()),
+        ];
+        let pak = dir.join("out.pak");
+        write_pak(&pak, &entries).unwrap();
+        let mut bytes = std::fs::read(&pak).unwrap();
+        let at = bytes
+            .windows(9)
+            .position(|w| w == b"VOICEDATA")
+            .expect("stored payload present verbatim");
+        bytes[at] ^= 0xFF;
+        std::fs::write(&pak, &bytes).unwrap();
+        // Strict read fails whole-pak; partial keeps a.txt and
+        // names the corrupt entry.
+        assert!(read_entries_filtered(&pak, |_| true).is_err());
+        let (kept, failures) = read_entries_filtered_partial(&pak, |_| true, |_| None).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name, "a.txt");
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].0, "audio/voice.ogg");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

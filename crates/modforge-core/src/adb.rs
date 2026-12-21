@@ -1736,10 +1736,12 @@ fn collect_adb_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedAdb>) -> u
     let source = pak
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let Ok(entries) = crate::pak::read_entries_filtered(pak, is_adb) else {
+    let Ok((entries, failures)) = crate::pak::read_entries_filtered_partial(pak, is_adb, |_| None)
+    else {
         return 1;
     };
-    let mut skipped = 0;
+    // Corrupt entries skip individually, not the whole pak.
+    let mut skipped = failures.len();
     for entry in entries {
         match AnimDb::parse(&entry.data) {
             Some(db) => out.push(CollectedAdb {

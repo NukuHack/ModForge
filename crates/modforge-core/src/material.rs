@@ -1181,10 +1181,12 @@ fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> 
     let source = pak
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let Ok(entries) = crate::pak::read_entries_filtered(pak, is_mtl) else {
+    let Ok((entries, failures)) = crate::pak::read_entries_filtered_partial(pak, is_mtl, |_| None)
+    else {
         return 1;
     };
-    let mut skipped = 0;
+    // Corrupt entries skip individually, not the whole pak.
+    let mut skipped = failures.len();
     for entry in entries {
         match MaterialFile::parse(&entry.data) {
             Some(file) => out.push(CollectedMaterial {

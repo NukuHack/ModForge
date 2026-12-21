@@ -913,8 +913,20 @@ fn check_localization_file(collector: &mut Collector, lang: &mut LangKeys, file:
     }
     let rest: Vec<&str> = parts.collect();
     if rest.is_empty() && ends_with_ignore_case(second, "_xml.pak") {
-        match crate::pak::read_entries_filtered(file, |name| ends_with_ignore_case(name, ".xml")) {
-            Ok(entries) => {
+        match crate::pak::read_entries_filtered_partial(
+            file,
+            |name| ends_with_ignore_case(name, ".xml"),
+            |_| None,
+        ) {
+            Ok((entries, failures)) => {
+                for (name, detail) in failures {
+                    collector.push(
+                        FindingKind::UnreadablePak,
+                        name,
+                        Origin::Pak(rel.to_owned()),
+                        detail,
+                    );
+                }
                 for entry in entries {
                     let keys: Vec<String> = crate::localization::parse_table(&entry.data)
                         .into_keys()
@@ -1201,8 +1213,18 @@ fn check_pak(
     // whole entry, which dds_header_problems stays silent on.
     let keep = |name: &str| !is_stage_inner(name) && (is_table_xml(name) || is_main_dds(name));
     let limit = |name: &str| is_main_dds(name).then_some(DDS_DX10_HEADER_BYTES);
-    match crate::pak::read_entries_filtered_limited(pak_path, keep, limit) {
-        Ok(entries) => {
+    match crate::pak::read_entries_filtered_partial(pak_path, keep, limit) {
+        Ok((entries, failures)) => {
+            // One corrupt entry warns alone; the rest of the
+            // pak still gets its table/DDS checks.
+            for (name, detail) in failures {
+                collector.push(
+                    FindingKind::UnreadablePak,
+                    name,
+                    Origin::Pak(pak_rel.to_owned()),
+                    detail,
+                );
+            }
             for entry in entries {
                 if is_main_dds(&entry.name) {
                     // Prefix length stands in for total size:
