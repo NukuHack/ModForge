@@ -215,7 +215,7 @@ impl DdsSets {
         ));
         let display_base = &display[..display.len() - (inner.len() - base.len())];
         let set = self.set_mut(base, origin, display_base);
-        fn record(slot: &mut Option<u64>, size: u64, ambiguous: &mut bool) {
+        const fn record(slot: &mut Option<u64>, size: u64, ambiguous: &mut bool) {
             match slot {
                 Some(existing) if *existing != size => *ambiguous = true,
                 _ => *slot = Some(size),
