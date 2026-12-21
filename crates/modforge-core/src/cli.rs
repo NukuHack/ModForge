@@ -242,61 +242,66 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
     }
 }
 
+/// Shared shape of the simple commands: positionals plus
+/// boolean `--flags` in any order. Unknown flags and
+/// duplicates are usage errors (a typo must not look like
+/// success in scripts/CI); returns positionals and one
+/// bool per flag, in `flags` order.
+fn parse_flags(
+    args: &[String],
+    cmd: &str,
+    usage: &str,
+    flags: &[&str],
+) -> Result<(Vec<String>, Vec<bool>), String> {
+    let mut positional = Vec::new();
+    let mut seen = vec![false; flags.len()];
+    for arg in args {
+        match flags.iter().position(|flag| flag == arg) {
+            Some(i) => {
+                if std::mem::replace(&mut seen[i], true) {
+                    return Err(format!("error: {arg} given twice"));
+                }
+            }
+            None if arg.starts_with("--") => {
+                return Err(format!("error: unknown {cmd} option '{arg}'\n{usage}"));
+            }
+            None => positional.push(arg.clone()),
+        }
+    }
+    Ok((positional, seen))
+}
+
 /// `--export <mod-id> [--json] [--allow-incomplete-load]
 /// [--allow-game-running]`: the two allow flags are the
 /// headless spelling of the GUI's preview/game-running
 /// confirmations — never implied.
 fn parse_export(args: &[String]) -> Result<Command, String> {
     let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running]";
-    let mut mod_id: Option<String> = None;
-    let (mut json, mut incomplete, mut game_running) = (false, false, false);
-    for arg in args {
-        let slot = match arg.as_str() {
-            "--json" => &mut json,
-            "--allow-incomplete-load" => &mut incomplete,
-            "--allow-game-running" => &mut game_running,
-            flag if flag.starts_with("--") => {
-                return Err(format!("error: unknown --export option '{flag}'\n{usage}"));
-            }
-            _ => {
-                if mod_id.replace(arg.clone()).is_some() {
-                    return Err(usage.into());
-                }
-                continue;
-            }
-        };
-        if std::mem::replace(slot, true) {
-            return Err(format!("error: {arg} given twice"));
-        }
+    let (positional, flags) = parse_flags(
+        args,
+        "--export",
+        usage,
+        &["--json", "--allow-incomplete-load", "--allow-game-running"],
+    )?;
+    match positional.as_slice() {
+        [mod_id] => Ok(Command::Export {
+            mod_id: mod_id.clone(),
+            json: flags[0],
+            allow_incomplete_load: flags[1],
+            allow_game_running: flags[2],
+        }),
+        _ => Err(usage.to_owned()),
     }
-    mod_id
-        .map(|mod_id| Command::Export {
-            mod_id,
-            json,
-            allow_incomplete_load: incomplete,
-            allow_game_running: game_running,
-        })
-        .ok_or_else(|| usage.to_owned())
 }
 
 /// `<name> [--json]` in either order.
 fn parse_named(args: &[String], cmd: &str) -> Result<(String, bool), String> {
-    let mut name: Option<String> = None;
-    let mut json = false;
-    for arg in args {
-        match arg.as_str() {
-            "--json" if !json => json = true,
-            flag if flag.starts_with("--") => {
-                return Err(format!("error: unknown {cmd} option '{flag}'"));
-            }
-            _ if name.replace(arg.clone()).is_some() => {
-                return Err(format!("usage: ModForge {cmd} <name> [--json]"));
-            }
-            _ => {}
-        }
+    let usage = format!("usage: ModForge {cmd} <name> [--json]");
+    let (positional, flags) = parse_flags(args, cmd, &usage, &["--json"])?;
+    match positional.as_slice() {
+        [name] => Ok((name.clone(), flags[0])),
+        _ => Err(usage),
     }
-    name.map(|name| (name, json))
-        .ok_or_else(|| format!("usage: ModForge {cmd} <name> [--json]"))
 }
 
 /// `--save-export-preset <name> <mod-id> [--allow-…]`: the
@@ -304,32 +309,18 @@ fn parse_named(args: &[String], cmd: &str) -> Result<(String, bool), String> {
 /// stored in the preset, never implied at run time.
 fn parse_save_preset(args: &[String]) -> Result<Command, String> {
     let usage = "usage: ModForge --save-export-preset <name> <mod-id> [--allow-incomplete-load] [--allow-game-running]";
-    let mut positional: Vec<String> = Vec::new();
-    let (mut incomplete, mut game_running) = (false, false);
-    for arg in args {
-        let slot = match arg.as_str() {
-            "--allow-incomplete-load" => &mut incomplete,
-            "--allow-game-running" => &mut game_running,
-            flag if flag.starts_with("--") => {
-                return Err(format!(
-                    "error: unknown --save-export-preset option '{flag}'\n{usage}"
-                ));
-            }
-            _ => {
-                positional.push(arg.clone());
-                continue;
-            }
-        };
-        if std::mem::replace(slot, true) {
-            return Err(format!("error: {arg} given twice"));
-        }
-    }
+    let (positional, flags) = parse_flags(
+        args,
+        "--save-export-preset",
+        usage,
+        &["--allow-incomplete-load", "--allow-game-running"],
+    )?;
     match positional.as_slice() {
         [name, mod_id] => Ok(Command::SaveExportPreset {
             name: name.clone(),
             mod_id: mod_id.clone(),
-            allow_incomplete_load: incomplete,
-            allow_game_running: game_running,
+            allow_incomplete_load: flags[0],
+            allow_game_running: flags[1],
         }),
         _ => Err(usage.into()),
     }
@@ -339,33 +330,15 @@ fn parse_save_preset(args: &[String]) -> Result<Command, String> {
 /// by default; `--apply` is the explicit go-ahead.
 fn parse_fix_ptf(args: &[String]) -> Result<Command, String> {
     let usage = "usage: ModForge --fix-ptf <mod-folder> [--apply] [--json]";
-    let mut folder: Option<PathBuf> = None;
-    let (mut apply, mut json) = (false, false);
-    for arg in args {
-        let slot = match arg.as_str() {
-            "--apply" => &mut apply,
-            "--json" => &mut json,
-            flag if flag.starts_with("--") => {
-                return Err(format!("error: unknown --fix-ptf option '{flag}'\n{usage}"));
-            }
-            _ => {
-                if folder.replace(PathBuf::from(arg)).is_some() {
-                    return Err(usage.into());
-                }
-                continue;
-            }
-        };
-        if std::mem::replace(slot, true) {
-            return Err(format!("error: {arg} given twice"));
-        }
+    let (positional, flags) = parse_flags(args, "--fix-ptf", usage, &["--apply", "--json"])?;
+    match positional.as_slice() {
+        [folder] => Ok(Command::FixPtf {
+            folder: PathBuf::from(folder),
+            apply: flags[0],
+            json: flags[1],
+        }),
+        _ => Err(usage.into()),
     }
-    folder
-        .map(|folder| Command::FixPtf {
-            folder,
-            apply,
-            json,
-        })
-        .ok_or_else(|| usage.into())
 }
 
 fn json_flag(args: &[String], cmd: &str) -> Result<bool, String> {
