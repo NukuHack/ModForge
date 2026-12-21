@@ -14,8 +14,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use tiff::encoder::{colortype, TiffEncoder};
 
-/// Where converted output goes. (Was two `Option<PathBuf>`s whose
-/// both-`Some` combination had comment-only precedence.)
+/// Where converted output goes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Output {
     #[default]

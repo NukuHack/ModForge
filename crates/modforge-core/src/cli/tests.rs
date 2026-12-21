@@ -1,0 +1,231 @@
+//! Tests for `cli` (split out of `cli.rs` for readability).
+
+use super::*;
+
+fn argv(parts: &[&str]) -> Vec<String> {
+    std::iter::once("ModForge")
+        .chain(parts.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn top_level_shapes() {
+    assert!(matches!(parse_args(&argv(&[])), Ok(Command::Gui)));
+    assert!(matches!(
+        parse_args(&argv(&["--version"])),
+        Ok(Command::Version)
+    ));
+    assert!(matches!(parse_args(&argv(&["-h"])), Ok(Command::Help)));
+    assert!(matches!(
+        parse_args(&argv(&["--settings"])),
+        Ok(Command::Settings)
+    ));
+    // Trailing junk on argument-less commands is usage, not GUI.
+    assert_eq!(
+        parse_args(&argv(&["--version", "x"])).unwrap_err(),
+        "unexpected extra argument 'x' (try --help)"
+    );
+    assert_eq!(
+        parse_args(&argv(&["--bogus"])).unwrap_err(),
+        "unknown argument: --bogus (try --help)"
+    );
+    assert!(matches!(
+        parse_args(&argv(&["--list-mods", "--json"])),
+        Ok(Command::ListMods { json: true })
+    ));
+    parse_args(&argv(&["--list-mods", "--yaml"])).unwrap_err();
+    assert!(matches!(
+        parse_args(&argv(&["--validate", "Mods/x", "--json"])),
+        Ok(Command::Validate { json: true, .. })
+    ));
+    parse_args(&argv(&["--export-plan"])).unwrap_err();
+    parse_args(&argv(&["--export-plan", "a", "b"])).unwrap_err();
+}
+
+#[test]
+fn set_shapes() {
+    match parse_args(&argv(&["--set", "language=hu"])) {
+        Ok(Command::Set { key, value }) => {
+            assert_eq!((key.as_str(), value.as_str()), ("language", "hu"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        parse_args(&argv(&["--set", "language", "hu"])),
+        Ok(Command::Set { .. })
+    ));
+    // Value may contain '='; empty key may not.
+    assert!(matches!(
+        parse_args(&argv(&["--set", "k=a=b"])),
+        Ok(Command::Set { .. })
+    ));
+    parse_args(&argv(&["--set", "=v"])).unwrap_err();
+    parse_args(&argv(&["--set"])).unwrap_err();
+    parse_args(&argv(&["--set", "a", "b", "c"])).unwrap_err();
+}
+
+#[test]
+fn scan_shapes_and_validation() {
+    let Ok(Command::ScanPaks(scan)) = parse_args(&argv(&[
+        "--scan-paks",
+        "Data",
+        "--summary",
+        "--grep",
+        "Foo",
+        "--ext",
+        ".xml,lua",
+        "--skip-ext",
+        "dds",
+        "--limit",
+        "5",
+    ])) else {
+        panic!("scan parse");
+    };
+    assert_eq!(scan.path.as_deref(), Some("Data"));
+    assert!(scan.filter.summary);
+    assert_eq!(scan.filter.grep.as_deref(), Some("foo"));
+    assert_eq!(scan.filter.exts, ["xml", "lua"]);
+    assert_eq!(scan.filter.skip_exts, ["dds"]);
+    assert_eq!(scan.filter.limit, Some(5));
+    scan.validate().expect("valid scan args");
+
+    parse_args(&argv(&["--scan-paks", "--limit", "x"])).unwrap_err();
+    parse_args(&argv(&["--scan-paks", "--grep"])).unwrap_err();
+    parse_args(&argv(&["--scan-paks", "a", "b"])).unwrap_err();
+    parse_args(&argv(&["--scan-paks", "--bogus"])).unwrap_err();
+    assert!(matches!(
+        parse_args(&argv(&["--scan-paks", "--help"])),
+        Ok(Command::ScanHelp)
+    ));
+    // Combination rules live in validate(), not parse.
+    let Ok(Command::ScanPaks(scan)) = parse_args(&argv(&["--scan-paks", "--json"])) else {
+        panic!("scan parse");
+    };
+    scan.validate().unwrap_err();
+    let Ok(Command::ScanPaks(scan)) =
+        parse_args(&argv(&["--scan-paks", "--audit-unused", "--summary"]))
+    else {
+        panic!("scan parse");
+    };
+    scan.validate().unwrap_err();
+    let Ok(Command::ScanPaks(scan)) = parse_args(&argv(&[
+        "--scan-paks",
+        "--snapshot",
+        "a.json",
+        "--diff",
+        "a.json",
+    ])) else {
+        panic!("scan parse");
+    };
+    scan.validate().unwrap_err();
+}
+
+#[test]
+fn tex_shapes() {
+    assert!(matches!(
+        parse_args(&argv(&["tex"])),
+        Ok(Command::Tex(TexCommand::Help))
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["tex", "info", "a.dds"])),
+        Ok(Command::Tex(TexCommand::Info(_)))
+    ));
+    parse_args(&argv(&["tex", "info"])).unwrap_err();
+    parse_args(&argv(&["tex", "info", "a.dds", "b"])).unwrap_err();
+    parse_args(&argv(&["tex", "--help", "x"])).unwrap_err();
+    parse_args(&argv(&["tex", "bogus"])).unwrap_err();
+    let Ok(Command::Tex(TexCommand::Convert {
+        direction,
+        input,
+        output,
+        recursive,
+        opts,
+    })) = parse_args(&argv(&[
+        "tex", "import", "in.tif", "-o", "out.dds", "-r", "--png", "--raw",
+    ]))
+    else {
+        panic!("tex convert parse");
+    };
+    assert_eq!(direction, KcdDirection::Importer);
+    assert_eq!(input, PathBuf::from("in.tif"));
+    assert_eq!(output, Some(PathBuf::from("out.dds")));
+    assert!(recursive && opts.save_raw_dds);
+    parse_args(&argv(&["tex", "convert"])).unwrap_err();
+    parse_args(&argv(&["tex", "convert", "a", "b"])).unwrap_err();
+    parse_args(&argv(&["tex", "convert", "a", "--bogus"])).unwrap_err();
+    parse_args(&argv(&["tex", "convert", "a", "-o"])).unwrap_err();
+    // Invoked under the legacy binary name.
+    let legacy: Vec<String> = ["modforge-tex", "info", "a.dds"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    assert!(matches!(
+        parse_args(&legacy),
+        Ok(Command::Tex(TexCommand::Info(_)))
+    ));
+    let legacy_exe: Vec<String> = [r"C:\tools\modforge-tex.exe", "info", "a.dds"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    assert!(matches!(
+        parse_args(&legacy_exe),
+        Ok(Command::Tex(TexCommand::Info(_)))
+    ));
+    // A path component is not the binary name.
+    let gui: Vec<String> = ["/home/modforge-tex-backup/ModForge"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    assert!(matches!(parse_args(&gui), Ok(Command::Gui)));
+    // Value options given twice are usage, not last-wins.
+    parse_args(&argv(&["tex", "convert", "a", "-o", "x", "-o", "y"])).unwrap_err();
+    parse_args(&argv(&["--scan-paks", "--limit", "1", "--limit", "2"])).unwrap_err();
+    parse_args(&argv(&["--scan-paks", "--grep", "a", "--grep", "b"])).unwrap_err();
+    parse_args(&argv(&[
+        "--scan-paks",
+        "--snapshot",
+        "a",
+        "--snapshot",
+        "b",
+    ]))
+    .unwrap_err();
+    // A flag is not an option value; `--` makes the rest
+    // positional (dash-named paths).
+    parse_args(&argv(&["--scan-paks", "--snapshot", "--json"])).unwrap_err();
+    parse_args(&argv(&["--scan-paks", "--grep", "--summary"])).unwrap_err();
+    parse_args(&argv(&["tex", "convert", "a", "-o", "--png"])).unwrap_err();
+    assert!(matches!(
+        parse_args(&argv(&["--scan-paks", "--", "-weird"])),
+        Ok(Command::ScanPaks(_))
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["tex", "convert", "--", "-weird.dds"])),
+        Ok(Command::Tex(TexCommand::Convert { .. }))
+    ));
+}
+
+#[test]
+fn scan_filter_shows() {
+    use crate::services::{PakScanFailure, ScanFailureReason};
+    let failure = |name: &str| PakScanFailure {
+        name: name.to_owned(),
+        reason: ScanFailureReason::SkippedBinary,
+    };
+    let mut filter = ScanFilter {
+        hide_skipped: true,
+        ..Default::default()
+    };
+    assert!(!filter.shows(&failure("a/b.xml")));
+    filter.hide_skipped = false;
+    filter.exts = vec!["xml".into()];
+    assert!(filter.shows(&failure("a/b.XML")));
+    assert!(!filter.shows(&failure("a/b.lua")));
+    filter.exts.clear();
+    filter.skip_exts = vec!["dds".into()];
+    assert!(!filter.shows(&failure("a/tex.dds.1a")));
+    assert!(filter.shows(&failure("a/tex.png")));
+    filter.skip_exts.clear();
+    filter.grep = Some("tex".into());
+    assert!(filter.shows(&failure("a/TEX.dds")));
+}

@@ -158,10 +158,7 @@ mod smoke_tests {
         let mut app = test_app();
         app.busy = Some("Loading".to_owned());
         let ctx = egui::Context::default();
-        let (token, _) = app
-            .files
-            .load_gate
-            .begin(crate::pages::PageSource::BaseGame);
+        let (token, _) = app.files.load_gate.begin(PageSource::BaseGame);
         app.tx
             .send(JobMsg::FilesLoaded(
                 FilesTarget::Shared,
@@ -174,10 +171,7 @@ mod smoke_tests {
             .expect("send result");
         app.poll_jobs(&ctx);
         assert!(app.busy.is_some(), "result alone must not clear busy");
-        assert_eq!(
-            app.files.loaded_source,
-            Some(crate::pages::PageSource::BaseGame)
-        );
+        assert_eq!(app.files.loaded_source, Some(PageSource::BaseGame));
         assert!(
             app.textures.loaded_source.is_none(),
             "Files landing must not load Textures (independent indexes)"
@@ -194,14 +188,8 @@ mod smoke_tests {
         // overwrite state or resurrect the kind.
         let mut app = test_app();
         let ctx = egui::Context::default();
-        let (stale, _) = app
-            .files
-            .load_gate
-            .begin(crate::pages::PageSource::BaseGame);
-        let (current, _) = app
-            .files
-            .load_gate
-            .begin(crate::pages::PageSource::BaseGame);
+        let (stale, _) = app.files.load_gate.begin(PageSource::BaseGame);
+        let (current, _) = app.files.load_gate.begin(PageSource::BaseGame);
         app.tx
             .send(JobMsg::FilesLoaded(
                 FilesTarget::Shared,
@@ -233,11 +221,8 @@ mod smoke_tests {
             "unload wins over in-flight load"
         );
         // A refused spawn restores the in-flight token.
-        let (in_flight, _) = app
-            .audio
-            .load_gate
-            .begin(crate::pages::PageSource::BaseGame);
-        let (refused, previous) = app.audio.load_gate.begin(crate::pages::PageSource::Mod(0));
+        let (in_flight, _) = app.audio.load_gate.begin(PageSource::BaseGame);
+        let (refused, previous) = app.audio.load_gate.begin(PageSource::Mod(0));
         app.audio.load_gate.refused(&refused, previous);
         assert!(app.audio.load_gate.accept(&in_flight));
     }
@@ -254,14 +239,14 @@ mod smoke_tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.xml"), "<root a=\"1\"/>").unwrap();
         std::fs::write(dir.join("b.xml"), "<root b=\"2\"/>").unwrap();
-        let entry_a = modforge_core::files::IndexedFile::from_parts(
+        let entry_a = IndexedFile::from_parts(
             None,
             "loose".to_owned(),
             "a.xml".to_owned(),
             13,
             Some(dir.join("a.xml")),
         );
-        let entry_b = modforge_core::files::IndexedFile::from_parts(
+        let entry_b = IndexedFile::from_parts(
             None,
             "loose".to_owned(),
             "b.xml".to_owned(),
@@ -300,13 +285,10 @@ mod smoke_tests {
         // under the same search key after the synchronous
         // reload cleared the cache mid-frame.
         let mut app = test_app();
-        app.set_scripts_pointed(crate::pages::PageSource::BaseGame);
+        app.set_scripts_pointed(PageSource::BaseGame);
         app.browser.kinds[BrowserKind::Scripts].list.search = String::new();
         app.scripts.filtered_cache = Some((String::new(), Default::default()));
-        let (token, _) = app
-            .scripts
-            .load_gate
-            .begin(crate::pages::PageSource::BaseGame);
+        let (token, _) = app.scripts.load_gate.begin(PageSource::BaseGame);
         let payload = ScriptsPayload {
             token,
             scripts: vec![modforge_core::lua::LuaScript {
@@ -333,14 +315,11 @@ mod smoke_tests {
     #[test]
     fn scripts_load_keeps_edits_made_while_loading() {
         let mut app = test_app();
-        app.set_scripts_pointed(crate::pages::PageSource::BaseGame);
+        app.set_scripts_pointed(PageSource::BaseGame);
         app.scripts.dirty = true;
         app.scripts.text = "edited while loading".to_owned();
         app.scripts.loading_discard_text = Some("before".to_owned());
-        let (token, _) = app
-            .scripts
-            .load_gate
-            .begin(crate::pages::PageSource::BaseGame);
+        let (token, _) = app.scripts.load_gate.begin(PageSource::BaseGame);
         app.apply_scripts_loaded(ScriptsPayload {
             token,
             scripts: Vec::new(),
@@ -538,10 +517,7 @@ mod smoke_tests {
         let fingerprint = app.files.dirty_fingerprint();
         assert!(fingerprint.is_some());
         let ctx = egui::Context::default();
-        let (token, _) = app
-            .files
-            .load_gate
-            .begin(crate::pages::PageSource::BaseGame);
+        let (token, _) = app.files.load_gate.begin(PageSource::BaseGame);
         app.tx
             .send(JobMsg::FilesLoaded(
                 FilesTarget::Shared,
@@ -554,17 +530,11 @@ mod smoke_tests {
             .expect("send files loaded");
         app.poll_jobs(&ctx);
         assert!(app.files.detail.is_none(), "confirmed discard applied");
-        assert_eq!(
-            app.files.loaded_source,
-            Some(crate::pages::PageSource::BaseGame)
-        );
+        assert_eq!(app.files.loaded_source, Some(PageSource::BaseGame));
         // A stale fingerprint (edits changed since confirm)
         // keeps the dirty detail.
         app.files.detail = Some(dirty_detail());
-        let (token, _) = app
-            .files
-            .load_gate
-            .begin(crate::pages::PageSource::BaseGame);
+        let (token, _) = app.files.load_gate.begin(PageSource::BaseGame);
         app.tx
             .send(JobMsg::FilesLoaded(
                 FilesTarget::Shared,
@@ -882,8 +852,9 @@ mod smoke_tests {
             "<AnimDB FragDef=\"f.xml\" TagDef=\"t.xml\"><FragmentList><Idle><Fragment Tags=\"x\"><AnimLayer><Animation name=\"idle_01\" /></AnimLayer></Fragment></Idle></FragmentList></AnimDB>",
         )
         .expect("smoke adb parses");
-        app.adb.entries.push(crate::pages::AdbEntryState::new(
-            modforge_core::adb::CollectedAdb {
+        app.adb
+            .entries
+            .push(AdbEntryState::new(modforge_core::adb::CollectedAdb {
                 inner: "Animations/Mannequin/ADB/smoke.adb".to_owned(),
                 source: "Animations.pak".to_owned(),
                 loose: None,
@@ -891,23 +862,20 @@ mod smoke_tests {
                 size: 128,
                 db,
                 lossy: Vec::new(),
-            },
-        ));
+            }));
         app.select_kind_entry(BrowserKind::Adb, 0);
-        app.adb.loaded_source = Some(crate::pages::PageSource::BaseGame);
+        app.adb.loaded_source = Some(PageSource::BaseGame);
         app.adb.source_label = "smoke".to_owned();
         // Populated Audio page: one pak entry selected.
-        app.audio
-            .entries
-            .push(modforge_core::audio::CollectedAudio {
-                inner: "Localization/Dialog/smoke.ogg".to_owned(),
-                source: "English.pak".to_owned(),
-                pak: Some(PathBuf::from("English.pak")),
-                loose: None,
-                size: 2048,
-            });
+        app.audio.entries.push(CollectedAudio {
+            inner: "Localization/Dialog/smoke.ogg".to_owned(),
+            source: "English.pak".to_owned(),
+            pak: Some(PathBuf::from("English.pak")),
+            loose: None,
+            size: 2048,
+        });
         app.select_kind_entry(BrowserKind::Audio, 0);
-        app.audio.loaded_source = Some(crate::pages::PageSource::BaseGame);
+        app.audio.loaded_source = Some(PageSource::BaseGame);
         app.audio.source_label = "smoke".to_owned();
         // Populated Files/Textures kinds: a loose folder with
         // a real (complete) DDS selected, so the Textures
@@ -940,9 +908,9 @@ mod smoke_tests {
             app.select_kind_entry(BrowserKind::Files, pos);
             app.select_kind_entry(BrowserKind::Textures, pos);
         }
-        app.files.loaded_source = Some(crate::pages::PageSource::BaseGame);
+        app.files.loaded_source = Some(PageSource::BaseGame);
         app.files.source_label = "smoke".to_owned();
-        app.textures.loaded_source = Some(crate::pages::PageSource::BaseGame);
+        app.textures.loaded_source = Some(PageSource::BaseGame);
         app.textures.source_label = "smoke".to_owned();
         app
     }
@@ -1002,7 +970,7 @@ mod smoke_tests {
             key.clone(),
             modforge_core::row_anchor::RowAnchor::for_item(&item),
         ));
-        let entry = modforge_core::files::IndexedFile::from_parts(
+        let entry = IndexedFile::from_parts(
             Some(PathBuf::from("Tables.pak")),
             "Tables.pak".to_owned(),
             "Libs/Tables/perk.xml".to_owned(),
@@ -1018,7 +986,7 @@ mod smoke_tests {
         app.tx
             .send(JobMsg::RowRawResolved(
                 stale,
-                modforge_core::row_anchor::ContainingFile::Found(Box::new(entry.clone())),
+                ContainingFile::Found(Box::new(entry.clone())),
             ))
             .expect("send stale");
         app.poll_jobs(&ctx);
@@ -1032,7 +1000,7 @@ mod smoke_tests {
         app.tx
             .send(JobMsg::RowRawResolved(
                 key.clone(),
-                modforge_core::row_anchor::ContainingFile::Found(Box::new(entry)),
+                ContainingFile::Found(Box::new(entry)),
             ))
             .expect("send resolution");
         app.poll_jobs(&ctx);
@@ -1112,7 +1080,7 @@ mod smoke_tests {
             app.set_browser(BrowserKind::Items);
             app.set_selected_item(Some(item.clone()));
             let key = RowRawKey::item(BrowserKind::Items, None, &item);
-            let entry = modforge_core::files::IndexedFile::from_parts(
+            let entry = IndexedFile::from_parts(
                 None,
                 "loose".to_owned(),
                 "Libs/Tables/perk.xml".to_owned(),
@@ -1187,7 +1155,7 @@ mod smoke_tests {
             language: Language::ENGLISH,
             key: "k1".to_owned(),
         };
-        let entry = modforge_core::files::IndexedFile::from_parts(
+        let entry = IndexedFile::from_parts(
             None,
             "loose".to_owned(),
             "Localization/English/text.xml".to_owned(),
@@ -1302,8 +1270,8 @@ mod smoke_tests {
     // the target behavior and is ignored with the phase that
     // un-ignores it, instead of pinning the bug as spec.
 
-    fn audio_entry(inner: &str) -> modforge_core::audio::CollectedAudio {
-        modforge_core::audio::CollectedAudio {
+    fn audio_entry(inner: &str) -> CollectedAudio {
+        CollectedAudio {
             inner: inner.to_owned(),
             source: "English.pak".to_owned(),
             pak: Some(PathBuf::from("English.pak")),
@@ -1753,14 +1721,14 @@ mod smoke_tests {
         app.page = Page::Browser;
         app.set_browser(BrowserKind::Audio);
         app.files.entries = vec![
-            modforge_core::files::IndexedFile::from_parts(
+            IndexedFile::from_parts(
                 Some(PathBuf::from("Data.pak")),
                 "Data.pak".to_owned(),
                 "Music/a.ogg".to_owned(),
                 1,
                 None,
             ),
-            modforge_core::files::IndexedFile::from_parts(
+            IndexedFile::from_parts(
                 Some(PathBuf::from("Data.pak")),
                 "Data.pak".to_owned(),
                 "Music/b.ogg".to_owned(),
@@ -1788,7 +1756,7 @@ mod smoke_tests {
         app.record_nav();
         // Files row selected + recorded.
         app.set_browser(BrowserKind::Files);
-        app.files.entries = vec![modforge_core::files::IndexedFile::from_parts(
+        app.files.entries = vec![IndexedFile::from_parts(
             Some(PathBuf::from("Data.pak")),
             "Data.pak".to_owned(),
             "Libs/Tables/perk.xml".to_owned(),

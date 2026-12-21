@@ -219,7 +219,7 @@ ModForge is a Cargo workspace of two crates:
 
 ```
 game Data/*.pak ─┐
-                 ├─ parallel parse (typed registry in data_tables.rs)
+                 ├─ parallel parse (typed registry in data_tables/entries.rs)
 Mods/*/Data ─────┘        │
                           ▼
               Forge { base items, mods, localisation, icons }
@@ -233,7 +233,7 @@ Mods/*/Data ─────┘        │
 ```
 
 - **Typed registry.** Every table type the game ships has a registry entry
-  (`data_tables.rs`, generated from the game's `schema0.xsd` primary keys)
+  (`data_tables/entries.rs`, generated from the game's `schema0.xsd` primary keys)
   saying which XML file it lives in and which attribute(s) form its id —
   composite `a+b` keys for join tables. Unknown XML still loads as generic
   items, so new game content degrades gracefully instead of vanishing.

@@ -1,0 +1,266 @@
+//! Tests for `cfg` (split out of `cfg.rs` for readability).
+
+use super::*;
+
+#[test]
+fn system_cfg_is_readonly_by_name() {
+    for (path, want) in [
+        ("system.cfg", true),
+        ("C:/Games/KCD2/System.CFG", true),
+        ("user.cfg", false),
+        ("autoexec.cfg", false),
+        ("my_system.cfg", false),
+        ("system.cfg.bak", false),
+    ] {
+        assert_eq!(is_system_cfg(Path::new(path)), want, "{path}");
+    }
+}
+
+#[test]
+fn syntax_problems_are_conservative() {
+    // Valid: settings, binds, commands, comments, parked
+    // block, apostrophe, command with = in arguments.
+    let valid = "; note\nr_VSync=1 ; vsync\nbind f1 \"wh_cheat_money 100\"\n\
+                 echo don't\nwh_set a=b\n/* parked\nr_Old=1\n*/\nkey = --flag\n";
+    assert_eq!(syntax_problems(valid), Vec::<String>::new());
+    for (text, needle) in [
+        ("/* parked\nr_VSync=1\n", "unterminated"),
+        ("= 5\n", "invalid setting key"),
+        ("9lives=1\n", "invalid setting key"),
+        ("my-key=1\n", "invalid setting key"),
+        ("bind f1\n", "incomplete bind"),
+        ("bind\n", "incomplete bind"),
+        ("name = \"unterminated\n", "unmatched double quote"),
+    ] {
+        let problems = syntax_problems(text);
+        assert!(
+            problems.iter().any(|p| p.contains(needle)),
+            "{text:?}: {problems:?}"
+        );
+    }
+    assert!(ini_syntax_problems("[video]\nwidth = 1920\nmy key.x-1 = v\n").is_empty());
+    assert_eq!(ini_syntax_problems("[video\nwidth=1\n").len(), 1);
+    assert_eq!(ini_syntax_problems("= v\n").len(), 1);
+}
+
+#[test]
+fn value_starting_with_dashes_survives_rerender() {
+    // Fuzz-nightly 2026-12-17: `key=\r--x ; note` rendered
+    // `key=--x ; note`, which re-parsed with the value eaten
+    // as a comment. A leading -- after `=` is the value.
+    let doc = CfgDocument::parse("key=\r--x ; note\n");
+    let rendered = doc.to_string();
+    assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
+    assert!(rendered.contains("--x"), "{rendered}");
+    let doc = CfgDocument::parse("key=val;--note\n");
+    let rendered = doc.to_string();
+    assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
+}
+
+#[test]
+fn leading_marker_value_is_spacing_independent() {
+    // `key = --flag` used to eat the value as a comment
+    // while `key=--flag` kept it: position (first token
+    // after `=`), not spacing, decides.
+    for text in [
+        "key = --flag\n",
+        "key=--flag\n",
+        "key =\t--flag ; note\n",
+        "key = //server/path\n",
+    ] {
+        let cfg = parse_config(text);
+        let value = cfg.get("key").map(String::as_str);
+        assert!(
+            value.is_some_and(|v| v.starts_with("--") || v.starts_with("//")),
+            "{text:?} -> {value:?}"
+        );
+        let doc = CfgDocument::parse(text);
+        let rendered = doc.to_string();
+        assert_eq!(
+            CfgDocument::parse(&rendered).to_string(),
+            rendered,
+            "fixpoint {text:?}"
+        );
+    }
+    assert_eq!(
+        parse_config("key = --flag ; note\n")
+            .get("key")
+            .map(String::as_str),
+        Some("--flag")
+    );
+    // A marker after value content is still a comment, and
+    // the document keeps it as the comment (not duplicated).
+    let doc = CfgDocument::parse("key = --flag ; note\n");
+    assert_eq!(doc.to_string(), "key=--flag ; note\n");
+    let doc = CfgDocument::parse("key = val -- note\n");
+    assert_eq!(doc.get("key"), Some("val"));
+    assert_eq!(doc.to_string(), "key=val -- note\n");
+    // Bind command is a value position too.
+    let doc = CfgDocument::parse("bind f1 --flag ; note\n");
+    assert_eq!(doc.to_string(), "bind f1 --flag ; note\n");
+    let doc = CfgDocument::parse("bind f1 cmd -- note\n");
+    assert_eq!(doc.to_string(), "bind f1 cmd -- note\n");
+}
+
+#[test]
+fn apostrophe_does_not_swallow_comment() {
+    // Only paired quotes protect markers: `don't` and an
+    // unmatched quote are literal, `'a;b'` is quoted.
+    let cfg = parse_config("key = don't ; note\nother = 'a;b' ; note\nthird = \"open ; note\n");
+    assert_eq!(cfg.get("key").map(String::as_str), Some("don't"));
+    assert_eq!(cfg.get("other").map(String::as_str), Some("'a;b'"));
+    assert_eq!(cfg.get("third").map(String::as_str), Some("\"open"));
+    let doc = CfgDocument::parse("key = don't ; note\n");
+    assert_eq!(doc.to_string(), "key=don't ; note\n");
+    let doc = CfgDocument::parse("key = 'a;b' ; note\n");
+    assert_eq!(doc.to_string(), "key='a;b' ; note\n");
+}
+
+#[test]
+fn bom_and_non_utf8_and_case_variant_merge() {
+    let cfg = parse_config("\u{feff}foo = 1\nbar = 2\n");
+    assert_eq!(cfg.get("foo").map(String::as_str), Some("1"));
+    let doc = CfgDocument::parse("\u{feff}foo = 1\n");
+    assert_eq!(doc.get("foo"), Some("1"));
+    assert_eq!(doc.to_string(), "foo=1\n");
+
+    let dir = crate::util::temp_dir("cfg-lossy");
+    // Legacy-codepage byte in a comment: settings survive.
+    std::fs::write(dir.join("mod.cfg"), b"; caf\xe9\nfoo = 1\n").unwrap();
+    assert_eq!(
+        load_config_file(&dir.join("mod.cfg"))
+            .get("foo")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        CfgDocument::load(&dir.join("mod.cfg")).get("foo"),
+        Some("1")
+    );
+    // autoexec/user case variants merge into one cvar.
+    std::fs::write(dir.join("autoexec.cfg"), "Foo = 1\nbar = 1\n").unwrap();
+    std::fs::write(dir.join("user.cfg"), "foo = 2\n").unwrap();
+    let game = load_game_config(dir.to_str().unwrap());
+    assert_eq!(game.len(), 2, "{game:?}");
+    assert_eq!(game.get("foo").map(String::as_str), Some("2"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unedited_save_is_byte_exact_edited_non_utf8_refused() {
+    let dir = crate::util::temp_dir("cfg-byte-exact");
+    // BOM + CRLF + spacing + no trailing newline.
+    let original = "\u{feff}foo = 1 ; note\r\nbind  f1   cmd\r\n; tail";
+    std::fs::write(dir.join("a.cfg"), original).unwrap();
+    let mut doc = CfgDocument::load(&dir.join("a.cfg"));
+    assert!(doc.is_unedited());
+    assert!(!doc.lossy_warnings().is_empty());
+    doc.save(&dir.join("a.cfg")).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("a.cfg")).unwrap(),
+        original.as_bytes()
+    );
+    // Edited: normalized rendering, BOM/CRLF gone.
+    doc.set("foo", "2", None);
+    assert!(!doc.is_unedited());
+    doc.save(&dir.join("a.cfg")).unwrap();
+    let saved = std::fs::read_to_string(dir.join("a.cfg")).unwrap();
+    assert!(saved.contains("foo=2"), "{saved:?}");
+    assert!(
+        !saved.contains('\r') && !saved.starts_with('\u{feff}'),
+        "{saved:?}"
+    );
+    // Non-UTF8: unedited byte-exact, edited refused and
+    // the file untouched (was: lossy decode saved back
+    // over it, mangling the legacy bytes silently).
+    std::fs::write(dir.join("b.cfg"), b"; caf\xe9\nfoo = 1\n").unwrap();
+    let mut doc = CfgDocument::load(&dir.join("b.cfg"));
+    doc.save(&dir.join("b.cfg")).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("b.cfg")).unwrap(),
+        b"; caf\xe9\nfoo = 1\n"
+    );
+    doc.set("foo", "2", None);
+    let err = doc.save(&dir.join("b.cfg")).unwrap_err().to_string();
+    assert!(err.contains("non-UTF8"), "{err}");
+    assert_eq!(
+        std::fs::read(dir.join("b.cfg")).unwrap(),
+        b"; caf\xe9\nfoo = 1\n",
+        "refused save must not touch the file"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parse_and_save() {
+    let cfg = parse_config(
+        "; comment\n# hash\n// slashes\nfoo = bar ; inline\nbad-line = 1\n123 = x\nfoo = baz // trailing\nurl = http://example.com\n",
+    );
+    assert_eq!(
+        cfg.get("url").map(String::as_str),
+        Some("http://example.com"),
+        "glued // is not a comment"
+    );
+    assert_eq!(cfg.get("foo").map(String::as_str), Some("baz"));
+    assert_eq!(cfg.len(), 2);
+    let dir = crate::util::temp_dir("cfg");
+    std::fs::write(dir.join("mod.cfg"), "; keep me\nfoo = old\n").unwrap();
+    let mut cfg = Config::new();
+    cfg.insert("foo".into(), "new".into());
+    save_mod_config(&dir, "mymod", &cfg).unwrap();
+    let text = std::fs::read_to_string(dir.join("mod.cfg")).unwrap();
+    assert!(text.contains("; keep me\nfoo=new"), "{text}");
+    // Patching an existing file does not inject the
+    // generated header into the user's own file.
+    assert_eq!(text.matches("Generated by ModForge").count(), 0);
+    save_mod_config(&dir, "mymod", &Config::new()).unwrap();
+    let cleared = std::fs::read_to_string(dir.join("mod.cfg")).unwrap();
+    assert!(!cleared.contains("foo="), "empty save clears: {cleared}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_preserves_binds_raw_and_comments() {
+    let dir = crate::util::temp_dir("cfg-preserve");
+    let original = "; header comment\nbind f1 wh_cheat_money 1000 ; cheat\nfoo = old ; inline\n/* parked\nbar = 1\n*/\n;baz = 2\nconsole_command arg\nfoo = older\n";
+    std::fs::write(dir.join("Mod.CFG"), original).unwrap();
+    // Unedited save: byte-identical, existing casing kept.
+    let loaded = load_mod_config(&dir);
+    save_mod_config(&dir, "mymod", &loaded).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Mod.CFG")).unwrap(),
+        original
+    );
+    #[cfg(target_os = "linux")]
+    assert!(!dir.join("mod.cfg").exists());
+    // Edited save: setting patched in place, everything
+    // the model does not represent survives.
+    let mut cfg = loaded;
+    cfg.insert("foo".into(), "new".into());
+    cfg.insert("added".into(), "1".into());
+    save_mod_config(&dir, "mymod", &cfg).unwrap();
+    let text = std::fs::read_to_string(dir.join("Mod.CFG")).unwrap();
+    for kept in [
+        "; header comment",
+        "bind f1 wh_cheat_money 1000",
+        "/* parked",
+        "bar = 1",
+        ";baz = 2",
+        "console_command arg",
+        "foo=old ; inline",
+        "foo=new",
+        "added=1",
+    ] {
+        assert!(text.contains(kept), "{kept} in {text}");
+    }
+    // Clearing settings keeps binds/comments.
+    save_mod_config(&dir, "mymod", &Config::new()).unwrap();
+    let text = std::fs::read_to_string(dir.join("Mod.CFG")).unwrap();
+    assert!(!text.contains("foo=") && !text.contains("foo ="), "{text}");
+    assert!(text.contains("bind f1"), "{text}");
+    // Non-UTF8 is refused, not overwritten.
+    std::fs::write(dir.join("Mod.CFG"), [0xE9, b'\n']).unwrap();
+    save_mod_config(&dir, "mymod", &cfg).unwrap_err();
+    assert_eq!(std::fs::read(dir.join("Mod.CFG")).unwrap(), [0xE9, b'\n']);
+    let _ = std::fs::remove_dir_all(&dir);
+}

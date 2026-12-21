@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate typed registry entries for the Tables.pak tables that used
 to be roadmap "not yet covered" (now covered; this script is how the
-generated block in data_tables.rs was derived and can be re-derived).
+generated block in data_tables/entries.rs was derived and can be re-derived).
 
 Reads the retail Tables.pak (a zip): for each table file below, the
 row element tag, parent table tag, table version and tree-ness come
@@ -13,7 +13,7 @@ absent from the shipped data (money_change, statistic, ...).
 Usage:
     python3 scripts/gen-table-entries.py Tables.pak > entries.rs
     # then replace the BEGIN/END GENERATED block in
-    # crates/modforge-core/src/data_tables.rs
+    # crates/modforge-core/src/data_tables/entries.rs
 """
 
 import collections
@@ -255,16 +255,14 @@ def main() -> int:
                 )
                 cls = pascal(tag)
                 id_key = "+".join(fields)
+                # Rows: (class, id_key, file_name, xml_obj_name,
+                # parent_name, table_version, show_in_display, is_tree).
+                # is_tree always: preserve child elements mods may add,
+                # even where vanilla rows are attribute-only.
                 print(
-                    "    ItemEntry { "
-                    f'class: "{cls}", id_key: "{id_key}", '
-                    f'file_name: "{stem}", xml_obj_name: "{tag}", '
-                    f'parent_name: "{table.tag}", '
-                    f'table_version: "{table.get("version", "1")}", '
-                    f'show_in_display: {str(cls in SHOW_IN_DISPLAY).lower()}, '
-                    # is_tree always: preserve child elements mods may add,
-                    # even where vanilla rows are attribute-only.
-                    'is_tree: true },'
+                    f'    ItemEntry::new("{cls}", "{id_key}", "{stem}", "{tag}", '
+                    f'"{table.tag}", "{table.get("version", "1")}", '
+                    f'{str(cls in SHOW_IN_DISPLAY).lower()}, true),'
                 )
     return 0
 

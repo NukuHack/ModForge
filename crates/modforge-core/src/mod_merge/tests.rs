@@ -59,7 +59,7 @@ fn meta() -> MergeMeta {
 fn perk_mod(id: &str, path: &str, name: &str) -> ModData {
     let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
     let entry = crate::model::ItemEntry::by_class("Perk").unwrap();
-    m.items.push(crate::model::ModItem::with_attributes(
+    m.items.push(ModItem::with_attributes(
         entry,
         "eee4fd1d-461d-4915-997c-1d6d4ba67f5f",
         path,
@@ -1078,7 +1078,7 @@ fn row_mod(id: &str, hashes: &[&str]) -> ModData {
     let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
     let entry = crate::model::ItemEntry::by_class("Perk").unwrap();
     for hash in hashes {
-        m.items.push(crate::model::ModItem::with_attributes(
+        m.items.push(ModItem::with_attributes(
             entry,
             "3",
             "fast_cmb_anims.pak:Libs/Tables/combat/combat_action_attack.xml",

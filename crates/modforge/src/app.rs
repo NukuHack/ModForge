@@ -2,21 +2,29 @@
 //! Palette and page set mirror the Swing version; window chrome is native
 //! (the Swing custom title bar broke Wayland/macOS conventions).
 
+use modforge_core::audio::CollectedAudio;
 use modforge_core::conflicts::{ConflictPrefs, ConflictReport, ScanResult};
+use modforge_core::entities::EntityDef;
+use modforge_core::error::Error as CoreError;
+use modforge_core::files::IndexedFile;
 use modforge_core::image::KcdPrefs;
 use modforge_core::language::Language;
 use modforge_core::model::{ModData, ModItem};
 use modforge_core::mods::Loadouts;
-use modforge_core::pak::Collected as _;
-use modforge_core::services::Forge;
+use modforge_core::pak::{Collected as _, MergePlan, MergeReport};
+use modforge_core::relations::RelationIndex;
+use modforge_core::row_anchor::ContainingFile;
+use modforge_core::services::{Forge, GameData};
+use modforge_core::tex::codec::Rgba;
 use modforge_core::update::Release;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
-use crate::jobs::run_job_catching;
+use crate::jobs::{run_job_catching, JobFailure};
 pub use crate::jobs::{ExportDone, JobMsg, JobRecovery, ScriptsPayload};
+use crate::pages::{AdbEntryState, LoadToken, MaterialEntryState, PageSource};
 
 mod modal;
 mod nav;
@@ -284,7 +292,7 @@ impl GotoIdentity {
 pub struct PendingSelection {
     pub kind: BrowserKind,
     pub identity: GotoIdentity,
-    pub source: crate::pages::PageSource,
+    pub source: PageSource,
 }
 
 /// One list's UI state, same shape for every kind: where
@@ -293,11 +301,11 @@ pub struct PendingSelection {
 #[derive(Default, Clone)]
 pub struct ListState {
     /// Selector value; loading it is a deliberate click.
-    pub pointed: crate::pages::PageSource,
+    pub pointed: PageSource,
     /// Selector value parked behind a dirty-discard
     /// confirm; applied when the load actually starts so
     /// cancelling keeps the selector on the loaded source.
-    pub pending_source: Option<crate::pages::PageSource>,
+    pub pending_source: Option<PageSource>,
     pub search: String,
     pub type_filter: String,
     pub selection: Option<SelectionId>,
@@ -455,24 +463,24 @@ impl KindStates {
 pub enum LoadState {
     NotLoaded,
     Loading {
-        source: crate::pages::PageSource,
+        source: PageSource,
     },
     Loaded {
-        source: crate::pages::PageSource,
+        source: PageSource,
     },
     /// Data for another source is loaded; the selector
     /// points elsewhere and Load would switch.
     PointedElsewhere {
-        loaded: crate::pages::PageSource,
-        pointed: crate::pages::PageSource,
+        loaded: PageSource,
+        pointed: PageSource,
     },
 }
 
 impl LoadState {
     pub fn derive(
-        pointed: &crate::pages::PageSource,
-        loaded: Option<&crate::pages::PageSource>,
-        loading: Option<&crate::pages::PageSource>,
+        pointed: &PageSource,
+        loaded: Option<&PageSource>,
+        loading: Option<&PageSource>,
     ) -> LoadState {
         if let Some(source) = loading {
             return LoadState::Loading {
@@ -666,7 +674,7 @@ pub enum RowRawResolution {
     Unresolved,
     /// Worker running; placeholder shows meanwhile.
     Pending,
-    Found(modforge_core::files::IndexedFile),
+    Found(IndexedFile),
     /// Not on disk / row not in file: shown verbatim,
     /// never a silent read-only fallback.
     Missing(String),
@@ -700,7 +708,7 @@ impl RowRawState {
             scroll_pending: true,
         }
     }
-    pub const fn entry(&self) -> Option<&modforge_core::files::IndexedFile> {
+    pub const fn entry(&self) -> Option<&IndexedFile> {
         match &self.resolution {
             RowRawResolution::Found(entry) => Some(entry),
             _ => None,
@@ -900,7 +908,6 @@ pub enum PendingDiscard {
 }
 
 /// Window-close lifecycle: unsaved-changes guard, then confirmed close.
-/// (Was two bools with four combinations, two of them meaningless.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseState {
     Open,
@@ -974,7 +981,7 @@ pub struct NavEntry {
     /// Pointed source of that kind when recorded. Mod
     /// indices are remapped by mod id on rescan
     /// (`remap_after_rescan`), like every stored source.
-    pub source: Option<crate::pages::PageSource>,
+    pub source: Option<PageSource>,
     /// Page scroll offset when this entry was left;
     /// restored on history back/forward (Mods list keeps
     /// its place). Not part of location identity.
@@ -1770,7 +1777,7 @@ impl App {
     }
 
     pub fn set_item_source_for(&mut self, kind: BrowserKind, source: Option<usize>) {
-        self.browser.kinds[kind].list.pointed = crate::pages::PageSource::from_mod_index(source);
+        self.browser.kinds[kind].list.pointed = PageSource::from_mod_index(source);
     }
 
     pub fn set_item_source(&mut self, source: Option<usize>) {
@@ -1873,7 +1880,7 @@ impl App {
 
     pub fn set_lang_source(&mut self, source: Option<usize>) {
         self.browser.kinds[BrowserKind::Localization].list.pointed =
-            crate::pages::PageSource::from_mod_index(source);
+            PageSource::from_mod_index(source);
     }
 
     pub fn lang_choice(&self) -> Language {
@@ -1972,7 +1979,7 @@ impl App {
         }
     }
 
-    pub fn set_scripts_pointed(&mut self, source: crate::pages::PageSource) {
+    pub fn set_scripts_pointed(&mut self, source: PageSource) {
         let state = &mut self.browser.kinds[BrowserKind::Scripts];
         state.list.pointed = source;
         if let KindExtra::Scripts { source_chosen, .. } = &mut state.extra {
@@ -2068,11 +2075,7 @@ impl App {
 
     /// Derived load state of a file index for a pointed
     /// source (Files/Textures bodies).
-    pub fn index_load_state(
-        &self,
-        target: FilesTarget,
-        pointed: &crate::pages::PageSource,
-    ) -> LoadState {
+    pub fn index_load_state(&self, target: FilesTarget, pointed: &PageSource) -> LoadState {
         let state = self.files_state(target);
         LoadState::derive(
             pointed,
@@ -2113,7 +2116,7 @@ impl App {
                 let loaded = if pointed.mod_index().is_some() {
                     Some(pointed.clone())
                 } else if self.forge.as_ref().is_some_and(|f| f.game_data_loaded) {
-                    Some(crate::pages::PageSource::BaseGame)
+                    Some(PageSource::BaseGame)
                 } else {
                     None
                 };
@@ -2792,8 +2795,8 @@ impl App {
             let before = list.pointed.clone();
             let taken = std::mem::take(&mut list.pointed);
             list.pointed = taken.remapped(remap);
-            let list_vanished = matches!(before, crate::pages::PageSource::Mod(_))
-                && list.pointed == crate::pages::PageSource::BaseGame;
+            let list_vanished =
+                matches!(before, PageSource::Mod(_)) && list.pointed == PageSource::BaseGame;
             if list_vanished {
                 list.clear_selection();
             }
@@ -2893,9 +2896,9 @@ impl App {
         // drops with its entry on restore).
         for entry in &mut self.nav_history {
             if let Some(source) = entry.source.take() {
-                let vanished = matches!(source, crate::pages::PageSource::Mod(_));
+                let vanished = matches!(source, PageSource::Mod(_));
                 let remapped = source.remapped(remap);
-                if vanished && remapped == crate::pages::PageSource::BaseGame {
+                if vanished && remapped == PageSource::BaseGame {
                     entry.selection = None;
                     entry.source = None;
                 } else {
@@ -2904,9 +2907,9 @@ impl App {
             }
         }
         if let Some(pending) = &mut self.browser.pending_selection {
-            let vanished = matches!(pending.source, crate::pages::PageSource::Mod(_));
+            let vanished = matches!(pending.source, PageSource::Mod(_));
             pending.source = pending.source.clone().remapped(remap);
-            if vanished && pending.source == crate::pages::PageSource::BaseGame {
+            if vanished && pending.source == PageSource::BaseGame {
                 self.browser.pending_selection = None;
             }
         }
@@ -3078,111 +3081,22 @@ impl App {
                 JobMsg::ForgeReady(forge) => self.on_forge_ready(*forge, ctx),
                 JobMsg::SystemFonts(fonts) => install_fonts(ctx, fonts),
                 JobMsg::GameDataLoaded(token, data, announce) => {
-                    // Stale (unloaded / superseded while loading):
-                    // drop without resurrecting or toasting.
-                    if self.game_gate.accept(&token) {
-                        self.apply_game_data_loaded(*data);
-                        if announce {
-                            self.success_key("ui_refresh_success", &[]);
-                        }
-                    }
+                    self.on_game_data_loaded(&token, *data, announce);
                 }
                 JobMsg::FileWritten(Ok(msg)) => self.success(msg),
                 JobMsg::FileWritten(Err(msg)) => self.error(msg),
                 JobMsg::RelationCacheLoaded(generation, source, pool, index) => {
-                    if self.relation_pending == Some((generation, source)) {
-                        self.relation_pending = None;
-                    }
-                    // Stale (data changed / source switched
-                    // since spawn): drop, next detail rebuilds.
-                    if generation == self.items_generation && source == self.item_source() {
-                        self.relation_cache = Some(crate::pages::RelationCache {
-                            generation,
-                            source,
-                            pool,
-                            index,
-                        });
-                        self.detail_cache = None;
-                        self.bundle_cache = None;
-                        self.direct_bundle_cache = None;
-                    }
+                    self.on_relation_cache_loaded(generation, source, pool, index);
                 }
                 JobMsg::ModsLoaded(token, mods, old, announce) => {
-                    if !self.mods_gate.accept(&token) {
-                        continue;
-                    }
-                    self.apply_mods_loaded(mods, &old);
-                    if announce {
-                        let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
-                        self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
-                    }
+                    self.on_mods_loaded(&token, mods, &old, announce);
                 }
                 JobMsg::ReloadedAll(game_token, mods_token, data, mods, old) => {
-                    // Each half gated separately: unloading game
-                    // data mid-reload drops only that half.
-                    let game_current = self.game_gate.accept(&game_token);
-                    let mods_current = self.mods_gate.accept(&mods_token);
-                    if game_current {
-                        self.apply_game_data_loaded(*data);
-                    }
-                    if mods_current {
-                        self.apply_mods_loaded(mods, &old);
-                    }
-                    if game_current || mods_current {
-                        if let Some(forge) = &self.forge {
-                            self.set_lang_choice(forge.user_config.language);
-                        }
-                        self.success_key("ui_refresh_success", &[]);
-                    }
+                    self.on_reloaded_all(&game_token, &mods_token, *data, mods, &old);
                 }
-                JobMsg::LanguageLoaded(token, map) => {
-                    let current = self.lang_gate.accept(&token);
-                    if let Some(map) = map {
-                        // Keyed by language, so even a stale
-                        // landing inserts correct data; only the
-                        // warning is gated on currency.
-                        if let Some(forge) = &mut self.forge {
-                            forge.game.localizations.insert(token.source, map);
-                        }
-                        self.lang_cache = None;
-                        self.lang_filtered = None;
-                    } else if current {
-                        let name = token.source.display_name();
-                        self.warn(self.tf("ui_no_localization_data", &[name]));
-                    }
-                }
+                JobMsg::LanguageLoaded(token, map) => self.on_language_loaded(&token, map),
                 JobMsg::ScriptsLoaded(payload) => self.apply_scripts_loaded(*payload),
-                JobMsg::EntitiesLoaded(token, entities) => {
-                    // Drop stale results: a reload/unload since
-                    // the collect started wins (token), and the
-                    // entities must still belong to the loaded
-                    // source.
-                    if self.scripts.entities_gate.accept(&token)
-                        && self.scripts.loaded_source == Some(token.source)
-                    {
-                        self.scripts.entities = entities;
-                        self.scripts.entities_filtered_cache = None;
-                        self.scripts.entities_loaded = true;
-                        // Selection by identity survives reload.
-                        let entities = &self.scripts.entities;
-                        if let KindExtra::Scripts {
-                            entity_selection,
-                            entity_index,
-                            ..
-                        } = &mut self.browser.kinds[BrowserKind::Scripts].extra
-                        {
-                            let found = entity_selection.as_ref().and_then(|sel| {
-                                entities.iter().position(|e| {
-                                    matches!(sel, SelectionId::Entity { inner } if inner == &e.inner)
-                                })
-                            });
-                            *entity_index = found;
-                            if found.is_none() {
-                                *entity_selection = None;
-                            }
-                        }
-                    }
-                }
+                JobMsg::EntitiesLoaded(token, entities) => self.on_entities_loaded(token, entities),
                 JobMsg::JobDone => {
                     self.busy = None;
                 }
@@ -3201,150 +3115,16 @@ impl App {
                         self.modal = Some(Modal::UpdateAvailable(release));
                     }
                 }
-                JobMsg::ModTrashed { id, result } => match result {
-                    Ok(target) => {
-                        if let Some(target) = target {
-                            self.success_key(
-                                "ui_mod_trashed",
-                                &[&id, &target.display().to_string()],
-                            );
-                        }
-                        // Removing a mod shifts every stored
-                        // index after it: remap by id exactly
-                        // like a rescan (was: indices silently
-                        // pointed at different mods, caches
-                        // kept serving the trashed mod's data).
-                        let old_ids = self.mod_ids();
-                        if let Some(forge) = &mut self.forge {
-                            forge.mods.retain(|m| m.id != id);
-                        }
-                        self.unexported.remove(&id);
-                        self.invalidate_previews();
-                        self.remap_after_rescan(&old_ids);
-                        self.navigate(Page::Mods);
-                    }
-                    Err(e) => self.error_key("ui_delete_failed", &[&e.to_string()]),
-                },
-                JobMsg::ModRestored(result) => match result {
-                    Ok(target) => {
-                        let name = target
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        self.success_key("ui_mod_restored", &[&name]);
-                        self.pending_rescan_mods = true;
-                    }
-                    Err(e) => self.error_key("ui_mod_restore_failed", &[&e.to_string()]),
-                },
-                JobMsg::Installed(placed, errors) => {
-                    for name in &placed {
-                        self.success_key("ui_mod_installed", &[name]);
-                    }
-                    for e in &errors {
-                        self.error_key("ui_mod_install_failed", &[e]);
-                    }
-                    if !placed.is_empty() {
-                        self.pending_rescan_mods = true;
-                    }
-                }
+                JobMsg::ModTrashed { id, result } => self.on_mod_trashed(&id, result),
+                JobMsg::ModRestored(result) => self.on_mod_restored(result),
+                JobMsg::Installed(placed, errors) => self.on_mods_installed(&placed, &errors),
                 JobMsg::Exported(name, snapshot, outcome) => {
-                    let bumped = match outcome {
-                        Ok(done) => {
-                            if !self.clear_unexported_if_unchanged(&name, snapshot) {
-                                self.warn(format!(
-                                    "{name} exported, but edits made during the export are not exported yet"
-                                ));
-                            }
-                            self.success_key("ui_mod_exported", &[&name]);
-                            if let Some(warning) = done.backup_warning {
-                                self.warn(warning);
-                            }
-                            for warning in done.warnings.iter().take(10) {
-                                self.warn(warning.clone());
-                            }
-                            if done.warnings.len() > 10 {
-                                self.warn(format!(
-                                    "…and {} more export warnings",
-                                    done.warnings.len() - 10
-                                ));
-                            }
-                            for warning in done.lossy_warnings.iter().take(5) {
-                                self.warn(warning.clone());
-                            }
-                            if done.lossy_warnings.len() > 5 {
-                                self.warn(format!(
-                                    "…and {} more regenerated entr{} with lossy shapes dropped (listed in the export preview)",
-                                    done.lossy_warnings.len() - 5,
-                                    if done.lossy_warnings.len() == 6 { "y" } else { "ies" }
-                                ));
-                            }
-                            done.bumped_version
-                        }
-                        Err(error) => {
-                            self.error(error.to_string());
-                            None
-                        }
-                    };
-                    if let Some(version) = bumped {
-                        self.info_key("ui_version_bumped", &[&version]);
-                        // Sync the form only when it edits this
-                        // mod and its version was not changed
-                        // during the export (it still equals the
-                        // slot's pre-bump version).
-                        let form_is_this_mod = self.edit_mod.is_some_and(|i| {
-                            self.forge
-                                .as_ref()
-                                .and_then(|f| f.mods.get(i))
-                                .is_some_and(|m| m.id == name)
-                        });
-                        if let Some(m) = self
-                            .forge
-                            .as_mut()
-                            .and_then(|f| f.mods.iter_mut().find(|m| m.id == name))
-                        {
-                            if form_is_this_mod && self.mod_form.version == m.mod_version {
-                                self.mod_form.version.clone_from(&version);
-                            }
-                            m.mod_version = version;
-                        }
-                    }
+                    self.on_exported(&name, snapshot, outcome);
                 }
-                JobMsg::ExportedAs(name, dest, outcome) => match outcome {
-                    Ok(done) => {
-                        self.success(format!("{name} exported as {}", dest.display()));
-                        if let Some(warning) = done.backup_warning {
-                            self.warn(warning);
-                        }
-                        for warning in done
-                            .warnings
-                            .iter()
-                            .chain(done.lossy_warnings.iter())
-                            .take(10)
-                        {
-                            self.warn(warning.clone());
-                        }
-                        let total = done.warnings.len() + done.lossy_warnings.len();
-                        if total > 10 {
-                            self.warn(format!(
-                                "…and {} more export-as warnings (see preview)",
-                                total - 10
-                            ));
-                        }
-                    }
-                    Err(error) => self.error(error.to_string()),
-                },
-                JobMsg::ConflictScan(scan) => {
-                    self.refresh_conflict_report(&scan);
-                    if !scan.warnings.is_empty() {
-                        let _ = write!(
-                            self.conflict_text,
-                            "\n{}\n{}",
-                            self.t("ui_conflicts_warnings"),
-                            scan.warnings.join("\n")
-                        );
-                    }
-                    self.conflict_scan = Some(*scan);
+                JobMsg::ExportedAs(name, dest, outcome) => {
+                    self.on_exported_as(&name, &dest, outcome);
                 }
+                JobMsg::ConflictScan(scan) => self.on_conflict_scan(scan),
                 JobMsg::ArchiveDone(result) => {
                     let (title, body) = match result {
                         Ok(text) => (self.t("ui_archive_done_title"), text),
@@ -3355,98 +3135,14 @@ impl App {
                 JobMsg::ModCheckDone(title, body) => {
                     self.show_message_modal(title, body);
                 }
-                JobMsg::MergePlanDone(result) => match result {
-                    Ok(plan) => {
-                        self.merge.choices.clear();
-                        self.merge.pak_offsets = None;
-                        self.merge.pak_unresolved = None;
-                        self.merge.plan = Some(*plan);
-                    }
-                    Err(e) => self.error_core(&e),
-                },
-                JobMsg::MergeDone(dest, result) => match result {
-                    Ok(report) => {
-                        // Fresh pak-merge state: the plan was
-                        // consumed by the job, and stale
-                        // sources/picks must not linger as a
-                        // half-visible merge. Output path stays
-                        // for convenience.
-                        self.merge.sources.clear();
-                        self.merge.plan = None;
-                        self.merge.choices.clear();
-                        self.merge.pak_offsets = None;
-                        self.merge.pak_unresolved = None;
-                        self.success(format!(
-                            "Merged {} entries ({} conflicts resolved) into {}",
-                            report.entries,
-                            report.conflicts_resolved,
-                            dest.display()
-                        ));
-                    }
-                    Err(e) => {
-                        // Plan was consumed; picks without a plan
-                        // are stale. Sources/output stay so the
-                        // user can Analyze and retry.
-                        self.merge.plan = None;
-                        self.merge.choices.clear();
-                        self.merge.pak_offsets = None;
-                        self.merge.pak_unresolved = None;
-                        self.error_core(&e);
-                    }
-                },
+                JobMsg::MergePlanDone(result) => self.on_merge_plan_done(result),
+                JobMsg::MergeDone(dest, result) => self.on_merge_done(&dest, result),
                 JobMsg::MergeSourcesFound(files) => self.merge_add_sources(files),
                 JobMsg::AudioLoaded(token, label, entries, skipped) => {
-                    if !self.audio.load_gate.accept(&token) {
-                        continue;
-                    }
-                    let source = token.source;
-                    if skipped > 0 {
-                        self.warn(format!(
-                            "{skipped} pak(s) unreadable and skipped in the audio collect."
-                        ));
-                    }
-                    let had_selection = self.browser.kinds[BrowserKind::Audio]
-                        .list
-                        .selection
-                        .is_some();
-                    self.audio.entries = entries;
-                    let entries = &self.audio.entries;
-                    let kept = self.browser.kinds[BrowserKind::Audio]
-                        .list
-                        .reresolve(entries, |sel, e| sel.matches_file(&e.inner, &e.source));
-                    if !had_selection && !kept && !self.audio.entries.is_empty() {
-                        self.select_kind_entry(BrowserKind::Audio, 0);
-                    }
-                    self.audio.filter_cache = None;
-                    self.audio.source_label = label;
-                    self.audio.loaded_source = Some(source);
+                    self.on_audio_loaded(token, label, entries, skipped);
                 }
                 JobMsg::AudioWaveform(location, peaks, duration) => {
-                    if self.audio.waveform_pending.as_deref() == Some(location.as_str()) {
-                        self.audio.waveform_pending = None;
-                        // Decoded duration fills in where the
-                        // decoder reports none (Vorbis).
-                        if duration.is_some() {
-                            if self.audio.playing.as_deref() == Some(location.as_str())
-                                && self.audio.duration.is_none()
-                            {
-                                self.audio.duration = duration;
-                            }
-                            if self
-                                .audio
-                                .probe
-                                .as_ref()
-                                .is_none_or(|(loc, probed)| *loc != location || probed.is_none())
-                                && self
-                                    .selected_index(BrowserKind::Audio)
-                                    .and_then(|i| self.audio.entries.get(i))
-                                    .is_some_and(|e| e.location_eq(&location))
-                            {
-                                self.audio.probe = Some((location.clone(), duration));
-                            }
-                        }
-                        self.audio.waveform = Some((location, peaks, duration));
-                    }
+                    self.on_audio_waveform(location, peaks, duration);
                 }
                 JobMsg::FileDetailLoaded(target, location, detail) => {
                     let state = self.files_state_mut(target);
@@ -3456,210 +3152,26 @@ impl App {
                     }
                 }
                 JobMsg::RowRawResolved(key, containing) => {
-                    if let Some(state) = &mut self.browser.row_raw
-                        && state.key == key
-                    {
-                        state.resolution = match containing {
-                            modforge_core::row_anchor::ContainingFile::Found(entry) => {
-                                RowRawResolution::Found(*entry)
-                            }
-                            modforge_core::row_anchor::ContainingFile::NotOnDisk(msg)
-                            | modforge_core::row_anchor::ContainingFile::RowNotInFile(msg) => {
-                                RowRawResolution::Missing(msg)
-                            }
-                        };
-                        state.anchor_path = None;
-                        state.check = None;
-                        state.scroll_pending = true;
-                    }
+                    self.on_row_raw_resolved(&key, containing);
                 }
                 JobMsg::TexturePreviewLoaded(location, result) => {
-                    if self.browser.texture_pending.as_deref() == Some(location.as_str()) {
-                        self.browser.texture_pending = None;
-                        self.browser.texture_preview = Some(match result {
-                            Ok((rgba, note)) => {
-                                let image = egui::ColorImage::from_rgba_unmultiplied(
-                                    [rgba.width as usize, rgba.height as usize],
-                                    &rgba.pixels,
-                                );
-                                TexturePreview {
-                                    handle: Some(ctx.load_texture(
-                                        format!("browser-tex-{location}"),
-                                        image,
-                                        egui::TextureOptions::LINEAR,
-                                    )),
-                                    width: rgba.width,
-                                    height: rgba.height,
-                                    location,
-                                    note,
-                                }
-                            }
-                            Err(note) => TexturePreview {
-                                location,
-                                handle: None,
-                                width: 0,
-                                height: 0,
-                                note,
-                            },
-                        });
-                    }
+                    self.on_texture_preview_loaded(ctx, location, result);
                 }
                 JobMsg::MaterialsLoaded(token, label, entries, skipped, discard) => {
-                    if !self.materials.load_gate.accept(&token) {
-                        continue;
-                    }
-                    let source = token.source;
-                    // Edits made while loading win over the
-                    // landing result (typed or raw),
-                    // unless they are exactly the dirty state
-                    // the user confirmed discarding at spawn.
-                    let dirty = self.materials.dirty || self.files.dirty();
-                    let confirmed = discard.is_some()
-                        && discard == self.materials.dirty_fingerprint(&self.files);
-                    if dirty && !confirmed {
-                        self.warn(
-                            "Materials load finished, but unsaved edits made meanwhile were kept — load again to discard them"
-                                .to_owned(),
-                        );
-                    } else {
-                        if skipped > 0 {
-                            self.warn(format!(
-                                "{skipped} material source(s) unreadable/unparseable and skipped."
-                            ));
-                        }
-                        let had_selection = self.browser.kinds[BrowserKind::Materials]
-                            .list
-                            .selection
-                            .is_some();
-                        self.materials.entries = entries;
-                        let entries = &self.materials.entries;
-                        let kept = self.browser.kinds[BrowserKind::Materials]
-                            .list
-                            .reresolve(entries, |sel, e| {
-                                sel.matches_file(&e.collected.inner, &e.collected.source)
-                            });
-                        if !kept {
-                            self.materials.material_index = 0;
-                            if !had_selection && !self.materials.entries.is_empty() {
-                                self.select_kind_entry(BrowserKind::Materials, 0);
-                            }
-                        }
-                        self.materials.filter_cache = None;
-                        self.materials.source_label = label;
-                        self.materials.loaded_source = Some(source);
-                        self.materials.dirty = false;
-                        if self.files.dirty() {
-                            // The confirmed-discarded raw
-                            // detail goes with the old entries.
-                            self.files.detail = None;
-                            self.files.detail_entry = None;
-                            self.files.detail_pending = None;
-                        }
-                    }
+                    self.on_materials_loaded(token, label, entries, skipped, discard.as_deref());
                 }
                 JobMsg::FilesLoaded(target, token, label, entries, skipped, discard) => {
-                    let current = self.files_state_mut(target).load_gate.accept(&token);
-                    if !current {
-                        continue;
-                    }
-                    let source = token.source;
-                    let (dirty, confirmed) = {
-                        let state = self.files_state(target);
-                        (
-                            state.dirty(),
-                            discard.is_some() && discard == state.dirty_fingerprint(),
-                        )
-                    };
-                    if dirty && !confirmed {
-                        self.warn(
-                            "Load finished, but unsaved edits made meanwhile were kept — load again to discard them"
-                                .to_owned(),
-                        );
-                    } else {
-                        if skipped > 0 {
-                            self.warn(format!(
-                                "{skipped} pak(s) unreadable and skipped in the file index."
-                            ));
-                        }
-                        {
-                            let state = self.files_state_mut(target);
-                            state.entries = entries;
-                            state.detail = None;
-                            state.detail_pending = None;
-                            state.detail_entry = None;
-                            state.type_cache = None;
-                            state.filter_cache = None;
-                            state.source_label = label;
-                            state.loaded_source = Some(source);
-                        };
-                        if target.is_textures() {
-                            self.browser.texture_preview = None;
-                            self.browser.texture_pending = None;
-                        }
-                        // Selections reading this index follow
-                        // row identity across the reload.
-                        self.reresolve_file_selections(target);
-                        // If the visible Files/Textures
-                        // selection survived, reopen its detail.
-                        let visible = match self.browser.kind {
-                            BrowserKind::Textures => {
-                                Some((BrowserKind::Textures, FilesTarget::Textures))
-                            }
-                            BrowserKind::Files => Some((BrowserKind::Files, FilesTarget::Shared)),
-                            _ => None,
-                        };
-                        if let Some((kind, visible_target)) = visible
-                            && visible_target == target
-                            && let Some(index) = self.selected_index(kind)
-                            && index < self.files_state(target).entries.len()
-                        {
-                            self.open_file(target, kind, index);
-                        }
-                    }
+                    self.on_files_loaded(
+                        target,
+                        token,
+                        label,
+                        entries,
+                        skipped,
+                        discard.as_deref(),
+                    );
                 }
                 JobMsg::AdbLoaded(token, label, entries, skipped, discard) => {
-                    if !self.adb.load_gate.accept(&token) {
-                        continue;
-                    }
-                    let source = token.source;
-                    let dirty = self.adb.dirty || self.files.dirty();
-                    let confirmed =
-                        discard.is_some() && discard == self.adb.dirty_fingerprint(&self.files);
-                    if dirty && !confirmed {
-                        self.warn(
-                            "ADB load finished, but unsaved edits made meanwhile were kept — load again to discard them"
-                                .to_owned(),
-                        );
-                    } else {
-                        if skipped > 0 {
-                            self.warn(format!(
-                                "{skipped} .adb source(s) unreadable/unparseable and skipped."
-                            ));
-                        }
-                        let had_selection = self.browser.kinds[BrowserKind::Adb]
-                            .list
-                            .selection
-                            .is_some();
-                        self.adb.entries = entries;
-                        let entries = &self.adb.entries;
-                        let kept = self.browser.kinds[BrowserKind::Adb]
-                            .list
-                            .reresolve(entries, |sel, e| {
-                                sel.matches_file(&e.collected.inner, &e.collected.source)
-                            });
-                        if !had_selection && !kept && !self.adb.entries.is_empty() {
-                            self.select_kind_entry(BrowserKind::Adb, 0);
-                        }
-                        self.adb.filter_cache = None;
-                        self.adb.source_label = label;
-                        self.adb.loaded_source = Some(source);
-                        self.adb.dirty = false;
-                        if self.files.dirty() {
-                            self.files.detail = None;
-                            self.files.detail_entry = None;
-                            self.files.detail_pending = None;
-                        }
-                    }
+                    self.on_adb_loaded(token, label, entries, skipped, discard.as_deref());
                 }
                 JobMsg::SkinPatchDone(result) => match result {
                     Ok(msg) => self.success(msg),
@@ -3669,39 +3181,7 @@ impl App {
                     mod_id,
                     icon_id,
                     result,
-                } => match result {
-                    Ok(dds) => {
-                        // Verify the target by id before applying
-                        // or toasting success: the mod list may
-                        // have been rescanned/trashed mid-job.
-                        let found = self
-                            .forge
-                            .as_ref()
-                            .and_then(|f| f.mods.iter().position(|m| m.id == mod_id));
-                        if let Some(mod_index) = found
-                            && let Some(m) =
-                                self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index))
-                        {
-                            let path = modforge_core::model::ItemPath::new(
-                                Some(&format!("{}.pak", m.id)),
-                                &format!("Libs/UI/Textures/Icons/{}.dds", icon_id.to_lowercase()),
-                            );
-                            m.retain_icons(|i| i.path != path);
-                            m.push_icon(modforge_core::model::Icon { data: dds, path });
-                            if let Some(by_id) = self.icon_cache.get_mut(&Some(mod_index)) {
-                                by_id.remove(&icon_id);
-                                by_id.remove(&icon_id.to_lowercase());
-                            }
-                            self.mark_unexported(mod_index);
-                            self.success_key("ui_icon_replaced", &[&icon_id]);
-                        } else {
-                            self.error(format!(
-                                "icon target mod {mod_id} is no longer loaded; icon not applied"
-                            ));
-                        }
-                    }
-                    Err(e) => self.error_core(&e),
-                },
+                } => self.on_icon_replaced(&mod_id, &icon_id, result),
                 JobMsg::ClearConfigSubdirDone {
                     name,
                     done_key,
@@ -3714,38 +3194,8 @@ impl App {
                         self.error(format!("{failed} item(s) in {name} could not be deleted"));
                     }
                 }
-                JobMsg::Failed(failure) => {
-                    if failure.clears_busy {
-                        self.busy = None;
-                    }
-                    if failure.restore_forge && self.forge.is_none() {
-                        // Boot/reload died with the only Forge:
-                        // install a minimal one (config only, no
-                        // game data) so the user can fix settings
-                        // and reload instead of staring at splash.
-                        let forge = Forge::new(modforge_core::paths::config_dir());
-                        self.on_forge_ready(forge, ctx);
-                    }
-                    // Error toast mirrors into the bug-report log;
-                    // the panic hook already logged the crash with
-                    // location + recovery dump.
-                    self.error(format!(
-                        "Background job failed ({}): {}",
-                        failure.job, failure.message
-                    ));
-                }
-                JobMsg::KcdDone(result) => {
-                    let ok = result.is_ok();
-                    self.kcd_log = result.unwrap_or_else(|lines| lines);
-                    if ok {
-                        self.success_key("ui_kcd_success_message", &[]);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                            egui::UserAttentionType::Informational,
-                        ));
-                    } else {
-                        self.error_key("ui_kcd_failed_message", &[""]);
-                    }
-                }
+                JobMsg::Failed(failure) => self.on_job_failed(ctx, &failure),
+                JobMsg::KcdDone(result) => self.on_kcd_done(ctx, result),
             }
         }
         if self.pending_rescan_mods && self.busy.is_none() {
@@ -3758,9 +3208,730 @@ impl App {
         }
     }
 
+    // ---- poll_jobs handlers, by job-message family ----
+    // Each body is the former match arm verbatim; an early
+    // `return` replaces the arm's `continue` (the match was
+    // the whole loop body, so both skip to the next message).
+
+    // -- Data loads --
+
+    fn on_game_data_loaded(&mut self, token: &LoadToken<String>, data: GameData, announce: bool) {
+        // Stale (unloaded / superseded while loading):
+        // drop without resurrecting or toasting.
+        if self.game_gate.accept(token) {
+            self.apply_game_data_loaded(data);
+            if announce {
+                self.success_key("ui_refresh_success", &[]);
+            }
+        }
+    }
+
+    fn on_relation_cache_loaded(
+        &mut self,
+        generation: u64,
+        source: Option<usize>,
+        pool: Vec<(Option<usize>, usize)>,
+        index: RelationIndex,
+    ) {
+        if self.relation_pending == Some((generation, source)) {
+            self.relation_pending = None;
+        }
+        // Stale (data changed / source switched
+        // since spawn): drop, next detail rebuilds.
+        if generation == self.items_generation && source == self.item_source() {
+            self.relation_cache = Some(crate::pages::RelationCache {
+                generation,
+                source,
+                pool,
+                index,
+            });
+            self.detail_cache = None;
+            self.bundle_cache = None;
+            self.direct_bundle_cache = None;
+        }
+    }
+
+    fn on_mods_loaded(
+        &mut self,
+        token: &LoadToken<String>,
+        mods: Vec<ModData>,
+        old: &[String],
+        announce: bool,
+    ) {
+        if !self.mods_gate.accept(token) {
+            return;
+        }
+        self.apply_mods_loaded(mods, old);
+        if announce {
+            let n = self.forge.as_ref().map_or(0, |f| f.mods.len());
+            self.info_key("ui_mods_loaded_count", &[&n.to_string()]);
+        }
+    }
+
+    fn on_reloaded_all(
+        &mut self,
+        game_token: &LoadToken<String>,
+        mods_token: &LoadToken<String>,
+        data: GameData,
+        mods: Vec<ModData>,
+        old: &[String],
+    ) {
+        // Each half gated separately: unloading game
+        // data mid-reload drops only that half.
+        let game_current = self.game_gate.accept(game_token);
+        let mods_current = self.mods_gate.accept(mods_token);
+        if game_current {
+            self.apply_game_data_loaded(data);
+        }
+        if mods_current {
+            self.apply_mods_loaded(mods, old);
+        }
+        if game_current || mods_current {
+            if let Some(forge) = &self.forge {
+                self.set_lang_choice(forge.user_config.language);
+            }
+            self.success_key("ui_refresh_success", &[]);
+        }
+    }
+
+    fn on_language_loaded(
+        &mut self,
+        token: &LoadToken<Language>,
+        map: Option<indexmap::IndexMap<String, String>>,
+    ) {
+        let current = self.lang_gate.accept(token);
+        if let Some(map) = map {
+            // Keyed by language, so even a stale
+            // landing inserts correct data; only the
+            // warning is gated on currency.
+            if let Some(forge) = &mut self.forge {
+                forge.game.localizations.insert(token.source, map);
+            }
+            self.lang_cache = None;
+            self.lang_filtered = None;
+        } else if current {
+            let name = token.source.display_name();
+            self.warn(self.tf("ui_no_localization_data", &[name]));
+        }
+    }
+
+    fn on_entities_loaded(&mut self, token: LoadToken<PageSource>, entities: Vec<EntityDef>) {
+        // Drop stale results: a reload/unload since
+        // the collect started wins (token), and the
+        // entities must still belong to the loaded
+        // source.
+        if self.scripts.entities_gate.accept(&token)
+            && self.scripts.loaded_source == Some(token.source)
+        {
+            self.scripts.entities = entities;
+            self.scripts.entities_filtered_cache = None;
+            self.scripts.entities_loaded = true;
+            // Selection by identity survives reload.
+            let entities = &self.scripts.entities;
+            if let KindExtra::Scripts {
+                entity_selection,
+                entity_index,
+                ..
+            } = &mut self.browser.kinds[BrowserKind::Scripts].extra
+            {
+                let found = entity_selection.as_ref().and_then(|sel| {
+                    entities.iter().position(
+                        |e| matches!(sel, SelectionId::Entity { inner } if inner == &e.inner),
+                    )
+                });
+                *entity_index = found;
+                if found.is_none() {
+                    *entity_selection = None;
+                }
+            }
+        }
+    }
+
+    // -- Mod lifecycle, export, conflicts, merge --
+
+    fn on_mod_trashed(&mut self, id: &str, result: Result<Option<PathBuf>, CoreError>) {
+        match result {
+            Ok(target) => {
+                if let Some(target) = target {
+                    self.success_key("ui_mod_trashed", &[id, &target.display().to_string()]);
+                }
+                // Removing a mod shifts every stored
+                // index after it: remap by id exactly
+                // like a rescan (was: indices silently
+                // pointed at different mods, caches
+                // kept serving the trashed mod's data).
+                let old_ids = self.mod_ids();
+                if let Some(forge) = &mut self.forge {
+                    forge.mods.retain(|m| m.id != id);
+                }
+                self.unexported.remove(id);
+                self.invalidate_previews();
+                self.remap_after_rescan(&old_ids);
+                self.navigate(Page::Mods);
+            }
+            Err(e) => self.error_key("ui_delete_failed", &[&e.to_string()]),
+        }
+    }
+
+    fn on_mod_restored(&mut self, result: Result<PathBuf, CoreError>) {
+        match result {
+            Ok(target) => {
+                let name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.success_key("ui_mod_restored", &[&name]);
+                self.pending_rescan_mods = true;
+            }
+            Err(e) => self.error_key("ui_mod_restore_failed", &[&e.to_string()]),
+        }
+    }
+
+    fn on_mods_installed(&mut self, placed: &[String], errors: &[String]) {
+        for name in placed {
+            self.success_key("ui_mod_installed", &[name]);
+        }
+        for e in errors {
+            self.error_key("ui_mod_install_failed", &[e]);
+        }
+        if !placed.is_empty() {
+            self.pending_rescan_mods = true;
+        }
+    }
+
+    fn on_exported(
+        &mut self,
+        name: &str,
+        snapshot: Option<u64>,
+        outcome: Result<ExportDone, CoreError>,
+    ) {
+        let bumped = match outcome {
+            Ok(done) => {
+                if !self.clear_unexported_if_unchanged(name, snapshot) {
+                    self.warn(format!(
+                        "{name} exported, but edits made during the export are not exported yet"
+                    ));
+                }
+                self.success_key("ui_mod_exported", &[name]);
+                if let Some(warning) = done.backup_warning {
+                    self.warn(warning);
+                }
+                for warning in done.warnings.iter().take(10) {
+                    self.warn(warning.clone());
+                }
+                if done.warnings.len() > 10 {
+                    self.warn(format!(
+                        "…and {} more export warnings",
+                        done.warnings.len() - 10
+                    ));
+                }
+                for warning in done.lossy_warnings.iter().take(5) {
+                    self.warn(warning.clone());
+                }
+                if done.lossy_warnings.len() > 5 {
+                    self.warn(format!(
+                        "…and {} more regenerated entr{} with lossy shapes dropped (listed in the export preview)",
+                        done.lossy_warnings.len() - 5,
+                        if done.lossy_warnings.len() == 6 { "y" } else { "ies" }
+                    ));
+                }
+                done.bumped_version
+            }
+            Err(error) => {
+                self.error(error.to_string());
+                None
+            }
+        };
+        if let Some(version) = bumped {
+            self.info_key("ui_version_bumped", &[&version]);
+            // Sync the form only when it edits this
+            // mod and its version was not changed
+            // during the export (it still equals the
+            // slot's pre-bump version).
+            let form_is_this_mod = self.edit_mod.is_some_and(|i| {
+                self.forge
+                    .as_ref()
+                    .and_then(|f| f.mods.get(i))
+                    .is_some_and(|m| m.id == name)
+            });
+            if let Some(m) = self
+                .forge
+                .as_mut()
+                .and_then(|f| f.mods.iter_mut().find(|m| m.id == name))
+            {
+                if form_is_this_mod && self.mod_form.version == m.mod_version {
+                    self.mod_form.version.clone_from(&version);
+                }
+                m.mod_version = version;
+            }
+        }
+    }
+
+    fn on_exported_as(&mut self, name: &str, dest: &Path, outcome: Result<ExportDone, CoreError>) {
+        match outcome {
+            Ok(done) => {
+                self.success(format!("{name} exported as {}", dest.display()));
+                if let Some(warning) = done.backup_warning {
+                    self.warn(warning);
+                }
+                for warning in done
+                    .warnings
+                    .iter()
+                    .chain(done.lossy_warnings.iter())
+                    .take(10)
+                {
+                    self.warn(warning.clone());
+                }
+                let total = done.warnings.len() + done.lossy_warnings.len();
+                if total > 10 {
+                    self.warn(format!(
+                        "…and {} more export-as warnings (see preview)",
+                        total - 10
+                    ));
+                }
+            }
+            Err(error) => self.error(error.to_string()),
+        }
+    }
+
+    fn on_conflict_scan(&mut self, scan: Box<ScanResult>) {
+        self.refresh_conflict_report(&scan);
+        if !scan.warnings.is_empty() {
+            let _ = write!(
+                self.conflict_text,
+                "\n{}\n{}",
+                self.t("ui_conflicts_warnings"),
+                scan.warnings.join("\n")
+            );
+        }
+        self.conflict_scan = Some(*scan);
+    }
+
+    fn on_merge_plan_done(&mut self, result: Result<Box<MergePlan>, CoreError>) {
+        match result {
+            Ok(plan) => {
+                self.merge.choices.clear();
+                self.merge.pak_offsets = None;
+                self.merge.pak_unresolved = None;
+                self.merge.plan = Some(*plan);
+            }
+            Err(e) => self.error_core(&e),
+        }
+    }
+
+    fn on_merge_done(&mut self, dest: &Path, result: Result<MergeReport, CoreError>) {
+        match result {
+            Ok(report) => {
+                // Fresh pak-merge state: the plan was
+                // consumed by the job, and stale
+                // sources/picks must not linger as a
+                // half-visible merge. Output path stays
+                // for convenience.
+                self.merge.sources.clear();
+                self.merge.plan = None;
+                self.merge.choices.clear();
+                self.merge.pak_offsets = None;
+                self.merge.pak_unresolved = None;
+                self.success(format!(
+                    "Merged {} entries ({} conflicts resolved) into {}",
+                    report.entries,
+                    report.conflicts_resolved,
+                    dest.display()
+                ));
+            }
+            Err(e) => {
+                // Plan was consumed; picks without a plan
+                // are stale. Sources/output stay so the
+                // user can Analyze and retry.
+                self.merge.plan = None;
+                self.merge.choices.clear();
+                self.merge.pak_offsets = None;
+                self.merge.pak_unresolved = None;
+                self.error_core(&e);
+            }
+        }
+    }
+
+    // -- Browser collects and previews --
+
+    fn on_audio_loaded(
+        &mut self,
+        token: LoadToken<PageSource>,
+        label: String,
+        entries: Vec<CollectedAudio>,
+        skipped: usize,
+    ) {
+        if !self.audio.load_gate.accept(&token) {
+            return;
+        }
+        let source = token.source;
+        if skipped > 0 {
+            self.warn(format!(
+                "{skipped} pak(s) unreadable and skipped in the audio collect."
+            ));
+        }
+        let had_selection = self.browser.kinds[BrowserKind::Audio]
+            .list
+            .selection
+            .is_some();
+        self.audio.entries = entries;
+        let entries = &self.audio.entries;
+        let kept = self.browser.kinds[BrowserKind::Audio]
+            .list
+            .reresolve(entries, |sel, e| sel.matches_file(&e.inner, &e.source));
+        if !had_selection && !kept && !self.audio.entries.is_empty() {
+            self.select_kind_entry(BrowserKind::Audio, 0);
+        }
+        self.audio.filter_cache = None;
+        self.audio.source_label = label;
+        self.audio.loaded_source = Some(source);
+    }
+
+    fn on_audio_waveform(
+        &mut self,
+        location: String,
+        peaks: Vec<f32>,
+        duration: Option<std::time::Duration>,
+    ) {
+        if self.audio.waveform_pending.as_deref() == Some(location.as_str()) {
+            self.audio.waveform_pending = None;
+            // Decoded duration fills in where the
+            // decoder reports none (Vorbis).
+            if duration.is_some() {
+                if self.audio.playing.as_deref() == Some(location.as_str())
+                    && self.audio.duration.is_none()
+                {
+                    self.audio.duration = duration;
+                }
+                if self
+                    .audio
+                    .probe
+                    .as_ref()
+                    .is_none_or(|(loc, probed)| *loc != location || probed.is_none())
+                    && self
+                        .selected_index(BrowserKind::Audio)
+                        .and_then(|i| self.audio.entries.get(i))
+                        .is_some_and(|e| e.location_eq(&location))
+                {
+                    self.audio.probe = Some((location.clone(), duration));
+                }
+            }
+            self.audio.waveform = Some((location, peaks, duration));
+        }
+    }
+
+    fn on_row_raw_resolved(&mut self, key: &RowRawKey, containing: ContainingFile) {
+        if let Some(state) = &mut self.browser.row_raw
+            && &state.key == key
+        {
+            state.resolution = match containing {
+                ContainingFile::Found(entry) => RowRawResolution::Found(*entry),
+                ContainingFile::NotOnDisk(msg) | ContainingFile::RowNotInFile(msg) => {
+                    RowRawResolution::Missing(msg)
+                }
+            };
+            state.anchor_path = None;
+            state.check = None;
+            state.scroll_pending = true;
+        }
+    }
+
+    fn on_texture_preview_loaded(
+        &mut self,
+        ctx: &egui::Context,
+        location: String,
+        result: Result<(Rgba, String), String>,
+    ) {
+        if self.browser.texture_pending.as_deref() == Some(location.as_str()) {
+            self.browser.texture_pending = None;
+            self.browser.texture_preview = Some(match result {
+                Ok((rgba, note)) => {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [rgba.width as usize, rgba.height as usize],
+                        &rgba.pixels,
+                    );
+                    TexturePreview {
+                        handle: Some(ctx.load_texture(
+                            format!("browser-tex-{location}"),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        )),
+                        width: rgba.width,
+                        height: rgba.height,
+                        location,
+                        note,
+                    }
+                }
+                Err(note) => TexturePreview {
+                    location,
+                    handle: None,
+                    width: 0,
+                    height: 0,
+                    note,
+                },
+            });
+        }
+    }
+
+    fn on_materials_loaded(
+        &mut self,
+        token: LoadToken<PageSource>,
+        label: String,
+        entries: Vec<MaterialEntryState>,
+        skipped: usize,
+        discard: Option<&str>,
+    ) {
+        if !self.materials.load_gate.accept(&token) {
+            return;
+        }
+        let source = token.source;
+        // Edits made while loading win over the
+        // landing result (typed or raw),
+        // unless they are exactly the dirty state
+        // the user confirmed discarding at spawn.
+        let dirty = self.materials.dirty || self.files.dirty();
+        let confirmed = discard.is_some()
+            && discard == self.materials.dirty_fingerprint(&self.files).as_deref();
+        if dirty && !confirmed {
+            self.warn(
+                "Materials load finished, but unsaved edits made meanwhile were kept — load again to discard them"
+                    .to_owned(),
+            );
+        } else {
+            if skipped > 0 {
+                self.warn(format!(
+                    "{skipped} material source(s) unreadable/unparseable and skipped."
+                ));
+            }
+            let had_selection = self.browser.kinds[BrowserKind::Materials]
+                .list
+                .selection
+                .is_some();
+            self.materials.entries = entries;
+            let entries = &self.materials.entries;
+            let kept = self.browser.kinds[BrowserKind::Materials]
+                .list
+                .reresolve(entries, |sel, e| {
+                    sel.matches_file(&e.collected.inner, &e.collected.source)
+                });
+            if !kept {
+                self.materials.material_index = 0;
+                if !had_selection && !self.materials.entries.is_empty() {
+                    self.select_kind_entry(BrowserKind::Materials, 0);
+                }
+            }
+            self.materials.filter_cache = None;
+            self.materials.source_label = label;
+            self.materials.loaded_source = Some(source);
+            self.materials.dirty = false;
+            if self.files.dirty() {
+                // The confirmed-discarded raw
+                // detail goes with the old entries.
+                self.files.detail = None;
+                self.files.detail_entry = None;
+                self.files.detail_pending = None;
+            }
+        }
+    }
+
+    fn on_files_loaded(
+        &mut self,
+        target: FilesTarget,
+        token: LoadToken<PageSource>,
+        label: String,
+        entries: Vec<IndexedFile>,
+        skipped: usize,
+        discard: Option<&str>,
+    ) {
+        let current = self.files_state_mut(target).load_gate.accept(&token);
+        if !current {
+            return;
+        }
+        let source = token.source;
+        let (dirty, confirmed) = {
+            let state = self.files_state(target);
+            (
+                state.dirty(),
+                discard.is_some() && discard == state.dirty_fingerprint().as_deref(),
+            )
+        };
+        if dirty && !confirmed {
+            self.warn(
+                "Load finished, but unsaved edits made meanwhile were kept — load again to discard them"
+                    .to_owned(),
+            );
+        } else {
+            if skipped > 0 {
+                self.warn(format!(
+                    "{skipped} pak(s) unreadable and skipped in the file index."
+                ));
+            }
+            {
+                let state = self.files_state_mut(target);
+                state.entries = entries;
+                state.detail = None;
+                state.detail_pending = None;
+                state.detail_entry = None;
+                state.type_cache = None;
+                state.filter_cache = None;
+                state.source_label = label;
+                state.loaded_source = Some(source);
+            };
+            if target.is_textures() {
+                self.browser.texture_preview = None;
+                self.browser.texture_pending = None;
+            }
+            // Selections reading this index follow
+            // row identity across the reload.
+            self.reresolve_file_selections(target);
+            // If the visible Files/Textures
+            // selection survived, reopen its detail.
+            let visible = match self.browser.kind {
+                BrowserKind::Textures => Some((BrowserKind::Textures, FilesTarget::Textures)),
+                BrowserKind::Files => Some((BrowserKind::Files, FilesTarget::Shared)),
+                _ => None,
+            };
+            if let Some((kind, visible_target)) = visible
+                && visible_target == target
+                && let Some(index) = self.selected_index(kind)
+                && index < self.files_state(target).entries.len()
+            {
+                self.open_file(target, kind, index);
+            }
+        }
+    }
+
+    fn on_adb_loaded(
+        &mut self,
+        token: LoadToken<PageSource>,
+        label: String,
+        entries: Vec<AdbEntryState>,
+        skipped: usize,
+        discard: Option<&str>,
+    ) {
+        if !self.adb.load_gate.accept(&token) {
+            return;
+        }
+        let source = token.source;
+        let dirty = self.adb.dirty || self.files.dirty();
+        let confirmed =
+            discard.is_some() && discard == self.adb.dirty_fingerprint(&self.files).as_deref();
+        if dirty && !confirmed {
+            self.warn(
+                "ADB load finished, but unsaved edits made meanwhile were kept — load again to discard them"
+                    .to_owned(),
+            );
+        } else {
+            if skipped > 0 {
+                self.warn(format!(
+                    "{skipped} .adb source(s) unreadable/unparseable and skipped."
+                ));
+            }
+            let had_selection = self.browser.kinds[BrowserKind::Adb]
+                .list
+                .selection
+                .is_some();
+            self.adb.entries = entries;
+            let entries = &self.adb.entries;
+            let kept = self.browser.kinds[BrowserKind::Adb]
+                .list
+                .reresolve(entries, |sel, e| {
+                    sel.matches_file(&e.collected.inner, &e.collected.source)
+                });
+            if !had_selection && !kept && !self.adb.entries.is_empty() {
+                self.select_kind_entry(BrowserKind::Adb, 0);
+            }
+            self.adb.filter_cache = None;
+            self.adb.source_label = label;
+            self.adb.loaded_source = Some(source);
+            self.adb.dirty = false;
+            if self.files.dirty() {
+                self.files.detail = None;
+                self.files.detail_entry = None;
+                self.files.detail_pending = None;
+            }
+        }
+    }
+
+    // -- Remaining job outcomes --
+
+    fn on_icon_replaced(
+        &mut self,
+        mod_id: &str,
+        icon_id: &str,
+        result: Result<Vec<u8>, CoreError>,
+    ) {
+        match result {
+            Ok(dds) => {
+                // Verify the target by id before applying
+                // or toasting success: the mod list may
+                // have been rescanned/trashed mid-job.
+                let found = self
+                    .forge
+                    .as_ref()
+                    .and_then(|f| f.mods.iter().position(|m| m.id == mod_id));
+                if let Some(mod_index) = found
+                    && let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index))
+                {
+                    let path = modforge_core::model::ItemPath::new(
+                        Some(&format!("{}.pak", m.id)),
+                        &format!("Libs/UI/Textures/Icons/{}.dds", icon_id.to_lowercase()),
+                    );
+                    m.retain_icons(|i| i.path != path);
+                    m.push_icon(modforge_core::model::Icon { data: dds, path });
+                    if let Some(by_id) = self.icon_cache.get_mut(&Some(mod_index)) {
+                        by_id.remove(icon_id);
+                        by_id.remove(&icon_id.to_lowercase());
+                    }
+                    self.mark_unexported(mod_index);
+                    self.success_key("ui_icon_replaced", &[icon_id]);
+                } else {
+                    self.error(format!(
+                        "icon target mod {mod_id} is no longer loaded; icon not applied"
+                    ));
+                }
+            }
+            Err(e) => self.error_core(&e),
+        }
+    }
+
+    fn on_job_failed(&mut self, ctx: &egui::Context, failure: &JobFailure) {
+        if failure.clears_busy {
+            self.busy = None;
+        }
+        if failure.restore_forge && self.forge.is_none() {
+            // Boot/reload died with the only Forge:
+            // install a minimal one (config only, no
+            // game data) so the user can fix settings
+            // and reload instead of staring at splash.
+            let forge = Forge::new(modforge_core::paths::config_dir());
+            self.on_forge_ready(forge, ctx);
+        }
+        // Error toast mirrors into the bug-report log;
+        // the panic hook already logged the crash with
+        // location + recovery dump.
+        self.error(format!(
+            "Background job failed ({}): {}",
+            failure.job, failure.message
+        ));
+    }
+
+    fn on_kcd_done(&mut self, ctx: &egui::Context, result: Result<Vec<String>, Vec<String>>) {
+        let ok = result.is_ok();
+        self.kcd_log = result.unwrap_or_else(|lines| lines);
+        if ok {
+            self.success_key("ui_kcd_success_message", &[]);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        } else {
+            self.error_key("ui_kcd_failed_message", &[""]);
+        }
+    }
+
     /// Swap worker-loaded game data in + invalidate caches
     /// keyed on item/localization data.
-    fn apply_game_data_loaded(&mut self, data: modforge_core::services::GameData) {
+    fn apply_game_data_loaded(&mut self, data: GameData) {
         for warning in &data.load_warnings {
             self.warn(warning.clone());
         }

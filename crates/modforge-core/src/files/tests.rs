@@ -1,0 +1,346 @@
+//! Tests for `files` (split out of `files.rs` for readability).
+
+use super::*;
+
+fn fixture(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("modforge-files-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn index_pak_and_loose_without_decompressing() {
+    let dir = fixture("index");
+    let data = dir.join("Data");
+    std::fs::create_dir_all(data.join("Libs/Tables")).unwrap();
+    crate::pak::write_pak(
+        &data.join("Tables.pak"),
+        &[
+            (
+                "Libs/Tables/rpg/perk.xml".to_owned(),
+                b"<database/>".to_vec(),
+            ),
+            ("Libs/Tables/rpg/perk.tbl".to_owned(), vec![0u8; 3]),
+        ],
+    )
+    .unwrap();
+    std::fs::write(data.join("Libs/Tables/loose.xml"), b"<x/>").unwrap();
+    std::fs::write(dir.join("mod.manifest"), b"<kcd_mod/>").unwrap();
+
+    // Mod root: loose under Data/ is Data-relative.
+    let (index, skipped) = collect_file_index(&dir);
+    assert_eq!(skipped, 0);
+    let inners: Vec<&str> = index.iter().map(|f| f.inner.as_str()).collect();
+    assert!(inners.contains(&"Libs/Tables/rpg/perk.xml"), "{inners:?}");
+    assert!(inners.contains(&"Libs/Tables/loose.xml"), "{inners:?}");
+    assert!(inners.contains(&"mod.manifest"), "{inners:?}");
+    let perk = index
+        .iter()
+        .find(|f| f.inner.ends_with("/perk.xml"))
+        .unwrap();
+    assert_eq!(&*perk.source, "Data/Tables.pak");
+    assert_eq!(perk.size, 11);
+    assert_eq!(perk.kind(), "XML");
+    assert_eq!(read_indexed(perk).unwrap(), b"<database/>");
+    let tbl = index.iter().find(|f| f.extension() == "tbl").unwrap();
+    assert_eq!(tbl.kind(), "Binary table");
+
+    // Lowercase data/ mod folder: loose inner is still
+    // Data-relative, not `data/…`.
+    let lower = fixture("index-lower");
+    std::fs::create_dir_all(lower.join("data/Libs")).unwrap();
+    std::fs::write(lower.join("data/Libs/loose.xml"), b"<x/>").unwrap();
+    let (index, _) = collect_file_index(&lower);
+    assert!(
+        index.iter().any(|f| f.inner == "Libs/loose.xml"),
+        "{:?}",
+        index.iter().map(|f| &f.inner).collect::<Vec<_>>()
+    );
+    let _ = std::fs::remove_dir_all(&lower);
+
+    // Nonexistent root: skipped, not an empty index.
+    let (none, skipped) = collect_file_index(&dir.join("no-such-place"));
+    assert_eq!((none.len(), skipped), (0, 1));
+
+    // Data root directly.
+    let (index, _) = collect_file_index(&data);
+    assert!(index
+        .iter()
+        .any(|f| &*f.source == "Tables.pak" && f.inner == "Libs/Tables/rpg/perk.xml"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clone_and_extract_preserve_paths_and_respect_overwrite() {
+    let dir = fixture("clone");
+    let mod_folder = dir.join("my_mod");
+    let target = crate::pak::safe_join(
+        &crate::paths::existing_child_ci(&mod_folder, "Data"),
+        &crate::paths::canonical_inner_path("Libs/Tables/rpg/perk.xml"),
+    )
+    .unwrap();
+    assert_eq!(target, mod_folder.join("Data/Libs/Tables/rpg/perk.xml"));
+    assert!(crate::pak::safe_join(
+        &crate::paths::existing_child_ci(&mod_folder, "Data"),
+        &crate::paths::canonical_inner_path("../escape.xml"),
+    )
+    .is_none());
+    let data = mod_folder.join("Data");
+    assert!(write_preserving(&data, "Libs/Tables/rpg/perk.xml", b"one", false).unwrap());
+    assert_eq!(std::fs::read(&target).unwrap(), b"one");
+    // Existing file + no overwrite = no write.
+    assert!(!write_preserving(&data, "Libs/Tables/rpg/perk.xml", b"two", false).unwrap());
+    assert_eq!(std::fs::read(&target).unwrap(), b"one");
+    assert!(write_preserving(&data, "Libs/Tables/rpg/perk.xml", b"two", true).unwrap());
+    assert_eq!(std::fs::read(&target).unwrap(), b"two");
+    write_preserving(&data, "../escape.xml", b"x", true).unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn write_set_preflight_blocks_half_written_clone() {
+    // Fault injection: second set member's target is a
+    // folder. The set must fail before the first member
+    // lands (half-cloned split-DDS), and a folder target is
+    // an error even without overwrite (not an overwrite
+    // prompt that then fails).
+    let dir = fixture("write-set");
+    let base = dir.join("Data");
+    std::fs::create_dir_all(base.join("tex/x.dds.1")).unwrap();
+    let set = vec![
+        ("tex/x.dds".to_owned(), b"main".to_vec()),
+        ("tex/x.dds.1".to_owned(), b"part".to_vec()),
+    ];
+    let err = write_preserving_set(&base, &set, true)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("folder is in the way"), "{err}");
+    assert!(
+        !base.join("tex/x.dds").exists(),
+        "first member must not land when a later one is blocked"
+    );
+    // Parent component is a file: same preflight.
+    std::fs::write(base.join("blocker"), b"file").unwrap();
+    let err = write_preserving_set(
+        &base,
+        &[("blocker/inner.xml".to_owned(), b"x".to_vec())],
+        true,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("not a folder"), "{err}");
+    // Single write onto a folder errors, never Ok(false).
+    write_preserving(&base, "tex/x.dds.1", b"x", false).unwrap_err();
+    // Existing member + no overwrite: nothing written.
+    std::fs::write(base.join("tex/exists.dds"), b"old").unwrap();
+    let set = vec![
+        ("tex/new.dds".to_owned(), b"new".to_vec()),
+        ("tex/exists.dds".to_owned(), b"clobber".to_vec()),
+    ];
+    assert!(!write_preserving_set(&base, &set, false).unwrap());
+    assert!(!base.join("tex/new.dds").exists());
+    assert_eq!(std::fs::read(base.join("tex/exists.dds")).unwrap(), b"old");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn type_filter_accepts_comma_alternatives() {
+    let file = |inner: &str| IndexedFile::new(None, "loose".into(), inner.to_owned(), 1, None);
+    // Browser generic-view presets.
+    assert!(TypeFilter::parse("lua,ent").matches(&file("Scripts/a.lua")));
+    assert!(TypeFilter::parse("lua,ent").matches(&file("Entities/b.ent")));
+    assert!(!TypeFilter::parse("lua,ent").matches(&file("Libs/c.xml")));
+    assert!(TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.dds")));
+    assert!(TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.dds.1")));
+    assert!(TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.dds.a")));
+    assert!(!TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.png")));
+    // Not split parts: real extension/kind win (the old
+    // ".dds." substring test claimed these as textures).
+    assert!(!TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.dds.bak")));
+    assert_eq!(file("Objects/tex.dds.bak").extension(), "bak");
+    assert_eq!(file("Objects/tex.dds.1.png").extension(), "png");
+    // Single needle, kind match, blanks, case: unchanged.
+    assert!(TypeFilter::parse("xml").matches(&file("Libs/c.mtl")));
+    assert!(TypeFilter::parse("Audio").matches(&file("Dialog/d.ogg")));
+    assert!(TypeFilter::parse("").matches(&file("Libs/c.xml")));
+    assert!(TypeFilter::parse(" , ").matches(&file("Libs/c.xml")));
+    assert!(TypeFilter::parse(" LUA , ent ").matches(&file("Scripts/a.lua")));
+}
+
+/// Synthetic base-game-scale filter benchmark (1M rows):
+/// `cargo test --release -p modforge-core bench_type_filter -- --ignored --nocapture`
+#[test]
+#[ignore = "benchmark, run manually in release"]
+fn bench_type_filter() {
+    let exts = ["dds", "dds.1", "xml", "lua", "cgf", "ogg", "mtl", "adb"];
+    let entries: Vec<IndexedFile> = (0..1_000_000)
+        .map(|i| {
+            IndexedFile::new(
+                None,
+                "Data/Textures.pak".into(),
+                format!("Objects/area{}/tex_{i}.{}", i % 97, exts[i % exts.len()]),
+                1024,
+                None,
+            )
+        })
+        .collect();
+    // Pre-optimization algorithm, replicated for the
+    // before/after comparison: split+trim the needle and
+    // recompute the extension for every row.
+    let old_matches = |e: &IndexedFile, needle: &str| {
+        let mut any = false;
+        for alt in needle.split(',') {
+            let alt = alt.trim();
+            if alt.is_empty() {
+                continue;
+            }
+            any = true;
+            if extension_of(&e.inner).eq_ignore_ascii_case(alt) || e.kind.eq_ignore_ascii_case(alt)
+            {
+                return true;
+            }
+        }
+        !any
+    };
+    for needle in ["dds,dds.*", "xml", "lua,ent", "audio"] {
+        let start = std::time::Instant::now();
+        let mut hits = 0usize;
+        for _ in 0..5 {
+            hits = entries.iter().filter(|e| old_matches(e, needle)).count();
+        }
+        eprintln!(
+            "old type filter {needle:?}: {:?}/scan, {hits} hits",
+            start.elapsed() / 5
+        );
+        let start = std::time::Instant::now();
+        let mut hits = 0usize;
+        let filter = TypeFilter::parse(needle);
+        for _ in 0..5 {
+            hits = entries.iter().filter(|e| filter.matches(e)).count();
+        }
+        eprintln!(
+            "type filter {needle:?}: {:?}/scan, {hits} hits",
+            start.elapsed() / 5
+        );
+    }
+    let start = std::time::Instant::now();
+    let mut hits = 0usize;
+    for _ in 0..5 {
+        hits = entries
+            .iter()
+            .filter(|e| e.matches_path("tex_9999"))
+            .count();
+    }
+    eprintln!("matches_path: {:?}/scan, {hits} hits", start.elapsed() / 5);
+    // Pre-optimization contains_ignore_case replica
+    // (every window compared) vs the candidate scan.
+    let old_contains = |h: &str, n: &str| {
+        h.as_bytes()
+            .windows(n.len())
+            .any(|w| w.eq_ignore_ascii_case(n.as_bytes()))
+    };
+    for needle in ["tex_9999", "area42", "zzz_no_match"] {
+        let start = std::time::Instant::now();
+        let mut hits = 0usize;
+        for _ in 0..5 {
+            hits = entries
+                .iter()
+                .filter(|e| old_contains(&e.inner, needle))
+                .count();
+        }
+        eprintln!(
+            "old contains {needle:?}: {:?}/scan, {hits} hits",
+            start.elapsed() / 5
+        );
+        let start = std::time::Instant::now();
+        for _ in 0..5 {
+            hits = entries
+                .iter()
+                .filter(|e| crate::util::contains_ignore_case(&e.inner, needle))
+                .count();
+        }
+        eprintln!(
+            "contains {needle:?}: {:?}/scan, {hits} hits",
+            start.elapsed() / 5
+        );
+    }
+}
+
+#[test]
+fn clone_set_carries_whole_split_dds() {
+    let dir = fixture("clone-set");
+    let data = dir.join("Data");
+    std::fs::create_dir_all(&data).unwrap();
+    crate::pak::write_pak(
+        &data.join("Textures.pak"),
+        &[
+            ("Objects/tex.dds".into(), b"main".to_vec()),
+            ("Objects/tex.dds.1".into(), b"mip".to_vec()),
+            ("Objects/tex.dds.a".into(), b"alpha".to_vec()),
+            ("Objects/tex.dds.1a".into(), b"alpha-mip".to_vec()),
+            ("Objects/other.dds".into(), b"other".to_vec()),
+            ("Objects/readme.txt".into(), b"hi".to_vec()),
+        ],
+    )
+    .unwrap();
+    let (index, skipped) = collect_file_index(&data);
+    assert_eq!(skipped, 0);
+    // Cloning a part clones the set, main first.
+    let part = index
+        .iter()
+        .find(|f| f.inner == "Objects/tex.dds.1")
+        .unwrap();
+    let set = clone_set(&index, part);
+    let names: Vec<&str> = set.iter().map(|f| f.inner.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Objects/tex.dds",
+            "Objects/tex.dds.1",
+            "Objects/tex.dds.a",
+            "Objects/tex.dds.1a"
+        ]
+    );
+    // Non-DDS clones alone; canonical clone target.
+    let readme = index
+        .iter()
+        .find(|f| f.inner.ends_with("readme.txt"))
+        .unwrap();
+    assert_eq!(clone_set(&index, readme).len(), 1);
+    assert_eq!(
+        crate::pak::safe_join(
+            &crate::paths::existing_child_ci(&dir.join("my_mod"), "Data"),
+            &crate::paths::canonical_inner_path("libs/ui/textures/icons/a.dds"),
+        )
+        .unwrap(),
+        dir.join("my_mod/Data/Libs/UI/Textures/Icons/a.dds")
+    );
+    assert_eq!(split_dds_base_ref("x.dds.12a"), Some("x.dds"));
+    assert_eq!(split_dds_base_ref("x.dds.a"), Some("x.dds"));
+    assert_eq!(split_dds_base_ref("x.dds.1aa"), None);
+    assert_eq!(split_dds_base_ref("x.ddsa"), None);
+    assert_eq!(split_dds_base_ref("x.dds."), None);
+    assert_eq!(split_dds_base_ref("a.dds.1/b.png"), None);
+    assert_eq!(split_dds_base_ref("x.dds.bak"), None);
+    assert_eq!(split_dds_base_ref("x.png"), None);
+    // length-changing lowercase (İ) before .dds must not mis-slice
+    assert_eq!(split_dds_base_ref("İx.DDS.1A"), Some("İx.DDS"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn generic_xml_edits_and_novel_shapes() {
+    let mut doc = GenericXml::parse_str(
+        "<?xml version=\"1.0\"?><Head><Pose name=\"a\" weight=\"1\">text</Pose></Head>",
+    )
+    .unwrap();
+    assert!(doc.has_declaration);
+    doc.root.children[0].set_attr("weight", "2");
+    let text = doc.serialize();
+    assert!(text.contains("weight=\"2\""), "{text}");
+    assert_eq!(GenericXml::parse_str(&text).unwrap(), doc);
+    let unknown = GenericXml::parse_str("<Whatever a=\"1\"/>").unwrap();
+    assert_eq!(unknown.novel_shapes().len(), 1);
+    assert!(GenericXml::parse_str("not xml").is_none());
+}

@@ -8,7 +8,7 @@
 //! "3 vs 4" on one attribute does not drag in the rest of the item.
 
 use crate::language::Language;
-use crate::model::{AttrValue, Attribute, ItemBody, ItemPath, ModData};
+use crate::model::{AttrValue, Attribute, ItemBody, ItemPath, ModData, ModItem};
 use crate::paths::{is_stage_inner, mod_data_dir, mod_folder, mod_local_dir};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
@@ -636,6 +636,18 @@ fn count_file(stats: &mut MergeStats, dest: &std::path::Path) {
     }
 }
 
+/// Shared inputs for the merge phases: the source mods in merge
+/// order and the user's conflict choices.
+struct MergeCtx<'a, S: std::hash::BuildHasher> {
+    mods: &'a [&'a ModData],
+    choices: &'a HashMap<ConflictKey, Choice, S>,
+}
+
+/// (class, id, path) of an item row; keys borrow from the mods.
+type ItemKey<'a> = (&'a str, &'a str, ItemPath);
+/// (class, id) -> every (mod, path) shipping that id.
+type ItemsById<'a> = crate::util::FastMap<(&'a str, &'a str), Vec<(usize, ItemPath)>>;
+
 fn run<S: std::hash::BuildHasher>(
     mods: &[&ModData],
     game_dir: &str,
@@ -644,11 +656,21 @@ fn run<S: std::hash::BuildHasher>(
     out: &mut ModData,
 ) -> (Run, Vec<LooseCopy>) {
     let mut r = Run::default();
+    let ctx = MergeCtx { mods, choices };
+    merge_config(&ctx, &mut r, out);
+    merge_localization(&ctx, &mut r, out);
+    merge_icons(&ctx, &mut r, out);
+    let by_id = merge_items(&ctx, &mut r, out);
+    resolve_duplicate_ids(&ctx, &mut r, out, &by_id);
+    let copies = merge_loose_files(mods, game_dir, choices, loose, &mut r);
+    (r, copies)
+}
 
-    // ── config (cvar names are case-insensitive) ─────────────────────
+/// Config phase (cvar names are case-insensitive).
+fn merge_config<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, out: &mut ModData) {
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, (String, Vec<(usize, String)>)> = HashMap::new();
-    for (mi, m) in mods.iter().enumerate() {
+    for (mi, m) in ctx.mods.iter().enumerate() {
         for (k, v) in &m.config {
             let lk = k.to_ascii_lowercase();
             if !groups.contains_key(&lk) {
@@ -665,22 +687,28 @@ fn run<S: std::hash::BuildHasher>(
             continue;
         };
         let v = pick_text(
-            &mut r,
+            r,
             ConflictKey::Config(lk.clone()),
             display,
             "mod.cfg",
             vals,
-            choices,
+            ctx.choices,
         );
         out.config.insert(display.clone(), v);
         r.stats.config += 1;
     }
+}
 
-    // ── localization ─────────────────────────────────────────────────
+/// Localization phase: per (language, key) text pick.
+fn merge_localization<S: std::hash::BuildHasher>(
+    ctx: &MergeCtx<'_, S>,
+    r: &mut Run,
+    out: &mut ModData,
+) {
     let mut langs: HashMap<String, Language> = HashMap::new();
     let mut loc_order: Vec<(String, String)> = Vec::new();
     let mut loc: HashMap<(String, String), Vec<(usize, String)>> = HashMap::new();
-    for (mi, m) in mods.iter().enumerate() {
+    for (mi, m) in ctx.mods.iter().enumerate() {
         for (lang, entries) in &m.localizations {
             let stem = lang.pak_stem().to_owned();
             langs.insert(stem.clone(), *lang);
@@ -698,12 +726,12 @@ fn run<S: std::hash::BuildHasher>(
             continue;
         };
         let v = pick_text(
-            &mut r,
+            r,
             ConflictKey::Loc(key.0.clone(), key.1.clone()),
             &key.1,
             &key.0,
             vals,
-            choices,
+            ctx.choices,
         );
         if let Some(lang) = langs.get(&key.0) {
             out.localizations
@@ -713,11 +741,13 @@ fn run<S: std::hash::BuildHasher>(
             r.stats.localization += 1;
         }
     }
+}
 
-    // ── icons ────────────────────────────────────────────────────────
+/// Icons phase: identical icons dedupe, differing ones conflict.
+fn merge_icons<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, out: &mut ModData) {
     let mut icon_order: Vec<ItemPath> = Vec::new();
     let mut icons: HashMap<ItemPath, Vec<(usize, usize)>> = HashMap::new();
-    for (mi, m) in mods.iter().enumerate() {
+    for (mi, m) in ctx.mods.iter().enumerate() {
         for (ii, icon) in m.icons().iter().enumerate() {
             if !icons.contains_key(&icon.path) {
                 icon_order.push(icon.path);
@@ -730,11 +760,11 @@ fn run<S: std::hash::BuildHasher>(
             continue;
         };
         let (fm, fi) = refs[0];
-        let first = &mods[fm].icons()[fi];
+        let first = &ctx.mods[fm].icons()[fi];
         let fp = fingerprint(&first.data);
         let same = refs
             .iter()
-            .all(|(m, i)| fingerprint(&mods[*m].icons()[*i].data) == fp);
+            .all(|(m, i)| fingerprint(&ctx.mods[*m].icons()[*i].data) == fp);
         let chosen = if same {
             if refs.len() > 1 {
                 r.stats.identical += 1;
@@ -742,14 +772,14 @@ fn run<S: std::hash::BuildHasher>(
             first
         } else {
             let key = ConflictKey::Icon(path.to_string());
-            match choices.get(&key) {
+            match ctx.choices.get(&key) {
                 Some(Choice::Mod(want)) if refs.iter().any(|(m, _)| m == want) => {
                     let (m, i) = refs
                         .iter()
                         .find(|(m, _)| m == want)
                         .copied()
                         .unwrap_or((fm, fi));
-                    &mods[m].icons()[i]
+                    &ctx.mods[m].icons()[i]
                 }
                 _ => {
                     r.conflicts.push(Conflict {
@@ -762,8 +792,8 @@ fn run<S: std::hash::BuildHasher>(
                                     mod_index: *m,
                                     value: format!(
                                         "{} bytes · #{:08x}",
-                                        mods[*m].icons()[*i].data.len(),
-                                        fingerprint(&mods[*m].icons()[*i].data) & 0xffff_ffff
+                                        ctx.mods[*m].icons()[*i].data.len(),
+                                        fingerprint(&ctx.mods[*m].icons()[*i].data) & 0xffff_ffff
                                     ),
                                 })
                                 .collect(),
@@ -777,17 +807,22 @@ fn run<S: std::hash::BuildHasher>(
         out.push_icon(chosen.clone());
         r.stats.icons += 1;
     }
+}
 
-    // ── items ────────────────────────────────────────────────────────
+/// Items phase: merge every (class, id, path) key, returning the
+/// (class, id) index the duplicate-id pass needs.
+fn merge_items<'a, S: std::hash::BuildHasher>(
+    ctx: &MergeCtx<'a, S>,
+    r: &mut Run,
+    out: &mut ModData,
+) -> ItemsById<'a> {
     // Borrowed keys: cloning class+id strings per row into
     // both maps was two allocations per item per merge.
-    type ItemKey<'a> = (&'a str, &'a str, ItemPath);
     let mut item_order: Vec<ItemKey<'_>> = Vec::new();
     let mut items: crate::util::FastMap<ItemKey<'_>, Vec<(usize, usize)>> =
         crate::util::FastMap::default();
-    let mut by_id: crate::util::FastMap<(&str, &str), Vec<(usize, ItemPath)>> =
-        crate::util::FastMap::default();
-    for (mi, m) in mods.iter().enumerate() {
+    let mut by_id: ItemsById<'_> = crate::util::FastMap::default();
+    for (mi, m) in ctx.mods.iter().enumerate() {
         for (ii, item) in m.items.iter().enumerate() {
             let key = (item.entry.class, item.id.as_str(), item.path);
             if !items.contains_key(&key) {
@@ -804,211 +839,292 @@ fn run<S: std::hash::BuildHasher>(
         let Some(refs) = items.get(key) else {
             continue;
         };
-        let (fm, fi) = refs[0];
-        let first = &mods[fm].items[fi];
-        // Rows grouped by mod. The id is not always unique
-        // within a table (generic combat tables key rows by
-        // action_type_id, shared by dozens of distinct rows),
-        // so several rows from one mod under one key are a
-        // set, not versions of one item: attribute-merging
-        // them conflicts the mod against itself (the same
-        // candidate repeated per row) and collapses the set
-        // to a single row.
-        let mut per_mod: Vec<(usize, Vec<usize>)> = Vec::new();
-        for (m, i) in refs {
-            match per_mod.iter_mut().find(|(pm, _)| pm == m) {
-                Some((_, rows)) => rows.push(*i),
-                None => per_mod.push((*m, vec![*i])),
-            }
+        merge_item_key(ctx, r, out, key, refs);
+    }
+    by_id
+}
+
+/// Merge one (class, id, path) key across the mods shipping it:
+/// verbatim carry, identical-set dedupe, whole-set / whole-item
+/// pick, or attribute-level merge, in that order.
+fn merge_item_key<S: std::hash::BuildHasher>(
+    ctx: &MergeCtx<'_, S>,
+    r: &mut Run,
+    out: &mut ModData,
+    key: &ItemKey<'_>,
+    refs: &[(usize, usize)],
+) {
+    let mods = ctx.mods;
+    let (fm, fi) = refs[0];
+    let first = &mods[fm].items[fi];
+    // Rows grouped by mod. The id is not always unique
+    // within a table (generic combat tables key rows by
+    // action_type_id, shared by dozens of distinct rows),
+    // so several rows from one mod under one key are a
+    // set, not versions of one item: attribute-merging
+    // them conflicts the mod against itself (the same
+    // candidate repeated per row) and collapses the set
+    // to a single row.
+    let mut per_mod: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (m, i) in refs {
+        match per_mod.iter_mut().find(|(pm, _)| pm == m) {
+            Some((_, rows)) => rows.push(*i),
+            None => per_mod.push((*m, vec![*i])),
         }
-        let push_rows = |out: &mut ModData, stats: &mut MergeStats, m: usize, rows: &[usize]| {
-            for i in rows {
-                out.items.push(mods[m].items[*i].clone());
+    }
+    if per_mod.len() == 1 {
+        // Only one mod ships this key: carry every row
+        // verbatim, however many share the id.
+        let (m, rows) = &per_mod[0];
+        push_item_rows(mods, out, &mut r.stats, *m, rows);
+        return;
+    }
+    // Identical row sets (as multisets) in every mod
+    // dedupe to one set.
+    if per_mod.iter().all(|g| same_item_set(mods, &per_mod[0], g)) {
+        r.stats.identical += 1;
+        let (m, rows) = &per_mod[0];
+        push_item_rows(mods, out, &mut r.stats, *m, rows);
+        return;
+    }
+    let ikey = item_key(key.0, key.1, &key.2);
+    if per_mod.iter().any(|(_, rows)| rows.len() > 1) {
+        // Non-unique id in at least one mod and the sets
+        // differ: rows cannot be matched across mods, so
+        // pick one mod's whole set for this id.
+        pick_item_set(ctx, r, out, key, &per_mod, ikey);
+        return;
+    }
+    let all_attrs = refs
+        .iter()
+        .all(|(m, i)| matches!(mods[*m].items[*i].body, ItemBody::Attributes(_)));
+    if !all_attrs {
+        // Storm / mixed bodies: whole-item pick.
+        pick_whole_item(ctx, r, out, key, refs, first, ikey);
+        return;
+    }
+    merge_item_attributes(ctx, r, out, key, refs, first, &ikey);
+}
+
+/// Carry one mod's rows for a key into the output, verbatim.
+fn push_item_rows(
+    mods: &[&ModData],
+    out: &mut ModData,
+    stats: &mut MergeStats,
+    m: usize,
+    rows: &[usize],
+) {
+    for i in rows {
+        out.items.push(mods[m].items[*i].clone());
+    }
+    stats.items += rows.len();
+}
+
+/// Two mods' row sets for one key are the same multiset of rows.
+fn same_item_set(mods: &[&ModData], a: &(usize, Vec<usize>), b: &(usize, Vec<usize>)) -> bool {
+    if a.1.len() != b.1.len() {
+        return false;
+    }
+    let mut used = vec![false; b.1.len()];
+    a.1.iter().all(|ai| {
+        match b
+            .1
+            .iter()
+            .enumerate()
+            .find(|(n, bi)| !used[*n] && mods[a.0].items[*ai].same_content(&mods[b.0].items[**bi]))
+        {
+            Some((n, _)) => {
+                used[n] = true;
+                true
             }
-            stats.items += rows.len();
-        };
-        if per_mod.len() == 1 {
-            // Only one mod ships this key: carry every row
-            // verbatim, however many share the id.
-            let (m, rows) = &per_mod[0];
-            push_rows(out, &mut r.stats, *m, rows);
-            continue;
+            None => false,
         }
-        // Identical row sets (as multisets) in every mod
-        // dedupe to one set.
-        let same_set = |a: &(usize, Vec<usize>), b: &(usize, Vec<usize>)| {
-            if a.1.len() != b.1.len() {
-                return false;
-            }
-            let mut used = vec![false; b.1.len()];
-            a.1.iter().all(|ai| {
-                match b.1.iter().enumerate().find(|(n, bi)| {
-                    !used[*n] && mods[a.0].items[*ai].same_content(&mods[b.0].items[**bi])
-                }) {
-                    Some((n, _)) => {
-                        used[n] = true;
-                        true
-                    }
-                    None => false,
+    })
+}
+
+/// Non-unique id with differing row sets: pick one mod's whole
+/// set for this id (rows cannot be matched across mods).
+fn pick_item_set<S: std::hash::BuildHasher>(
+    ctx: &MergeCtx<'_, S>,
+    r: &mut Run,
+    out: &mut ModData,
+    key: &ItemKey<'_>,
+    per_mod: &[(usize, Vec<usize>)],
+    ikey: String,
+) {
+    let (mods, choices) = (ctx.mods, ctx.choices);
+    let ckey = ConflictKey::ItemBody(ikey);
+    let picked = match choices.get(&ckey) {
+        Some(Choice::Mod(want)) => per_mod.iter().find(|(m, _)| m == want),
+        _ => None,
+    };
+    if let Some((m, rows)) = picked {
+        push_item_rows(mods, out, &mut r.stats, *m, rows);
+    } else {
+        r.conflicts.push(Conflict {
+            key: ckey,
+            title: key.1.to_owned(),
+            context: format!(
+                "{} · {} · id shared by several rows; pick one mod's set",
+                key.0, key.2
+            ),
+            candidates: per_mod
+                .iter()
+                .map(|(m, rows)| Candidate {
+                    mod_index: *m,
+                    value: format!("{} row(s) with this id", rows.len()),
+                })
+                .collect(),
+            editable: false,
+        });
+        let (m, rows) = &per_mod[0];
+        push_item_rows(mods, out, &mut r.stats, *m, rows);
+    }
+}
+
+/// Storm / mixed bodies: whole-item pick.
+fn pick_whole_item<S: std::hash::BuildHasher>(
+    ctx: &MergeCtx<'_, S>,
+    r: &mut Run,
+    out: &mut ModData,
+    key: &ItemKey<'_>,
+    refs: &[(usize, usize)],
+    first: &ModItem,
+    ikey: String,
+) {
+    let (mods, choices) = (ctx.mods, ctx.choices);
+    let ckey = ConflictKey::ItemBody(ikey);
+    let picked = match choices.get(&ckey) {
+        Some(Choice::Mod(want)) => refs.iter().find(|(m, _)| m == want).copied(),
+        _ => None,
+    };
+    r.stats.items += 1;
+    if let Some((m, i)) = picked {
+        out.items.push(mods[m].items[i].clone());
+    } else {
+        r.conflicts.push(Conflict {
+            key: ckey,
+            title: key.1.to_owned(),
+            context: format!("{} · {}", key.0, key.2),
+            candidates: dedupe_candidates(
+                refs.iter()
+                    .map(|(m, i)| Candidate {
+                        mod_index: *m,
+                        value: match &mods[*m].items[*i].body {
+                            ItemBody::Attributes(a) => {
+                                format!("{} attributes", a.len())
+                            }
+                            ItemBody::Storm(_) => "STORM definition".into(),
+                        },
+                    })
+                    .collect(),
+            ),
+            editable: false,
+        });
+        out.items.push(first.clone());
+    }
+}
+
+/// Attribute-level merge: union of attribute names, per-attribute
+/// pick (identical values pass, differing ones conflict).
+fn merge_item_attributes<S: std::hash::BuildHasher>(
+    ctx: &MergeCtx<'_, S>,
+    r: &mut Run,
+    out: &mut ModData,
+    key: &ItemKey<'_>,
+    refs: &[(usize, usize)],
+    first: &ModItem,
+    ikey: &str,
+) {
+    let (mods, choices) = (ctx.mods, ctx.choices);
+    // Attribute-level merge: union of attribute names, per-attribute pick.
+    let mut names: Vec<&'static str> = Vec::new();
+    for (m, i) in refs {
+        if let ItemBody::Attributes(attrs) = &mods[*m].items[*i].body {
+            for a in attrs {
+                if !names.contains(&a.name) {
+                    names.push(a.name);
                 }
-            })
-        };
-        if per_mod.iter().all(|g| same_set(&per_mod[0], g)) {
-            r.stats.identical += 1;
-            let (m, rows) = &per_mod[0];
-            push_rows(out, &mut r.stats, *m, rows);
+            }
+        }
+    }
+    let mut merged: Vec<Attribute> = Vec::new();
+    for name in names {
+        let mut have: Vec<(usize, &Attribute)> = Vec::new();
+        for (m, i) in refs {
+            if let ItemBody::Attributes(attrs) = &mods[*m].items[*i].body
+                && let Some(a) = attrs.iter().find(|a| a.name == name)
+            {
+                have.push((*m, a));
+            }
+        }
+        let fa = have[0].1;
+        if have.iter().all(|(_, a)| a.value == fa.value) {
+            merged.push(fa.clone());
             continue;
         }
-        let ikey = item_key(key.0, key.1, &key.2);
-        if per_mod.iter().any(|(_, rows)| rows.len() > 1) {
-            // Non-unique id in at least one mod and the sets
-            // differ: rows cannot be matched across mods, so
-            // pick one mod's whole set for this id.
-            let ckey = ConflictKey::ItemBody(ikey);
-            let picked = match choices.get(&ckey) {
-                Some(Choice::Mod(want)) => per_mod.iter().find(|(m, _)| m == want),
-                _ => None,
-            };
-            if let Some((m, rows)) = picked {
-                push_rows(out, &mut r.stats, *m, rows);
-            } else {
-                r.conflicts.push(Conflict {
-                    key: ckey,
-                    title: key.1.to_owned(),
-                    context: format!(
-                        "{} · {} · id shared by several rows; pick one mod's set",
-                        key.0, key.2
-                    ),
-                    candidates: per_mod
-                        .iter()
-                        .map(|(m, rows)| Candidate {
+        let ckey = ConflictKey::ItemAttr(ikey.to_owned(), name.to_owned());
+        let editable = matches!(fa.value, AttrValue::Double(_) | AttrValue::Str(_));
+        let resolved = match choices.get(&ckey) {
+            Some(Choice::Mod(want)) => have
+                .iter()
+                .find(|(m, _)| m == want)
+                .map(|(_, a)| (*a).clone()),
+            Some(Choice::Custom(text)) if editable => match &fa.value {
+                AttrValue::Double(_) => {
+                    if let Ok(n) = text.trim().parse::<f64>() {
+                        Some(Attribute {
+                            name,
+                            value: AttrValue::Double(n),
+                        })
+                    } else {
+                        r.errors
+                            .push(format!("'{text}' is not a number ({} / {name})", key.1));
+                        None
+                    }
+                }
+                _ => Some(Attribute {
+                    name,
+                    value: AttrValue::Str(text.clone()),
+                }),
+            },
+            _ => None,
+        };
+        if let Some(a) = resolved {
+            merged.push(a);
+        } else {
+            r.conflicts.push(Conflict {
+                key: ckey,
+                title: format!("{} · {name}", key.1),
+                context: format!("{} · {}", key.0, key.2),
+                candidates: dedupe_candidates(
+                    have.iter()
+                        .map(|(m, a)| Candidate {
                             mod_index: *m,
-                            value: format!("{} row(s) with this id", rows.len()),
+                            value: a.display_value(),
                         })
                         .collect(),
-                    editable: false,
-                });
-                let (m, rows) = &per_mod[0];
-                push_rows(out, &mut r.stats, *m, rows);
-            }
-            continue;
+                ),
+                editable,
+            });
+            merged.push(fa.clone());
         }
-        let all_attrs = refs
-            .iter()
-            .all(|(m, i)| matches!(mods[*m].items[*i].body, ItemBody::Attributes(_)));
-        if !all_attrs {
-            // Storm / mixed bodies: whole-item pick.
-            let ckey = ConflictKey::ItemBody(ikey);
-            let picked = match choices.get(&ckey) {
-                Some(Choice::Mod(want)) => refs.iter().find(|(m, _)| m == want).copied(),
-                _ => None,
-            };
-            r.stats.items += 1;
-            if let Some((m, i)) = picked {
-                out.items.push(mods[m].items[i].clone());
-            } else {
-                r.conflicts.push(Conflict {
-                    key: ckey,
-                    title: key.1.to_owned(),
-                    context: format!("{} · {}", key.0, key.2),
-                    candidates: dedupe_candidates(
-                        refs.iter()
-                            .map(|(m, i)| Candidate {
-                                mod_index: *m,
-                                value: match &mods[*m].items[*i].body {
-                                    ItemBody::Attributes(a) => {
-                                        format!("{} attributes", a.len())
-                                    }
-                                    ItemBody::Storm(_) => "STORM definition".into(),
-                                },
-                            })
-                            .collect(),
-                    ),
-                    editable: false,
-                });
-                out.items.push(first.clone());
-            }
-            continue;
-        }
-        // Attribute-level merge: union of attribute names, per-attribute pick.
-        let mut names: Vec<&'static str> = Vec::new();
-        for (m, i) in refs {
-            if let ItemBody::Attributes(attrs) = &mods[*m].items[*i].body {
-                for a in attrs {
-                    if !names.contains(&a.name) {
-                        names.push(a.name);
-                    }
-                }
-            }
-        }
-        let mut merged: Vec<Attribute> = Vec::new();
-        for name in names {
-            let mut have: Vec<(usize, &Attribute)> = Vec::new();
-            for (m, i) in refs {
-                if let ItemBody::Attributes(attrs) = &mods[*m].items[*i].body
-                    && let Some(a) = attrs.iter().find(|a| a.name == name)
-                {
-                    have.push((*m, a));
-                }
-            }
-            let fa = have[0].1;
-            if have.iter().all(|(_, a)| a.value == fa.value) {
-                merged.push(fa.clone());
-                continue;
-            }
-            let ckey = ConflictKey::ItemAttr(ikey.clone(), name.to_owned());
-            let editable = matches!(fa.value, AttrValue::Double(_) | AttrValue::Str(_));
-            let resolved = match choices.get(&ckey) {
-                Some(Choice::Mod(want)) => have
-                    .iter()
-                    .find(|(m, _)| m == want)
-                    .map(|(_, a)| (*a).clone()),
-                Some(Choice::Custom(text)) if editable => match &fa.value {
-                    AttrValue::Double(_) => {
-                        if let Ok(n) = text.trim().parse::<f64>() {
-                            Some(Attribute {
-                                name,
-                                value: AttrValue::Double(n),
-                            })
-                        } else {
-                            r.errors
-                                .push(format!("'{text}' is not a number ({} / {name})", key.1));
-                            None
-                        }
-                    }
-                    _ => Some(Attribute {
-                        name,
-                        value: AttrValue::Str(text.clone()),
-                    }),
-                },
-                _ => None,
-            };
-            if let Some(a) = resolved {
-                merged.push(a);
-            } else {
-                r.conflicts.push(Conflict {
-                    key: ckey,
-                    title: format!("{} · {name}", key.1),
-                    context: format!("{} · {}", key.0, key.2),
-                    candidates: dedupe_candidates(
-                        have.iter()
-                            .map(|(m, a)| Candidate {
-                                mod_index: *m,
-                                value: a.display_value(),
-                            })
-                            .collect(),
-                    ),
-                    editable,
-                });
-                merged.push(fa.clone());
-            }
-        }
-        let mut item = first.clone();
-        item.body = ItemBody::Attributes(merged);
-        out.items.push(item);
-        r.stats.items += 1;
-        r.stats.auto_merged_items += 1;
     }
+    let mut item = first.clone();
+    item.body = ItemBody::Attributes(merged);
+    out.items.push(item);
+    r.stats.items += 1;
+    r.stats.auto_merged_items += 1;
+}
+
+/// Same class+id under several paths (see the note in the body):
+/// dedupe identical bodies, conflict on differing ones.
+fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
+    ctx: &MergeCtx<'_, S>,
+    r: &mut Run,
+    out: &mut ModData,
+    by_id: &ItemsById<'_>,
+) {
     // Same class+id under several paths: the game loads every
     // version, so this is never silently dropped. Identical
     // bodies dedupe to one; differing bodies are a conflict —
@@ -1050,7 +1166,7 @@ fn run<S: std::hash::BuildHasher>(
             continue;
         }
         let ckey = ConflictKey::DuplicateId(format!("{class}|{id}"));
-        match choices.get(&ckey) {
+        match ctx.choices.get(&ckey) {
             Some(Choice::KeepBoth) => {
                 r.warnings.push(format!(
                     "{class} '{id}' kept under {} paths; both versions will load in game.",
@@ -1104,564 +1220,791 @@ fn run<S: std::hash::BuildHasher>(
             keep
         });
     }
+}
 
-    // ── loose files ──────────────────────────────────────────────────
-    // Everything under Data/ and Localization/, plus extra files at
-    // the mod root (readmes etc.), preserving paths — including
-    // entries inside source .paks, which merge like loose files.
-    // Represented content is not copied twice: manifest/config are
-    // regenerated, table XML / icons / localization text already
-    // loaded into ModData merge through items/icons/text, and
-    // generated localization tables come from the merged text.
-    // Only genuinely unmergeable entries (unsafe inner paths,
-    // unreadable paks, 0-byte vanilla .tbl) are skipped, each
-    // warned individually — never a whole pak.
+/// (mod, top, rel, kind, size) loose-file candidate before
+/// classification; `top` is "Data", "Localization" or "" (mod root).
+type LooseCandidate = (usize, &'static str, String, FileSrcKind, u64);
+/// One mod's variant of a loose-file unit: (mod, [(part suffix, src)]).
+type LooseVariant = (usize, Vec<(String, FileSrc)>);
+/// Identity signature of a variant: (suffix, size, content hash)
+/// per part, sorted.
+type VariantSig = Vec<(String, u64, Option<u64>)>;
+/// Variants grouped by identical content: (signature, variants).
+type VariantGroups<'a> = Vec<(VariantSig, Vec<&'a LooseVariant>)>;
+
+/// Everything under Data/ and Localization/, plus extra files at
+/// the mod root (readmes etc.), preserving paths — including
+/// entries inside source .paks, which merge like loose files.
+/// Represented content is not copied twice: manifest/config are
+/// regenerated, table XML / icons / localization text already
+/// loaded into ModData merge through items/icons/text, and
+/// generated localization tables come from the merged text.
+/// Only genuinely unmergeable entries (unsafe inner paths,
+/// unreadable paks, 0-byte vanilla .tbl) are skipped, each
+/// warned individually — never a whole pak.
+fn merge_loose_files<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    loose: LooseStrategy,
+    r: &mut Run,
+) -> Vec<LooseCopy> {
     let mut copies: Vec<LooseCopy> = Vec::new();
-    if !game_dir.trim().is_empty() {
-        let mut file_order: Vec<String> = Vec::new();
-        let mut files: HashMap<String, Vec<FileSrc>> = HashMap::new();
-        // (mod, top, rel, kind, size) candidates before classification
-        let mut candidates: Vec<(usize, &'static str, String, FileSrcKind, u64)> = Vec::new();
-        for (mi, m) in mods.iter().enumerate() {
-            let folder = mod_folder(game_dir, &m.id);
-            let roots = [
-                (mod_data_dir(game_dir, &m.id), "Data"),
-                (mod_local_dir(game_dir, &m.id), "Localization"),
-                (folder, ""),
-            ];
-            for (root, top) in roots {
-                let mut list = Vec::new();
-                crate::pak::collect_files(&root, &mut list);
-                list.sort();
-                for f in list {
-                    let Ok(rel) = f.strip_prefix(&root) else {
-                        continue;
-                    };
-                    let rel_s = rel.to_string_lossy().replace('\\', "/");
-                    let low = rel_s.to_ascii_lowercase();
-                    if top.is_empty()
-                        && (rel_s.contains('/')
-                            || matches!(
-                                low.as_str(),
-                                "mod.manifest" | "mod.cfg" | "merge-provenance.txt"
-                            ))
-                    {
-                        continue;
-                    }
-                    // Staging is Data/_stage only; a shipped
-                    // Localization/_stage/… is content.
-                    if top == "Data" && is_stage_inner(&rel_s) {
-                        continue;
-                    }
-                    if crate::util::ends_with_ignore_case(&low, ".pak") {
-                        match crate::pak::entry_index(&f) {
-                            Ok(entries) => {
-                                for (inner, size) in entries {
-                                    let inner = inner.replace('\\', "/");
-                                    if inner.is_empty() || inner.ends_with('/') {
-                                        continue;
-                                    }
-                                    candidates.push((
-                                        mi,
-                                        if top.is_empty() { "Data" } else { top },
-                                        inner.clone(),
-                                        FileSrcKind::Pak(f.clone(), inner),
-                                        size,
-                                    ));
-                                }
-                            }
-                            Err(e) => r.warnings.push(format!(
-                                "'{}' ships {top}/{rel_s} but it cannot be read ({e}); its entries are skipped.",
-                                mod_label(m)
-                            )),
-                        }
-                        continue;
-                    }
-                    let size = std::fs::metadata(&f).map_or(0, |md| md.len());
-                    candidates.push((mi, top, rel_s, FileSrcKind::Loose(f), size));
-                }
-            }
-        }
-        for (mi, top, rel_s, kind, size) in candidates {
-            let m = mods[mi];
-            let low = rel_s.to_ascii_lowercase();
-            let is_pak = matches!(kind, FileSrcKind::Pak(..));
-            // unsafe inner path (pak entry escaping the folder)
-            if rel_s.starts_with('/') || rel_s.split('/').any(|c| c == ".." || c.contains(':')) {
-                r.warnings.push(format!(
-                    "'{}' has unsafe path {top}/{rel_s}; skipped.",
-                    mod_label(m)
-                ));
-                continue;
-            }
-            if top == "Data" && is_stage_inner(&rel_s) {
-                continue;
-            }
-            let file_name = low.rsplit('/').next().unwrap_or(&low);
-            // generated localization tables: merged text regenerates them
-            if top == "Localization"
-                && (file_name.starts_with("text__") || file_name.contains("_xml__"))
-                && crate::util::ends_with_ignore_case(&low, ".xml")
-            {
-                continue;
-            }
-            if is_pak {
-                // already represented in ModData: table/storm XML
-                // parsed into items, localization text into text,
-                // loaded icons into icons — merging those again as
-                // loose files would duplicate them on export.
-                let represented = (top == "Data"
-                    && (low.starts_with("libs/tables/") || low.starts_with("libs/storm/"))
-                    && crate::util::ends_with_ignore_case(&low, ".xml"))
-                    || (top == "Localization" && crate::util::ends_with_ignore_case(&low, ".xml"))
-                    || (top == "Data"
-                        && low.starts_with("libs/ui/textures")
-                        && crate::util::ends_with_ignore_case(&low, ".dds")
-                        && m.icons()
-                            .iter()
-                            .any(|i| i.path.inner().eq_ignore_ascii_case(&rel_s)));
-                if represented {
+    if game_dir.trim().is_empty() {
+        return copies;
+    }
+    let candidates = collect_loose_candidates(mods, game_dir, r);
+    let (file_order, files) = classify_loose_candidates(mods, r, candidates);
+    let (unit_order, units) = group_loose_units(&file_order, &files);
+    // every dest name that exists, so keep-all renames never
+    // collide with a real file or each other
+    let reserved: HashSet<String> = file_order.iter().cloned().collect();
+    let mut merge = LooseMerge {
+        mods,
+        game_dir,
+        choices,
+        loose,
+        reserved,
+        vanilla_cache: HashMap::new(),
+        n_whatever: 0,
+        n_keep_all: 0,
+        n_sum_by: 0,
+    };
+    merge.resolve_units(r, &mut copies, &unit_order, &units);
+    copies
+}
+
+/// Walk each mod's Data/, Localization/ and root, listing loose
+/// files and `.pak` entries as candidates (unreadable paks warn
+/// and are skipped whole; their entries never reach classification).
+fn collect_loose_candidates(mods: &[&ModData], game_dir: &str, r: &mut Run) -> Vec<LooseCandidate> {
+    // (mod, top, rel, kind, size) candidates before classification
+    let mut candidates: Vec<LooseCandidate> = Vec::new();
+    for (mi, m) in mods.iter().enumerate() {
+        let folder = mod_folder(game_dir, &m.id);
+        let roots = [
+            (mod_data_dir(game_dir, &m.id), "Data"),
+            (mod_local_dir(game_dir, &m.id), "Localization"),
+            (folder, ""),
+        ];
+        for (root, top) in roots {
+            let mut list = Vec::new();
+            crate::pak::collect_files(&root, &mut list);
+            list.sort();
+            for f in list {
+                let Ok(rel) = f.strip_prefix(&root) else {
                     continue;
-                }
-            }
-            // Shared PTF classification (validate.rs): a 0-byte
-            // vanilla-named .tbl crashes startup (1.5.6), so it
-            // is never carried into the merged mod; binary .tbl
-            // and whole-table XML overrides warn and carry.
-            match crate::validate::classify_table_entry(&rel_s, size) {
-                Some(crate::validate::FindingKind::EmptyVanillaTbl) => {
-                    r.warnings.push(format!(
-                        "'{}' has 0-byte {top}/{rel_s} (vanilla table name): it crashes game startup, so it is dropped from the merge.",
-                        mod_label(m)
-                    ));
-                    continue;
-                }
-                Some(crate::validate::FindingKind::BinaryTbl) => {
-                    r.warnings.push(format!(
-                        "'{}' has binary {top}/{rel_s}; it is preserved in the folder but export does not pack non-empty .tbl files.",
-                        mod_label(m)
-                    ));
-                }
-                Some(crate::validate::FindingKind::VanillaTableOverride) => {
-                    r.warnings.push(format!(
-                        "'{}' loose {top}/{rel_s} overrides a whole vanilla table (not a __patch); it is carried as-is.",
-                        mod_label(m)
-                    ));
-                }
-                _ => {}
-            }
-            let dest = if top.is_empty() {
-                PathBuf::from(&rel_s)
-            } else {
-                PathBuf::from(top).join(&rel_s)
-            };
-            let key = dest
-                .to_string_lossy()
-                .replace('\\', "/")
-                .to_ascii_lowercase();
-            if !files.contains_key(&key) {
-                file_order.push(key.clone());
-            }
-            files.entry(key).or_default().push(FileSrc {
-                mod_index: mi,
-                dest,
-                size,
-                kind,
-            });
-        }
-        // Group dests into merge units: a split-DDS set
-        // (tex.dds + .1/.a/.1a parts) is one unit, everything
-        // else is a single-file unit. Collision, identical
-        // dedupe and strategies all act on the whole unit, so
-        // a texture is never half one mod's and half another's,
-        // and keep-all renames every part together.
-        let mut unit_order: Vec<String> = Vec::new();
-        // unit key -> per-mod variants: (mod, [(suffix, src)])
-        type Variant = (usize, Vec<(String, FileSrc)>);
-        let mut units: HashMap<String, Vec<Variant>> = HashMap::new();
-        for key in &file_order {
-            let Some(srcs) = files.get(key) else { continue };
-            for src in srcs {
-                let (unit_key, suffix) = match dds_part_suffix(&src.dest) {
-                    Some(suffix) => (
-                        dds_base(&src.dest)
-                            .to_string_lossy()
-                            .replace('\\', "/")
-                            .to_ascii_lowercase(),
-                        suffix,
-                    ),
-                    None => (key.clone(), String::new()),
                 };
-                if !units.contains_key(&unit_key) {
-                    unit_order.push(unit_key.clone());
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                let low = rel_s.to_ascii_lowercase();
+                if top.is_empty()
+                    && (rel_s.contains('/')
+                        || matches!(
+                            low.as_str(),
+                            "mod.manifest" | "mod.cfg" | "merge-provenance.txt"
+                        ))
+                {
+                    continue;
                 }
-                let variants = units.entry(unit_key).or_default();
-                match variants.iter_mut().find(|(m, _)| *m == src.mod_index) {
-                    Some((_, parts)) => {
-                        // same mod, same part twice (loose + pak):
-                        // keep the first, they target one dest
-                        if !parts.iter().any(|(suf, _)| *suf == suffix) {
-                            parts.push((suffix, src.clone()));
+                // Staging is Data/_stage only; a shipped
+                // Localization/_stage/… is content.
+                if top == "Data" && is_stage_inner(&rel_s) {
+                    continue;
+                }
+                if crate::util::ends_with_ignore_case(&low, ".pak") {
+                    match crate::pak::entry_index(&f) {
+                    Ok(entries) => {
+                        for (inner, size) in entries {
+                            let inner = inner.replace('\\', "/");
+                            if inner.is_empty() || inner.ends_with('/') {
+                                continue;
+                            }
+                            candidates.push((
+                                mi,
+                                if top.is_empty() { "Data" } else { top },
+                                inner.clone(),
+                                FileSrcKind::Pak(f.clone(), inner),
+                                size,
+                            ));
                         }
                     }
-                    None => variants.push((src.mod_index, vec![(suffix, src.clone())])),
+                    Err(e) => r.warnings.push(format!(
+                        "'{}' ships {top}/{rel_s} but it cannot be read ({e}); its entries are skipped.",
+                        mod_label(m)
+                    )),
                 }
+                    continue;
+                }
+                let size = std::fs::metadata(&f).map_or(0, |md| md.len());
+                candidates.push((mi, top, rel_s, FileSrcKind::Loose(f), size));
             }
         }
-        // every dest name that exists, so keep-all renames never
-        // collide with a real file or each other
-        let mut reserved: HashSet<String> = file_order.iter().cloned().collect();
-        // Vanilla .adb copies for the 3-way merge, looked up
-        // once per destination (game paks are not rescanned
-        // for every unit).
-        let mut vanilla_cache: HashMap<String, Option<AnimDb>> = HashMap::new();
-        let (mut n_whatever, mut n_keep_all, mut n_sum_by) = (0usize, 0usize, 0usize);
-        for unit_key in &unit_order {
+    }
+    candidates
+}
+
+/// Classify candidates into mergeable dest files, in first-seen
+/// order: unsafe paths, staging, generated localization tables,
+/// already-represented pak content and crash-causing `.tbl`
+/// entries are dropped (warned where the user must know).
+fn classify_loose_candidates(
+    mods: &[&ModData],
+    r: &mut Run,
+    candidates: Vec<LooseCandidate>,
+) -> (Vec<String>, HashMap<String, Vec<FileSrc>>) {
+    let mut file_order: Vec<String> = Vec::new();
+    let mut files: HashMap<String, Vec<FileSrc>> = HashMap::new();
+    for (mi, top, rel_s, kind, size) in candidates {
+        let m = mods[mi];
+        let low = rel_s.to_ascii_lowercase();
+        let is_pak = matches!(kind, FileSrcKind::Pak(..));
+        // unsafe inner path (pak entry escaping the folder)
+        if rel_s.starts_with('/') || rel_s.split('/').any(|c| c == ".." || c.contains(':')) {
+            r.warnings.push(format!(
+                "'{}' has unsafe path {top}/{rel_s}; skipped.",
+                mod_label(m)
+            ));
+            continue;
+        }
+        if top == "Data" && is_stage_inner(&rel_s) {
+            continue;
+        }
+        let file_name = low.rsplit('/').next().unwrap_or(&low);
+        // generated localization tables: merged text regenerates them
+        if top == "Localization"
+            && (file_name.starts_with("text__") || file_name.contains("_xml__"))
+            && crate::util::ends_with_ignore_case(&low, ".xml")
+        {
+            continue;
+        }
+        if is_pak {
+            // already represented in ModData: table/storm XML
+            // parsed into items, localization text into text,
+            // loaded icons into icons — merging those again as
+            // loose files would duplicate them on export.
+            let represented = (top == "Data"
+                && (low.starts_with("libs/tables/") || low.starts_with("libs/storm/"))
+                && crate::util::ends_with_ignore_case(&low, ".xml"))
+                || (top == "Localization" && crate::util::ends_with_ignore_case(&low, ".xml"))
+                || (top == "Data"
+                    && low.starts_with("libs/ui/textures")
+                    && crate::util::ends_with_ignore_case(&low, ".dds")
+                    && m.icons()
+                        .iter()
+                        .any(|i| i.path.inner().eq_ignore_ascii_case(&rel_s)));
+            if represented {
+                continue;
+            }
+        }
+        // Shared PTF classification (validate.rs): a 0-byte
+        // vanilla-named .tbl crashes startup (1.5.6), so it
+        // is never carried into the merged mod; binary .tbl
+        // and whole-table XML overrides warn and carry.
+        match crate::validate::classify_table_entry(&rel_s, size) {
+            Some(crate::validate::FindingKind::EmptyVanillaTbl) => {
+                r.warnings.push(format!(
+                "'{}' has 0-byte {top}/{rel_s} (vanilla table name): it crashes game startup, so it is dropped from the merge.",
+                mod_label(m)
+            ));
+                continue;
+            }
+            Some(crate::validate::FindingKind::BinaryTbl) => {
+                r.warnings.push(format!(
+                "'{}' has binary {top}/{rel_s}; it is preserved in the folder but export does not pack non-empty .tbl files.",
+                mod_label(m)
+            ));
+            }
+            Some(crate::validate::FindingKind::VanillaTableOverride) => {
+                r.warnings.push(format!(
+                "'{}' loose {top}/{rel_s} overrides a whole vanilla table (not a __patch); it is carried as-is.",
+                mod_label(m)
+            ));
+            }
+            _ => {}
+        }
+        let dest = if top.is_empty() {
+            PathBuf::from(&rel_s)
+        } else {
+            PathBuf::from(top).join(&rel_s)
+        };
+        let key = dest
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if !files.contains_key(&key) {
+            file_order.push(key.clone());
+        }
+        files.entry(key).or_default().push(FileSrc {
+            mod_index: mi,
+            dest,
+            size,
+            kind,
+        });
+    }
+    (file_order, files)
+}
+
+/// Group dest files into merge units (split-DDS sets stay whole).
+fn group_loose_units(
+    file_order: &[String],
+    files: &HashMap<String, Vec<FileSrc>>,
+) -> (Vec<String>, HashMap<String, Vec<LooseVariant>>) {
+    // Group dests into merge units: a split-DDS set
+    // (tex.dds + .1/.a/.1a parts) is one unit, everything
+    // else is a single-file unit. Collision, identical
+    // dedupe and strategies all act on the whole unit, so
+    // a texture is never half one mod's and half another's,
+    // and keep-all renames every part together.
+    let mut unit_order: Vec<String> = Vec::new();
+    // unit key -> per-mod variants
+    let mut units: HashMap<String, Vec<LooseVariant>> = HashMap::new();
+    for key in file_order {
+        let Some(srcs) = files.get(key) else { continue };
+        for src in srcs {
+            let (unit_key, suffix) = match dds_part_suffix(&src.dest) {
+                Some(suffix) => (
+                    dds_base(&src.dest)
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .to_ascii_lowercase(),
+                    suffix,
+                ),
+                None => (key.clone(), String::new()),
+            };
+            if !units.contains_key(&unit_key) {
+                unit_order.push(unit_key.clone());
+            }
+            let variants = units.entry(unit_key).or_default();
+            match variants.iter_mut().find(|(m, _)| *m == src.mod_index) {
+                Some((_, parts)) => {
+                    // same mod, same part twice (loose + pak):
+                    // keep the first, they target one dest
+                    if !parts.iter().any(|(suf, _)| *suf == suffix) {
+                        parts.push((suffix, src.clone()));
+                    }
+                }
+                None => variants.push((src.mod_index, vec![(suffix, src.clone())])),
+            }
+        }
+    }
+    (unit_order, units)
+}
+
+/// Group a unit's per-mod variants by identical content.
+fn group_identical_variants(variants: &[LooseVariant]) -> VariantGroups<'_> {
+    // group identical variants: same part set, same sizes,
+    // same streamed hashes — size checked before hashing,
+    // contents never held in RAM (sum-by text excepted)
+    let mut groups: VariantGroups<'_> = Vec::new();
+    if variants.len() == 1 {
+        groups.push((Vec::new(), vec![&variants[0]]));
+    } else {
+        for v in variants {
+            // cheap pre-check: differing part/size layout
+            // cannot be identical, skip hashing those
+            let layout: Vec<(String, u64)> = {
+                let mut l: Vec<_> =
+                    v.1.iter()
+                        .map(|(suf, src)| (suf.clone(), src.size))
+                        .collect();
+                l.sort();
+                l
+            };
+            let found = groups.iter_mut().find(|g| {
+                // An unreadable variant (None hash) is
+                // identical to nothing, not even another
+                // unreadable one.
+                g.0.iter().all(|part| part.2.is_some())
+                    && g.0.len() == layout.len()
+                    && g.0
+                        .iter()
+                        .zip(&layout)
+                        .all(|(a, b)| a.0 == b.0 && a.1 == b.1)
+                    && g.0 == variant_signature(&v.1)
+            });
+            match found {
+                Some(g) => g.1.push(v),
+                None => groups.push((variant_signature(&v.1), vec![v])),
+            }
+        }
+    }
+    groups
+}
+
+/// Sorted (suffix, size, streamed hash) signature of one variant.
+fn variant_signature(parts: &[(String, FileSrc)]) -> VariantSig {
+    let mut sig: VariantSig = parts
+        .iter()
+        .map(|(suf, src)| (suf.clone(), src.size, src.content_hash()))
+        .collect();
+    sig.sort();
+    sig
+}
+
+/// Emit one variant's parts as copies (renamed under
+/// `rename_base` for keep-all, part suffixes following the base).
+fn emit_parts(
+    r: &mut Run,
+    copies: &mut Vec<LooseCopy>,
+    parts: &[(String, FileSrc)],
+    rename_base: Option<&PathBuf>,
+) {
+    for (suffix, src) in parts {
+        let dest = match rename_base {
+            Some(base) => {
+                let mut text = base.to_string_lossy().into_owned();
+                text.push_str(suffix);
+                PathBuf::from(text)
+            }
+            None => src.dest.clone(),
+        };
+        count_file(&mut r.stats, &dest);
+        copies.push(src.to_copy(dest));
+    }
+}
+
+/// Candidate label for a loose-file variant ("3 parts · N bytes").
+fn variant_label(parts: &[(String, FileSrc)]) -> String {
+    let bytes: u64 = parts.iter().map(|(_, s)| s.size).sum();
+    if parts.len() > 1 {
+        format!("{} parts · {bytes} bytes", parts.len())
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// One loose-file merge unit ready to resolve: its per-mod
+/// variants grouped by identical content, plus the dest naming
+/// every strategy shares.
+struct LooseUnit<'a> {
+    key: &'a str,
+    variants: &'a [LooseVariant],
+    groups: VariantGroups<'a>,
+    base_dest: PathBuf,
+    dest_s: String,
+    is_dds_set: bool,
+}
+
+impl LooseUnit<'_> {
+    /// Parts of the first (merge-order) distinct variant.
+    fn first_parts(&self) -> &[(String, FileSrc)] {
+        &self.groups[0].1[0].1
+    }
+}
+
+/// Cross-unit state for resolving loose-file units: the reserved
+/// dest names keep-all must not reuse, the vanilla `.adb` cache
+/// (game paks are not rescanned for every unit) and the strategy
+/// collision counters the summary warnings report.
+struct LooseMerge<'a, S: std::hash::BuildHasher> {
+    mods: &'a [&'a ModData],
+    game_dir: &'a str,
+    choices: &'a HashMap<ConflictKey, Choice, S>,
+    loose: LooseStrategy,
+    reserved: HashSet<String>,
+    vanilla_cache: HashMap<String, Option<AnimDb>>,
+    n_whatever: usize,
+    n_keep_all: usize,
+    n_sum_by: usize,
+}
+
+impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
+    /// Resolve every unit in first-seen order, then report the
+    /// strategy collision totals.
+    fn resolve_units(
+        &mut self,
+        r: &mut Run,
+        copies: &mut Vec<LooseCopy>,
+        unit_order: &[String],
+        units: &HashMap<String, Vec<LooseVariant>>,
+    ) {
+        for unit_key in unit_order {
             let Some(variants) = units.get(unit_key) else {
                 continue;
             };
-            // group identical variants: same part set, same sizes,
-            // same streamed hashes — size checked before hashing,
-            // contents never held in RAM (sum-by text excepted)
-            type Sig = Vec<(String, u64, Option<u64>)>;
-            let sig_of = |parts: &[(String, FileSrc)]| -> Sig {
-                let mut sig: Sig = parts
-                    .iter()
-                    .map(|(suf, src)| (suf.clone(), src.size, src.content_hash()))
-                    .collect();
-                sig.sort();
-                sig
-            };
-            let mut groups: Vec<(Sig, Vec<&Variant>)> = Vec::new();
-            if variants.len() == 1 {
-                groups.push((Vec::new(), vec![&variants[0]]));
-            } else {
-                for v in variants {
-                    // cheap pre-check: differing part/size layout
-                    // cannot be identical, skip hashing those
-                    let layout: Vec<(String, u64)> = {
-                        let mut l: Vec<_> =
-                            v.1.iter()
-                                .map(|(suf, src)| (suf.clone(), src.size))
-                                .collect();
-                        l.sort();
-                        l
-                    };
-                    let found = groups.iter_mut().find(|g| {
-                        // An unreadable variant (None hash) is
-                        // identical to nothing, not even another
-                        // unreadable one.
-                        g.0.iter().all(|part| part.2.is_some())
-                            && g.0.len() == layout.len()
-                            && g.0
-                                .iter()
-                                .zip(&layout)
-                                .all(|(a, b)| a.0 == b.0 && a.1 == b.1)
-                            && g.0 == sig_of(&v.1)
-                    });
-                    match found {
-                        Some(g) => g.1.push(v),
-                        None => groups.push((sig_of(&v.1), vec![v])),
-                    }
-                }
+            self.resolve_unit(r, copies, unit_key, variants);
+        }
+        self.warn_strategy_totals(r);
+    }
+
+    /// Resolve one unit: identical variants emit once, an explicit
+    /// whole-file pick wins, then the smart `.adb` merge (manual
+    /// strategy), then the loose-file strategy.
+    fn resolve_unit(
+        &mut self,
+        r: &mut Run,
+        copies: &mut Vec<LooseCopy>,
+        unit_key: &str,
+        variants: &[LooseVariant],
+    ) {
+        let groups = group_identical_variants(variants);
+        let first_variant = &groups[0].1[0].1;
+        let base_dest = dds_base(&first_variant[0].1.dest);
+        let dest_s = base_dest.to_string_lossy().replace('\\', "/");
+        let is_dds_set = first_variant.len() > 1
+            || variants.iter().any(|(_, parts)| parts.len() > 1)
+            || dds_part_suffix(&first_variant[0].1.dest).is_some_and(|suf| !suf.is_empty());
+        let unit = LooseUnit {
+            key: unit_key,
+            variants,
+            groups,
+            base_dest,
+            dest_s,
+            is_dds_set,
+        };
+        if unit.groups.len() == 1 {
+            self.emit_identical_unit(r, copies, &unit);
+            return;
+        }
+        let ckey = ConflictKey::File(unit.key.to_owned());
+        let strategy = match self.choices.get(&ckey) {
+            Some(Choice::Loose(s)) => *s,
+            _ => self.loose,
+        };
+        if let Some(Choice::Mod(want)) = self.choices.get(&ckey)
+            && let Some((_, parts)) = unit.variants.iter().find(|(m, _)| m == want)
+        {
+            emit_parts(r, copies, parts, None);
+            return;
+        }
+        if self.try_smart_adb_merge(r, copies, &unit, strategy) {
+            return;
+        }
+        self.apply_strategy(r, copies, &unit, ckey, strategy);
+    }
+
+    /// A unit every mod ships identically (or only one mod ships):
+    /// emit it once, noting a lone `.adb` that equals vanilla.
+    fn emit_identical_unit(
+        &mut self,
+        r: &mut Run,
+        copies: &mut Vec<LooseCopy>,
+        unit: &LooseUnit<'_>,
+    ) {
+        let dest_s = &unit.dest_s;
+        if unit.variants.len() > 1 {
+            r.stats.identical += 1;
+        }
+        // A lone/identical .adb that equals vanilla
+        // changes nothing in game: say so instead of
+        // silently carrying it as a "change".
+        if crate::util::ends_with_ignore_case(dest_s, ".adb")
+            && unit.first_parts().len() == 1
+            && let Some(db) = unit.first_parts()[0]
+                .1
+                .read()
+                .as_deref()
+                .and_then(AnimDb::parse)
+        {
+            let vanilla = self
+                .vanilla_cache
+                .entry(unit.key.to_owned())
+                .or_insert_with(|| vanilla_adb(self.game_dir, dest_s));
+            if vanilla.as_ref() == Some(&db) {
+                r.warnings.push(format!(
+                "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
+            ));
+                r.adb_diffs.push(AdbFileDiff {
+                    dest: dest_s.clone(),
+                    vanilla_found: true,
+                    entries: Vec::new(),
+                    deletions: Vec::new(),
+                    agreed: db.fragment_count(),
+                    identical_to_vanilla: true,
+                });
             }
-            let first_variant = &groups[0].1[0].1;
-            let base_dest = dds_base(&first_variant[0].1.dest);
-            let dest_s = base_dest.to_string_lossy().replace('\\', "/");
-            let is_dds_set = first_variant.len() > 1
-                || variants.iter().any(|(_, parts)| parts.len() > 1)
-                || dds_part_suffix(&first_variant[0].1.dest).is_some_and(|suf| !suf.is_empty());
-            let emit = |r: &mut Run,
-                        copies: &mut Vec<LooseCopy>,
-                        parts: &[(String, FileSrc)],
-                        rename_base: Option<PathBuf>| {
-                for (suffix, src) in parts {
-                    let dest = match &rename_base {
-                        Some(base) => {
-                            let mut text = base.to_string_lossy().into_owned();
-                            text.push_str(suffix);
-                            PathBuf::from(text)
-                        }
-                        None => src.dest.clone(),
-                    };
-                    count_file(&mut r.stats, &dest);
-                    copies.push(src.to_copy(dest));
-                }
-            };
-            if groups.len() == 1 {
-                if variants.len() > 1 {
-                    r.stats.identical += 1;
-                }
-                // A lone/identical .adb that equals vanilla
-                // changes nothing in game: say so instead of
-                // silently carrying it as a "change".
-                if crate::util::ends_with_ignore_case(&dest_s, ".adb")
-                    && first_variant.len() == 1
-                    && let Some(db) = first_variant[0].1.read().as_deref().and_then(AnimDb::parse)
-                {
-                    let vanilla = vanilla_cache
-                        .entry(unit_key.clone())
-                        .or_insert_with(|| vanilla_adb(game_dir, &dest_s));
-                    if vanilla.as_ref() == Some(&db) {
+        }
+        emit_parts(r, copies, unit.first_parts(), None);
+    }
+
+    /// Smart .adb merge: same database from several
+    /// mods merges keyed by group/fragment/blend
+    /// instead of one whole-file pick (manual strategy
+    /// only; whatever/keep-all/sum-by and an explicit
+    /// whole-file pick above still win). Unparseable
+    /// input falls back to the file conflict below.
+    /// Returns true when the unit merged smartly; false when the
+    /// smart merge does not apply or an input is unparseable
+    /// (warned), leaving the strategy below to resolve it.
+    fn try_smart_adb_merge(
+        &mut self,
+        r: &mut Run,
+        copies: &mut Vec<LooseCopy>,
+        unit: &LooseUnit<'_>,
+        strategy: LooseStrategy,
+    ) -> bool {
+        let dest_s = &unit.dest_s;
+        if strategy != LooseStrategy::Manual
+            || !crate::util::ends_with_ignore_case(dest_s, ".adb")
+            || !unit.groups.iter().all(|g| g.1[0].1.len() == 1)
+        {
+            return false;
+        }
+        let parsed: Option<Vec<(usize, AnimDb)>> = unit
+            .groups
+            .iter()
+            .map(|g| {
+                let (mi, parts) = g.1[0];
+                parts[0]
+                    .1
+                    .read()
+                    .as_deref()
+                    .and_then(AnimDb::parse)
+                    .map(|db| (*mi, db))
+            })
+            .collect();
+        let Some(dbs) = parsed else {
+            r.warnings.push(format!(
+            "{dest_s} could not be parsed as an animation database by every mod, so it merges as a whole file instead of fragment by fragment."
+        ));
+            return false;
+        };
+        let picked = self.choices
+        .keys()
+        .filter(|key| {
+            matches!(key, ConflictKey::Adb(k) if k.starts_with(&format!("{}|", unit.key)))
+        })
+        .count();
+        let vanilla = self
+            .vanilla_cache
+            .entry(unit.key.to_owned())
+            .or_insert_with(|| vanilla_adb(self.game_dir, dest_s));
+        let (merged, n_groups, n_fragments, n_blends, diff) = merge_adb(
+            unit.key,
+            dest_s,
+            &dbs,
+            vanilla.as_ref(),
+            self.choices,
+            &mut r.conflicts,
+        );
+        let (auto, conflicted) = (diff.auto_count(), diff.conflict_count());
+        if diff.identical_to_vanilla {
+            r.warnings.push(format!(
+            "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
+        ));
+        }
+        // Deletions/absences: count only in
+        // provenance. Real deletions show as
+        // red tokens in the merge view; listing
+        // every absence (older-base mods lack
+        // ~1k entries) buried the useful lines.
+        let n_deletions = diff.deletions.len();
+        r.adb_diffs.push(diff);
+        r.loose_notes.push(format!(
+        "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked, {n_deletions} deletion(s)/absence(s))",
+        dbs.iter()
+            .map(|(mi, _)| self.mods[*mi].id.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+    ));
+        count_file(&mut r.stats, &unit.base_dest);
+        copies.push(LooseCopy::generated(
+            unit.base_dest.clone(),
+            merged.serialize().into_bytes(),
+        ));
+        true
+    }
+
+    /// Resolve a colliding unit by its loose-file strategy:
+    /// manual conflict, whatever (last wins), keep-all renames,
+    /// or sum-by text combination (falling back to keep-all).
+    fn apply_strategy(
+        &mut self,
+        r: &mut Run,
+        copies: &mut Vec<LooseCopy>,
+        unit: &LooseUnit<'_>,
+        ckey: ConflictKey,
+        strategy: LooseStrategy,
+    ) {
+        let dest_s = &unit.dest_s;
+        let groups = &unit.groups;
+        let is_dds_set = unit.is_dds_set;
+        match strategy {
+            LooseStrategy::Manual => {
+                r.conflicts.push(Conflict {
+                    key: ckey,
+                    title: dest_s.clone(),
+                    context: if is_dds_set {
+                        "split-DDS texture (whole set)".into()
+                    } else {
+                        "loose file".into()
+                    },
+                    candidates: groups
+                        .iter()
+                        .map(|g| Candidate {
+                            mod_index: g.1[0].0,
+                            value: variant_label(&g.1[0].1),
+                        })
+                        .collect(),
+                    editable: false,
+                });
+                emit_parts(r, copies, unit.first_parts(), None);
+            }
+            LooseStrategy::Whatever => {
+                let winner = &groups.last().expect("groups non-empty").1[0];
+                self.n_whatever += 1;
+                r.loose_notes.push(format!(
+                    "whatever: {dest_s} <- {} (last in merge order; {} version(s) overwritten)",
+                    self.mods[winner.0].id,
+                    groups.len() - 1
+                ));
+                emit_parts(r, copies, &winner.1, None);
+            }
+            LooseStrategy::KeepAll | LooseStrategy::SumBy => {
+                if strategy != LooseStrategy::SumBy || !self.try_sum_by(r, copies, unit) {
+                    if strategy == LooseStrategy::SumBy {
                         r.warnings.push(format!(
-                            "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
-                        ));
-                        r.adb_diffs.push(AdbFileDiff {
-                            dest: dest_s.clone(),
-                            vanilla_found: true,
-                            entries: Vec::new(),
-                            deletions: Vec::new(),
-                            agreed: db.fragment_count(),
-                            identical_to_vanilla: true,
-                        });
+        "{dest_s} is binary or unreadable{}, so sum-by fell back to keep-all renaming for it.",
+        if is_dds_set { " (split-DDS set)" } else { "" }
+    ));
                     }
+                    self.emit_keep_all(r, copies, unit);
                 }
-                emit(&mut r, &mut copies, first_variant, None);
-                continue;
             }
-            let ckey = ConflictKey::File(unit_key.clone());
-            let strategy = match choices.get(&ckey) {
-                Some(Choice::Loose(s)) => *s,
-                _ => loose,
-            };
-            if let Some(Choice::Mod(want)) = choices.get(&ckey)
-                && let Some((_, parts)) = variants.iter().find(|(m, _)| m == want)
-            {
-                emit(&mut r, &mut copies, parts, None);
-                continue;
-            }
-            let variant_label = |parts: &[(String, FileSrc)]| -> String {
-                let bytes: u64 = parts.iter().map(|(_, s)| s.size).sum();
-                if parts.len() > 1 {
-                    format!("{} parts · {bytes} bytes", parts.len())
-                } else {
-                    format!("{bytes} bytes")
-                }
-            };
-            // Smart .adb merge: same database from several
-            // mods merges keyed by group/fragment/blend
-            // instead of one whole-file pick (manual strategy
-            // only; whatever/keep-all/sum-by and an explicit
-            // whole-file pick above still win). Unparseable
-            // input falls back to the file conflict below.
-            if strategy == LooseStrategy::Manual
-                && crate::util::ends_with_ignore_case(&dest_s, ".adb")
-                && groups.iter().all(|g| g.1[0].1.len() == 1)
-            {
-                let parsed: Option<Vec<(usize, AnimDb)>> = groups
+        }
+    }
+
+    /// Sum-by: combine a single text file's variants into one
+    /// sectioned file. False (no side effects) when the unit is
+    /// not a single readable text file in every variant.
+    fn try_sum_by(
+        &mut self,
+        r: &mut Run,
+        copies: &mut Vec<LooseCopy>,
+        unit: &LooseUnit<'_>,
+    ) -> bool {
+        let dest_s = &unit.dest_s;
+        // sum-by: single text file only; a DDS set or
+        // binary falls back to keep-all for the unit
+        let single_text: Option<Vec<(String, String, Vec<u8>)>> =
+            if unit.groups.iter().all(|g| g.1[0].1.len() == 1) {
+                let parts: Option<Vec<_>> = unit
+                    .groups
                     .iter()
                     .map(|g| {
                         let (mi, parts) = g.1[0];
-                        parts[0]
-                            .1
-                            .read()
-                            .as_deref()
-                            .and_then(AnimDb::parse)
-                            .map(|db| (*mi, db))
+                        parts[0].1.read().map(|content| {
+                            (
+                                self.mods[*mi].id.clone(),
+                                mod_label(self.mods[*mi]),
+                                content,
+                            )
+                        })
                     })
                     .collect();
-                match parsed {
-                    Some(dbs) => {
-                        let picked = choices
-                            .keys()
-                            .filter(|key| {
-                                matches!(key, ConflictKey::Adb(k) if k.starts_with(&format!("{unit_key}|")))
-                            })
-                            .count();
-                        let vanilla = vanilla_cache
-                            .entry(unit_key.clone())
-                            .or_insert_with(|| vanilla_adb(game_dir, &dest_s));
-                        let (merged, n_groups, n_fragments, n_blends, diff) = merge_adb(
-                            unit_key,
-                            &dest_s,
-                            &dbs,
-                            vanilla.as_ref(),
-                            choices,
-                            &mut r.conflicts,
-                        );
-                        let (auto, conflicted) = (diff.auto_count(), diff.conflict_count());
-                        if diff.identical_to_vanilla {
-                            r.warnings.push(format!(
-                                "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
-                            ));
-                        }
-                        // Deletions/absences: count only in
-                        // provenance. Real deletions show as
-                        // red tokens in the merge view; listing
-                        // every absence (older-base mods lack
-                        // ~1k entries) buried the useful lines.
-                        let n_deletions = diff.deletions.len();
-                        r.adb_diffs.push(diff);
-                        r.loose_notes.push(format!(
-                            "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked, {n_deletions} deletion(s)/absence(s))",
-                            dbs.iter()
-                                .map(|(mi, _)| mods[*mi].id.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        ));
-                        count_file(&mut r.stats, &base_dest);
-                        copies.push(LooseCopy::generated(
-                            base_dest.clone(),
-                            merged.serialize().into_bytes(),
-                        ));
-                        continue;
-                    }
-                    None => {
-                        r.warnings.push(format!(
-                            "{dest_s} could not be parsed as an animation database by every mod, so it merges as a whole file instead of fragment by fragment."
-                        ));
-                    }
-                }
-            }
-            match strategy {
-                LooseStrategy::Manual => {
-                    r.conflicts.push(Conflict {
-                        key: ckey,
-                        title: dest_s,
-                        context: if is_dds_set {
-                            "split-DDS texture (whole set)".into()
-                        } else {
-                            "loose file".into()
-                        },
-                        candidates: groups
-                            .iter()
-                            .map(|g| Candidate {
-                                mod_index: g.1[0].0,
-                                value: variant_label(&g.1[0].1),
-                            })
-                            .collect(),
-                        editable: false,
-                    });
-                    emit(&mut r, &mut copies, first_variant, None);
-                }
-                LooseStrategy::Whatever => {
-                    let winner = &groups.last().expect("groups non-empty").1[0];
-                    n_whatever += 1;
-                    r.loose_notes.push(format!(
-                        "whatever: {dest_s} <- {} (last in merge order; {} version(s) overwritten)",
-                        mods[winner.0].id,
-                        groups.len() - 1
-                    ));
-                    emit(&mut r, &mut copies, &winner.1, None);
-                }
-                LooseStrategy::KeepAll | LooseStrategy::SumBy => {
-                    // sum-by: single text file only; a DDS set or
-                    // binary falls back to keep-all for the unit
-                    let single_text: Option<Vec<(String, String, Vec<u8>)>> = if strategy
-                        == LooseStrategy::SumBy
-                        && groups.iter().all(|g| g.1[0].1.len() == 1)
-                    {
-                        let parts: Option<Vec<_>> = groups
-                            .iter()
-                            .map(|g| {
-                                let (mi, parts) = g.1[0];
-                                parts[0].1.read().map(|content| {
-                                    (mods[*mi].id.clone(), mod_label(mods[*mi]), content)
-                                })
-                            })
-                            .collect();
-                        parts.filter(|parts| parts.iter().all(|p| is_text(&p.2)))
-                    } else {
-                        None
-                    };
-                    if let Some(parts) = single_text {
-                        n_sum_by += 1;
-                        r.loose_notes.push(format!(
-                            "sum-by: {dest_s} <- combined {}",
-                            parts
-                                .iter()
-                                .map(|p| p.0.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ));
-                        count_file(&mut r.stats, &base_dest);
-                        copies.push(LooseCopy::generated(
-                            base_dest.clone(),
-                            sum_by_content(&base_dest, &parts),
-                        ));
-                    } else {
-                        if strategy == LooseStrategy::SumBy {
-                            r.warnings.push(format!(
-                                "{dest_s} is binary or unreadable{}, so sum-by fell back to keep-all renaming for it.",
-                                if is_dds_set { " (split-DDS set)" } else { "" }
-                            ));
-                        }
-                        n_keep_all += 1;
-                        for g in &groups {
-                            let (mi, parts) = g.1[0];
-                            // rename the base, parts follow with
-                            // their suffixes: tex__a.dds, tex__a.dds.1
-                            let mut base = keep_all_dest(&base_dest, &mods[*mi].id);
-                            let mut n = 2;
-                            let collides = |base: &PathBuf, reserved: &HashSet<String>| {
-                                parts.iter().any(|(suffix, _)| {
-                                    reserved.contains(
-                                        &format!(
-                                            "{}{}",
-                                            base.to_string_lossy().replace('\\', "/"),
-                                            suffix
-                                        )
-                                        .to_ascii_lowercase(),
-                                    )
-                                })
-                            };
-                            while collides(&base, &reserved) {
-                                let stem = keep_all_dest(&base_dest, &mods[*mi].id);
-                                let name = stem
-                                    .file_name()
-                                    .map_or_else(String::new, |x| x.to_string_lossy().into_owned());
-                                let renamed = match name.rfind('.') {
-                                    Some(dot) if dot > 0 => {
-                                        format!("{}__{}{}", &name[..dot], n, &name[dot..])
-                                    }
-                                    _ => format!("{name}__{n}"),
-                                };
-                                base = stem.with_file_name(renamed);
-                                n += 1;
-                            }
-                            for (suffix, _) in parts {
-                                reserved.insert(
-                                    format!(
-                                        "{}{}",
-                                        base.to_string_lossy().replace('\\', "/"),
-                                        suffix
-                                    )
-                                    .to_ascii_lowercase(),
-                                );
-                            }
-                            r.loose_notes.push(format!(
-                                "keep-all: {dest_s} ({}) -> {}{}",
-                                mods[*mi].id,
-                                base.to_string_lossy().replace('\\', "/"),
-                                if parts.len() > 1 {
-                                    format!(" (+{} parts)", parts.len() - 1)
-                                } else {
-                                    String::new()
-                                }
-                            ));
-                            emit(&mut r, &mut copies, parts, Some(base));
-                        }
-                    }
-                }
-            }
-        }
-        if n_whatever > 0 {
-            r.warnings.push(format!(
-                "Loose files (whatever): {n_whatever} collision(s) resolved last-in-merge-order wins; overwritten versions are not in the merged mod."
+                parts.filter(|parts| parts.iter().all(|p| is_text(&p.2)))
+            } else {
+                None
+            };
+        if let Some(parts) = single_text {
+            self.n_sum_by += 1;
+            r.loose_notes.push(format!(
+                "sum-by: {dest_s} <- combined {}",
+                parts
+                    .iter()
+                    .map(|p| p.0.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
-        }
-        if n_keep_all > 0 {
-            r.warnings.push(format!(
-                "Loose files (keep-all): {n_keep_all} collision(s) renamed name__<modid>.ext; renamed game files will not load under the original path."
+            count_file(&mut r.stats, &unit.base_dest);
+            copies.push(LooseCopy::generated(
+                unit.base_dest.clone(),
+                sum_by_content(&unit.base_dest, &parts),
             ));
-        }
-        if n_sum_by > 0 {
-            r.warnings.push(format!(
-                "Loose files (sum-by): {n_sum_by} text collision(s) combined into one file each; the game will not parse the combined form."
-            ));
+            true
+        } else {
+            false
         }
     }
-    (r, copies)
+
+    /// Keep-all: emit every distinct variant renamed
+    /// `name__<modid>.ext` (split-DDS parts follow their base).
+    fn emit_keep_all(&mut self, r: &mut Run, copies: &mut Vec<LooseCopy>, unit: &LooseUnit<'_>) {
+        let dest_s = &unit.dest_s;
+        self.n_keep_all += 1;
+        for g in &unit.groups {
+            let (mi, parts) = g.1[0];
+            // rename the base, parts follow with
+            // their suffixes: tex__a.dds, tex__a.dds.1
+            let base =
+                unique_keep_all_base(&unit.base_dest, &self.mods[*mi].id, parts, &self.reserved);
+            for (suffix, _) in parts {
+                self.reserved.insert(
+                    format!("{}{}", base.to_string_lossy().replace('\\', "/"), suffix)
+                        .to_ascii_lowercase(),
+                );
+            }
+            r.loose_notes.push(format!(
+                "keep-all: {dest_s} ({}) -> {}{}",
+                self.mods[*mi].id,
+                base.to_string_lossy().replace('\\', "/"),
+                if parts.len() > 1 {
+                    format!(" (+{} parts)", parts.len() - 1)
+                } else {
+                    String::new()
+                }
+            ));
+            emit_parts(r, copies, parts, Some(&base));
+        }
+    }
+
+    /// Summary warnings for strategy-resolved collisions.
+    fn warn_strategy_totals(&self, r: &mut Run) {
+        if self.n_whatever > 0 {
+            r.warnings.push(format!(
+        "Loose files (whatever): {} collision(s) resolved last-in-merge-order wins; overwritten versions are not in the merged mod.",
+                self.n_whatever
+    ));
+        }
+        if self.n_keep_all > 0 {
+            r.warnings.push(format!(
+        "Loose files (keep-all): {} collision(s) renamed name__<modid>.ext; renamed game files will not load under the original path.",
+                self.n_keep_all
+    ));
+        }
+        if self.n_sum_by > 0 {
+            r.warnings.push(format!(
+        "Loose files (sum-by): {} text collision(s) combined into one file each; the game will not parse the combined form.",
+                self.n_sum_by
+    ));
+        }
+    }
+}
+
+/// Keep-all dest for one variant: `name__<modid>.ext`, numbered
+/// (`__2`, `__3`, …) until no part collides with a reserved name.
+fn unique_keep_all_base(
+    base_dest: &std::path::Path,
+    modid: &str,
+    parts: &[(String, FileSrc)],
+    reserved: &HashSet<String>,
+) -> PathBuf {
+    let mut base = keep_all_dest(base_dest, modid);
+    let mut n = 2;
+    let collides = |base: &PathBuf, reserved: &HashSet<String>| {
+        parts.iter().any(|(suffix, _)| {
+            reserved.contains(
+                &format!("{}{}", base.to_string_lossy().replace('\\', "/"), suffix)
+                    .to_ascii_lowercase(),
+            )
+        })
+    };
+    while collides(&base, reserved) {
+        let stem = keep_all_dest(base_dest, modid);
+        let name = stem
+            .file_name()
+            .map_or_else(String::new, |x| x.to_string_lossy().into_owned());
+        let renamed = match name.rfind('.') {
+            Some(dot) if dot > 0 => {
+                format!("{}__{}{}", &name[..dot], n, &name[dot..])
+            }
+            _ => format!("{name}__{n}"),
+        };
+        base = stem.with_file_name(renamed);
+        n += 1;
+    }
+    base
 }
 
 /// Vanilla (base-game) copy of a merged `.adb` destination,

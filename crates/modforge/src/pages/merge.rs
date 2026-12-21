@@ -522,6 +522,194 @@ fn conflict_label_is_selected(label: &str, selected: &[(&str, &str)]) -> bool {
     })
 }
 
+/// One selectable row per loaded mod (the base game
+/// itself excluded), borrowing id/title/folder.
+fn merge_mod_rows(mods: &[ModData]) -> Vec<ModRow<'_>> {
+    mods.iter()
+        .enumerate()
+        .filter(|(_, m)| !m.id.is_empty() && m.id != "kdc2")
+        .map(|(index, m)| ModRow {
+            index,
+            id: &m.id,
+            title: m.title(),
+            folder: m
+                .source_folder
+                .as_deref()
+                .and_then(|f| f.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or(&m.id),
+            items: m.items.len(),
+            config: m.config.len(),
+            text: m.localizations.values().map(indexmap::IndexMap::len).sum(),
+            icons: m.icons().len(),
+        })
+        .collect()
+}
+
+/// Drop selected ids whose mods disappeared (rescan/delete).
+fn prune_merge_selection(sel: &mut Vec<String>, rows: &[ModRow<'_>]) {
+    let row_ids: std::collections::HashSet<&str> = rows.iter().map(|r| r.id).collect();
+    sel.retain(|id| row_ids.contains(id.as_str()));
+}
+
+/// Position of each selected id in merge order, keyed by
+/// the rows' borrowed ids so the row closures can mutate
+/// the selection (badges catch up next frame).
+fn merge_selection_positions<'a>(
+    rows: &[ModRow<'a>],
+    sel: &[String],
+) -> std::collections::HashMap<&'a str, usize> {
+    let pos_by_id: std::collections::HashMap<&str, usize> = sel
+        .iter()
+        .enumerate()
+        .map(|(pos, id)| (id.as_str(), pos))
+        .collect();
+    rows.iter()
+        .filter_map(|row| pos_by_id.get(row.id).map(|&pos| (row.id, pos)))
+        .collect()
+}
+
+/// "1 · Pick mods" header row (All / None / A–Z
+/// presets, selected count) plus the merge-order hint.
+fn merge_pick_mods_header(ui: &mut egui::Ui, rows: &[ModRow<'_>], mod_sel: &mut Vec<String>) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("1 · Pick mods").strong().color(ACCENT));
+        if small_hover_button(ui, "All", "Select every loaded mod") {
+            *mod_sel = rows.iter().map(|r| r.id.to_owned()).collect();
+        }
+        if small_hover_button(ui, "None", "Clear the selection") {
+            mod_sel.clear();
+        }
+        if small_hover_button(
+            ui,
+            "A–Z",
+            "Order the selection alphabetically by mod name (merge order preset)",
+        ) {
+            sort_merge_selection(mod_sel, rows);
+        }
+        cfg_badge(ui, &format!("{} selected", mod_sel.len()), MUTED);
+    });
+    muted_small(
+        ui,
+        "Merge order is the tick order, numbered below — later mods win under \
+         whatever and in conflict defaults. Use ↑/↓ to reorder; reordering \
+         invalidates the analysis.",
+    );
+}
+
+/// Scrollable tick list of mergeable mods: order badge,
+/// checkbox, reorder buttons, counts, Edit. Returns
+/// (mod to open in the editor, reorder request) for the
+/// caller to apply.
+fn merge_mod_row_list(
+    ui: &mut egui::Ui,
+    rows: &[ModRow<'_>],
+    sel_pos: &std::collections::HashMap<&str, usize>,
+    mod_sel: &mut Vec<String>,
+) -> (Option<usize>, Option<(String, isize)>) {
+    let mut open_mod: Option<usize> = None;
+    let mut reorder: Option<(String, isize)> = None;
+    vscroll("merge_mod_rows", 210.0).show(ui, |ui| {
+        for row in rows {
+            filled_frame(TITLEBAR, 6.0, (8, 4)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let pos = sel_pos.get(row.id).copied();
+                    if let Some(pos) = pos {
+                        cfg_badge(ui, &format!("#{}", pos + 1), ACCENT);
+                    }
+                    let mut on = pos.is_some();
+                    if ui
+                        .checkbox(&mut on, egui::RichText::new(row.title).strong())
+                        .changed()
+                    {
+                        toggle_merge_selection(mod_sel, row.id, on);
+                    }
+                    if let Some(pos) = pos {
+                        let last = mod_sel.len() - 1;
+                        if ui
+                            .add_enabled(pos > 0, egui::Button::new("↑").small())
+                            .on_hover_text("Earlier in merge order")
+                            .clicked()
+                        {
+                            reorder = Some((row.id.to_owned(), -1));
+                        }
+                        if ui
+                            .add_enabled(pos < last, egui::Button::new("↓").small())
+                            .on_hover_text("Later in merge order (wins under whatever)")
+                            .clicked()
+                        {
+                            reorder = Some((row.id.to_owned(), 1));
+                        }
+                    }
+                    muted_small(ui, row.id.to_owned());
+                    for (n, label) in [
+                        (row.items, "items"),
+                        (row.config, "config"),
+                        (row.text, "text"),
+                        (row.icons, "icons"),
+                    ] {
+                        if n > 0 {
+                            cfg_badge(ui, &format!("{n} {label}"), MUTED);
+                        }
+                    }
+                    if small_hover_button(ui, "Edit", "Open this mod in the editor") {
+                        open_mod = Some(row.index);
+                    }
+                });
+            });
+            ui.add_space(2.0);
+        }
+    });
+    (open_mod, reorder)
+}
+
+/// Overlap-cache inputs from the borrowed rows, owned so
+/// the rows borrow ends before the caller's `self` calls.
+/// `None` without a Conflict Checker report; the selected
+/// (title, folder) pairs are built only on a cache miss,
+/// the per-frame path is just the hash. `sel_pos` lags a
+/// tick by one frame in the hash; the selection compare
+/// still forces a recount then, and the hash settles next
+/// frame.
+fn merge_overlap_inputs(
+    has_report: bool,
+    report_gen: u64,
+    overlap_cache: Option<&(u64, Vec<String>, u64, usize, usize)>,
+    rows: &[ModRow<'_>],
+    sel_pos: &std::collections::HashMap<&str, usize>,
+    mod_sel: &[String],
+) -> OverlapInputs {
+    has_report.then(|| {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for row in rows {
+            if sel_pos.contains_key(row.id) {
+                row.id.hash(&mut hasher);
+                row.title.hash(&mut hasher);
+                row.folder.hash(&mut hasher);
+            }
+        }
+        let titles_hash = hasher.finish();
+        let cache_hit = overlap_cache.is_some_and(|(cached_gen, sel, hash, _, _)| {
+            *cached_gen == report_gen && *sel == mod_sel && *hash == titles_hash
+        });
+        let selected = (!cache_hit).then(|| {
+            let by_id: std::collections::HashMap<&str, &ModRow<'_>> =
+                rows.iter().map(|r| (r.id, r)).collect();
+            mod_sel
+                .iter()
+                .filter_map(|id| {
+                    by_id
+                        .get(id.as_str())
+                        .map(|r| (r.title.to_owned(), r.folder.to_owned()))
+                })
+                .collect()
+        });
+        (titles_hash, selected)
+    })
+}
+
 impl App {
     pub(crate) fn merge_add_sources(&mut self, files: Vec<PathBuf>) {
         for f in files {
@@ -721,196 +909,45 @@ impl App {
     }
 
     fn merge_mods_body(&mut self, ui: &mut egui::Ui) {
-        muted_small(
-            ui,
-            "Combine loaded mods into one new mod. Whatever only one mod touches, or where \
-             mods agree, merges on its own. Where they disagree you pick the winner per \
-             key / attribute, like a git merge. Your original mods stay untouched.",
-        );
-        ui.add_space(6.0);
-        if !self.forge.as_ref().is_some_and(|f| f.mods_loaded) {
-            muted_label(ui, "Mods aren't loaded yet.");
-            if ui.button("Load mods").clicked() && self.game_dir_or_warn().is_some() {
-                self.rescan_mods_announcing(true);
-            }
+        if !self.merge_mods_intro(ui) {
             return;
         }
         // Field access, not `self.forge()`: rows borrow the
         // mods while the selection (another field) mutates.
-        let rows: Vec<ModRow> = self
-            .forge
-            .as_ref()
-            .expect("forge loaded before pages render (ui gates on splash)")
-            .mods
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| !m.id.is_empty() && m.id != "kdc2")
-            .map(|(index, m)| ModRow {
-                index,
-                id: &m.id,
-                title: m.title(),
-                folder: m
-                    .source_folder
-                    .as_deref()
-                    .and_then(|f| f.file_name())
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&m.id),
-                items: m.items.len(),
-                config: m.config.len(),
-                text: m.localizations.values().map(indexmap::IndexMap::len).sum(),
-                icons: m.icons().len(),
-            })
-            .collect();
+        let rows = merge_mod_rows(
+            &self
+                .forge
+                .as_ref()
+                .expect("forge loaded before pages render (ui gates on splash)")
+                .mods,
+        );
         if rows.len() < 2 {
             muted_label(ui, "You need at least two loaded mods to merge.");
             return;
         }
-        // Mods that disappeared (rescan/delete) drop out of the selection.
         // Rows borrow the forge's mods; the selection is
         // taken out so the row closures can mutate it
         // without cloning every id/title per frame.
         let mut mod_sel = std::mem::take(&mut self.merge.mod_sel);
-        let row_ids: std::collections::HashSet<&str> = rows.iter().map(|r| r.id).collect();
-        mod_sel.retain(|id| row_ids.contains(id.as_str()));
-        drop(row_ids);
-        // Position per selected id, keyed by the rows'
-        // borrowed ids so the closures below can mutate the
-        // selection (badges catch up next frame).
-        let sel_pos: std::collections::HashMap<&str, usize> = {
-            let pos_by_id: std::collections::HashMap<&str, usize> = mod_sel
-                .iter()
-                .enumerate()
-                .map(|(pos, id)| (id.as_str(), pos))
-                .collect();
-            rows.iter()
-                .filter_map(|row| pos_by_id.get(row.id).map(|&pos| (row.id, pos)))
-                .collect()
-        };
+        prune_merge_selection(&mut mod_sel, &rows);
+        let sel_pos = merge_selection_positions(&rows, &mod_sel);
 
         // ── 1. pick mods ────────────────────────────────────────────
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("1 · Pick mods").strong().color(ACCENT));
-            if small_hover_button(ui, "All", "Select every loaded mod") {
-                mod_sel = rows.iter().map(|r| r.id.to_owned()).collect();
-            }
-            if small_hover_button(ui, "None", "Clear the selection") {
-                mod_sel.clear();
-            }
-            if small_hover_button(
-                ui,
-                "A–Z",
-                "Order the selection alphabetically by mod name (merge order preset)",
-            ) {
-                sort_merge_selection(&mut mod_sel, &rows);
-            }
-            cfg_badge(ui, &format!("{} selected", mod_sel.len()), MUTED);
-        });
-        muted_small(
-            ui,
-            "Merge order is the tick order, numbered below — later mods win under \
-             whatever and in conflict defaults. Use ↑/↓ to reorder; reordering \
-             invalidates the analysis.",
-        );
-        let mut open_mod: Option<usize> = None;
-        let mut reorder: Option<(String, isize)> = None;
-        vscroll("merge_mod_rows", 210.0).show(ui, |ui| {
-            for row in &rows {
-                filled_frame(TITLEBAR, 6.0, (8, 4)).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        let pos = sel_pos.get(row.id).copied();
-                        if let Some(pos) = pos {
-                            cfg_badge(ui, &format!("#{}", pos + 1), ACCENT);
-                        }
-                        let mut on = pos.is_some();
-                        if ui
-                            .checkbox(&mut on, egui::RichText::new(row.title).strong())
-                            .changed()
-                        {
-                            toggle_merge_selection(&mut mod_sel, row.id, on);
-                        }
-                        if let Some(pos) = pos {
-                            let last = mod_sel.len() - 1;
-                            if ui
-                                .add_enabled(pos > 0, egui::Button::new("↑").small())
-                                .on_hover_text("Earlier in merge order")
-                                .clicked()
-                            {
-                                reorder = Some((row.id.to_owned(), -1));
-                            }
-                            if ui
-                                .add_enabled(pos < last, egui::Button::new("↓").small())
-                                .on_hover_text("Later in merge order (wins under whatever)")
-                                .clicked()
-                            {
-                                reorder = Some((row.id.to_owned(), 1));
-                            }
-                        }
-                        muted_small(ui, row.id.to_owned());
-                        for (n, label) in [
-                            (row.items, "items"),
-                            (row.config, "config"),
-                            (row.text, "text"),
-                            (row.icons, "icons"),
-                        ] {
-                            if n > 0 {
-                                cfg_badge(ui, &format!("{n} {label}"), MUTED);
-                            }
-                        }
-                        if small_hover_button(ui, "Edit", "Open this mod in the editor") {
-                            open_mod = Some(row.index);
-                        }
-                    });
-                });
-                ui.add_space(2.0);
-            }
-        });
+        merge_pick_mods_header(ui, &rows, &mut mod_sel);
+        let (open_mod, reorder) = merge_mod_row_list(ui, &rows, &sel_pos, &mut mod_sel);
         if let Some((id, delta)) = reorder {
             // A real move changes selected_mod_ids, so the
             // stale-plan check below resets the analysis.
             move_merge_selection(&mut mod_sel, &id, delta);
         }
-        // Overlap inputs from the borrowed rows, owned so the
-        // rows borrow ends before the `self` calls below.
-        // Only when a Conflict Checker report exists; the
-        // selected (title, folder) pairs are built only on a
-        // cache miss, the per-frame path is just the hash.
-        // `sel_pos` lags a tick by one frame in the hash; the
-        // selection compare still forces a recount then, and
-        // the hash settles next frame.
-        let overlap_inputs: OverlapInputs =
-            self.conflict_report.as_ref().map(|_| {
-                use std::hash::{Hash as _, Hasher as _};
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                for row in &rows {
-                    if sel_pos.contains_key(row.id) {
-                        row.id.hash(&mut hasher);
-                        row.title.hash(&mut hasher);
-                        row.folder.hash(&mut hasher);
-                    }
-                }
-                let titles_hash = hasher.finish();
-                let cache_hit = self.merge.overlap_cache.as_ref().is_some_and(
-                    |(report_gen, sel, hash, _, _)| {
-                        *report_gen == self.conflict_report_gen
-                            && *sel == mod_sel
-                            && *hash == titles_hash
-                    },
-                );
-                let selected = (!cache_hit).then(|| {
-                    let by_id: std::collections::HashMap<&str, &ModRow<'_>> =
-                        rows.iter().map(|r| (r.id, r)).collect();
-                    mod_sel
-                        .iter()
-                        .filter_map(|id| {
-                            by_id
-                                .get(id.as_str())
-                                .map(|r| (r.title.to_owned(), r.folder.to_owned()))
-                        })
-                        .collect()
-                });
-                (titles_hash, selected)
-            });
+        let overlap_inputs = merge_overlap_inputs(
+            self.conflict_report.is_some(),
+            self.conflict_report_gen,
+            self.merge.overlap_cache.as_ref(),
+            &rows,
+            &sel_pos,
+            &mod_sel,
+        );
         drop(rows);
         self.merge.mod_sel = mod_sel;
         if let Some(i) = open_mod {
@@ -924,6 +961,35 @@ impl App {
 
         // ── 2. analyze ──────────────────────────────────────────────
         ui.add_space(8.0);
+        self.merge_loose_strategy_row(ui);
+        self.merge_analyze_row(ui, &ids);
+        self.merge_overlap_note(ui, &overlap_inputs);
+        self.merge_mods_plan_section(ui);
+    }
+
+    /// Intro text plus the not-loaded gate; false means
+    /// nothing more to render this frame.
+    fn merge_mods_intro(&mut self, ui: &mut egui::Ui) -> bool {
+        muted_small(
+            ui,
+            "Combine loaded mods into one new mod. Whatever only one mod touches, or where \
+             mods agree, merges on its own. Where they disagree you pick the winner per \
+             key / attribute, like a git merge. Your original mods stay untouched.",
+        );
+        ui.add_space(6.0);
+        if !self.forge.as_ref().is_some_and(|f| f.mods_loaded) {
+            muted_label(ui, "Mods aren't loaded yet.");
+            if ui.button("Load mods").clicked() && self.game_dir_or_warn().is_some() {
+                self.rescan_mods_announcing(true);
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Loose-file collision strategy radios; changing the
+    /// strategy resets the analysis.
+    fn merge_loose_strategy_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Loose-file collisions:");
             for (strategy, hint) in [
@@ -943,6 +1009,11 @@ impl App {
                 }
             }
         });
+    }
+
+    /// "2 · Analyze" row: Find conflicts, plus the
+    /// Conflict Checker shortcut.
+    fn merge_analyze_row(&mut self, ui: &mut egui::Ui, ids: &[String]) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("2 · Analyze").strong().color(ACCENT));
             let can = ids.len() >= 2 && self.busy.is_none();
@@ -966,11 +1037,16 @@ impl App {
                 self.navigate(Page::Conflicts);
             }
         });
+    }
+
+    /// Conflict Checker overlap summary (cached counts),
+    /// or the tip to run it once.
+    fn merge_overlap_note(&mut self, ui: &mut egui::Ui, overlap_inputs: &OverlapInputs) {
         // Overlap data from the last Conflict Checker scan, if any.
         // Cached by (report generation, selection, titles):
         // recounting scanned every report group against every
         // selected label per frame.
-        if let Some((titles_hash, selected_owned)) = &overlap_inputs {
+        if let Some((titles_hash, selected_owned)) = overlap_inputs {
             let titles_hash = *titles_hash;
             if let Some(selected_owned) = selected_owned {
                 let selected: Vec<(&str, &str)> = selected_owned
@@ -1014,7 +1090,11 @@ impl App {
         } else {
             muted_small(ui, "Tip: run the Conflict Checker once to also see pak-file overlaps with other installed mods.");
         }
+    }
 
+    /// Render the current plan, restoring it afterwards
+    /// unless a merge ran and consumed it.
+    fn merge_mods_plan_section(&mut self, ui: &mut egui::Ui) {
         let Some(plan) = self.merge.mod_plan.take() else {
             return;
         };
@@ -1722,117 +1802,168 @@ impl App {
         let current = self.merge.mod_choices.get(&c.key).cloned();
         filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                cfg_badge(
-                    ui,
-                    c.kind().label(),
-                    if matches!(c.kind(), ConflictKind::Config) {
-                        ACCENT
-                    } else {
-                        MUTED
-                    },
-                );
-                ui.label(
-                    egui::RichText::new(&c.title)
-                        .strong()
-                        .color(ACCENT)
-                        .monospace(),
-                );
-                muted_small(ui, c.context.clone());
-                if current.is_some() {
-                    cfg_badge(ui, "resolved", SUCCESS);
-                } else {
-                    cfg_badge(ui, "pick one", CFG_RED);
-                }
-            });
-            if c.kind() == ConflictKind::DuplicateId {
-                let selected = current == Some(Choice::KeepBoth);
-                if ui
-                    .radio(selected, "Keep both paths (both load in game)")
-                    .clicked()
-                {
-                    self.set_mod_choice(c.key.clone(), Choice::KeepBoth);
-                }
-                muted_small(ui, "…or keep only one mod's version:");
-            }
-            if c.kind() == ConflictKind::File {
-                ui.horizontal_wrapped(|ui| {
-                    muted_small(ui, "…or automated for this file:");
-                    for strategy in [
-                        LooseStrategy::Whatever,
-                        LooseStrategy::KeepAll,
-                        LooseStrategy::SumBy,
-                    ] {
-                        if ui
-                            .radio(current == Some(Choice::Loose(strategy)), strategy.label())
-                            .clicked()
-                        {
-                            self.set_mod_choice(c.key.clone(), Choice::Loose(strategy));
-                        }
-                    }
-                });
-            }
+            Self::merge_conflict_header(ui, c, current.is_some());
+            self.merge_conflict_duplicate_id_row(ui, c, current.as_ref());
+            self.merge_conflict_file_strategy_row(ui, c, current.as_ref());
             for cand in &c.candidates {
-                let selected = current == Some(Choice::Mod(cand.mod_index));
-                let (sign, color, fill) = if selected {
-                    (
-                        "+",
-                        SUCCESS,
-                        egui::Color32::from_rgba_unmultiplied(80, 220, 120, 26),
-                    )
-                } else {
-                    (
-                        "−",
-                        CFG_RED,
-                        egui::Color32::from_rgba_unmultiplied(255, 60, 60, 24),
-                    )
-                };
-                filled_frame(fill, 4.0, (6, 3)).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.radio(selected, "Keep").clicked() {
-                            self.set_mod_choice(c.key.clone(), Choice::Mod(cand.mod_index));
-                        }
-                        let who = labels.get(cand.mod_index).map_or("?", String::as_str);
-                        ui.label(
-                            egui::RichText::new(format!("{sign} {who}: {}", cand.value))
-                                .color(color)
-                                .monospace(),
-                        );
-                    });
-                });
+                self.merge_conflict_candidate_row(ui, c, cand, current.as_ref(), labels);
             }
-            if c.editable {
-                let is_custom = matches!(current, Some(Choice::Custom(_)));
-                ui.horizontal_wrapped(|ui| {
-                    if ui.radio(is_custom, "Custom").clicked() && !is_custom {
-                        let seed = self
-                            .merge
-                            .mod_custom
-                            .get(&c.key)
-                            .cloned()
-                            .or_else(|| c.candidates.first().map(|x| x.value.clone()))
-                            .unwrap_or_default();
-                        self.merge.mod_custom.insert(c.key.clone(), seed.clone());
-                        self.set_mod_choice(c.key.clone(), Choice::Custom(seed));
-                    }
-                    let buf = self.merge.mod_custom.entry(c.key.clone()).or_default();
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut *buf)
-                            .hint_text("your own value")
-                            .desired_width(260.0),
-                    );
-                    if resp.changed() {
-                        let text = buf.clone();
-                        if text.is_empty() {
-                            self.remove_mod_choice(&c.key);
-                        } else {
-                            self.set_mod_choice(c.key.clone(), Choice::Custom(text));
-                        }
-                    }
-                });
+            self.merge_conflict_custom_row(ui, c, current.as_ref());
+        });
+    }
+
+    /// Conflict title row: kind badge, title, context,
+    /// resolved / pick-one badge.
+    fn merge_conflict_header(ui: &mut egui::Ui, c: &mm::Conflict, resolved: bool) {
+        ui.horizontal_wrapped(|ui| {
+            cfg_badge(
+                ui,
+                c.kind().label(),
+                if matches!(c.kind(), ConflictKind::Config) {
+                    ACCENT
+                } else {
+                    MUTED
+                },
+            );
+            ui.label(
+                egui::RichText::new(&c.title)
+                    .strong()
+                    .color(ACCENT)
+                    .monospace(),
+            );
+            muted_small(ui, c.context.clone());
+            if resolved {
+                cfg_badge(ui, "resolved", SUCCESS);
+            } else {
+                cfg_badge(ui, "pick one", CFG_RED);
             }
         });
+    }
+
+    /// Duplicate-id conflicts only: keep both paths, or
+    /// fall through to the per-mod candidates below.
+    fn merge_conflict_duplicate_id_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &mm::Conflict,
+        current: Option<&Choice>,
+    ) {
+        if c.kind() == ConflictKind::DuplicateId {
+            let selected = current == Some(&Choice::KeepBoth);
+            if ui
+                .radio(selected, "Keep both paths (both load in game)")
+                .clicked()
+            {
+                self.set_mod_choice(c.key.clone(), Choice::KeepBoth);
+            }
+            muted_small(ui, "…or keep only one mod's version:");
+        }
+    }
+
+    /// File conflicts only: automated per-file strategies.
+    fn merge_conflict_file_strategy_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &mm::Conflict,
+        current: Option<&Choice>,
+    ) {
+        if c.kind() == ConflictKind::File {
+            ui.horizontal_wrapped(|ui| {
+                muted_small(ui, "…or automated for this file:");
+                for strategy in [
+                    LooseStrategy::Whatever,
+                    LooseStrategy::KeepAll,
+                    LooseStrategy::SumBy,
+                ] {
+                    if ui
+                        .radio(current == Some(&Choice::Loose(strategy)), strategy.label())
+                        .clicked()
+                    {
+                        self.set_mod_choice(c.key.clone(), Choice::Loose(strategy));
+                    }
+                }
+            });
+        }
+    }
+
+    /// One candidate version: Keep radio and the
+    /// +/- coloured value.
+    fn merge_conflict_candidate_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &mm::Conflict,
+        cand: &mm::Candidate,
+        current: Option<&Choice>,
+        labels: &[String],
+    ) {
+        let selected = current == Some(&Choice::Mod(cand.mod_index));
+        let (sign, color, fill) = if selected {
+            (
+                "+",
+                SUCCESS,
+                egui::Color32::from_rgba_unmultiplied(80, 220, 120, 26),
+            )
+        } else {
+            (
+                "−",
+                CFG_RED,
+                egui::Color32::from_rgba_unmultiplied(255, 60, 60, 24),
+            )
+        };
+        filled_frame(fill, 4.0, (6, 3)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                if ui.radio(selected, "Keep").clicked() {
+                    self.set_mod_choice(c.key.clone(), Choice::Mod(cand.mod_index));
+                }
+                let who = labels.get(cand.mod_index).map_or("?", String::as_str);
+                ui.label(
+                    egui::RichText::new(format!("{sign} {who}: {}", cand.value))
+                        .color(color)
+                        .monospace(),
+                );
+            });
+        });
+    }
+
+    /// Editable conflicts only: custom-value radio and
+    /// text field.
+    fn merge_conflict_custom_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &mm::Conflict,
+        current: Option<&Choice>,
+    ) {
+        if c.editable {
+            let is_custom = matches!(current, Some(&Choice::Custom(_)));
+            ui.horizontal_wrapped(|ui| {
+                if ui.radio(is_custom, "Custom").clicked() && !is_custom {
+                    let seed = self
+                        .merge
+                        .mod_custom
+                        .get(&c.key)
+                        .cloned()
+                        .or_else(|| c.candidates.first().map(|x| x.value.clone()))
+                        .unwrap_or_default();
+                    self.merge.mod_custom.insert(c.key.clone(), seed.clone());
+                    self.set_mod_choice(c.key.clone(), Choice::Custom(seed));
+                }
+                let buf = self.merge.mod_custom.entry(c.key.clone()).or_default();
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut *buf)
+                        .hint_text("your own value")
+                        .desired_width(260.0),
+                );
+                if resp.changed() {
+                    let text = buf.clone();
+                    if text.is_empty() {
+                        self.remove_mod_choice(&c.key);
+                    } else {
+                        self.set_mod_choice(c.key.clone(), Choice::Custom(text));
+                    }
+                }
+            });
+        }
     }
 
     pub(super) fn merge_page(&mut self, ui: &mut egui::Ui) {
@@ -2052,247 +2183,4 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use modforge_core::mod_merge::{AdbEntryDiff, AdbFileDiff, AdbSide, ConflictKey};
-
-    fn entry(sides: Vec<(usize, AdbChange, &str)>) -> AdbEntryDiff {
-        AdbEntryDiff {
-            key: ConflictKey::Adb("test".into()),
-            title: "fragment".into(),
-            status: AdbEntryStatus::Conflict,
-            vanilla: Some("guid=abc · speed=1".into()),
-            sides: sides
-                .into_iter()
-                .map(|(mod_index, change, summary)| AdbSide {
-                    mod_index,
-                    summary: summary.into(),
-                    change,
-                })
-                .collect(),
-        }
-    }
-
-    fn diff(entries: Vec<AdbEntryDiff>) -> AdbFileDiff {
-        AdbFileDiff {
-            dest: "Animations/Mannequin/ADB/test.adb".into(),
-            vanilla_found: true,
-            entries,
-            deletions: Vec::new(),
-            agreed: 0,
-            identical_to_vanilla: false,
-        }
-    }
-
-    #[test]
-    fn adb_columns_skip_absent_and_narrow_unchanged() {
-        // Mod 0 changed, mod 1 identical to vanilla, mod 2
-        // does not ship the file at all.
-        let d = diff(vec![entry(vec![
-            (0, AdbChange::Changed, "guid=abc · speed=2"),
-            (1, AdbChange::Unchanged, "guid=abc · speed=1"),
-        ])]);
-        let columns = adb_columns(&d, 3);
-        assert_eq!(
-            columns.len(),
-            2,
-            "2 present mods, absent skipped, no vanilla column"
-        );
-        assert_eq!(columns[0].mod_index, 0);
-        assert_eq!(columns[0].width, ADB_COL_W);
-        assert_eq!(columns[1].mod_index, 1);
-        assert_eq!(columns[1].width, ADB_COL_NARROW_W);
-    }
-
-    #[test]
-    fn adb_entry_height_grows_with_summary() {
-        let short = entry(vec![(0, AdbChange::Changed, "speed=2")]);
-        let long_summary = "token=value \u{b7} ".repeat(40);
-        let long = entry(vec![(0, AdbChange::Changed, &long_summary)]);
-        let columns = adb_columns(&diff(vec![short.clone()]), 1);
-        let labels = vec!["mod_a".to_owned()];
-        // Fake exact galley: 19px per wrapped token line.
-        let mut token_height = |_vanilla: Option<&str>, side: &AdbSide, width: f32| {
-            adb_wrapped_lines(&side.summary, width - 20.0, 7.9) as f32 * 19.0
-        };
-        let short_h = adb_entry_height(&short, &columns, &labels, &mut token_height);
-        let long_h = adb_entry_height(&long, &columns, &labels, &mut token_height);
-        assert!(long_h > short_h + 100.0, "long {long_h} vs short {short_h}");
-        assert!(short_h >= 118.0);
-        // Removed side still gets token height (deleted
-        // vanilla tokens render in red).
-        let removed = entry(vec![(0, AdbChange::Removed, "(absent)")]);
-        assert!(adb_entry_height(&removed, &columns, &labels, &mut token_height) >= 118.0);
-        // Absent side (column exists, no side) still gets
-        // height for its explicit absence note.
-        let absent = entry(vec![]);
-        assert!(adb_entry_height(&absent, &columns, &labels, &mut token_height) >= 118.0);
-    }
-
-    #[test]
-    fn visible_range_flattened() {
-        // 10 rows of 100px.
-        let offsets: Vec<f32> = (0..=10).map(|i| i as f32 * 100.0).collect();
-        assert_eq!(visible_range(&offsets, 0.0, 250.0), (0, 3));
-        assert_eq!(visible_range(&offsets, 250.0, 550.0), (2, 6));
-        // Scrolled past the end / before the start.
-        assert_eq!(visible_range(&offsets, 2000.0, 2400.0), (10, 10));
-        assert_eq!(visible_range(&offsets, -800.0, -100.0), (0, 0));
-        // Empty list.
-        assert_eq!(visible_range(&[0.0], 0.0, 100.0), (0, 0));
-    }
-
-    #[test]
-    fn conflict_hunk_height_grows_with_candidates() {
-        use modforge_core::mod_merge::{Candidate, Conflict};
-        let mk = |n: usize, value: &str| Conflict {
-            key: ConflictKey::File("Data/x.lua".into()),
-            title: "Data/x.lua".into(),
-            context: "loose file".into(),
-            candidates: (0..n)
-                .map(|mod_index| Candidate {
-                    mod_index,
-                    value: value.into(),
-                })
-                .collect(),
-            editable: false,
-        };
-        let labels = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
-        let one = conflict_hunk_height(&mk(1, "1 KB"), &labels, 900.0);
-        let three = conflict_hunk_height(&mk(3, "1 KB"), &labels, 900.0);
-        assert!(three > one + 40.0, "{three} vs {one}");
-        let long = conflict_hunk_height(&mk(1, &"x".repeat(600)), &labels, 900.0);
-        assert!(long > one + 40.0, "{long} vs {one}");
-        assert!(
-            pak_conflict_height("a/b.dds", 3, 900.0)
-                > pak_conflict_height("a/b.dds", 1, 300.0) - 30.0
-        );
-    }
-
-    #[test]
-    fn adb_diff_segments_colours_vs_vanilla() {
-        // nukuhack's example shape: Faster Trough changed a
-        // blend duration and added a proc; Keep Your Head
-        // deleted the trailing proc.
-        let vanilla = "Tags= \u{b7} blend ExitTime=0 Duration=0.3 \u{b7} proc:CameraBoneAnimated";
-        let kinds = |summary: &str, change: AdbChange| -> Vec<(String, AdbTokenKind)> {
-            adb_diff_segments(Some(vanilla), summary, change)
-                .into_iter()
-                .flatten()
-                .collect()
-        };
-        let faster = kinds(
-            "Tags= \u{b7} blend ExitTime=0 Duration=0 \u{b7} proc:PositionAdjustAlignBone(UseZAxis=false) \u{b7} proc:CameraBoneAnimated",
-            AdbChange::Changed,
-        );
-        assert!(faster.contains(&("Tags=".into(), AdbTokenKind::Same)));
-        // Changed value: grey prefix, blue old\u{2192}new.
-        assert!(
-            faster.contains(&("blend ExitTime=0 Duration=".into(), AdbTokenKind::Same)),
-            "{faster:?}"
-        );
-        assert!(faster.contains(&("0.3\u{2192}0".into(), AdbTokenKind::Changed)));
-        assert!(faster.contains(&(
-            "proc:PositionAdjustAlignBone(UseZAxis=false)".into(),
-            AdbTokenKind::Added
-        )));
-        assert!(!faster.iter().any(|(_, k)| *k == AdbTokenKind::Deleted));
-        // Deletion: deleted vanilla token shown, red, in place.
-        let keep = kinds(
-            "Tags= \u{b7} blend ExitTime=0 Duration=0.3",
-            AdbChange::Changed,
-        );
-        assert_eq!(
-            keep.last(),
-            Some(&("proc:CameraBoneAnimated".into(), AdbTokenKind::Deleted))
-        );
-        // Removed attribute side: vanilla value in red.
-        let removed = adb_diff_segments(Some("0.2"), "(absent)", AdbChange::Removed);
-        assert_eq!(removed, vec![vec![("0.2".into(), AdbTokenKind::Deleted)]]);
-        // Added entry: everything green. No vanilla: grey.
-        let added = adb_diff_segments(None, "a=1 \u{b7} b=2", AdbChange::Added);
-        assert!(added
-            .iter()
-            .flatten()
-            .all(|(_, k)| *k == AdbTokenKind::Added));
-        let unknown = adb_diff_segments(None, "a=1", AdbChange::Unknown);
-        assert!(unknown
-            .iter()
-            .flatten()
-            .all(|(_, k)| *k == AdbTokenKind::Same));
-    }
-
-    #[test]
-    fn adb_wrap_breaks_only_long_words() {
-        assert_eq!(adb_wrap_breaks("blend Duration=0.3"), "blend Duration=0.3");
-        let guid = "guid:157e1385-b7d2-c099-8ec5-84d27746b924";
-        let broken = adb_wrap_breaks(guid);
-        assert_eq!(broken.matches('\u{200b}').count(), 1, "{broken}");
-        assert_eq!(broken.replace('\u{200b}', ""), guid);
-        // Proc params break after '(' / ',', never mid-word.
-        let proc = "proc:MovementControlMethod(Horizontal=2, Vertical=0, XyMove=0)";
-        let broken = adb_wrap_breaks(proc);
-        assert_eq!(broken.replace('\u{200b}', ""), proc);
-        for (i, _) in broken.match_indices('\u{200b}') {
-            assert!(matches!(broken[..i].chars().last(), Some('(' | ',')));
-        }
-    }
-
-    #[test]
-    fn merge_selection_order_is_explicit() {
-        let mut sel: Vec<String> = Vec::new();
-        toggle_merge_selection(&mut sel, "b", true);
-        toggle_merge_selection(&mut sel, "a", true);
-        toggle_merge_selection(&mut sel, "c", true);
-        toggle_merge_selection(&mut sel, "a", true); // no dupe
-        assert_eq!(sel, ["b", "a", "c"], "tick order is merge order");
-        assert!(move_merge_selection(&mut sel, "c", -1));
-        assert_eq!(sel, ["b", "c", "a"]);
-        assert!(!move_merge_selection(&mut sel, "b", -1), "already first");
-        assert!(!move_merge_selection(&mut sel, "a", 1), "already last");
-        assert!(!move_merge_selection(&mut sel, "gone", 1));
-        toggle_merge_selection(&mut sel, "c", false);
-        assert_eq!(sel, ["b", "a"], "untick keeps the rest in order");
-
-        let row = |id: &'static str, title: &'static str| ModRow {
-            index: 0,
-            id,
-            title,
-            folder: id,
-            items: 0,
-            config: 0,
-            text: 0,
-            icons: 0,
-        };
-        let rows = vec![row("b", "Beta"), row("a", "alpha")];
-        sort_merge_selection(&mut sel, &rows);
-        assert_eq!(sel, ["a", "b"], "A-Z by title, case-insensitive");
-    }
-
-    #[test]
-    fn conflict_label_matching_is_exact() {
-        let selected = [("Combat", "combat_mod"), ("Same Name", "same_a")];
-        assert!(conflict_label_is_selected("[Local] Combat", &selected));
-        assert!(conflict_label_is_selected("[Workshop] Combat", &selected));
-        // Suffix titles are different mods (ends_with bug).
-        assert!(!conflict_label_is_selected(
-            "[Local] Fast Combat",
-            &selected
-        ));
-        // Duplicate titles carry the folder; only ours counts.
-        assert!(conflict_label_is_selected(
-            "[Local] Same Name {same_a}",
-            &selected
-        ));
-        assert!(!conflict_label_is_selected(
-            "[Local] Same Name {same_b}",
-            &selected
-        ));
-        // Manifest-less mod labelled by folder, titled by id.
-        assert!(conflict_label_is_selected(
-            "[Local] combat_mod",
-            &[("combat_id", "combat_mod")]
-        ));
-        assert!(!conflict_label_is_selected("[Local] Other", &selected));
-    }
-}
+mod tests;
