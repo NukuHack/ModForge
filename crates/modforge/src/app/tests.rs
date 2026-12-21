@@ -989,6 +989,245 @@ mod smoke_tests {
     }
 
     #[test]
+    fn row_raw_resolution_lands_and_stale_key_drops() {
+        // Phase 4: containing-file resolution runs on a
+        // worker keyed by row identity + source; a stale
+        // key (another row expanded meanwhile) is dropped,
+        // never applied to the wrong row.
+        let mut app = populated_app();
+        let ctx = egui::Context::default();
+        let item = app.forge.as_ref().expect("forge").game.items[0].clone();
+        let key = RowRawKey::item(BrowserKind::Items, None, &item);
+        app.browser.row_raw = Some(RowRawState::new(
+            key.clone(),
+            modforge_core::row_anchor::RowAnchor::for_item(&item),
+        ));
+        let entry = modforge_core::files::IndexedFile::from_parts(
+            Some(PathBuf::from("Tables.pak")),
+            "Tables.pak".to_owned(),
+            "Libs/Tables/perk.xml".to_owned(),
+            42,
+            None,
+        );
+        // Stale: different row identity.
+        let stale = RowRawKey::item(
+            BrowserKind::Items,
+            None,
+            &ModItem::new(item.entry, "other", "Tables.pak:Libs/Tables/perk.xml"),
+        );
+        app.tx
+            .send(JobMsg::RowRawResolved(
+                stale,
+                modforge_core::row_anchor::ContainingFile::Found(Box::new(entry.clone())),
+            ))
+            .expect("send stale");
+        app.poll_jobs(&ctx);
+        assert!(
+            app.browser
+                .row_raw
+                .as_ref()
+                .is_some_and(|state| state.entry().is_none()),
+            "stale resolution dropped"
+        );
+        app.tx
+            .send(JobMsg::RowRawResolved(
+                key.clone(),
+                modforge_core::row_anchor::ContainingFile::Found(Box::new(entry)),
+            ))
+            .expect("send resolution");
+        app.poll_jobs(&ctx);
+        assert_eq!(
+            app.browser
+                .row_raw
+                .as_ref()
+                .and_then(|state| state.entry())
+                .map(|entry| entry.inner.as_str()),
+            Some("Libs/Tables/perk.xml")
+        );
+        // Dirty raw edits: typed warning says saved version
+        // while the row is present, removal when it is not.
+        let entry = app
+            .browser
+            .row_raw
+            .as_ref()
+            .and_then(|state| state.entry().cloned())
+            .expect("resolved entry");
+        app.files.detail_entry = Some(entry);
+        app.files.detail = Some(crate::pages::FileDetail {
+            preview: crate::pages::FilePreview::Note("x".to_owned()),
+            xml: modforge_core::files::GenericXml::parse_str(
+                "<database><perks><perk perk_id=\"base_perk\"/></perks></database>",
+            ),
+            novel: Vec::new(),
+            saved_text: Some("<database/>".to_owned()),
+            dirty: true,
+            show_raw: false,
+            hex_only: false,
+        });
+        if let Some(state) = &mut app.browser.row_raw {
+            state.check = Some(modforge_core::row_anchor::RowCheck::Present);
+        }
+        assert!(
+            app.row_raw_typed_warning(&key)
+                .is_some_and(|w| w.contains("saved version")),
+            "present row: typed shows saved version"
+        );
+        if let Some(state) = &mut app.browser.row_raw {
+            state.check = Some(modforge_core::row_anchor::RowCheck::Missing);
+        }
+        assert!(
+            app.row_raw_typed_warning(&key)
+                .is_some_and(|w| w.contains("remove or rename")),
+            "missing row: typed error, raw edits preserved"
+        );
+        assert!(app.files.dirty(), "raw edits not discarded");
+    }
+
+    #[test]
+    fn row_raw_save_in_place_refreshes_item_pool() {
+        // Phase 4 acceptance: edit raw -> save once -> typed
+        // pool reflects it, both sections clean; renaming
+        // the row in raw clears the selection with a warning
+        // instead of silently keeping a stale row.
+        for (edited, kept) in [
+            (
+                "<database><perks><perk perk_id=\"base_perk\" perk_name=\"Edited\"/></perks></database>",
+                true,
+            ),
+            (
+                "<database><perks><perk perk_id=\"renamed\"/></perks></database>",
+                false,
+            ),
+        ] {
+            let mut app = populated_app();
+            let dir = std::env::temp_dir().join(format!(
+                "modforge-row-raw-save-{}-{kept}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("dir");
+            let loose = dir.join("perk.xml");
+            std::fs::write(&loose, b"<database/>").expect("loose");
+            let item = app.forge.as_ref().expect("forge").game.items[0].clone();
+            app.page = Page::Browser;
+            app.set_browser(BrowserKind::Items);
+            app.set_selected_item(Some(item.clone()));
+            let key = RowRawKey::item(BrowserKind::Items, None, &item);
+            let entry = modforge_core::files::IndexedFile::from_parts(
+                None,
+                "loose".to_owned(),
+                "Libs/Tables/perk.xml".to_owned(),
+                edited.len() as u64,
+                Some(loose),
+            );
+            let mut state = RowRawState::new(
+                key,
+                modforge_core::row_anchor::RowAnchor::for_item(&item),
+            );
+            state.resolution = RowRawResolution::Found(entry.clone());
+            app.browser.row_raw = Some(state);
+            app.files.detail_entry = Some(entry);
+            app.files.detail = Some(crate::pages::FileDetail {
+                preview: crate::pages::FilePreview::Note("x".to_owned()),
+                xml: modforge_core::files::GenericXml::parse_str(edited),
+                novel: Vec::new(),
+                saved_text: Some("<database/>".to_owned()),
+                dirty: true,
+                show_raw: false,
+                hex_only: false,
+            });
+            app.save_file_xml(FilesTarget::Shared);
+            assert!(!app.files.dirty(), "raw section clean after save");
+            let pool = &app.forge.as_ref().expect("forge").game.items;
+            if kept {
+                assert_eq!(
+                    app.selected_item().map(|i| i.id.as_str()),
+                    Some("base_perk"),
+                    "selection re-selected from refreshed pool"
+                );
+                assert!(
+                    pool.iter().any(|i| i.id == "base_perk"
+                        && i.attr_string("perk_name").as_deref() == Some("Edited")),
+                    "typed pool reflects raw edit: {pool:?}"
+                );
+            } else {
+                assert!(app.selected_item().is_none(), "renamed row clears selection");
+                assert!(pool.iter().any(|i| i.id == "renamed"));
+                assert!(
+                    app.toasts
+                        .iter()
+                        .any(|t| t.text.contains("no longer in the saved file")),
+                    "removal reported, not silent"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn row_raw_save_in_place_refreshes_lang_pool() {
+        let mut app = populated_app();
+        let dir =
+            std::env::temp_dir().join(format!("modforge-row-raw-lang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let loose = dir.join("text.xml");
+        std::fs::write(&loose, b"<Table/>").expect("loose");
+        if let Some(forge) = &mut app.forge {
+            forge
+                .game
+                .localizations
+                .entry(Language::ENGLISH)
+                .or_default()
+                .insert("k1".to_owned(), "old".to_owned());
+        }
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Localization);
+        app.set_lang_selected(Some(("k1".to_owned(), "old".to_owned(), Vec::new())));
+        let key = RowRawKey::Lang {
+            source: None,
+            language: Language::ENGLISH,
+            key: "k1".to_owned(),
+        };
+        let entry = modforge_core::files::IndexedFile::from_parts(
+            None,
+            "loose".to_owned(),
+            "Localization/English/text.xml".to_owned(),
+            64,
+            Some(loose),
+        );
+        let mut state = RowRawState::new(
+            key,
+            modforge_core::row_anchor::RowAnchor::for_lang_key("k1"),
+        );
+        state.resolution = RowRawResolution::Found(entry.clone());
+        app.browser.row_raw = Some(state);
+        app.files.detail_entry = Some(entry);
+        app.files.detail = Some(crate::pages::FileDetail {
+            preview: crate::pages::FilePreview::Note("x".to_owned()),
+            xml: modforge_core::files::GenericXml::parse_str(
+                "<Table><Row><Cell>k1</Cell><Cell>k1</Cell><Cell>new</Cell></Row></Table>",
+            ),
+            novel: Vec::new(),
+            saved_text: Some("<Table/>".to_owned()),
+            dirty: true,
+            show_raw: false,
+            hex_only: false,
+        });
+        app.save_file_xml(FilesTarget::Shared);
+        assert!(!app.files.dirty());
+        assert_eq!(
+            app.forge.as_ref().expect("forge").game.localizations[&Language::ENGLISH]["k1"],
+            "new",
+            "typed pool reflects raw edit"
+        );
+        assert_eq!(
+            app.lang_selected().map(|(_, value, _)| value.as_str()),
+            Some("new"),
+            "selected value refreshed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn navigate_redirects_legacy_pages_to_browser_kinds() {
         let mut app = test_app();
         for (page, kind) in [

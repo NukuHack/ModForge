@@ -198,8 +198,8 @@ impl App {
             // Browser: save by active kind. The typed editor
             // wins while it is dirty; with typed work clean,
             // Ctrl+S saves unsaved raw XML in the detail's
-            // raw section (Items/Storm/Localization/Audio
-            // save through their editors/actions, not Ctrl+S).
+            // raw section (Audio saves through its actions,
+            // not Ctrl+S).
             Page::Browser => match self.browser.kind {
                 BrowserKind::Textures => {
                     self.save_file_xml(crate::app::FilesTarget::Textures);
@@ -215,7 +215,15 @@ impl App {
                 }
                 BrowserKind::Materials if self.materials.dirty => self.save_material(),
                 BrowserKind::Adb if self.adb.dirty => self.save_adb(),
-                BrowserKind::Scripts | BrowserKind::Materials | BrowserKind::Adb
+                // Row kinds: Ctrl+S saves unsaved raw XML
+                // in the containing-file section (the typed
+                // editors are their own pages, saved there).
+                BrowserKind::Scripts
+                | BrowserKind::Materials
+                | BrowserKind::Adb
+                | BrowserKind::Items
+                | BrowserKind::Storm
+                | BrowserKind::Localization
                     if self.files.dirty() =>
                 {
                     self.save_file_xml(crate::app::FilesTarget::Shared);

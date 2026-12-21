@@ -45,6 +45,7 @@ pub mod paths;
 pub mod props;
 pub mod recovery;
 pub mod relations;
+pub mod row_anchor;
 pub mod services;
 pub mod skin;
 pub mod steam;

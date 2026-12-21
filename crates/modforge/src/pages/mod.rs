@@ -40,7 +40,7 @@ mod skin;
 mod textures;
 mod widgets;
 
-use files::{RawActions, RawSection};
+use files::{RawActions, RawSection, RowRawRequest, RowResolve};
 
 pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, danger_button, ensure_filtered, entity_form, form_row,

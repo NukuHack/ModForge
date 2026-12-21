@@ -124,6 +124,14 @@ pub enum JobMsg {
     /// busy job: clicking through files must not block loads.
     /// (index target, location, detail)
     FileDetailLoaded(FilesTarget, String, Box<crate::pages::FileDetail>),
+    /// Row-kind raw section: containing file resolved on a
+    /// plain worker thread (lang resolution reads a whole
+    /// localization pak's XML entries). Keyed by the row
+    /// identity; stale keys are dropped.
+    RowRawResolved(
+        crate::app::RowRawKey,
+        modforge_core::row_anchor::ContainingFile,
+    ),
     /// DDS preview decoded on a plain worker thread
     /// (location + image/note or failure note).
     TexturePreviewLoaded(

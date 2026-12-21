@@ -4,7 +4,7 @@ use super::{
     combo_value, kind_controls, kind_status_line, language_selector, list_column, list_column_ui,
     list_selectable_font, list_width, load_prompt, loading_prompt, muted_label, related_row,
     related_section, search_field, vscroll_min, App, BrowserKind, LangTypeFilter, ModItem, Page,
-    LANG_ATTR_HINTS, MUTED,
+    RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
 };
 
 impl App {
@@ -151,6 +151,14 @@ impl App {
                 let selected = self.take_lang_selected();
                 if let Some((key, value, related)) = &selected {
                     ui.label(egui::RichText::new(key.as_str()).strong().monospace());
+                    let row_key = crate::app::RowRawKey::Lang {
+                        source: self.lang_source(),
+                        language: self.lang_choice(),
+                        key: key.clone(),
+                    };
+                    if let Some(warning) = self.row_raw_typed_warning(&row_key) {
+                        ui.label(egui::RichText::new(warning).color(WARNING).size(12.0));
+                    }
                     ui.add_space(6.0);
                     ui.label(value.as_str());
                     ui.add_space(10.0);
@@ -187,18 +195,44 @@ impl App {
                         });
                     }
                     // Raw section: the containing
-                    // localization XML, read-only until the
-                    // row-anchor work lands.
-                    let containing = format!(
-                        "{} localization XML",
-                        self.lang_choice().display_name()
-                    );
-                    self.row_raw_section_ui(
-                        ui,
-                        BrowserKind::Localization,
-                        &containing,
-                        "Read-only for now: opening the containing XML at this key is the next Browser phase. Edit the value above.",
-                    );
+                    // localization XML opened at this key
+                    // (highlighted), editable under the
+                    // shared dirty rules. Which file in the
+                    // pak holds the key resolves on a worker
+                    // when expanded; collapsed loads nothing.
+                    if let Some((root, _root_is_mod, stale_note)) =
+                        self.row_raw_root(self.lang_source(), true)
+                    {
+                        let key_identity = crate::app::RowRawKey::Lang {
+                            source: self.lang_source(),
+                            language: self.lang_choice(),
+                            key: key.clone(),
+                        };
+                        let typed_dirty = self.row_typed_dirty(&key_identity);
+                        self.row_raw_section_ui(
+                            ui,
+                            RowRawRequest {
+                                anchor: modforge_core::row_anchor::RowAnchor::for_lang_key(key),
+                                containing: format!(
+                                    "{} localization XML",
+                                    self.lang_choice().display_name()
+                                ),
+                                typed_dirty,
+                                stale_note,
+                                resolve: RowResolve::Lang {
+                                    root,
+                                    language: self.lang_choice(),
+                                    key,
+                                },
+                                key: key_identity,
+                            },
+                        );
+                    } else {
+                        muted_label(
+                            ui,
+                            "Raw file unavailable: no game directory configured (Settings).",
+                        );
+                    }
                 } else {
                     muted_label(ui, self.t("ui_select_entry"));
                 }

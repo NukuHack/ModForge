@@ -6,7 +6,7 @@ use super::{
     muted_label, muted_small, related_row, related_section, search_field, section_label,
     small_hover_button, starting_inventory_read, starting_inventory_write, truncate_ellipsis,
     vscroll_min, App, AttrLink, BundleIds, BundleScope, ConfirmAction, ItemDetailCache, ItemEntry,
-    JobMsg, ModItem, Modal, RelationCache, ACCENT, MUTED, WARNING,
+    JobMsg, ModItem, Modal, RelationCache, RowRawRequest, RowResolve, ACCENT, MUTED, WARNING,
 };
 
 /// Classify an item attribute value as a clickable Browser
@@ -582,6 +582,14 @@ impl App {
             }
         });
         muted_small(ui, format!("{} {}", self.tr("ui_path"), item.path));
+        // Raw-edit guard in the typed section itself: while
+        // unsaved raw edits exist for this row's containing
+        // file, the fields below are the saved version (or
+        // the row is gone from the raw edits entirely).
+        let row_key = crate::app::RowRawKey::item(self.item_kind(), self.item_source(), &item);
+        if let Some(warning) = self.row_raw_typed_warning(&row_key) {
+            ui.label(egui::RichText::new(warning).color(WARNING).size(12.0));
+        }
         let related = &detail.related;
         let mut jump: Option<(Option<usize>, ModItem)> = None;
         let mut jump_pos: Option<usize> = None;
@@ -823,17 +831,41 @@ impl App {
                     }
                 });
             }
-            // Raw section: this row's containing file,
-            // read-only until the row-anchor work lands.
-            // The list/search/selection stay put — no jump
-            // to a Files list.
+        });
+        // Raw section below the typed scroll (not nested
+        // inside it: a nested scroll area clips to a
+        // sliver at the fold, as Materials/ADB avoid).
+        // Raw section: this row's containing file
+        // opened at the row (highlighted), editable
+        // under the shared dirty rules. The
+        // list/search/selection stay put — no jump to
+        // a Files list. Resolution runs on a worker
+        // when expanded; collapsed loads nothing.
+        if let Some((root, root_is_mod, stale_note)) = self.row_raw_root(self.item_source(), false)
+        {
+            let key = crate::app::RowRawKey::item(self.item_kind(), self.item_source(), &item);
+            let typed_dirty = self.row_typed_dirty(&key);
             self.row_raw_section_ui(
                 ui,
-                self.item_kind(),
-                &item.path.to_string(),
-                "Read-only for now: opening the containing XML at this row is the next Browser phase. Edit the row above, or copy it to a mod.",
+                RowRawRequest {
+                    anchor: modforge_core::row_anchor::RowAnchor::for_item(&item),
+                    containing: item.path.to_string(),
+                    typed_dirty,
+                    stale_note,
+                    resolve: RowResolve::Item {
+                        root,
+                        root_is_mod,
+                        item: &item,
+                    },
+                    key,
+                },
             );
-        });
+        } else {
+            muted_small(
+                ui,
+                "Raw file unavailable: no game directory configured (Settings).",
+            );
+        }
         if let Some(link) = jump_link {
             match link {
                 AttrLink::Item(id) => jump = self.item_by_id(&id),

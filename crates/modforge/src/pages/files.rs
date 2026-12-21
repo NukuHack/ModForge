@@ -375,10 +375,21 @@ impl App {
             self.handle_file_action(ui, FilesTarget::Shared, entry, action.as_ref());
         }
         let expanded = self.raw_header_ui(ui, kind, self.raw_dirty_for(entry));
+        self.raw_warnings_ui(ui, entry, typed_dirty);
+        if expanded {
+            self.raw_expanded_body_ui(ui, height, entry, hex_only);
+        }
+    }
+
+    /// Dirty-ownership warnings shared by every raw
+    /// section (plan §6): typed edits and raw edits for
+    /// the same file guard each other, neither side is
+    /// silently stale.
+    fn raw_warnings_ui(&self, ui: &mut egui::Ui, entry: &IndexedFile, typed_dirty: bool) {
         if typed_dirty {
             ui.label(
                 egui::RichText::new(
-                    "Unsaved typed edits above — the raw section shows the saved file; \
+                    "Unsaved typed edits — the raw section shows the saved file; \
                      save the typed edits first.",
                 )
                 .color(WARNING)
@@ -388,16 +399,25 @@ impl App {
         if self.raw_dirty_for(entry) {
             ui.label(
                 egui::RichText::new(
-                    "Unsaved raw edits — the typed section above still shows the saved \
-                     version; save the raw edits first.",
+                    "Unsaved raw edits — the typed section still shows the saved \
+                     version; save the raw edits to refresh it.",
                 )
                 .color(WARNING)
                 .size(12.0),
             );
         }
-        if !expanded {
-            return;
-        }
+    }
+
+    /// Expanded raw body, or the discard prompt when dirty
+    /// raw edits for another file occupy the shared detail
+    /// slot (never silently replaced).
+    fn raw_expanded_body_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        entry: &IndexedFile,
+        hex_only: bool,
+    ) {
         if self.ensure_file_detail(FilesTarget::Shared, entry, hex_only) {
             self.raw_body_ui(ui, height, FilesTarget::Shared, entry, None);
         } else {
@@ -413,20 +433,307 @@ impl App {
     }
 
     /// Raw section for a row kind (Items/Storm/
-    /// Localization): the row's containing file, read-only
-    /// with a note until the row-anchor work lands. No
-    /// jump to a Files list — the row list, search and
-    /// selection stay exactly where they were.
-    pub(super) fn row_raw_section_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        kind: BrowserKind,
-        containing: &str,
-        note: &str,
-    ) {
-        if self.raw_header_ui(ui, kind, false) {
-            muted_small(ui, format!("Containing file: {containing}"));
-            muted_small(ui, note.to_owned());
+    /// Localization): the row's containing file opened at
+    /// the row — XML tree with the row element highlighted
+    /// and scrolled into view, editable under the same
+    /// dirty rules as every other raw section. Expanding
+    /// is the deliberate trigger: containing-file
+    /// resolution and the detail parse both run on workers
+    /// (placeholder meanwhile); a collapsed section
+    /// resolves and loads nothing. The row list, search
+    /// and selection stay exactly where they were — no
+    /// jump to a Files list. A containing file that is not
+    /// on disk, or no longer holds the row, says so
+    /// instead of showing a namesake.
+    pub(super) fn row_raw_section_ui(&mut self, ui: &mut egui::Ui, request: RowRawRequest<'_>) {
+        let RowRawRequest {
+            key,
+            anchor,
+            containing,
+            typed_dirty,
+            stale_note,
+            resolve,
+        } = request;
+        let kind = key.kind();
+        let dirty = self
+            .browser
+            .row_raw
+            .as_ref()
+            .filter(|state| state.key == key)
+            .and_then(|state| state.entry())
+            .is_some_and(|entry| self.raw_dirty_for(entry));
+        if !self.raw_header_ui(ui, kind, dirty) {
+            return;
+        }
+        // One resolution slot, keyed by row identity +
+        // source: another row's expansion replaces it.
+        if self
+            .browser
+            .row_raw
+            .as_ref()
+            .is_none_or(|state| state.key != key)
+        {
+            self.browser.row_raw = Some(crate::app::RowRawState::new(key.clone(), anchor));
+        }
+        let unresolved = matches!(
+            self.browser.row_raw.as_ref().map(|s| &s.resolution),
+            Some(crate::app::RowRawResolution::Unresolved)
+        );
+        if unresolved {
+            if let Some(state) = &mut self.browser.row_raw {
+                state.resolution = crate::app::RowRawResolution::Pending;
+            }
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+            // Clone only what the worker needs, only on the
+            // expand that spawns it — never per frame.
+            let job = match resolve {
+                RowResolve::Item {
+                    root,
+                    root_is_mod,
+                    item,
+                } => RowResolveJob::Item {
+                    root,
+                    root_is_mod,
+                    item: Box::new(item.clone()),
+                },
+                RowResolve::Lang {
+                    root,
+                    language,
+                    key: lang_key,
+                } => RowResolveJob::Lang {
+                    root,
+                    language,
+                    key: lang_key.to_owned(),
+                },
+            };
+            std::thread::spawn(move || {
+                let containing = match &job {
+                    RowResolveJob::Item {
+                        root,
+                        root_is_mod,
+                        item,
+                    } => modforge_core::row_anchor::resolve_item_file(root, *root_is_mod, item),
+                    RowResolveJob::Lang {
+                        root,
+                        language,
+                        key,
+                    } => modforge_core::row_anchor::resolve_lang_file(root, *language, key),
+                };
+                let _ = tx.send(JobMsg::RowRawResolved(key, containing));
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        // Clone the resolved entry out: actions/body need
+        // &mut self, and the entry is small (shared Arcs).
+        let resolution = match self.browser.row_raw.as_ref().map(|s| &s.resolution) {
+            Some(crate::app::RowRawResolution::Found(entry)) => Ok(entry.clone()),
+            Some(crate::app::RowRawResolution::Missing(msg)) => Err(msg.clone()),
+            _ => {
+                muted_small(ui, format!("Containing file: {containing}"));
+                loading_placeholder(ui, 72.0);
+                return;
+            }
+        };
+        let entry = match resolution {
+            Ok(entry) => entry,
+            Err(msg) => {
+                muted_small(ui, format!("Containing file: {containing}"));
+                ui.label(egui::RichText::new(msg).color(WARNING).size(12.0));
+                return;
+            }
+        };
+        muted_small(ui, format!("Containing file: {}", entry.location()));
+        if let Some(note) = stale_note {
+            ui.label(egui::RichText::new(note).color(WARNING).size(12.0));
+        }
+        let action = self.file_actions_ui(
+            ui,
+            FilesTarget::Shared,
+            &entry,
+            RawActions::Full,
+            typed_dirty,
+        );
+        self.handle_file_action(ui, FilesTarget::Shared, &entry, action.as_ref());
+        self.raw_warnings_ui(ui, &entry, typed_dirty);
+        self.row_anchor_note_ui(ui, &entry);
+        let height = self.browser_list_height();
+        self.raw_expanded_body_ui(ui, height, &entry, false);
+    }
+
+    /// Anchor status line above the raw body: row found
+    /// (highlighted below), row missing from the document
+    /// (changed since load, or a raw edit removed/renamed
+    /// it — the typed section then shows the saved row and
+    /// saving the raw edits removes it), or the document
+    /// is not editable XML at all.
+    fn row_anchor_note_ui(&mut self, ui: &mut egui::Ui, entry: &IndexedFile) {
+        self.refresh_row_anchor_check(entry);
+        let Some(state) = &self.browser.row_raw else {
+            return;
+        };
+        let label = state.anchor.label();
+        match state.check {
+            Some(modforge_core::row_anchor::RowCheck::Present) => {
+                if self.raw_dirty_for(entry) {
+                    muted_small(
+                        ui,
+                        format!(
+                            "Row {label} is in the raw edits below (highlighted); the typed \
+                             section refreshes when the raw edits are saved in place."
+                        ),
+                    );
+                } else {
+                    muted_small(ui, format!("Row {label} highlighted below."));
+                }
+            }
+            Some(modforge_core::row_anchor::RowCheck::Missing) => {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Row {label} is not in this document — it changed since the row was \
+                         loaded, or a raw edit removed/renamed it. The typed section still \
+                         shows the saved row; saving these raw edits in place removes it."
+                    ))
+                    .color(WARNING)
+                    .size(12.0),
+                );
+            }
+            None => {
+                if self
+                    .files
+                    .detail_entry
+                    .as_ref()
+                    .is_some_and(|d| d.same_location(entry))
+                    && self.files.detail.is_some()
+                {
+                    muted_small(
+                        ui,
+                        "Containing file is not editable XML (too large or binary); \
+                         clone/extract/save-as above still work.",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Recompute the anchor check/path from the loaded raw
+    /// document when they are stale (first load, or after
+    /// a raw edit cleared them). One tree walk per edit,
+    /// never per frame.
+    fn refresh_row_anchor_check(&mut self, entry: &IndexedFile) {
+        let stale = self.browser.row_raw.as_ref().is_some_and(|state| {
+            state.check.is_none()
+                && state
+                    .entry()
+                    .is_some_and(|resolved| resolved.same_location(entry))
+        });
+        if !stale {
+            return;
+        }
+        if !self
+            .files
+            .detail_entry
+            .as_ref()
+            .is_some_and(|d| d.same_location(entry))
+        {
+            return;
+        }
+        let Some(xml) = self.files.detail.as_ref().and_then(|d| d.xml.as_ref()) else {
+            return;
+        };
+        if let Some(state) = &mut self.browser.row_raw {
+            state.check = Some(state.anchor.check_in(&xml.root));
+            state.anchor_path = state.anchor.find_in(&xml.root);
+        }
+    }
+
+    /// Typed-section warning for a row whose raw edits are
+    /// unsaved: present = typed shows the saved version
+    /// until the raw save refreshes it; missing = the raw
+    /// edits remove/rename the row (parse-level error for
+    /// the typed section, raw edits preserved).
+    pub(crate) fn row_raw_typed_warning(&self, key: &crate::app::RowRawKey) -> Option<String> {
+        let state = self.browser.row_raw.as_ref().filter(|s| &s.key == key)?;
+        let entry = state.entry()?;
+        if !self.raw_dirty_for(entry) {
+            return None;
+        }
+        Some(match state.check {
+            Some(modforge_core::row_anchor::RowCheck::Missing) => format!(
+                "Unsaved raw edits remove or rename row {} — the typed section shows the \
+                 saved row; saving the raw edits in place removes it.",
+                state.anchor.label()
+            ),
+            _ => "Unsaved raw edits — this typed section shows the saved version; \
+                  save the raw edits to refresh it."
+                .to_owned(),
+        })
+    }
+
+    /// Unsaved typed-editor edits for this row (item /
+    /// STORM / localization editor): clone/extract would
+    /// copy the saved containing file, and a raw save
+    /// would be overwritten by the editor save/export, so
+    /// both guard on it like the file kinds do.
+    pub(crate) fn row_typed_dirty(&self, key: &crate::app::RowRawKey) -> bool {
+        use crate::app::RowRawKey;
+        match key {
+            RowRawKey::Item {
+                class, id, path, ..
+            } => {
+                let matches = |item: &modforge_core::model::ModItem| {
+                    item.entry.class == class && &item.id == id && item.path.to_string() == *path
+                };
+                self.item_editor
+                    .as_ref()
+                    .is_some_and(|e| e.dirty && matches(&e.item))
+                    || self
+                        .storm_editor
+                        .as_ref()
+                        .is_some_and(|e| e.dirty && matches(&e.item))
+            }
+            RowRawKey::Lang { language, key, .. } => self.lang_editor.as_ref().is_some_and(|e| {
+                e.dirty
+                    && e.language == *language
+                    && e.entries.iter().any(|entry| &entry.key == key)
+            }),
+        }
+    }
+
+    /// Root + stale note for a row raw section: base game
+    /// Data / game dir, or the source mod's folder. A mod
+    /// with unexported edits may differ from its files on
+    /// disk — the raw section shows the saved file and
+    /// says so instead of silently copying stale content.
+    pub(super) fn row_raw_root(
+        &self,
+        source: Option<usize>,
+        lang: bool,
+    ) -> Option<(PathBuf, bool, Option<String>)> {
+        let forge = self.forge.as_ref()?;
+        let game_dir = &forge.user_config.game_dir;
+        if game_dir.trim().is_empty() {
+            return None;
+        }
+        if let Some(index) = source {
+            let m = forge.mods.get(index)?;
+            let stale = self.unexported.contains_key(&m.id).then(|| {
+                format!(
+                    "Mod {} has unexported edits — the raw section shows the file on \
+                     disk; export the mod to sync it.",
+                    m.id
+                )
+            });
+            Some((m.folder_in(game_dir), true, stale))
+        } else {
+            let root = if lang {
+                PathBuf::from(game_dir)
+            } else {
+                modforge_core::paths::data_dir(game_dir)
+            };
+            Some((root, false, None))
         }
     }
 
@@ -483,6 +790,16 @@ impl App {
             BrowserKind::Materials => modforge_core::util::ends_with_ignore_case(inner, ".mtl"),
             BrowserKind::Adb => modforge_core::util::ends_with_ignore_case(inner, ".adb"),
             BrowserKind::Scripts => modforge_core::util::ends_with_ignore_case(inner, ".ent"),
+            // Row kinds: the dirty detail is this kind's
+            // containing file (resolved for its row).
+            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => {
+                self.browser.row_raw.as_ref().is_some_and(|state| {
+                    state.key.kind() == kind
+                        && state
+                            .entry()
+                            .is_some_and(|entry| entry.same_location(detail))
+                })
+            }
             _ => false,
         }
     }
@@ -506,6 +823,21 @@ impl App {
                 e.dirty() && same(&e.collected.inner, &e.collected.loose, &e.collected.pak)
             })
             || self.scripts_entity_form_dirty(entry)
+            || self.row_editor_dirty_for(entry)
+    }
+
+    /// Unsaved item/STORM/localization editor edits for a
+    /// row in this containing file: a raw save would be
+    /// overwritten by the editor save/export (or overwrite
+    /// it), so raw save refuses until one side is saved.
+    fn row_editor_dirty_for(&self, entry: &IndexedFile) -> bool {
+        let Some(state) = &self.browser.row_raw else {
+            return false;
+        };
+        state
+            .entry()
+            .is_some_and(|resolved| resolved.same_location(entry))
+            && self.row_typed_dirty(&state.key)
     }
 
     fn scripts_entity_form_dirty(&self, entry: &IndexedFile) -> bool {
@@ -913,6 +1245,25 @@ impl App {
     }
 
     fn file_detail_body(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
+        // Row anchor for this file, when a row kind's raw
+        // section resolved it: highlight + scroll to the
+        // row element. Taken out as clones so the detail
+        // borrow below stays disjoint.
+        self.refresh_row_anchor_check(entry);
+        let (anchor, anchor_path, mut scroll_pending) = match &self.browser.row_raw {
+            Some(state)
+                if state
+                    .entry()
+                    .is_some_and(|resolved| resolved.same_location(entry)) =>
+            {
+                (
+                    Some(state.anchor.clone()),
+                    state.anchor_path.clone(),
+                    state.scroll_pending,
+                )
+            }
+            _ => (None, None, false),
+        };
         let state = self.files_state_mut(target);
         let Some(detail) = &mut state.detail else {
             return;
@@ -930,9 +1281,13 @@ impl App {
                 true,
                 &mut drafts,
                 &mut changed,
+                &mut XmlAnchor {
+                    path: anchor_path.as_deref(),
+                    scroll_pending: &mut scroll_pending,
+                },
             );
             state.drafts = drafts;
-            if changed {
+            let edited_check = if changed {
                 let text = xml.serialize();
                 detail.dirty = detail
                     .saved_text
@@ -942,6 +1297,26 @@ impl App {
                     text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
                     truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
                 };
+                anchor
+                    .as_ref()
+                    .map(|anchor| (anchor.check_in(&xml.root), anchor.find_in(&xml.root)))
+            } else {
+                None
+            };
+            // Write the scroll flag back, and re-check the
+            // anchor against the edited document (one walk
+            // per edit): a raw edit that removes/renames
+            // the row flips the typed warning to missing.
+            if let Some(row_state) = &mut self.browser.row_raw
+                && row_state
+                    .entry()
+                    .is_some_and(|resolved| resolved.same_location(entry))
+            {
+                row_state.scroll_pending = scroll_pending;
+                if let Some((check, path)) = edited_check {
+                    row_state.check = Some(check);
+                    row_state.anchor_path = path;
+                }
             }
             return;
         }
@@ -1352,7 +1727,208 @@ impl App {
                     true,
                 );
             }
+            Some(BrowserKind::Items | BrowserKind::Storm) => {
+                self.refresh_item_pool_after_raw_save(entry);
+            }
+            Some(BrowserKind::Localization) => {
+                self.refresh_lang_pool_after_raw_save(entry);
+            }
             _ => {}
+        }
+    }
+
+    /// Which pool (base game / mod index) a saved loose
+    /// containing file belongs to: the resolved row's
+    /// source when the save came from a row raw section,
+    /// else inferred from the loose path (mod folder /
+    /// game dir). Unknown (save-as elsewhere) means no
+    /// pool refresh: the copy is just a copy.
+    fn row_source_for_entry(&self, entry: &IndexedFile) -> RowPoolSource {
+        if let Some(state) = &self.browser.row_raw
+            && state
+                .entry()
+                .is_some_and(|resolved| resolved.same_location(entry))
+        {
+            return RowPoolSource::from_mod_index(state.key.source());
+        }
+        let Some(loose) = entry.loose.as_ref() else {
+            return RowPoolSource::Unknown;
+        };
+        let Some(forge) = self.forge.as_ref() else {
+            return RowPoolSource::Unknown;
+        };
+        let game_dir = &forge.user_config.game_dir;
+        if game_dir.trim().is_empty() {
+            return RowPoolSource::Unknown;
+        }
+        for (index, m) in forge.mods.iter().enumerate() {
+            if loose.starts_with(m.folder_in(game_dir)) {
+                return RowPoolSource::Mod(index);
+            }
+        }
+        if loose.starts_with(game_dir) {
+            RowPoolSource::BaseGame
+        } else {
+            RowPoolSource::Unknown
+        }
+    }
+
+    /// Raw XML saved in place under a table/STORM file:
+    /// re-parse that one file and replace its rows in the
+    /// typed pool, so the typed section shows the saved
+    /// version instead of silently overwriting it on the
+    /// next typed save/export. The selected row is
+    /// re-selected from the new rows; a row the raw edits
+    /// removed clears the selection with a warning. A mod
+    /// pool refresh marks the mod unexported (export
+    /// regenerates the pak from the pool).
+    fn refresh_item_pool_after_raw_save(&mut self, entry: &IndexedFile) {
+        let source = match self.row_source_for_entry(entry) {
+            RowPoolSource::BaseGame => None,
+            RowPoolSource::Mod(index) => Some(index),
+            RowPoolSource::Unknown => return,
+        };
+        let Ok(bytes) = read_indexed(entry) else {
+            return;
+        };
+        // Preserve the pool's existing path spelling for
+        // this file (pak:inner vs loose inner), so row
+        // identity and export staging stay put.
+        let source_path = self
+            .source_items(source)
+            .iter()
+            .find(|item| item.path.inner().eq_ignore_ascii_case(&entry.inner))
+            .map_or_else(|| entry.inner.clone(), |item| item.path.to_string());
+        let mut rows = Vec::new();
+        modforge_core::services::read_items_from_xml(&bytes, &source_path, &mut rows);
+        // STORM ids are minted on parse; keep the selected
+        // storm row's id so selection/history survive.
+        let selected = match &self.browser.row_raw {
+            Some(state) => match &state.key {
+                crate::app::RowRawKey::Item {
+                    kind,
+                    class,
+                    id,
+                    path,
+                    ..
+                } => Some((*kind, class.clone(), id.clone(), path.clone())),
+                crate::app::RowRawKey::Lang { .. } => None,
+            },
+            None => None,
+        };
+        if let Some((_, _, id, _)) = &selected
+            && rows.len() == 1
+            && rows[0].is_storm()
+        {
+            rows[0].id.clone_from(id);
+        }
+        let reselected = selected.as_ref().and_then(|(_, class, id, _)| {
+            rows.iter()
+                .find(|row| row.entry.class == class && &row.id == id)
+                .cloned()
+        });
+        let Some(forge) = &mut self.forge else {
+            return;
+        };
+        let data = match source {
+            Some(index) => match forge.mods.get_mut(index) {
+                Some(data) => data,
+                None => return,
+            },
+            None => &mut forge.game,
+        };
+        data.items
+            .retain(|item| item.path.to_string() != source_path);
+        data.items.extend(rows);
+        if let Some(index) = source {
+            self.mark_unexported(index);
+        } else {
+            self.invalidate_previews();
+        }
+        if let Some(state) = &mut self.browser.row_raw {
+            state.check = None;
+            state.anchor_path = None;
+            state.scroll_pending = false;
+        }
+        if let Some((kind, _, id, _)) = selected {
+            if let Some(row) = reselected {
+                self.set_selected_item_for(kind, Some(row));
+            } else {
+                self.set_selected_item_for(kind, None);
+                self.warn(format!(
+                    "Row {id} is no longer in the saved file — selection cleared"
+                ));
+            }
+        }
+    }
+
+    /// Raw XML saved in place under a localization file:
+    /// merge its keys into the typed pool (other files'
+    /// keys stay), refresh the selected value, and remove
+    /// the selected key when the raw edits deleted it.
+    fn refresh_lang_pool_after_raw_save(&mut self, entry: &IndexedFile) {
+        let source = match self.row_source_for_entry(entry) {
+            RowPoolSource::BaseGame => None,
+            RowPoolSource::Mod(index) => Some(index),
+            RowPoolSource::Unknown => return,
+        };
+        let Ok(bytes) = read_indexed(entry) else {
+            return;
+        };
+        let parsed = modforge_core::localization::parse_table(&bytes);
+        let (language, selected_key) = match &self.browser.row_raw {
+            Some(state) => match &state.key {
+                crate::app::RowRawKey::Lang { language, key, .. } => (*language, Some(key.clone())),
+                crate::app::RowRawKey::Item { .. } => (self.lang_choice(), None),
+            },
+            None => (
+                self.lang_choice(),
+                self.lang_selected().map(|(key, _, _)| key.clone()),
+            ),
+        };
+        let selected_value = selected_key
+            .as_ref()
+            .and_then(|key| parsed.get(key).cloned());
+        let Some(forge) = &mut self.forge else {
+            return;
+        };
+        let data = match source {
+            Some(index) => match forge.mods.get_mut(index) {
+                Some(data) => data,
+                None => return,
+            },
+            None => &mut forge.game,
+        };
+        let map = data.localizations.entry(language).or_default();
+        for (key, value) in parsed {
+            map.insert(key, value);
+        }
+        if let (Some(key), None) = (&selected_key, &selected_value) {
+            map.shift_remove(key);
+        }
+        if let Some(index) = source {
+            self.mark_unexported(index);
+        } else {
+            self.invalidate_previews();
+        }
+        if let Some(state) = &mut self.browser.row_raw {
+            state.check = None;
+            state.anchor_path = None;
+            state.scroll_pending = false;
+        }
+        if let Some(key) = selected_key {
+            if let Some(value) = selected_value {
+                if let Some((selected, _, related)) = self.lang_selected().cloned()
+                    && selected == key
+                {
+                    self.set_lang_selected(Some((key, value, related)));
+                }
+            } else {
+                self.set_lang_selected(None);
+                self.warn(format!(
+                    "Key {key} is no longer in the saved file — selection cleared"
+                ));
+            }
         }
     }
 
@@ -1782,6 +2358,65 @@ pub(super) enum RawActions {
     None,
 }
 
+/// One row detail's raw section parameters: the row
+/// identity and anchor, the containing-file label shown
+/// while resolving, dirty guards, and how to resolve
+/// the containing file on a worker when expanded.
+pub(super) struct RowRawRequest<'a> {
+    pub key: crate::app::RowRawKey,
+    pub anchor: modforge_core::row_anchor::RowAnchor,
+    pub containing: String,
+    pub typed_dirty: bool,
+    pub stale_note: Option<String>,
+    pub resolve: RowResolve<'a>,
+}
+
+/// Containing-file resolution inputs, borrowed for the
+/// frame; cloned only when the worker actually spawns.
+pub(super) enum RowResolve<'a> {
+    Item {
+        root: PathBuf,
+        root_is_mod: bool,
+        item: &'a modforge_core::model::ModItem,
+    },
+    Lang {
+        root: PathBuf,
+        language: modforge_core::language::Language,
+        key: &'a str,
+    },
+}
+
+/// Which typed pool a saved containing file belongs to.
+enum RowPoolSource {
+    BaseGame,
+    Mod(usize),
+    /// Save-as elsewhere: a copy, no pool refresh.
+    Unknown,
+}
+
+impl RowPoolSource {
+    const fn from_mod_index(source: Option<usize>) -> Self {
+        match source {
+            Some(index) => RowPoolSource::Mod(index),
+            None => RowPoolSource::BaseGame,
+        }
+    }
+}
+
+/// Owned form of [`RowResolve`] for the worker thread.
+enum RowResolveJob {
+    Item {
+        root: PathBuf,
+        root_is_mod: bool,
+        item: Box<modforge_core::model::ModItem>,
+    },
+    Lang {
+        root: PathBuf,
+        language: modforge_core::language::Language,
+        key: String,
+    },
+}
+
 /// Bounded typed summary of an XML file for the Files
 /// preview: root + key attributes, then the child shape
 /// (material textures / ADB section counts / table rows).
@@ -1859,6 +2494,17 @@ fn truncate_chars(text: &str, max: usize) -> String {
         .map_or_else(|| text.to_owned(), |(i, _)| text[..i].to_owned())
 }
 
+/// Row anchor threaded through the XML tree: remaining
+/// child-index path from the current node to the
+/// highlighted row element (empty slice = this node is
+/// the row), plus the scroll-once flag. Ancestors on
+/// the path open by default under a fresh id, so a node
+/// the user collapsed in another file cannot hide it.
+struct XmlAnchor<'a> {
+    path: Option<&'a [usize]>,
+    scroll_pending: &'a mut bool,
+}
+
 /// Recursive structured XML editor. Returns true when this
 /// element should be removed by its parent. Children render
 /// inside collapsing headers (closed by default below the
@@ -1873,16 +2519,27 @@ fn xml_element_ui(
     is_root: bool,
     drafts: &mut std::collections::HashMap<String, (String, String)>,
     changed: &mut bool,
+    anchor: &mut XmlAnchor<'_>,
 ) -> bool {
     let mut remove_self = false;
+    let highlighted = anchor.path.is_some_and(<[usize]>::is_empty);
     let header = if node.children.is_empty() {
         node.summary()
     } else {
         format!("{} ({} children)", node.tag, node.children.len())
     };
-    egui::CollapsingHeader::new(header)
-        .id_salt(path.as_str())
-        .default_open(is_root)
+    let header = if highlighted {
+        egui::RichText::new(header)
+            .strong()
+            .background_color(WARNING)
+            .color(egui::Color32::BLACK)
+    } else {
+        egui::RichText::new(header)
+    };
+    let on_anchor_path = anchor.path.is_some();
+    let response = egui::CollapsingHeader::new(header)
+        .id_salt((path.as_str(), on_anchor_path))
+        .default_open(is_root || anchor.path.is_some_and(|path| !path.is_empty()))
         .show(ui, |ui| {
             // Attributes, Materials-style rows.
             let row_width = ui.available_width();
@@ -1949,7 +2606,22 @@ fn xml_element_ui(
                 path.truncate(base);
                 use std::fmt::Write as _;
                 let _ = write!(path, "/{i}");
-                if xml_element_ui(ui, child, path, false, drafts, changed) {
+                let child_path = match anchor.path {
+                    Some([next, rest @ ..]) if *next == i => Some(rest),
+                    _ => None,
+                };
+                if xml_element_ui(
+                    ui,
+                    child,
+                    path,
+                    false,
+                    drafts,
+                    changed,
+                    &mut XmlAnchor {
+                        path: child_path,
+                        scroll_pending: anchor.scroll_pending,
+                    },
+                ) {
                     remove_child = Some(i);
                 }
             }
@@ -1958,5 +2630,11 @@ fn xml_element_ui(
                 node.children.remove(i);
             }
         });
+    if highlighted && *anchor.scroll_pending {
+        response
+            .header_response
+            .scroll_to_me(Some(egui::Align::Center));
+        *anchor.scroll_pending = false;
+    }
     remove_self
 }

@@ -576,6 +576,105 @@ pub struct BrowserState {
     /// (kind, inner path). Applied by the Browser page as
     /// soon as the target kind's data lands, then cleared.
     pub pending_jump: Option<(BrowserKind, String)>,
+    /// Row-kind raw section state: which row's containing
+    /// file was resolved (on a worker, only when the raw
+    /// section is expanded), its anchor, and the typed
+    /// check of the raw document. One slot: expanding
+    /// another row's raw section replaces it (dirty raw
+    /// edits themselves live in the shared detail slot and
+    /// are guarded there, never dropped by this cache).
+    pub row_raw: Option<RowRawState>,
+}
+
+/// Identity of the row whose raw section is resolved:
+/// source included, so a namesake row/key from another
+/// source never reuses this resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowRawKey {
+    Item {
+        kind: BrowserKind,
+        source: Option<usize>,
+        class: String,
+        id: String,
+        path: String,
+    },
+    Lang {
+        source: Option<usize>,
+        language: Language,
+        key: String,
+    },
+}
+
+impl RowRawKey {
+    pub fn item(kind: BrowserKind, source: Option<usize>, item: &ModItem) -> Self {
+        RowRawKey::Item {
+            kind,
+            source,
+            class: item.entry.class.to_owned(),
+            id: item.id.clone(),
+            path: item.path.to_string(),
+        }
+    }
+    pub const fn kind(&self) -> BrowserKind {
+        match self {
+            RowRawKey::Item { kind, .. } => *kind,
+            RowRawKey::Lang { .. } => BrowserKind::Localization,
+        }
+    }
+    pub const fn source(&self) -> Option<usize> {
+        match self {
+            RowRawKey::Item { source, .. } | RowRawKey::Lang { source, .. } => *source,
+        }
+    }
+}
+
+/// Containing-file resolution for one row raw section.
+pub enum RowRawResolution {
+    /// Expanded, worker not spawned yet (spawned by the
+    /// render that first sees this state).
+    Unresolved,
+    /// Worker running; placeholder shows meanwhile.
+    Pending,
+    Found(modforge_core::files::IndexedFile),
+    /// Not on disk / row not in file: shown verbatim,
+    /// never a silent read-only fallback.
+    Missing(String),
+}
+
+pub struct RowRawState {
+    pub key: RowRawKey,
+    pub anchor: modforge_core::row_anchor::RowAnchor,
+    pub resolution: RowRawResolution,
+    /// Element path of the anchor in the loaded raw
+    /// document (highlight + forced-open ancestors);
+    /// recomputed when the raw document is edited.
+    pub anchor_path: Option<Vec<usize>>,
+    /// Typed check of the raw document (row present /
+    /// missing after raw edits); `None` until the raw
+    /// document has loaded.
+    pub check: Option<modforge_core::row_anchor::RowCheck>,
+    /// Scroll the highlighted row into view once per
+    /// resolution, not every frame.
+    pub scroll_pending: bool,
+}
+
+impl RowRawState {
+    pub const fn new(key: RowRawKey, anchor: modforge_core::row_anchor::RowAnchor) -> Self {
+        RowRawState {
+            key,
+            anchor,
+            resolution: RowRawResolution::Unresolved,
+            anchor_path: None,
+            check: None,
+            scroll_pending: true,
+        }
+    }
+    pub const fn entry(&self) -> Option<&modforge_core::files::IndexedFile> {
+        match &self.resolution {
+            RowRawResolution::Found(entry) => Some(entry),
+            _ => None,
+        }
+    }
 }
 
 impl BrowserState {
@@ -593,6 +692,7 @@ impl Default for BrowserState {
             texture_preview: None,
             texture_pending: None,
             pending_jump: None,
+            row_raw: None,
         }
     }
 }
@@ -3158,6 +3258,24 @@ impl App {
                     if state.detail_pending.as_deref() == Some(location.as_str()) {
                         state.detail_pending = None;
                         state.detail = Some(*detail);
+                    }
+                }
+                JobMsg::RowRawResolved(key, containing) => {
+                    if let Some(state) = &mut self.browser.row_raw
+                        && state.key == key
+                    {
+                        state.resolution = match containing {
+                            modforge_core::row_anchor::ContainingFile::Found(entry) => {
+                                RowRawResolution::Found(*entry)
+                            }
+                            modforge_core::row_anchor::ContainingFile::NotOnDisk(msg)
+                            | modforge_core::row_anchor::ContainingFile::RowNotInFile(msg) => {
+                                RowRawResolution::Missing(msg)
+                            }
+                        };
+                        state.anchor_path = None;
+                        state.check = None;
+                        state.scroll_pending = true;
                     }
                 }
                 JobMsg::TexturePreviewLoaded(location, result) => {

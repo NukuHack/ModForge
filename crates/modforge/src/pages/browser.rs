@@ -4,8 +4,8 @@
 //! per selected row: the kind's typed section plus a
 //! collapsible raw file section (XML tree editor / text /
 //! hex paging / clone / extract / save / save-as / copy
-//! path; row kinds show the containing file read-only until
-//! the row-anchor phase). No view mode. Switching kinds only
+//! path; row kinds open the containing XML at the row,
+//! highlighted). No view mode. Switching kinds only
 //! changes which state is shown — loaded data and dirty
 //! edits persist in their own state, and nothing loads by
 //! itself (each body's Load button stays the deliberate

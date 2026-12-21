@@ -192,11 +192,18 @@ pane** for the selected row, stacked as sections:
   Expanding it loads the file in the background (placeholder +
   spinner); collapsing it never touches the list, search, selection
   or source. A Lua script's raw section is hex only (the editor above
-  is its text view), Textures lists its split-DDS parts above the
-  hex (clone/extract still carry the whole set), and
-  Items/Storm/Localization rows show their containing file read-only
-  for now — opening the containing XML at the row is a later phase,
-  and the row list stays exactly where it was meanwhile.
+  is its text view), and Textures lists its split-DDS parts above the
+  hex (clone/extract still carry the whole set). Items/Storm/
+  Localization rows open their **containing XML at the row**: the
+  row element (table tag + id, the STORM document, or the
+  localisation `Row` for the key) is highlighted and scrolled into
+  view, and the file is editable there under the same dirty rules
+  as every other raw section — the row list stays exactly where it
+  was meanwhile. Which file in a localisation pak holds a key is
+  resolved when you expand (the file that won the load-time dedupe
+  for that key); a containing file that is not on disk yet (a row
+  copied into a mod but not exported) or no longer holds the row
+  says so instead of showing a same-named file from another source.
 
 | Kind | List rows | Typed section |
 |---|---|---|
@@ -217,7 +224,18 @@ each other: clone/extract disable while typed edits are unsaved
 typed editor while it is dirty, otherwise the raw XML. Saving raw
 XML refreshes the typed kind (when already loaded and clean) so its
 form shows the saved version; saving typed edits re-reads the raw
-section. Nothing is silently stale or silently dropped.
+section. Row kinds follow the same rule: while raw edits to a
+containing file are unsaved, the typed section says it still shows
+the saved row — and if the raw edits remove or rename the row, it
+says that instead (the raw edits are kept, never reverted to make
+the typed side happy). Saving those raw edits in place re-parses
+the file into the typed pool and re-selects the row (a removed row
+clears the selection with a warning; a mod is marked unexported so
+export regenerates its pak from the refreshed pool). **Save as…**
+and **Clone into mod** write a copy of the edited file; they do not
+rewrite the typed pool of the source you are browsing. A mod with
+unexported edits warns that its raw section shows the file on disk
+until you export. Nothing is silently stale or silently dropped.
 
 Every kind shares the same scaffold by default: header row (title,
 **Load all kinds**), one-line note, kind row, fixed-height
