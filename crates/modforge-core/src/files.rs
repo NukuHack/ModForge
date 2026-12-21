@@ -335,38 +335,11 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
     // sort over every row.
     let mut order: Vec<usize> = (0..paks.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(paks[i].0));
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(paks.len().max(1));
-    let mut results: Vec<Option<(Vec<IndexedFile>, usize)>> =
-        (0..paks.len()).map(|_| None).collect();
-    let partials: Vec<Vec<(usize, Vec<IndexedFile>, usize)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let pos = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&slot) = order.get(pos) else {
-                            break;
-                        };
-                        let (_, pak, source) = &paks[slot];
-                        let (entries, skipped) = index_pak(pak, source);
-                        mine.push((slot, entries, skipped));
-                    }
-                    mine
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
-    for (slot, entries, pak_skipped) in partials.into_iter().flatten() {
-        results[slot] = Some((entries, pak_skipped));
-    }
+    let results =
+        crate::util::parallel_slots(&order, usize::MAX, crate::util::PanicPolicy::Skip, |slot| {
+            let (_, pak, source) = &paks[slot];
+            index_pak(pak, source)
+        });
     // Slots left empty are paks a panicking worker never
     // finished: count them skipped, never silently partial.
     let mut skipped = results.iter().filter(|r| r.is_none()).count();

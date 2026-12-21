@@ -344,70 +344,38 @@ fn batch_with(
             if recursive { " or its subfolders" } else { "" }
         )));
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(inputs.len());
-    // Each worker returns its own results through the join handle:
-    // no Mutex around a shared Vec for disjoint work.
-    let mut done: Vec<(usize, PathBuf, Result<Vec<PathBuf>>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(file) = inputs.get(i) else { break };
-                        let mut o = opts.clone();
-                        o.output = match output_dir {
-                            Some(root) => {
-                                let rel =
-                                    file.parent().and_then(|p| p.strip_prefix(input_dir).ok());
-                                Output::Dir(
-                                    rel.map_or_else(|| root.to_path_buf(), |r| root.join(r)),
-                                )
-                            }
-                            None => Output::BesideInput,
-                        };
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            convert_one(file, &o)
-                        }))
-                        .unwrap_or_else(|_| Err(TexError::msg("internal error (panic)")));
-                        mine.push((i, file.clone(), r));
-                    }
-                    mine
-                })
+    // Each worker returns its own results: no Mutex around
+    // a shared Vec for disjoint work. A panicked slot is an
+    // internal error for that input, never a silently short
+    // batch (the caller counts successes from this list).
+    let order: Vec<usize> = (0..inputs.len()).collect();
+    let done =
+        crate::util::parallel_slots(&order, usize::MAX, crate::util::PanicPolicy::Skip, |i| {
+            let file = &inputs[i];
+            let mut o = opts.clone();
+            o.output = match output_dir {
+                Some(root) => {
+                    let rel = file.parent().and_then(|p| p.strip_prefix(input_dir).ok());
+                    Output::Dir(rel.map_or_else(|| root.to_path_buf(), |r| root.join(r)))
+                }
+                None => Output::BesideInput,
+            };
+            let r = convert_one(file, &o);
+            (file.clone(), r)
+        });
+    let done: Vec<(PathBuf, Result<Vec<PathBuf>>)> = done
+        .into_iter()
+        .enumerate()
+        .map(|(i, slot)| {
+            slot.unwrap_or_else(|| {
+                (
+                    inputs[i].clone(),
+                    Err(TexError::msg("internal error (panic)")),
+                )
             })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
-    // A worker panicking outside the per-file catch_unwind
-    // drops its unfinished inputs; report each missing input
-    // as an internal error instead of a silently short batch
-    // (the caller counts successes from this list).
-    if done.len() < inputs.len() {
-        let mut seen = vec![false; inputs.len()];
-        for (i, _, _) in &done {
-            seen[*i] = true;
-        }
-        for (i, file) in inputs.iter().enumerate() {
-            if !seen[i] {
-                done.push((
-                    i,
-                    file.clone(),
-                    Err(TexError::msg("internal error (worker panicked)")),
-                ));
-            }
-        }
-    }
-    // Input order (collect_inputs sorts), by slot index:
-    // sorting by path again was O(n log n) path compares to
-    // reproduce the order the inputs already had.
-    done.sort_by_key(|(i, _, _)| *i);
-    Ok(done.into_iter().map(|(_, file, r)| (file, r)).collect())
+        })
+        .collect();
+    Ok(done)
 }
 
 /// Converts every texture below `input_dir` (in parallel).

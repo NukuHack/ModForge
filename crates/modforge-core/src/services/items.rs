@@ -594,39 +594,20 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> (Vec<M
     // keeps the biggest paks (started first) fed.
     let outer = cores.min(2).min(paks.len().max(1));
     let inner_budget = (cores / outer.max(1)).max(1);
-    let parts: Vec<(Vec<ModItem>, usize)> = if outer <= 1 || paks.len() <= 1 {
-        paks.iter()
-            .map(|pak| load_pak_items(pak, generic, cores))
-            .collect()
-    } else {
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let mut done: Vec<(usize, (Vec<ModItem>, usize))> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..outer)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut mine = Vec::new();
-                        loop {
-                            let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&pak_index) = order.get(slot) else {
-                                break;
-                            };
-                            mine.push((
-                                pak_index,
-                                load_pak_items(&paks[pak_index], generic, inner_budget),
-                            ));
-                        }
-                        mine
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(crate::util::join_worker)
-                .collect()
-        });
-        done.sort_by_key(|(slot, _)| *slot);
-        done.into_iter().map(|(_, part)| part).collect()
-    };
+    // Panic policy Resume: a parser panic is a bug to
+    // surface, as the hand-rolled pool did via join_worker.
+    let parts: Vec<(Vec<ModItem>, usize)> = crate::util::parallel_slots(
+        &order,
+        outer,
+        crate::util::PanicPolicy::Resume,
+        |pak_index| {
+            let budget = if outer <= 1 { cores } else { inner_budget };
+            load_pak_items(&paks[pak_index], generic, budget)
+        },
+    )
+    .into_iter()
+    .map(|part| part.expect("Resume policy: no slot is dropped"))
+    .collect();
     let skipped = parts.iter().map(|(_, n)| n).sum();
     let parts = parts.into_iter().map(|(items, _)| items).collect();
     (

@@ -981,55 +981,35 @@ pub fn collect_kind<T: Collected + Send>(
         }
     }
     tasks.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
-    let task_count = tasks.len();
     let root = root.to_path_buf();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(task_count.max(1));
-    let results: Vec<(Vec<T>, usize)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let slot = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((_, task)) = tasks.get(slot) else {
-                            break;
-                        };
-                        let mut entries = Vec::new();
-                        let skipped = match task {
-                            Task::Pak(path) => from_pak(path, &mut entries),
-                            Task::Loose(path) => {
-                                let inner = path
-                                    .strip_prefix(&root)
-                                    .unwrap_or(path)
-                                    .to_string_lossy()
-                                    .replace('\\', "/");
-                                match loose(path, inner) {
-                                    Some(row) => {
-                                        entries.push(row);
-                                        0
-                                    }
-                                    None => 1,
-                                }
-                            }
-                        };
-                        mine.push((entries, skipped));
+    let order: Vec<usize> = (0..tasks.len()).collect();
+    let results =
+        crate::util::parallel_slots(&order, usize::MAX, crate::util::PanicPolicy::Skip, |slot| {
+            let (_, task) = &tasks[slot];
+            let mut entries = Vec::new();
+            let skipped = match task {
+                Task::Pak(path) => from_pak(path, &mut entries),
+                Task::Loose(path) => {
+                    let inner = path
+                        .strip_prefix(&root)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    match loose(path, inner) {
+                        Some(row) => {
+                            entries.push(row);
+                            0
+                        }
+                        None => 1,
                     }
-                    mine
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
+                }
+            };
+            (entries, skipped)
+        });
     // A panicked worker drops its unfinished tasks; count
     // them skipped instead of reporting a clean partial load.
-    skipped += task_count.saturating_sub(results.len());
-    for (entries, task_skipped) in results {
+    skipped += results.iter().filter(|r| r.is_none()).count();
+    for (entries, task_skipped) in results.into_iter().flatten() {
         out.extend(entries);
         skipped += task_skipped;
     }

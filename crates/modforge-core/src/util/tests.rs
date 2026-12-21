@@ -207,3 +207,31 @@ fn join_worker_propagates_panic() {
     });
     assert!(panicked.is_err(), "worker panic must not become a default");
 }
+
+#[test]
+fn parallel_slots_order_skip_and_resume() {
+    // Processing order is size order; results are slot order.
+    let order = [2usize, 0, 3, 1];
+    let out = parallel_slots(&order, usize::MAX, PanicPolicy::Skip, |slot| slot * 10);
+    assert_eq!(out, [Some(0), Some(10), Some(20), Some(30)]);
+    // Budget 1 runs inline, same result.
+    let out = parallel_slots(&order, 1, PanicPolicy::Skip, |slot| slot * 10);
+    assert_eq!(out, [Some(0), Some(10), Some(20), Some(30)]);
+    // Skip: panicked slot is None, others intact.
+    let out = parallel_slots(&order, usize::MAX, PanicPolicy::Skip, |slot| {
+        assert!(slot != 1, "slot boom");
+        slot
+    });
+    assert_eq!(out, [Some(0), None, Some(2), Some(3)]);
+    // Empty order, empty result.
+    assert!(parallel_slots::<usize>(&[], usize::MAX, PanicPolicy::Skip, |s| s).is_empty());
+}
+
+#[test]
+#[should_panic(expected = "slot boom")]
+fn parallel_slots_resume_propagates_panic() {
+    let _ = parallel_slots(&[0usize, 1], usize::MAX, PanicPolicy::Resume, |slot| {
+        assert!(slot != 1, "slot boom");
+        slot
+    });
+}

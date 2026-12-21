@@ -182,6 +182,102 @@ pub fn join_worker<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
     }
 }
 
+/// What a panicking slot does to the batch. Sites differ
+/// deliberately: item loading resumes (a parser panic is a
+/// bug to surface), collectors count the slot skipped (a
+/// partial index with an honest count beats a crash).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanicPolicy {
+    Resume,
+    Skip,
+}
+
+/// Work-stealing parallel map over slots: `order` is the
+/// processing order (largest first, say), results come back
+/// indexed by slot, so output order is deterministic
+/// whatever the completion order. `budget` caps workers
+/// (nested pools share the core budget); one worker runs
+/// inline. A panicking slot yields `None` under
+/// [`PanicPolicy::Skip`] — callers count/report it, never
+/// silently partial — and resumes under
+/// [`PanicPolicy::Resume`]. The one home for the
+/// atomic-counter + scoped-worker scaffolding that pak
+/// collect, file indexing, item loading and tex batch
+/// conversion each hand-rolled.
+pub fn parallel_slots<R: Send>(
+    order: &[usize],
+    budget: usize,
+    policy: PanicPolicy,
+    f: impl Fn(usize) -> R + Sync,
+) -> Vec<Option<R>> {
+    let n = order.iter().max().map_or(0, |max| max + 1);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(budget.max(1))
+        .min(order.len().max(1));
+    let run = |slot: usize| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(slot)));
+    if threads <= 1 {
+        let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
+        for &slot in order {
+            match run(slot) {
+                Ok(value) => out[slot] = Some(value),
+                Err(payload) if policy == PanicPolicy::Resume => {
+                    std::panic::resume_unwind(payload);
+                }
+                Err(_) => {}
+            }
+        }
+        return out;
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let panic_payload: std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>> =
+        std::sync::Mutex::new(None);
+    let partials: Vec<Vec<(usize, R)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let pos = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&slot) = order.get(pos) else {
+                            break;
+                        };
+                        match run(slot) {
+                            Ok(value) => mine.push((slot, value)),
+                            Err(payload) => {
+                                if policy == PanicPolicy::Resume {
+                                    let mut held = panic_payload
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    if held.is_none() {
+                                        *held = Some(payload);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    mine
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    if let Some(payload) = panic_payload
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        std::panic::resume_unwind(payload);
+    }
+    let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
+    for (slot, value) in partials.into_iter().flatten() {
+        out[slot] = Some(value);
+    }
+    out
+}
+
 /// FNV-1a 64: one home for the pak fingerprint, entry hashes
 /// and GUI cache keys (was copied in pak.rs and widgets.rs).
 #[must_use]

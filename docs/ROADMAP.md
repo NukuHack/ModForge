@@ -456,11 +456,14 @@ the current path hurts, then a before/after number.
 - Scan/audit: borrowed count/shape helpers instead of deep-cloning
   trees, parallel per-pak. Single-threaded today; full-game audit
   completes in seconds-to-minutes.
-- One shared parallel helper instead of hand-rolled
-  `available_parallelism` + thread-scope pools
-  (pak/items/relations/material/tex); work-stealing only if uneven
-  pak sizes idle threads. Clone/allocation audit via benches +
-  flamegraph on full-game load, fix top offenders only.
+- Shared parallel helper shipped 2026-12-21:
+  `util::parallel_slots` (work-stealing, slot-ordered results,
+  explicit panic policy per site) now backs pak collect, file
+  indexing, item loading and tex batch conversion. Remaining
+  hand-rolled pools are stateful/chunked by design (per-worker
+  zip handle in pak entry reads, relation-index chunk merge).
+  Clone/allocation audit via benches + flamegraph on full-game
+  load, fix top offenders only.
 - Parallel entry compression on export (`raw_copy_file`).
   Deflate stays level 9: measured 23 MB synthetic table XML,
   level 6 ~2× faster (213 vs 442 ms) but +5.8% size; mod exports
