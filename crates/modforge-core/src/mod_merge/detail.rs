@@ -185,6 +185,7 @@ fn identity_attr(node: &XmlNode) -> Option<(&str, &str)> {
     };
     node.attrs
         .iter()
+        .filter(|(_, value)| !value.trim().is_empty())
         .filter_map(|(name, value)| rank(name).map(|r| (r, name.as_str(), value.as_str())))
         .min_by_key(|(r, _, _)| *r)
         .map(|(_, name, value)| (name, value))
@@ -198,9 +199,15 @@ fn child_keys(children: &[XmlNode]) -> Vec<String> {
     children
         .iter()
         .map(|child| {
+            // Tag/attr-name casing varies between mods for
+            // the same row; the value stays verbatim.
             let base = match identity_attr(child) {
-                Some((name, value)) => format!("{}[{name}={value}]", child.tag),
-                None => child.tag.clone(),
+                Some((name, value)) => format!(
+                    "{}[{}={value}]",
+                    child.tag.to_ascii_lowercase(),
+                    name.to_ascii_lowercase()
+                ),
+                None => child.tag.to_ascii_lowercase(),
             };
             let count = seen.entry(base.clone()).or_insert(0);
             *count += 1;
@@ -353,11 +360,12 @@ impl<S: std::hash::BuildHasher> XmlMerge<'_, S> {
                 .collect();
             let child_path = format!("{path}/{key}");
             let removed_by_some = present.len() < mods.len();
-            let changed_vs_vanilla =
-                vanilla_child.is_some_and(|base| present.iter().any(|(_, node)| *node != base));
-            let merged_child = if present.len() >= 2
-                && !(self.vanilla_found && removed_by_some && changed_vs_vanilla)
-            {
+            // With vanilla, an absent child is a removal
+            // change: recursing over only the present mods
+            // would silently ignore it when they kept the
+            // child vanilla. Whole-element pick instead —
+            // removal auto-takes, removal-vs-change conflicts.
+            let merged_child = if present.len() >= 2 && !(self.vanilla_found && removed_by_some) {
                 // Recurse: granular attr/child picks instead
                 // of one whole-element pick.
                 Some(self.merge_node(&child_path, vanilla_child, &present))

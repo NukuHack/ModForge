@@ -780,7 +780,12 @@ shows the exact entries.
 
 Merge many paks into one, git-style: entries that are unique or identical merge
 automatically; entries with the same path but different content are *conflicts*
-you resolve by picking the winning source. Merging is blocked until every
+you resolve by picking the winning source. Text-like entries (XML, Lua, `.adb`,
+cfg, txt, ini, json) also get the collapsible **Edit merged result** editor:
+hand-write the merged entry and it ships verbatim under the entry's name,
+resolving the conflict without a source pick; merely opening the editor
+resolves nothing, and picking a source afterwards clears the manual text.
+Binary entries stay pick-only. Merging is blocked until every
 conflict is resolved — it never silently picks one. Also the way to hand-make a
 single Workshop-style `<modid>.pak`.
 

@@ -192,6 +192,27 @@ fn pak_conflict_height(display: &str, candidates: usize, width: f32) -> f32 {
         + (candidates as f32 * 170.0 / inner).ceil().max(1.0) * 26.0
 }
 
+/// Text-like pak entries get the manual merged-result
+/// editor; binary entries have no text seed to edit.
+fn pak_entry_text_like(display: &str) -> bool {
+    let lower = display.to_ascii_lowercase();
+    [".xml", ".lua", ".adb", ".cfg", ".txt", ".ini", ".json"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+/// Extra height for the pak editor row: one button row
+/// closed, editor + start-from row open.
+fn pak_editor_height(display: &str, open: bool) -> f32 {
+    if !pak_entry_text_like(display) {
+        0.0
+    } else if open {
+        262.0
+    } else {
+        30.0
+    }
+}
+
 /// How one token segment compares to vanilla.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AdbTokenKind {
@@ -1506,6 +1527,123 @@ impl App {
     }
 
     /// Collapsible manual merged-result editor for one
+    /// pak-merge conflict (text-like entries only):
+    /// collapsed by default, seeded from a candidate,
+    /// ships verbatim via `execute_merge_custom`.
+    fn pak_manual_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        plan: &modforge_core::pak::MergePlan,
+        key: &str,
+        display: &str,
+    ) {
+        if !pak_entry_text_like(display) {
+            return;
+        }
+        let state_key = format!("pak:{key}");
+        let open = self.merge.editor_open.contains(&state_key);
+        let has_manual = self.merge.pak_custom.contains_key(key);
+        let seed_of = |source: usize| -> Option<String> {
+            let path = plan.sources.get(source)?;
+            let bytes = modforge_core::pak::read_entry(path, display).ok()??;
+            String::from_utf8(bytes).ok()
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .small_button(if open {
+                    "▾ Edit merged result"
+                } else {
+                    "▸ Edit merged result"
+                })
+                .on_hover_text(
+                    "Write the merged entry yourself (glue code, hand-combined XML/Lua); ships exactly as written",
+                )
+                .clicked()
+            {
+                if open {
+                    self.merge.editor_open.remove(&state_key);
+                } else {
+                    self.merge.editor_open.insert(state_key.clone());
+                    if !self.merge.pak_editor_buf.contains_key(key)
+                        && let Some(first) = plan.entries.get(key).and_then(|c| c.first())
+                        && let Some(text) = seed_of(first.source)
+                    {
+                        self.merge.pak_editor_buf.insert(key.to_owned(), text);
+                    }
+                }
+                self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
+            }
+            if has_manual {
+                cfg_badge(ui, "manual text", ACCENT);
+                if ui.small_button("Clear manual text").clicked() {
+                    self.merge.pak_custom.remove(key);
+                    self.merge.pak_choices_gen =
+                        self.merge.pak_choices_gen.wrapping_add(1);
+                }
+            }
+        });
+        if !open {
+            return;
+        }
+        if let Some(candidates) = plan.entries.get(key)
+            && candidates.len() > 1
+        {
+            ui.horizontal_wrapped(|ui| {
+                muted_small(ui, "Start from:");
+                for candidate in candidates {
+                    let who = plan.sources[candidate.source].file_name().map_or_else(
+                        || format!("source {}", candidate.source + 1),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    if ui.small_button(who).clicked()
+                        && let Some(text) = seed_of(candidate.source)
+                    {
+                        let is_new = !self.merge.pak_custom.contains_key(key);
+                        self.merge
+                            .pak_editor_buf
+                            .insert(key.to_owned(), text.clone());
+                        self.merge.pak_custom.insert(key.to_owned(), text);
+                        if is_new {
+                            self.merge.pak_choices_gen = self.merge.pak_choices_gen.wrapping_add(1);
+                        }
+                    }
+                }
+            });
+        }
+        let buf = self.merge.pak_editor_buf.entry(key.to_owned()).or_default();
+        let resp = ui.add(
+            egui::TextEdit::multiline(&mut *buf)
+                .code_editor()
+                .desired_rows(10)
+                .desired_width(f32::INFINITY),
+        );
+        if resp.changed() {
+            let is_new = !self.merge.pak_custom.contains_key(key);
+            let text = buf.clone();
+            self.merge.pak_custom.insert(key.to_owned(), text);
+            if is_new {
+                self.merge.pak_choices_gen = self.merge.pak_choices_gen.wrapping_add(1);
+            }
+        }
+        let text = self
+            .merge
+            .pak_editor_buf
+            .get(key)
+            .cloned()
+            .unwrap_or_default();
+        if display.to_ascii_lowercase().ends_with(".lua") {
+            for problem in modforge_core::lua::syntax_problems(&text) {
+                ui.label(egui::RichText::new(format!("Lua {problem}")).color(WARNING));
+            }
+        }
+        if display.to_ascii_lowercase().ends_with(".xml")
+            && modforge_core::xml::parse(text.as_bytes()).is_none()
+        {
+            ui.label(egui::RichText::new("Does not parse as XML").color(WARNING));
+        }
+    }
+
+    /// Collapsible manual merged-result editor for one
     /// file: collapsed by default (one button), seeded
     /// from the detailed-merge preview or first variant,
     /// edits become the file's Custom choice verbatim.
@@ -2260,6 +2398,8 @@ impl App {
             self.merge.sources.remove(i);
             self.merge.plan = None;
             self.merge.choices.clear();
+            self.merge.pak_custom.clear();
+            self.merge.pak_editor_buf.clear();
             self.merge.pak_offsets = None;
             self.merge.pak_unresolved = None;
         }
@@ -2318,6 +2458,10 @@ impl App {
                             } else {
                                 let display = plan.display_names.get(key).unwrap_or(key);
                                 pak_conflict_height(display, plan.entries[key].len(), width)
+                                    + pak_editor_height(
+                                        display,
+                                        self.merge.editor_open.contains(&format!("pak:{key}")),
+                                    )
                             }
                         }));
                         let offsets = std::sync::Arc::new(offsets);
@@ -2352,8 +2496,9 @@ impl App {
                                     },
                                     |n| n.to_string_lossy(),
                                 );
-                            let selected =
-                                self.merge.choices.get(key.as_str()) == Some(&candidate.source);
+                            let selected = self.merge.choices.get(key.as_str())
+                                == Some(&candidate.source)
+                                && !self.merge.pak_custom.contains_key(key.as_str());
                             if ui
                                 .selectable_label(
                                     selected,
@@ -2361,6 +2506,10 @@ impl App {
                                 )
                                 .clicked()
                             {
+                                if self.merge.pak_custom.remove(key.as_str()).is_some() {
+                                    self.merge.pak_choices_gen =
+                                        self.merge.pak_choices_gen.wrapping_add(1);
+                                }
                                 if let Some(choice) = self.merge.choices.get_mut(key.as_str()) {
                                     *choice = candidate.source;
                                 } else {
@@ -2371,6 +2520,7 @@ impl App {
                             }
                         }
                     });
+                    self.pak_manual_editor(ui, &plan, key, display);
                 });
             }
         }
@@ -2379,7 +2529,10 @@ impl App {
             _ => {
                 let count = conflicts
                     .iter()
-                    .filter(|k| !self.merge.choices.contains_key(k.as_str()))
+                    .filter(|k| {
+                        !self.merge.choices.contains_key(k.as_str())
+                            && !self.merge.pak_custom.contains_key(k.as_str())
+                    })
                     .count();
                 self.merge.pak_unresolved = Some((self.merge.pak_choices_gen, count));
                 count
@@ -2409,9 +2562,11 @@ impl App {
             // keeps a stale plan from being merged twice.
             let dest = PathBuf::from(self.merge.output.trim());
             let choices = self.merge.choices.clone();
+            let custom = self.merge.pak_custom.clone();
             // busy was checked above, so spawn cannot refuse.
             self.spawn_job("ui_loading", move |tx| {
-                let result = modforge_core::pak::execute_merge(&plan, &choices, &dest);
+                let result =
+                    modforge_core::pak::execute_merge_custom(&plan, &choices, &custom, &dest);
                 let _ = tx.send(JobMsg::MergeDone(dest, result));
             });
             return;

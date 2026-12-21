@@ -1178,6 +1178,14 @@ pub struct MergeState {
     pub sources: Vec<PathBuf>,
     pub plan: Option<modforge_core::pak::MergePlan>,
     pub choices: std::collections::HashMap<String, usize>,
+    /// Manual merged-result text per pak entry key (the
+    /// pak-conflict editor); ships verbatim, resolves the
+    /// conflict without a source pick.
+    pub pak_custom: std::collections::HashMap<String, String>,
+    /// Editor buffers for pak conflicts, separate from
+    /// `pak_custom`: merely opening the editor must not
+    /// resolve the conflict with the seed text.
+    pub pak_editor_buf: std::collections::HashMap<String, String>,
     /// Pak conflict offsets keyed by width bits, and
     /// unresolved count keyed by pak choices generation;
     /// both cleared wherever the pak plan resets.

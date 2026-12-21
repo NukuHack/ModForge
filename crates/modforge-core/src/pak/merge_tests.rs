@@ -70,3 +70,31 @@ fn merge_execute_revalidates_plan() {
     assert!(!dest.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn merge_custom_text_ships_verbatim() {
+    let dir = crate::util::temp_dir("merge-custom");
+    let a = dir.join("a.pak");
+    let b = dir.join("b.pak");
+    write_pak(&a, &[("Scripts/x.lua".into(), b"from-a".to_vec())]).unwrap();
+    write_pak(&b, &[("scripts/X.lua".into(), b"from-b".to_vec())]).unwrap();
+    let plan = plan_merge(&[a, b]).unwrap();
+    let dest = dir.join("merged.pak");
+    // Manual text resolves the conflict without a pick.
+    let custom = std::collections::HashMap::from([(
+        "scripts/x.lua".to_owned(),
+        "-- glue\nfrom-a + from-b\n".to_owned(),
+    )]);
+    let report =
+        execute_merge_custom(&plan, &std::collections::HashMap::new(), &custom, &dest).unwrap();
+    assert_eq!(report.entries, 1);
+    assert_eq!(report.conflicts_resolved, 1);
+    let entries = read_entries(&dest).unwrap();
+    assert_eq!(entries[0].name, "Scripts/x.lua");
+    assert_eq!(entries[0].data, b"-- glue\nfrom-a + from-b\n");
+    // Custom text for an unknown entry errors, not dropped.
+    let bad = std::collections::HashMap::from([("nope.lua".to_owned(), "x".to_owned())]);
+    let _ =
+        execute_merge_custom(&plan, &std::collections::HashMap::new(), &bad, &dest).unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+}

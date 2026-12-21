@@ -1415,3 +1415,84 @@ fn detailed_xml_merge_unknown_and_duplicate_rows() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn detailed_xml_merge_removal_and_identity_case() {
+    let dir = crate::util::temp_dir("merge-xml-removal-case");
+    let game = dir.to_string_lossy().into_owned();
+    std::fs::create_dir_all(dir.join("Data")).unwrap();
+    std::fs::write(
+        dir.join("Data/presets.xml"),
+        "<Root><Preset name=\"guard\"/><Preset name=\"merchant\"/></Root>",
+    )
+    .unwrap();
+    // a/b keep merchant vanilla (changing other things), c
+    // removes merchant: the only merchant change is the
+    // removal, so it auto-takes instead of being ignored.
+    let (a, b, c) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/presets.xml",
+                b"<Root><Preset name=\"guard\"/><Preset name=\"merchant\"/><Preset name=\"bandit\"/></Root>",
+            ),
+            (
+                "b",
+                "Data/presets.xml",
+                b"<Root><Preset name=\"guard\"/><Preset name=\"merchant\"/><Preset name=\"rogue\"/></Root>",
+            ),
+            (
+                "c",
+                "Data/presets.xml",
+                b"<Root><Preset name=\"guard\"/></Root>",
+            ),
+            // Identity attr/tag casing differs per mod: same row.
+            (
+                "a",
+                "Data/items.xml",
+                b"<Root><ITEM Id=\"sword\" count=\"2\"/></Root>",
+            ),
+            (
+                "b",
+                "Data/items.xml",
+                b"<Root><Item id=\"sword\" count=\"1\"/><Item id=\"shield\"/></Root>",
+            ),
+        ],
+    );
+    std::fs::write(
+        dir.join("Data/items.xml"),
+        "<Root><Item id=\"sword\" count=\"1\"/></Root>",
+    )
+    .unwrap();
+    let mods = [&a, &b, &c];
+    let p = plan(&mods, &game);
+    let presets = p
+        .xml_diffs
+        .iter()
+        .find(|d| d.dest.ends_with("presets.xml"))
+        .unwrap();
+    let preview = presets.preview.as_deref().unwrap();
+    assert!(
+        !preview.contains("merchant"),
+        "removal auto-takes: {preview}"
+    );
+    assert!(
+        preview.contains("bandit") && preview.contains("rogue"),
+        "{preview}"
+    );
+    assert_eq!(presets.conflict_count(), 0, "{presets:?}");
+    let items = p
+        .xml_diffs
+        .iter()
+        .find(|d| d.dest.ends_with("items.xml"))
+        .unwrap();
+    let preview = items.preview.as_deref().unwrap();
+    assert_eq!(
+        preview.matches("sword").count(),
+        1,
+        "casing-variant identity is one row: {preview}"
+    );
+    assert!(preview.contains("count=\"2\""), "{preview}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

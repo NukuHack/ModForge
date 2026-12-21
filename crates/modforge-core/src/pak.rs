@@ -1295,10 +1295,33 @@ pub fn execute_merge<S: std::hash::BuildHasher>(
     choices: &std::collections::HashMap<String, usize, S>,
     dest: &Path,
 ) -> Result<MergeReport> {
+    execute_merge_custom(plan, choices, &std::collections::HashMap::new(), dest)
+}
+
+/// Like [`execute_merge`], plus manual merged-result text
+/// per entry key (the merge editor): ships verbatim under
+/// the entry's display name and resolves its conflict.
+/// Custom text for an entry the plan does not contain is
+/// an error, never silently dropped.
+pub fn execute_merge_custom<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
+    plan: &MergePlan,
+    choices: &std::collections::HashMap<String, usize, S>,
+    custom: &std::collections::HashMap<String, String, T>,
+    dest: &Path,
+) -> Result<MergeReport> {
+    let mut custom_keys: Vec<&String> = custom.keys().collect();
+    custom_keys.sort_unstable();
+    for key in &custom_keys {
+        if !plan.entries.contains_key(key.as_str()) {
+            return Err(Error::msg(format!(
+                "manual merged text for {key}, which is not in the merge plan"
+            )));
+        }
+    }
     let conflicts = plan.conflicts();
     let unresolved: Vec<&String> = conflicts
         .iter()
-        .filter(|name| !choices.contains_key(name.as_str()))
+        .filter(|name| !choices.contains_key(name.as_str()) && !custom.contains_key(name.as_str()))
         .collect();
     if !unresolved.is_empty() {
         return Err(Error::msg(format!(
@@ -1318,6 +1341,9 @@ pub fn execute_merge<S: std::hash::BuildHasher>(
     let mut wanted: std::collections::BTreeMap<usize, Vec<(&String, MergeCandidate)>> =
         std::collections::BTreeMap::new();
     for (key, candidates) in &plan.entries {
+        if custom.contains_key(key) {
+            continue;
+        }
         let winner = choices
             .get(key)
             .copied()
@@ -1361,6 +1387,14 @@ pub fn execute_merge<S: std::hash::BuildHasher>(
                 missing.join(", ")
             )));
         }
+    }
+    for key in &custom_keys {
+        let display = plan
+            .display_names
+            .get(key.as_str())
+            .cloned()
+            .unwrap_or_else(|| (*key).clone());
+        merged.push((display, custom[*key].clone().into_bytes()));
     }
     merged.sort_by_cached_key(|a| a.0.to_lowercase());
     merged.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
