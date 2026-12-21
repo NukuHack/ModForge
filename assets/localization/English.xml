@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>loaded: {0}; selector at {1} — Load to switch</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Check versions</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Check whether every mod declares support for this game version (prefilled from Steam when web access is enabled in Settings)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Mod version check</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} mod(s) support {1}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Warnings — do not declare support for {0}:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Errors — supports version could not be parsed:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Enter a game version like 1.5.6 first.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>No mods loaded to check.</Cell>
+	</Row>
 </Table>

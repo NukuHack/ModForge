@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>로드됨: {0}; 선택기가 {1} — 전환하려면 로드</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>버전 확인</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>모든 모드가 이 게임 버전 지원을 선언했는지 확인(설정에서 웹이 켜져 있으면 Steam에서 미리 채움)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>모드 버전 확인</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>모드 {0}개가 {1}을(를) 지원합니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>경고 — {0} 지원을 선언하지 않음:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>오류 — 지원 버전을 해석할 수 없음:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>먼저 1.5.6 같은 게임 버전을 입력하세요.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>확인할 로드된 모드가 없습니다.</Cell>
+	</Row>
 </Table>

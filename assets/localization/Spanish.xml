@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>cargado: {0}; selector en {1} — Cargar para cambiar</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Comprobar versiones</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Comprobar si cada mod declara compatibilidad con esta versión del juego (rellenado desde Steam si la web está activada en Ajustes)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Comprobación de versiones de mods</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} mod(s) son compatibles con {1}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Advertencias — no declaran compatibilidad con {0}:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Errores — no se pudo interpretar la versión compatible:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Introduce primero una versión del juego, p. ej. 1.5.6.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>No hay mods cargados para comprobar.</Cell>
+	</Row>
 </Table>

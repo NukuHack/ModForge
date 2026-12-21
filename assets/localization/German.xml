@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>geladen: {0}; Auswahl auf {1} — Laden zum Wechseln</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Versionen prüfen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Prüfen, ob jede Mod Unterstützung für diese Spielversion angibt (von Steam vorausgefüllt, wenn Webzugriff in den Einstellungen aktiviert ist)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Mod-Versionsprüfung</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} Mod(s) unterstützen {1}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Warnungen — keine Unterstützung für {0} angegeben:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Fehler — unterstützte Version nicht lesbar:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Zuerst eine Spielversion wie 1.5.6 eingeben.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>Keine Mods geladen zum Prüfen.</Cell>
+	</Row>
 </Table>

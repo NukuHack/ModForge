@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>завантажено: {0}; селектор на {1} — Завантажити для перемикання</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Перевірити версії</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Перевірити, чи кожен мод заявляє підтримку цієї версії гри (підставляється зі Steam, якщо веб увімкнено в Налаштуваннях)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Перевірка версій модів</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} мод(ів) підтримують {1}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Попередження — не заявляють підтримку {0}:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Помилки — підтримувану версію не вдалося розібрати:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Спочатку введіть версію гри, напр. 1.5.6.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>Немає завантажених модів для перевірки.</Cell>
+	</Row>
 </Table>

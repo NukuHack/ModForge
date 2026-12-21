@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>načteno: {0}; volič na {1} — Načíst pro přepnutí</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Zkontrolovat verze</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Zkontrolovat, zda každý mod deklaruje podporu této verze hry (předvyplněno ze Steamu, je-li v Nastavení povolen web)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Kontrola verzí modů</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} mod(ů) podporuje {1}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Varování — nedeklarují podporu {0}:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Chyby — podporovanou verzi nelze přečíst:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Nejprve zadejte verzi hry, např. 1.5.6.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>Žádné načtené mody ke kontrole.</Cell>
+	</Row>
 </Table>

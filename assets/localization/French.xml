@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>chargé : {0} ; sélecteur sur {1} — Charger pour basculer</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Vérifier les versions</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Vérifier si chaque mod déclare prendre en charge cette version du jeu (prérempli depuis Steam si le web est activé dans les Paramètres)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Vérification des versions des mods</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} mod(s) prennent en charge {1}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Avertissements — ne déclarent pas la prise en charge de {0} :</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Erreurs — version prise en charge illisible :</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Saisissez d'abord une version du jeu, par ex. 1.5.6.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>Aucun mod chargé à vérifier.</Cell>
+	</Row>
 </Table>

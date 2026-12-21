@@ -35,6 +35,14 @@ The list of everything in the mods folder: search, create, import, install from
 archive (button or drag & drop `.zip/.7z/.rar/.tar/.tar.gz`), delete, restore from
 Trash, export. Each card has **Edit** (double-clicking the name works too)
 and **Copy ID** buttons. This is where a mod's life starts and ends.
+Top-right, a small game-version input + **Check versions** checks every
+loaded mod's declared `supports` versions against it (`*`, `1.*`, `1.5*`,
+`1.5.*`, exact, comparators and ranges all parse): a popup lists how many
+support it, warns about mods that don't declare support, and errors on
+mods whose supports version can't be parsed. The input is prefilled with
+the latest KCD2 version from Steam patch-note news when web access is
+enabled in Settings (the update-check toggle); offline or disabled, type
+it by hand.
 
 *Why:* KCD2 mods are folders with a `mod.manifest` plus `.pak` files (ZIP archives
 with a game-specific layout). Doing that by hand is error-prone: wrong mod id,

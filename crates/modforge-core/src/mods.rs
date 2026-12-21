@@ -72,6 +72,25 @@ pub fn classify_supports_version(version: &str) -> SupportsVersion {
     if v == "*" {
         return SupportsVersion::Broad;
     }
+    // Comparator / range forms some mods ship (`>=1.5`,
+    // `1.4-1.5.*`): pinned when both bounds parse.
+    let bound_ok = |s: &str| parse_game_version(s.trim().trim_end_matches(['*', '.'])).is_some();
+    for op in [">=", "<=", ">", "<", "==", "="] {
+        if let Some(rest) = v.strip_prefix(op) {
+            return if bound_ok(rest) {
+                SupportsVersion::Pinned
+            } else {
+                SupportsVersion::Invalid
+            };
+        }
+    }
+    if let Some((lo, hi)) = v.split_once('-') {
+        return if bound_ok(lo) && bound_ok(hi) {
+            SupportsVersion::Pinned
+        } else {
+            SupportsVersion::Invalid
+        };
+    }
     // Optional trailing wildcard, attached (`1.5*`) or its
     // own component (`1.5.*`); what remains must be dotted
     // numbers, at least the major.
@@ -100,6 +119,162 @@ pub fn classify_supports_version(version: &str) -> SupportsVersion {
         };
     }
     SupportsVersion::Pinned
+}
+
+/// Parse a concrete game version (`1.5.6`, optional `v`
+/// prefix) into numeric components. Wildcards are not a
+/// concrete version.
+#[must_use]
+pub fn parse_game_version(version: &str) -> Option<Vec<u64>> {
+    let v = version.trim();
+    let v = v.strip_prefix(['v', 'V']).unwrap_or(v);
+    let parts: Vec<&str> = v.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    parts
+        .iter()
+        .map(|p| {
+            (!p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                .then(|| p.parse::<u64>().ok())
+                .flatten()
+        })
+        .collect()
+}
+
+fn cmp_version(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+    let len = a.len().max(b.len());
+    let pad = |v: &[u64]| {
+        v.iter()
+            .copied()
+            .chain(std::iter::repeat(0))
+            .take(len)
+            .collect::<Vec<_>>()
+    };
+    pad(a).cmp(&pad(b))
+}
+
+/// One supports pattern without list separators: `*`,
+/// `1.*`, `1.5*`, `1.5.*`, `1.5`, `1.5.6`, a comparator
+/// (`>=1.5`, `<1.6`) or a range (`1.4-1.5.*`).
+/// `None` = unparseable.
+fn supports_pattern_matches(pattern: &str, game: &[u64]) -> Option<bool> {
+    let p = pattern.trim();
+    if p.is_empty() {
+        return None;
+    }
+    if p == "*" {
+        return Some(true);
+    }
+    for (op, rest) in [
+        (">=", p.strip_prefix(">=")),
+        ("<=", p.strip_prefix("<=")),
+        (">", p.strip_prefix('>')),
+        ("<", p.strip_prefix('<')),
+        ("==", p.strip_prefix("==")),
+        ("=", p.strip_prefix('=')),
+    ] {
+        if let Some(rest) = rest {
+            let bound = parse_game_version(rest.trim().trim_end_matches(['*', '.']))?;
+            let ord = cmp_version(game, &bound);
+            use std::cmp::Ordering::{Equal, Greater, Less};
+            return Some(match op {
+                ">=" => ord != Less,
+                "<=" => ord != Greater,
+                ">" => ord == Greater,
+                "<" => ord == Less,
+                _ => ord == Equal,
+            });
+        }
+    }
+    // Range: dotted versions contain no '-', so the first
+    // '-' separates the bounds. Upper bound is a prefix
+    // (`1.4-1.5` covers all of 1.5.x), lower is inclusive.
+    if let Some((lo, hi)) = p.split_once('-') {
+        let lo = parse_game_version(lo.trim().trim_end_matches(['*', '.']))?;
+        let hi_body = hi.trim().trim_end_matches('*').trim_end_matches('.');
+        let hi = parse_game_version(hi_body)?;
+        let game_prefix: Vec<u64> = (0..hi.len())
+            .map(|i| game.get(i).copied().unwrap_or(0))
+            .collect();
+        let below_hi = game_prefix <= hi;
+        return Some(cmp_version(game, &lo) != std::cmp::Ordering::Less && below_hi);
+    }
+    if classify_supports_version(p) == SupportsVersion::Invalid {
+        return None;
+    }
+    let body = p.trim_end_matches('*').trim_end_matches('.');
+    let prefix = parse_game_version(body)?;
+    // Prefix semantics: `1.5`, `1.5*` and `1.5.*` all cover
+    // 1.5.6; `1.*` covers any 1.x; `1.5.6` only that patch.
+    Some(
+        prefix
+            .iter()
+            .enumerate()
+            .all(|(i, want)| game.get(i).copied().unwrap_or(0) == *want),
+    )
+}
+
+/// Does one manifest supports entry cover `game`?
+/// Entries may carry a comma/semicolon list. `None` when
+/// any part is unparseable, even if another part matches —
+/// the caller reports that as an error, not a silent pass.
+#[must_use]
+pub fn supports_version_matches(entry: &str, game: &[u64]) -> Option<bool> {
+    let mut matched = false;
+    for part in entry.split([',', ';']) {
+        matched |= supports_pattern_matches(part, game)?;
+    }
+    Some(matched)
+}
+
+/// Outcome of checking every mod against one game version.
+/// Labels are `Name (id)`; the second string is the mod's
+/// declared supports entries, verbatim.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ModVersionCheck {
+    pub ok: Vec<String>,
+    pub unsupported: Vec<(String, String)>,
+    pub unparseable: Vec<(String, String)>,
+}
+
+#[must_use]
+pub fn check_mods_support<'a>(
+    mods: impl IntoIterator<Item = (&'a str, &'a str, &'a [String])>,
+    game: &[u64],
+) -> ModVersionCheck {
+    let mut report = ModVersionCheck::default();
+    for (name, id, supports) in mods {
+        let label = if name.is_empty() || name == id {
+            id.to_owned()
+        } else {
+            format!("{name} ({id})")
+        };
+        let declared = supports.join(", ");
+        if supports.is_empty() {
+            report.unparseable.push((label, declared));
+            continue;
+        }
+        let mut matched = false;
+        let mut bad = false;
+        for entry in supports {
+            match supports_version_matches(entry, game) {
+                Some(m) => matched |= m,
+                None => bad = true,
+            }
+        }
+        if bad {
+            report.unparseable.push((label, declared));
+        } else if matched {
+            report.ok.push(label);
+        } else {
+            report.unsupported.push((label, declared));
+        }
+    }
+    report.ok.sort();
+    report.unsupported.sort();
+    report.unparseable.sort();
+    report
 }
 
 #[must_use]
@@ -864,6 +1039,54 @@ mod tests {
         ] {
             assert_eq!(classify_supports_version(v), want, "{v:?}");
         }
+        for v in [">=1.5", "<1.6", "1.4-1.5.*", "1.4 - 1.5"] {
+            assert_eq!(classify_supports_version(v), Pinned, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn supports_matching_and_mod_check() {
+        let game = parse_game_version("1.5.6").unwrap();
+        for (entry, want) in [
+            ("*", Some(true)),
+            ("1.*", Some(true)),
+            ("1*", Some(true)),
+            ("1.5*", Some(true)),
+            ("1.5.*", Some(true)),
+            ("1.5", Some(true)),
+            ("1.5.6", Some(true)),
+            ("1.5.5", Some(false)),
+            ("1.4.*", Some(false)),
+            ("2.*", Some(false)),
+            (">=1.5", Some(true)),
+            (">1.5.6", Some(false)),
+            ("<1.6", Some(true)),
+            ("1.4-1.5", Some(true)),
+            ("1.4-1.4.*", Some(false)),
+            ("1.4, 1.5.*", Some(true)),
+            ("bogus", None),
+            ("1.5.*, bogus", None),
+            ("", None),
+        ] {
+            assert_eq!(supports_version_matches(entry, &game), want, "{entry:?}");
+        }
+        assert_eq!(parse_game_version("v1.5"), Some(vec![1, 5]));
+        assert_eq!(parse_game_version("1.5*"), None);
+        let ok = vec!["1.5*".to_owned()];
+        let old = vec!["1.4.*".to_owned()];
+        let bad = vec!["soon".to_owned()];
+        let report = check_mods_support(
+            [
+                ("Good", "good", ok.as_slice()),
+                ("Old", "old", old.as_slice()),
+                ("Bad", "bad", bad.as_slice()),
+                ("None", "none", [].as_slice()),
+            ],
+            &game,
+        );
+        assert_eq!(report.ok, ["Good (good)"]);
+        assert_eq!(report.unsupported.len(), 1);
+        assert_eq!(report.unparseable.len(), 2);
     }
 
     #[test]

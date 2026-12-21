@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>načítané: {0}; volič na {1} — Načítať pre prepnutie</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Skontrolovať verzie</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Skontrolovať, či každý mod deklaruje podporu tejto verzie hry (predvyplnené zo Steamu, ak je v Nastaveniach povolený web)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Kontrola verzií modov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} mod(ov) podporuje {1}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Varovania — nedeklarujú podporu {0}:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Chyby — podporovanú verziu nemožno prečítať:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Najprv zadajte verziu hry, napr. 1.5.6.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>Žiadne načítané mody na kontrolu.</Cell>
+	</Row>
 </Table>

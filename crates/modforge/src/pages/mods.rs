@@ -1,5 +1,7 @@
 //! mods page.
 
+use std::fmt::Write as _;
+
 use super::{
     bump_version, card, cfg, check_mod_items, danger_button, dropped_files, export_as_plan,
     export_mod_as, export_mod_with_options, filled_frame, form_row, generate_mod_id, is_user_mod,
@@ -13,12 +15,114 @@ use super::{
 impl App {
     // ── Mods ──────────────────────────────────────────────────────────────
 
-    pub(super) fn mods_page(&mut self, ui: &mut egui::Ui) {
-        page_header(
-            ui,
-            &self.t("ui_mods"),
-            "Installed mods; select one to edit, export or merge.",
+    /// Prefill the version-check input from Steam news,
+    /// once, only when web access is enabled in Settings
+    /// (the update-check toggle + env override gate it).
+    /// Offline/unparseable leaves the input for typing.
+    fn prefill_game_version(&mut self, ctx: &egui::Context) {
+        if self.version_check_fetch_started {
+            return;
+        }
+        self.version_check_fetch_started = true;
+        let Some(config_dir) = self.forge.as_ref().map(|f| f.config_dir.clone()) else {
+            return;
+        };
+        let state = config_dir.join("update-check.properties");
+        if !modforge_core::update::web_enabled(&state) {
+            return;
+        }
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let version = modforge_core::update::fetch_latest_game_version();
+            let _ = tx.send(JobMsg::LatestGameVersion(version));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Check every loaded mod's declared supports versions
+    /// against the typed game version; popup with the
+    /// ok count, unsupported warnings and unparseable
+    /// errors. Never blocks or edits anything.
+    fn check_mod_versions(&mut self) {
+        let Some(game) = modforge_core::mods::parse_game_version(&self.version_check_input) else {
+            self.warn_key("ui_version_check_invalid", &[]);
+            return;
+        };
+        if !self.forge().mods_loaded || self.forge().mods.is_empty() {
+            self.warn_key("ui_version_check_none", &[]);
+            return;
+        }
+        let version = self.version_check_input.trim().to_owned();
+        let report = modforge_core::mods::check_mods_support(
+            self.forge().mods.iter().map(|m| {
+                (
+                    m.title(),
+                    m.id.as_str(),
+                    m.supports_game_versions.as_slice(),
+                )
+            }),
+            &game,
         );
+        let mut body = self.tf(
+            "ui_version_check_ok",
+            &[&report.ok.len().to_string(), &version],
+        );
+        if !report.unsupported.is_empty() {
+            body.push_str("\n\n");
+            body.push_str(&self.tf("ui_version_check_unsupported", &[&version]));
+            for (label, declared) in &report.unsupported {
+                let _ = write!(body, "\n⚠ {label} — {declared}");
+            }
+        }
+        if !report.unparseable.is_empty() {
+            body.push_str("\n\n");
+            body.push_str(&self.t("ui_version_check_unparseable"));
+            for (label, declared) in &report.unparseable {
+                let declared = if declared.is_empty() { "—" } else { declared };
+                let _ = write!(body, "\n✕ {label} — {declared}");
+            }
+        }
+        if !report.ok.is_empty() {
+            body.push_str("\n\n");
+            for label in &report.ok {
+                let _ = writeln!(body, "✓ {label}");
+            }
+        }
+        self.modal = Some(Modal::Message {
+            title: self.t("ui_version_check_title"),
+            body,
+        });
+    }
+
+    pub(super) fn mods_page(&mut self, ui: &mut egui::Ui) {
+        self.prefill_game_version(ui.ctx());
+        // Title left; version check (small input + button)
+        // pinned top-right on the same row.
+        let mut check_clicked = false;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(self.t("ui_mods")).size(22.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                check_clicked = ui
+                    .button(self.t("ui_check_versions"))
+                    .on_hover_text(self.t("ui_version_check_hover"))
+                    .clicked();
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.version_check_input)
+                        .desired_width(72.0)
+                        .hint_text("1.5.6"),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    check_clicked = true;
+                }
+            });
+        });
+        ui.add_space(8.0);
+        muted_label(ui, "Installed mods; select one to edit, export or merge.");
+        ui.add_space(4.0);
+        if check_clicked {
+            self.check_mod_versions();
+        }
         // drag & drop archives onto the page
         let dropped = dropped_files(ui);
         if !dropped.is_empty() {

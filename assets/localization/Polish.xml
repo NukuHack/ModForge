@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>wczytano: {0}; selektor na {1} — Wczytaj, aby przełączyć</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Sprawdź wersje</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Sprawdź, czy każdy mod deklaruje wsparcie dla tej wersji gry (wypełniane ze Steama, gdy dostęp do sieci jest włączony w Ustawieniach)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Kontrola wersji modów</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} mod(ów) obsługuje {1}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Ostrzeżenia — nie deklarują wsparcia dla {0}:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Błędy — nie można odczytać obsługiwanej wersji:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Najpierw wpisz wersję gry, np. 1.5.6.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>Brak wczytanych modów do sprawdzenia.</Cell>
+	</Row>
 </Table>

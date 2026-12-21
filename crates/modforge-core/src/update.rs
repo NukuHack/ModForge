@@ -124,6 +124,125 @@ pub const fn fetch_latest() -> Option<Release> {
     None
 }
 
+/// First plausible KCD2 version token (`1.5`, `1.5.6`) in
+/// `text`, preferring one near a patch/hotfix/version word
+/// so dates and percentages in patch notes don't win.
+fn version_token(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut fallback = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit()
+            || (i > 0 && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.'))
+        {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut parts = 0;
+        while i < bytes.len() {
+            let digit_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == digit_start {
+                break;
+            }
+            parts += 1;
+            if i < bytes.len()
+                && bytes[i] == b'.'
+                && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+            {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if (2..=3).contains(&parts) {
+            let token = &text[start..i];
+            if let Some(v) = crate::mods::parse_game_version(token)
+                && (1..=3).contains(&v[0])
+            {
+                let window_start = start.saturating_sub(40);
+                let before = text[window_start..start].to_ascii_lowercase();
+                if ["patch", "hotfix", "version", "update", "v"]
+                    .iter()
+                    .any(|w| before.contains(w))
+                {
+                    return Some(token.to_owned());
+                }
+                fallback.get_or_insert_with(|| token.to_owned());
+            }
+        }
+    }
+    fallback
+}
+
+/// Latest KCD2 version named in Steam patch-note news
+/// (newest first). Steam exposes no version field for a
+/// game, so the announcement titles/bodies are the source;
+/// anything unparseable yields `None` and the user types
+/// the version by hand.
+#[must_use]
+pub fn parse_steam_news_game_version(json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let items = value.get("appnews")?.get("newsitems")?.as_array()?;
+    // Patch-tagged / patch-titled items first (in feed
+    // order), then any item — a DLC announcement must not
+    // outrank the newest patch notes.
+    let patchy = |item: &serde_json::Value| {
+        let title = item.get("title").and_then(|t| t.as_str()).unwrap_or("");
+        let tagged = item
+            .get("tags")
+            .and_then(|t| t.as_array())
+            .is_some_and(|tags| tags.iter().any(|t| t.as_str() == Some("patchnotes")));
+        tagged
+            || ["patch", "hotfix", "update"]
+                .iter()
+                .any(|w| title.to_ascii_lowercase().contains(w))
+    };
+    for item in items.iter().filter(|i| patchy(i)).chain(items) {
+        let title = item.get("title").and_then(|t| t.as_str()).unwrap_or("");
+        if let Some(v) = version_token(title) {
+            return Some(v);
+        }
+        let contents = item.get("contents").and_then(|c| c.as_str()).unwrap_or("");
+        if patchy(item)
+            && let Some(v) = version_token(&contents.chars().take(600).collect::<String>())
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Latest KCD2 version from Steam news; `None` offline,
+/// unparseable, or built without the `update-check`
+/// feature. Callers gate on the web/update setting first.
+#[cfg(feature = "update-check")]
+#[must_use]
+pub fn fetch_latest_game_version() -> Option<String> {
+    let url = format!(
+        "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid={}&count=20&maxlength=600&feeds=steam_community_announcements",
+        crate::steam::KCD2_APP_ID
+    );
+    parse_steam_news_game_version(&get_text(&url, Some("application/json"))?)
+}
+
+#[cfg(not(feature = "update-check"))]
+#[must_use]
+pub const fn fetch_latest_game_version() -> Option<String> {
+    None
+}
+
+/// Web access allowed at all: the Settings update-check
+/// toggle (persisted opt-out) and the env override both
+/// gate every network call, this one included.
+#[must_use]
+pub fn web_enabled(state_file: &Path) -> bool {
+    !env_disabled() && enabled(state_file)
+}
+
 /// `MODFORGE_NO_UPDATE_CHECK=1`/`true` in the environment: wins over
 /// the persisted opt-out, so the Settings toggle is inert while set.
 #[must_use]
@@ -199,6 +318,28 @@ mod tests {
         assert!(!is_newer("v1.0", "dev"));
         assert!(!is_newer("nightly", "0.1"));
         assert!(!is_newer("v0.5", "0.5.0"));
+    }
+
+    #[test]
+    fn steam_news_game_version() {
+        let json = r#"{"appnews":{"newsitems":[
+            {"title":"Legacy of the Forge DLC out now","contents":"50% off"},
+            {"title":"Patch 1.5.6 Notes","contents":"fixes","tags":["patchnotes"]},
+            {"title":"Hotfix 1.5.5","contents":"older"}
+        ]}}"#;
+        assert_eq!(
+            parse_steam_news_game_version(json).as_deref(),
+            Some("1.5.6")
+        );
+        let body_only = r#"{"appnews":{"newsitems":[
+            {"title":"Update notes","contents":"Version 1.5.2 is live, 100.25 fixed"}
+        ]}}"#;
+        assert_eq!(
+            parse_steam_news_game_version(body_only).as_deref(),
+            Some("1.5.2")
+        );
+        assert_eq!(parse_steam_news_game_version("{}"), None);
+        assert_eq!(parse_steam_news_game_version("nope"), None);
     }
 
     #[test]

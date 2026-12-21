@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>загружено: {0}; селектор на {1} — Загрузить для переключения</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Проверить версии</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Проверить, заявляет ли каждый мод поддержку этой версии игры (подставляется из Steam, если веб включён в Настройках)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Проверка версий модов</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>Модов с поддержкой {1}: {0}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Предупреждения — не заявляют поддержку {0}:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Ошибки — поддерживаемую версию не удалось разобрать:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Сначала введите версию игры, например 1.5.6.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>Нет загруженных модов для проверки.</Cell>
+	</Row>
 </Table>

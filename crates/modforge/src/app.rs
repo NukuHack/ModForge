@@ -1216,6 +1216,11 @@ pub struct App {
     pub close_state: CloseState,
     pub recent: modforge_core::mods::RecentMods,
     pub mod_search: String,
+    /// Mods-page version-check input (top-right), prefilled
+    /// from Steam news when web access is enabled.
+    pub version_check_input: String,
+    /// Prefill fetch already spawned (once per session).
+    pub version_check_fetch_started: bool,
     pub mod_form: crate::pages::ModForm,
     // Items/Storm/Localization list state (source, search,
     // type filter, selection) lives in `browser.kinds`.
@@ -1410,6 +1415,8 @@ impl App {
             close_state: CloseState::Open,
             recent: Default::default(),
             mod_search: String::new(),
+            version_check_input: String::new(),
+            version_check_fetch_started: false,
             mod_form: Default::default(),
             nav_history: Vec::new(),
             nav_history_pos: None,
@@ -3213,6 +3220,15 @@ impl App {
                 }
                 JobMsg::JobDone => {
                     self.busy = None;
+                }
+                JobMsg::LatestGameVersion(version) => {
+                    // Prefill only: never overwrite what the
+                    // user already typed while it fetched.
+                    if self.version_check_input.trim().is_empty()
+                        && let Some(version) = version
+                    {
+                        self.version_check_input = version;
+                    }
                 }
                 JobMsg::UpdateAvailable(release) => {
                     // don't clobber a pending confirmation

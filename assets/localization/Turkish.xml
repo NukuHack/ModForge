@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>yüklendi: {0}; seçici {1} konumunda — değiştirmek için Yükle</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Sürümleri kontrol et</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Her modun bu oyun sürümünü desteklediğini beyan edip etmediğini kontrol et (Ayarlar'da web etkinse Steam'den önceden doldurulur)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Mod sürüm kontrolü</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} mod {1} sürümünü destekliyor.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Uyarılar — {0} desteği beyan edilmemiş:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Hatalar — desteklenen sürüm ayrıştırılamadı:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Önce 1.5.6 gibi bir oyun sürümü girin.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>Kontrol edilecek yüklü mod yok.</Cell>
+	</Row>
 </Table>

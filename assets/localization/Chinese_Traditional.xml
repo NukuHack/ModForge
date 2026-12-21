@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>已載入：{0}；選擇器指向{1} — 點按載入以切換</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>檢查版本</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>檢查每個模組是否宣告支援此遊戲版本（在設定中啟用網路存取時從 Steam 預填）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>模組版本檢查</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} 個模組支援 {1}。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>警告 — 未宣告支援 {0}：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>錯誤 — 無法解析支援版本：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>請先輸入如 1.5.6 的遊戲版本。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>沒有已載入的模組可檢查。</Cell>
+	</Row>
 </Table>

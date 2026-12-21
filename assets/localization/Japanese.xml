@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>読み込み済み: {0}; セレクターは{1} — 切り替えるには読み込む</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>バージョンを確認</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>すべてのMODがこのゲームバージョンへの対応を宣言しているか確認（設定でWebが有効ならSteamから事前入力）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>MODバージョン確認</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} 個のMODが {1} に対応しています。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>警告 — {0} への対応を宣言していません:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>エラー — 対応バージョンを解析できません:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>まず 1.5.6 のようなゲームバージョンを入力してください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>確認するMODが読み込まれていません。</Cell>
+	</Row>
 </Table>

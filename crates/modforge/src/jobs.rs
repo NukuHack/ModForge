@@ -29,6 +29,9 @@ pub enum JobMsg {
     /// The embedded subsets cover the first frames.
     SystemFonts(Vec<Vec<u8>>),
     UpdateAvailable(Release),
+    /// Latest KCD2 version from Steam news (Mods-page
+    /// version check prefill); None = offline/unparseable.
+    LatestGameVersion(Option<String>),
     Installed(Vec<String>, Vec<String>), // placed, errors
     /// Mod id + outcome: Ok carries the bumped version if the
     /// build changed (bumping only happens on success, so the

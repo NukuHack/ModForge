@@ -1370,4 +1370,44 @@
 		<Cell/>
 		<Cell>betöltve: {0}; a választó itt áll: {1} — Betöltés a váltáshoz</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_check_versions</Cell>
+		<Cell/>
+		<Cell>Verziók ellenőrzése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_hover</Cell>
+		<Cell/>
+		<Cell>Ellenőrzi, hogy minden mod támogatja-e ezt a játékverziót (Steamről előtöltve, ha a webhozzáférés engedélyezve van a Beállításokban)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_title</Cell>
+		<Cell/>
+		<Cell>Modverzió-ellenőrzés</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_ok</Cell>
+		<Cell/>
+		<Cell>{0} mod támogatja: {1}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unsupported</Cell>
+		<Cell/>
+		<Cell>Figyelmeztetések — nem jelzik a támogatást ehhez: {0}:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_unparseable</Cell>
+		<Cell/>
+		<Cell>Hibák — a támogatott verzió nem értelmezhető:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_invalid</Cell>
+		<Cell/>
+		<Cell>Előbb adj meg egy játékverziót, pl. 1.5.6.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_version_check_none</Cell>
+		<Cell/>
+		<Cell>Nincs betöltött mod az ellenőrzéshez.</Cell>
+	</Row>
 </Table>
