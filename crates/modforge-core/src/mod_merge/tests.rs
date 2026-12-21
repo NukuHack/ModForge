@@ -781,6 +781,60 @@ fn smart_adb_unparseable_falls_back_to_file_conflict() {
 }
 
 #[test]
+fn framework_patch_adb_never_smart_merges_into_whole_database() {
+    // Animation Framework patches are `<db>__<modid>.adb`:
+    // distinct destinations per mod, so merging two patch
+    // mods (plus a whole-database mod) must carry all three
+    // verbatim — no smart merge, no conflict, no patch
+    // folded into the whole database (ROADMAP framework
+    // verification item).
+    let dir = crate::util::temp_dir("merge-adb-patch");
+    let game = dir.to_string_lossy().into_owned();
+    let patch_a: &[u8] = b"<AnimDB><FragmentList/></AnimDB>";
+    let patch_b: &[u8] = b"<AnimDB><FragmentList Name=\"b\"/></AnimDB>";
+    let whole: &[u8] = b"<AnimDB FragDef=\"f.xml\"/>";
+    let (a, b, c) = loose_mods(
+        &dir,
+        &[
+            ("a", "Data/Animations/db__a.adb", patch_a),
+            ("b", "Data/Animations/db__b.adb", patch_b),
+            ("c", "Data/Animations/db.adb", whole),
+            ("a", "Data/clipswaps__a.xml", b"<ClipSwaps/>"),
+            ("b", "Data/clipswaps__b.xml", b"<ClipSwaps/>"),
+        ],
+    );
+    let mods = [&a, &b, &c];
+    let p = plan(&mods, &game);
+    assert!(
+        p.conflicts.is_empty(),
+        "{:?}",
+        p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    assert!(p.adb_diffs.is_empty(), "no smart-merge diff for patches");
+    let out = build(&mods, &game, &HashMap::new(), &meta()).unwrap();
+    assert!(
+        !out.provenance.contains("adb smart merge"),
+        "{}",
+        out.provenance
+    );
+    let folder = dir.join("Mods/merged");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    for (rel, want) in [
+        ("Data/Animations/db__a.adb", patch_a),
+        ("Data/Animations/db__b.adb", patch_b),
+        ("Data/Animations/db.adb", whole),
+    ] {
+        assert_eq!(
+            std::fs::read(folder.join(rel)).unwrap(),
+            want,
+            "{rel} verbatim"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn adb_three_way_vanilla_base_auto_and_conflict() {
     // Vanilla in a game pak; a = vanilla + one change,
     // b = vanilla + a different fragment change, c = vanilla
