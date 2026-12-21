@@ -67,7 +67,13 @@ use std::path::{Path, PathBuf};
 pub fn is_patch_table_name(rel: &str) -> bool {
     let file = rel.rsplit('/').next().unwrap_or(rel);
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    stem.contains("__")
+    // Both sides named: `__mod.xml` has no table and
+    // `table__.xml` no mod — neither is a patch, and calling
+    // them one hid a vanilla override from the checker,
+    // excluded it from conflicts, and made export generate
+    // a .tbl shadow beside it.
+    stem.rsplit_once("__")
+        .is_some_and(|(table, suffix)| !table.is_empty() && !suffix.is_empty())
 }
 
 /// True for a path inside the table tree (pak-entry namespace,
@@ -165,7 +171,11 @@ pub fn dds_header_problems(bytes: &[u8], total_size: u64) -> Option<String> {
     let (height, width) = (u32_at(12), u32_at(16));
     if width == 0 || height == 0 {
         problems.push(format!("zero dimension ({width}x{height})"));
-    } else {
+    } else if u32_at(8) & 0x2_0000 != 0 {
+        // DDSD_MIPMAPCOUNT: only then is dwMipMapCount
+        // meaningful — without the flag the field is unused
+        // and writers leave anything in it, so flagging a
+        // large value there warned on legal textures.
         // Levels in a full chain down to 1x1; more mips than
         // that is a lying header no loader can honour.
         let max_mips = 32 - width.max(height).leading_zeros();
@@ -174,7 +184,7 @@ pub fn dds_header_problems(bytes: &[u8], total_size: u64) -> Option<String> {
             problems.push(format!(
                 "mip count {mips} exceeds the {max_mips} levels {width}x{height} can hold"
             ));
-        } else if mips == 0 && u32_at(8) & 0x2_0000 != 0 {
+        } else if mips == 0 {
             problems.push("mip flag set but mip count is 0".to_owned());
         }
     }
@@ -182,10 +192,13 @@ pub fn dds_header_problems(bytes: &[u8], total_size: u64) -> Option<String> {
         problems.push(format!("pixel-format size {} (want 32)", u32_at(76)));
     }
     let four_cc = &bytes[84..88];
-    if u32_at(80) & 0x4 != 0 && four_cc == [0, 0, 0, 0] {
+    // DDPF_FOURCC gates the field: without it those bytes are
+    // the RGB bit count/masks union, not a FourCC at all.
+    let has_four_cc = u32_at(80) & 0x4 != 0;
+    if has_four_cc && four_cc == [0, 0, 0, 0] {
         problems.push("FourCC pixel format with no FourCC".to_owned());
     }
-    if four_cc == b"DX10" {
+    if has_four_cc && four_cc == b"DX10" {
         if total_size < DDS_DX10_HEADER_BYTES {
             problems.push(format!(
                 "DX10 header cut off ({total_size} bytes, want at least {DDS_DX10_HEADER_BYTES})"
@@ -1270,6 +1283,10 @@ mod tests {
         assert!(is_patch_table_name("a/b__c.xml"));
         assert!(!is_patch_table_name("a/b.xml"));
         assert!(!is_patch_table_name("a__b/c.xml"));
+        assert!(!is_patch_table_name("a/__c.xml"), "no table named");
+        assert!(!is_patch_table_name("a/b__.xml"), "no mod named");
+        assert!(!is_patch_table_name("a/__.tbl"));
+        assert!(is_patch_table_name("a/b_c__d_e.tbl"));
     }
 
     #[test]
@@ -1795,6 +1812,15 @@ mod tests {
         assert!(dds_header_problems(&dx10, 128)
             .unwrap()
             .contains("DX10 header cut off"));
+        // Unused fields stay unflagged: mip count without
+        // DDSD_MIPMAPCOUNT, and a DX10-looking union without
+        // DDPF_FOURCC, are both legal headers.
+        let mut unused = dds_header(0);
+        unused[8..12].copy_from_slice(&0u32.to_le_bytes());
+        unused[28..32].copy_from_slice(&99u32.to_le_bytes());
+        unused[80..84].copy_from_slice(&0x41u32.to_le_bytes()); // DDPF_RGB|ALPHAPIXELS
+        unused[84..88].copy_from_slice(b"DX10");
+        assert_eq!(dds_header_problems(&unused, 128), None);
         let mut dx10_full = dds_header(20);
         dx10_full[84..88].copy_from_slice(b"DX10");
         dx10_full[128..132].copy_from_slice(&71u32.to_le_bytes());

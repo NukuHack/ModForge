@@ -863,7 +863,7 @@ that does not parse and unreadable `Data/*.pak` files (errors), and as
 warnings a non-empty `.tbl` (export does not pack loose binary
 tables), a vanilla-named table XML that overrides the whole vanilla
 table instead of patching it (`__<mod>` suffix), dummy rows with an
-empty `id`, a manifest modid outside the id rule (kept verbatim), a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked — and a main `.dds` shorter than a DDS header (128 bytes, so it cannot load as a texture) or with an invalid header — bad magic, wrong header/pixel-format size, zero dimensions, a mip count the dimensions cannot hold, a FourCC format with no FourCC, or a DX10 header cut off/naming no format; only the first 148 bytes are read, loose or packed, and non-power-of-two dimensions pass. Split parts `.dds.1`/`.dds.a` are payload and are not checked, and a parts-only mip override is not flagged.
+empty `id`, a manifest modid outside the id rule (kept verbatim), a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked — and a main `.dds` shorter than a DDS header (128 bytes, so it cannot load as a texture) or with an invalid header — bad magic, wrong header/pixel-format size, zero dimensions, a mip count the dimensions cannot hold (only when the mip-count flag claims one — the field is otherwise unused), a FourCC format with no FourCC, or a DX10 header cut off/naming no format; only the first 148 bytes are read, loose or packed, and non-power-of-two dimensions pass. Split parts `.dds.1`/`.dds.a` are payload and are not checked, and a parts-only mip override is not flagged.
 Localisation keys are checked too: keys referenced from table XML
 (`UIName`/`UIDesc`/`UIInfo` and similar, plus `StringName`) that the
 mod's own localisation does not define are a warning per referencing
@@ -893,7 +893,7 @@ referenced-key checks. Defined keys come from
 shipped (voice `<Language>.pak` and `Dialog/` audio are not text
 localisation); the report header and `--json`
 (`langKeysReferenced`/`langKeysDefined`) carry the distinct counts.
-Staging (`_stage/`) is skipped. Exit codes match the other headless
+Export staging (`Data/_stage/`) is skipped; a shipped `_stage` folder anywhere else is content and is checked. Exit codes match the other headless
 commands: 0 clean or warnings/info only, 1 on any error finding (or
 an unscannable folder), 2 on usage errors. `--json` prints the same
 findings machine-readably (severity, kind, path, origin, message).
