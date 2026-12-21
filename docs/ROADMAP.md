@@ -486,7 +486,15 @@ the current path hurts, then a before/after number.
   overlap/pak offsets cached instead of rescanned per frame, mod
   rows borrowed; material/.adb entry novel-shapes + saved-text
   baseline lazy on first detail view instead of serializing and
-  shape-scanning every entry at load. Each remaining item has an
+  shape-scanning every entry at load. Final 2026-12-21 batch
+  (dev profile): export loose-file dedup was pairwise
+  `same_path` — O(n²) with two `canonicalize` syscalls per
+  pair (2,000 loose files: `--export-plan` 45.3 s → 43 ms,
+  plan output identical); merge duplicate-id pass rescanned +
+  retained over all merged items per group and cloned
+  class+id keys per row (2×15k rows, 3k duplicate ids:
+  plan ×5 7.73 s → 220 ms; bench in `examples/perf.rs`).
+  Each remaining item has an
   in-repo cached precedent; fix opportunistically, measure the
   big ones.
 - Binary-size experiment: `opt-level = "s"` vs `3` + fat LTO,
