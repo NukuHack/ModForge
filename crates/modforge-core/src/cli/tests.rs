@@ -69,6 +69,34 @@ fn top_level_shapes() {
     parse_args(&argv(&["--export", "a", "b"])).unwrap_err();
     parse_args(&argv(&["--export", "a", "--json", "--json"])).unwrap_err();
     parse_args(&argv(&["--export", "a", "--force"])).unwrap_err();
+    assert!(matches!(
+        parse_args(&argv(&["--export-preset", "release", "--json"])),
+        Ok(Command::ExportPreset { json: true, .. })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--list-export-presets"])),
+        Ok(Command::ListExportPresets { json: false })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--save-export-preset",
+            "release",
+            "my_mod",
+            "--allow-game-running"
+        ])),
+        Ok(Command::SaveExportPreset {
+            allow_game_running: true,
+            allow_incomplete_load: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--delete-export-preset", "release"])),
+        Ok(Command::DeleteExportPreset { .. })
+    ));
+    parse_args(&argv(&["--export-preset"])).unwrap_err();
+    parse_args(&argv(&["--save-export-preset", "only-name"])).unwrap_err();
+    parse_args(&argv(&["--delete-export-preset", "a", "b"])).unwrap_err();
 }
 
 #[test]

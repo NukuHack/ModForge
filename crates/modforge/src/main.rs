@@ -140,6 +140,22 @@ fn main() -> std::process::ExitCode {
         }) => {
             return export_cli(&mod_id, json, allow_incomplete_load, allow_game_running);
         }
+        Ok(Command::ExportPreset { name, json }) => return export_preset_cli(&name, json),
+        Ok(Command::ListExportPresets { json }) => return list_export_presets_cli(json),
+        Ok(Command::SaveExportPreset {
+            name,
+            mod_id,
+            allow_incomplete_load,
+            allow_game_running,
+        }) => {
+            return save_export_preset_cli(
+                &name,
+                &mod_id,
+                allow_incomplete_load,
+                allow_game_running,
+            );
+        }
+        Ok(Command::DeleteExportPreset { name }) => return delete_export_preset_cli(&name),
         Ok(Command::ListMods { json }) => return list_mods_cli(json),
         Ok(Command::Conflicts { json }) => return conflicts_cli(json),
         Ok(Command::Validate { folder, json }) => return validate_cli(&folder, json),
@@ -597,6 +613,143 @@ fn export_cli(
         }
     }
     std::process::ExitCode::SUCCESS
+}
+
+/// Load presets or report why not (malformed file is a
+/// runtime error naming the file, never silent-empty).
+fn load_presets() -> Result<
+    (
+        std::path::PathBuf,
+        modforge_core::export_presets::ExportPresets,
+    ),
+    std::process::ExitCode,
+> {
+    let config_dir = modforge_core::paths::config_dir();
+    match modforge_core::export_presets::ExportPresets::load(&config_dir) {
+        Ok(presets) => Ok((config_dir, presets)),
+        Err(e) => Err(runtime_error(&e.to_string())),
+    }
+}
+
+/// `--export-preset <name>`: silent pack by preset name —
+/// exactly `--export` with the preset's stored mod and
+/// allowances.
+fn export_preset_cli(name: &str, json: bool) -> std::process::ExitCode {
+    let (_, presets) = match load_presets() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let Some(preset) = presets.presets.get(name) else {
+        eprintln!(
+            "export preset not found: {name} ({} saved; see --list-export-presets)",
+            presets.presets.len()
+        );
+        return std::process::ExitCode::FAILURE;
+    };
+    export_cli(
+        &preset.mod_id,
+        json,
+        preset.allow_incomplete_load,
+        preset.allow_game_running,
+    )
+}
+
+fn list_export_presets_cli(json: bool) -> std::process::ExitCode {
+    let (_, presets) = match load_presets() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    if json {
+        let rows: Vec<serde_json::Value> = presets
+            .presets
+            .iter()
+            .map(|(name, preset)| {
+                serde_json::json!({
+                    "name": name,
+                    "mod": preset.mod_id,
+                    "allowIncompleteLoad": preset.allow_incomplete_load,
+                    "allowGameRunning": preset.allow_game_running,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::json!({"presets": rows}));
+    } else if presets.presets.is_empty() {
+        println!("No export presets saved (see --save-export-preset)");
+    } else {
+        for (name, preset) in &presets.presets {
+            println!(
+                "{name}  mod={}{}{}",
+                preset.mod_id,
+                if preset.allow_incomplete_load {
+                    " allow-incomplete-load"
+                } else {
+                    ""
+                },
+                if preset.allow_game_running {
+                    " allow-game-running"
+                } else {
+                    ""
+                }
+            );
+        }
+        println!("{} preset(s)", presets.presets.len());
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+fn save_export_preset_cli(
+    name: &str,
+    mod_id: &str,
+    allow_incomplete_load: bool,
+    allow_game_running: bool,
+) -> std::process::ExitCode {
+    if !modforge_core::export_presets::preset_name_valid(name) {
+        return usage_error(&format!("invalid preset name: {name:?}"));
+    }
+    let (config_dir, mut presets) = match load_presets() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let replaced = presets
+        .presets
+        .insert(
+            name.to_owned(),
+            modforge_core::export_presets::ExportPreset {
+                mod_id: mod_id.to_owned(),
+                allow_incomplete_load,
+                allow_game_running,
+                extra: Vec::new(),
+            },
+        )
+        .is_some();
+    match presets.save(&config_dir) {
+        Ok(()) => {
+            println!(
+                "{} export preset {name} (mod={mod_id})",
+                if replaced { "Updated" } else { "Saved" }
+            );
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}
+
+fn delete_export_preset_cli(name: &str) -> std::process::ExitCode {
+    let (config_dir, mut presets) = match load_presets() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    if presets.presets.remove(name).is_none() {
+        eprintln!("export preset not found: {name}");
+        return std::process::ExitCode::FAILURE;
+    }
+    match presets.save(&config_dir) {
+        Ok(()) => {
+            println!("Deleted export preset {name}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
 }
 
 fn configured_game_dir() -> Result<(std::path::PathBuf, String), std::process::ExitCode> {

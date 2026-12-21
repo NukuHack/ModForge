@@ -30,6 +30,22 @@ pub enum Command {
         allow_incomplete_load: bool,
         allow_game_running: bool,
     },
+    ExportPreset {
+        name: String,
+        json: bool,
+    },
+    ListExportPresets {
+        json: bool,
+    },
+    SaveExportPreset {
+        name: String,
+        mod_id: String,
+        allow_incomplete_load: bool,
+        allow_game_running: bool,
+    },
+    DeleteExportPreset {
+        name: String,
+    },
     ListMods {
         json: bool,
     },
@@ -195,6 +211,15 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
             _ => Err("usage: ModForge --export-plan <mod-id>".into()),
         },
         Some("--export") => parse_export(&args[1..]),
+        Some("--export-preset") => parse_named(&args[1..], "--export-preset")
+            .map(|(name, json)| Command::ExportPreset { name, json }),
+        Some("--list-export-presets") => json_flag(&args[1..], "--list-export-presets")
+            .map(|json| Command::ListExportPresets { json }),
+        Some("--save-export-preset") => parse_save_preset(&args[1..]),
+        Some("--delete-export-preset") => match &args[1..] {
+            [name] => Ok(Command::DeleteExportPreset { name: name.clone() }),
+            _ => Err("usage: ModForge --delete-export-preset <name>".into()),
+        },
         Some("--list-mods") => {
             json_flag(&args[1..], "--list-mods").map(|json| Command::ListMods { json })
         }
@@ -246,6 +271,62 @@ fn parse_export(args: &[String]) -> Result<Command, String> {
             allow_game_running: game_running,
         })
         .ok_or_else(|| usage.to_owned())
+}
+
+/// `<name> [--json]` in either order.
+fn parse_named(args: &[String], cmd: &str) -> Result<(String, bool), String> {
+    let mut name: Option<String> = None;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            flag if flag.starts_with("--") => {
+                return Err(format!("error: unknown {cmd} option '{flag}'"));
+            }
+            _ if name.replace(arg.clone()).is_some() => {
+                return Err(format!("usage: ModForge {cmd} <name> [--json]"));
+            }
+            _ => {}
+        }
+    }
+    name.map(|name| (name, json))
+        .ok_or_else(|| format!("usage: ModForge {cmd} <name> [--json]"))
+}
+
+/// `--save-export-preset <name> <mod-id> [--allow-…]`: the
+/// allow flags mean the same as on `--export` and are
+/// stored in the preset, never implied at run time.
+fn parse_save_preset(args: &[String]) -> Result<Command, String> {
+    let usage = "usage: ModForge --save-export-preset <name> <mod-id> [--allow-incomplete-load] [--allow-game-running]";
+    let mut positional: Vec<String> = Vec::new();
+    let (mut incomplete, mut game_running) = (false, false);
+    for arg in args {
+        let slot = match arg.as_str() {
+            "--allow-incomplete-load" => &mut incomplete,
+            "--allow-game-running" => &mut game_running,
+            flag if flag.starts_with("--") => {
+                return Err(format!(
+                    "error: unknown --save-export-preset option '{flag}'\n{usage}"
+                ));
+            }
+            _ => {
+                positional.push(arg.clone());
+                continue;
+            }
+        };
+        if std::mem::replace(slot, true) {
+            return Err(format!("error: {arg} given twice"));
+        }
+    }
+    match positional.as_slice() {
+        [name, mod_id] => Ok(Command::SaveExportPreset {
+            name: name.clone(),
+            mod_id: mod_id.clone(),
+            allow_incomplete_load: incomplete,
+            allow_game_running: game_running,
+        }),
+        _ => Err(usage.into()),
+    }
 }
 
 fn json_flag(args: &[String], cmd: &str) -> Result<bool, String> {

@@ -60,13 +60,12 @@ From the 2026-12-17 anyperk crash (game 1.5.6):
 ## Tier 2 — Headless CLI
 
 The GUI covers these; scripts/CI can't. `--scan-paks`,
-`--export-plan`, `--export`, `--list-mods`, `--conflicts`, `--validate`,
+`--export-plan`, `--export`, `--export-preset` (+ save/list/delete), `--list-mods`, `--conflicts`, `--validate`,
 `--settings`/`--set` and `tex` exist; the rest of the mod
 lifecycle doesn't.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| Export presets (named option sets) → silent pack by preset name | S | After `--export`; presets stored in config |
 | Copy `modding_eula.txt` into new mods, if the game requires it | S | 🎮 Confirm requirement first |
 | Pak size splitting on export (configurable limit, `name-part0.pak`…; kcd-toolkit PAK Builder does this) | M | 🎮 Split paks load in game |
 

@@ -27,6 +27,7 @@ pub mod conflicts;
 pub mod data_tables;
 pub mod entities;
 pub mod error;
+pub mod export_presets;
 pub mod files;
 pub mod formats;
 pub mod game_process;
