@@ -2082,6 +2082,72 @@ type PerMod<'a, T> = Vec<(usize, Vec<&'a T>)>;
 /// fragment one mod lacks and another kept unchanged stays.
 const VANILLA: usize = usize::MAX;
 
+/// Group per-mod entries by key in first-appearance order
+/// (vanilla first, as `per_mod` is ordered): the one
+/// scaffolding behind fragment/variant/blend/group/SubADB
+/// grouping. With `occurrence_suffix`, duplicate keys
+/// within one mod keep occurrence order (`key`, `key#1`,
+/// …) so nothing is dropped; without it, duplicates from
+/// one mod collect under the same key.
+fn group_by_key<'a, T>(
+    per_mod: &PerMod<'a, T>,
+    key_of: impl Fn(&T) -> String,
+    occurrence_suffix: bool,
+) -> Vec<(String, PerMod<'a, T>)> {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_key: HashMap<String, PerMod<'a, T>> = HashMap::new();
+    for (mi, items) in per_mod {
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for item in items {
+            let base = key_of(item);
+            let key = if occurrence_suffix {
+                let occurrence = seen.entry(base.clone()).or_default();
+                let key = if *occurrence == 0 {
+                    base
+                } else {
+                    format!("{base}#{occurrence}")
+                };
+                *occurrence += 1;
+                key
+            } else {
+                base
+            };
+            if !by_key.contains_key(&key) {
+                order.push(key.clone());
+            }
+            let entry = by_key.entry(key).or_default();
+            match entry.iter_mut().find(|(m, _)| m == mi) {
+                Some((_, items)) => items.push(item),
+                None => entry.push((*mi, vec![item])),
+            }
+        }
+    }
+    order
+        .into_iter()
+        .map(|key| {
+            let vals = by_key.remove(&key).expect("key from order");
+            (key, vals)
+        })
+        .collect()
+}
+
+/// Attribute sets from each entry's extra attrs (the
+/// group/variant/blend/section-list shape: no known slots).
+fn extra_attr_sets<T>(
+    per_mod: &PerMod<'_, T>,
+    extra_attrs: impl Fn(&T) -> &[(String, String)],
+) -> AttrSets {
+    let extra_attrs = &extra_attrs;
+    per_mod
+        .iter()
+        .flat_map(|(mi, items)| {
+            items
+                .iter()
+                .map(move |item| (*mi, attr_set(&[], extra_attrs(item))))
+        })
+        .collect()
+}
+
 struct AdbMerge<'a, S: std::hash::BuildHasher> {
     dest_key: &'a str,
     dest_s: &'a str,
@@ -2488,29 +2554,7 @@ fn merge_fragments<S: std::hash::BuildHasher>(
     title: &str,
     per_mod: &PerMod<'_, Fragment>,
 ) -> Vec<Fragment> {
-    let mut order: Vec<String> = Vec::new();
-    let mut by_key: HashMap<String, Vec<(usize, Fragment, String)>> = HashMap::new();
-    for (mi, fragments) in per_mod {
-        let mut seen: HashMap<String, usize> = HashMap::new();
-        for fragment in fragments {
-            let base = fragment_key(fragment);
-            let occurrence = seen.entry(base.clone()).or_default();
-            let key = if *occurrence == 0 {
-                base
-            } else {
-                format!("{base}#{occurrence}")
-            };
-            *occurrence += 1;
-            if !by_key.contains_key(&key) {
-                order.push(key.clone());
-            }
-            by_key.entry(key).or_default().push((
-                *mi,
-                (*fragment).clone(),
-                fragment_summary(fragment),
-            ));
-        }
-    }
+    let grouped = group_by_key(per_mod, fragment_key, true);
     // Absence scope: mods that have this container at all.
     // A mod lacking the whole group/blend is recorded once
     // at that level instead of per fragment.
@@ -2519,10 +2563,17 @@ fn merge_fragments<S: std::hash::BuildHasher>(
         .map(|(mi, _)| *mi)
         .filter(|mi| *mi != VANILLA)
         .collect();
-    let out = order
+    let out = grouped
         .into_iter()
-        .map(|key| {
-            let vals = by_key.remove(&key).expect("key from order");
+        .map(|(key, per_mod)| {
+            let vals: Vec<(usize, Fragment, String)> = per_mod
+                .into_iter()
+                .flat_map(|(mi, fragments)| {
+                    fragments
+                        .into_iter()
+                        .map(move |fragment| (mi, fragment.clone(), fragment_summary(fragment)))
+                })
+                .collect();
             ctx.pick(
                 &format!("{subkey}|{key}"),
                 &format!("{title} fragment {key}"),
@@ -2553,14 +2604,7 @@ fn merge_group<S: std::hash::BuildHasher>(
     id: &str,
     per_mod: &PerMod<'_, FragmentGroup>,
 ) -> FragmentGroup {
-    let attr_sets: AttrSets = per_mod
-        .iter()
-        .flat_map(|(mi, groups)| {
-            groups
-                .iter()
-                .map(move |g| (*mi, attr_set(&[], &g.extra_attrs)))
-        })
-        .collect();
+    let attr_sets = extra_attr_sets(per_mod, |g| &g.extra_attrs);
     let merged_attrs = ctx.attrs(&format!("group:{id}"), &format!("Group {id}"), &attr_sets);
     let fragments: PerMod<'_, Fragment> = per_mod
         .iter()
@@ -2617,14 +2661,7 @@ fn merge_variant<S: std::hash::BuildHasher>(
     per_mod: &PerMod<'_, BlendVariant>,
 ) -> BlendVariant {
     let first = per_mod[0].1[0];
-    let attr_sets: AttrSets = per_mod
-        .iter()
-        .flat_map(|(mi, variants)| {
-            variants
-                .iter()
-                .map(move |v| (*mi, attr_set(&[], &v.extra_attrs)))
-        })
-        .collect();
+    let attr_sets = extra_attr_sets(per_mod, |v| &v.extra_attrs);
     let merged_attrs = ctx.attrs(subkey, title, &attr_sets);
     let fragments: PerMod<'_, Fragment> = per_mod
         .iter()
@@ -2655,54 +2692,34 @@ fn merge_blend<S: std::hash::BuildHasher>(
     let first = per_mod[0].1[0];
     let subkey = format!("blend:{}>{}", first.from, first.to);
     let title = format!("Blend {} → {}", first.from, first.to);
-    let attr_sets: AttrSets = per_mod
-        .iter()
-        .flat_map(|(mi, blends)| {
-            blends
-                .iter()
-                .map(move |b| (*mi, attr_set(&[], &b.extra_attrs)))
-        })
-        .collect();
+    let attr_sets = extra_attr_sets(per_mod, |b| &b.extra_attrs);
     let merged_attrs = ctx.attrs(&subkey, &title, &attr_sets);
     // Variants keyed (from, to, fromFrag), occurrence-suffixed
     // within one mod like fragments.
-    let mut order: Vec<String> = Vec::new();
-    let mut by_key: HashMap<String, PerMod<'_, BlendVariant>> = HashMap::new();
-    for (mi, blends) in per_mod {
-        let mut seen: HashMap<String, usize> = HashMap::new();
-        for variant in blends.iter().flat_map(|b| &b.variants) {
-            let base = format!(
+    let variants_per_mod: PerMod<'_, BlendVariant> = per_mod
+        .iter()
+        .map(|(mi, blends)| (*mi, blends.iter().flat_map(|b| &b.variants).collect()))
+        .collect();
+    let grouped = group_by_key(
+        &variants_per_mod,
+        |variant| {
+            format!(
                 "{}>{}>{}",
                 variant.from,
                 variant.to,
                 variant.from_frag.as_deref().unwrap_or_default()
-            );
-            let occurrence = seen.entry(base.clone()).or_default();
-            let key = if *occurrence == 0 {
-                base
-            } else {
-                format!("{base}#{occurrence}")
-            };
-            *occurrence += 1;
-            if !by_key.contains_key(&key) {
-                order.push(key.clone());
-            }
-            let entry = by_key.entry(key).or_default();
-            match entry.iter_mut().find(|(m, _)| m == mi) {
-                Some((_, variants)) => variants.push(variant),
-                None => entry.push((*mi, vec![variant])),
-            }
-        }
-    }
+            )
+        },
+        true,
+    );
     let blend_scope: Vec<usize> = per_mod
         .iter()
         .map(|(mi, _)| *mi)
         .filter(|mi| *mi != VANILLA)
         .collect();
-    let variants = order
+    let variants = grouped
         .into_iter()
-        .map(|key| {
-            let vals = by_key.remove(&key).expect("key from order");
+        .map(|(key, vals)| {
             let present: Vec<usize> = vals.iter().map(|(mi, _)| *mi).collect();
             ctx.note_absent(&format!("{title} variant {key}"), &present, &blend_scope);
             merge_variant(
@@ -2881,33 +2898,16 @@ fn merge_adb<S: std::hash::BuildHasher>(
                         )
                     })
                     .collect();
-                let attr_sets: AttrSets = lists
-                    .iter()
-                    .flat_map(|(mi, lists)| {
-                        lists
-                            .iter()
-                            .map(move |list| (*mi, attr_set(&[], &list.extra_attrs)))
-                    })
-                    .collect();
+                let attr_sets = extra_attr_sets(&lists, |list| &list.extra_attrs);
                 let merged_attrs = ctx.attrs("fragmentlist", "FragmentList", &attr_sets);
-                let mut order: Vec<String> = Vec::new();
-                let mut by_id: HashMap<String, PerMod<'_, FragmentGroup>> = HashMap::new();
-                for (mi, lists) in &lists {
-                    for group in lists.iter().flat_map(|list| &list.groups) {
-                        if !by_id.contains_key(&group.id) {
-                            order.push(group.id.clone());
-                        }
-                        let entry = by_id.entry(group.id.clone()).or_default();
-                        match entry.iter_mut().find(|(m, _)| m == mi) {
-                            Some((_, groups)) => groups.push(group),
-                            None => entry.push((*mi, vec![group])),
-                        }
-                    }
-                }
+                let groups_per_mod: PerMod<'_, FragmentGroup> = lists
+                    .iter()
+                    .map(|(mi, lists)| (*mi, lists.iter().flat_map(|list| &list.groups).collect()))
+                    .collect();
+                let grouped = group_by_key(&groups_per_mod, |g| g.id.clone(), false);
                 let mut list = crate::adb::FragmentList::default();
                 split_attrs(merged_attrs, &mut [], &mut list.extra_attrs);
-                for id in order {
-                    let vals = by_id.remove(&id).expect("id from order");
+                for (id, vals) in grouped {
                     let present: Vec<usize> = vals.iter().map(|(mi, _)| *mi).collect();
                     let scope = ctx.file_mods.clone();
                     ctx.note_absent(&format!("Group {id}"), &present, &scope);
@@ -2938,42 +2938,20 @@ fn merge_adb<S: std::hash::BuildHasher>(
                         )
                     })
                     .collect();
-                let attr_sets: AttrSets = lists
-                    .iter()
-                    .flat_map(|(mi, lists)| {
-                        lists
-                            .iter()
-                            .map(move |list| (*mi, attr_set(&[], &list.extra_attrs)))
-                    })
-                    .collect();
+                let attr_sets = extra_attr_sets(&lists, |list| &list.extra_attrs);
                 let merged_attrs = ctx.attrs("fragmentblendlist", "FragmentBlendList", &attr_sets);
-                let mut order: Vec<String> = Vec::new();
-                let mut by_key: HashMap<String, PerMod<'_, FragmentBlend>> = HashMap::new();
-                for (mi, lists) in &lists {
-                    let mut seen: HashMap<String, usize> = HashMap::new();
-                    for blend in lists.iter().flat_map(|list| &list.blends) {
-                        let base = format!("{}>{}", blend.from, blend.to);
-                        let occurrence = seen.entry(base.clone()).or_default();
-                        let key = if *occurrence == 0 {
-                            base
-                        } else {
-                            format!("{base}#{occurrence}")
-                        };
-                        *occurrence += 1;
-                        if !by_key.contains_key(&key) {
-                            order.push(key.clone());
-                        }
-                        let entry = by_key.entry(key).or_default();
-                        match entry.iter_mut().find(|(m, _)| m == mi) {
-                            Some((_, blends)) => blends.push(blend),
-                            None => entry.push((*mi, vec![blend])),
-                        }
-                    }
-                }
+                let blends_per_mod: PerMod<'_, FragmentBlend> = lists
+                    .iter()
+                    .map(|(mi, lists)| (*mi, lists.iter().flat_map(|list| &list.blends).collect()))
+                    .collect();
+                let grouped = group_by_key(
+                    &blends_per_mod,
+                    |blend| format!("{}>{}", blend.from, blend.to),
+                    true,
+                );
                 let mut list = crate::adb::FragmentBlendList::default();
                 split_attrs(merged_attrs, &mut [], &mut list.extra_attrs);
-                for key in order {
-                    let vals = by_key.remove(&key).expect("key from order");
+                for (_key, vals) in grouped {
                     let present: Vec<usize> = vals.iter().map(|(mi, _)| *mi).collect();
                     let scope = ctx.file_mods.clone();
                     let first = vals[0].1[0];
@@ -3016,34 +2994,20 @@ fn merge_adb<S: std::hash::BuildHasher>(
                         )
                     })
                     .collect();
-                let attr_sets: AttrSets = lists
-                    .iter()
-                    .flat_map(|(mi, lists)| {
-                        lists
-                            .iter()
-                            .map(move |list| (*mi, attr_set(&[], &list.extra_attrs)))
-                    })
-                    .collect();
+                let attr_sets = extra_attr_sets(&lists, |list| &list.extra_attrs);
                 let merged_attrs = ctx.attrs("subadbs", "SubADBs", &attr_sets);
-                let mut order: Vec<String> = Vec::new();
-                let mut by_file: HashMap<String, PerMod<'_, SubAdb>> = HashMap::new();
-                for (mi, lists) in &lists {
-                    for sub in lists.iter().flat_map(|list| &list.sub_dbs) {
-                        let key = sub.file.clone().unwrap_or_default();
-                        if !by_file.contains_key(&key) {
-                            order.push(key.clone());
-                        }
-                        let entry = by_file.entry(key).or_default();
-                        match entry.iter_mut().find(|(m, _)| m == mi) {
-                            Some((_, subs)) => subs.push(sub),
-                            None => entry.push((*mi, vec![sub])),
-                        }
-                    }
-                }
+                let subs_per_mod: PerMod<'_, SubAdb> = lists
+                    .iter()
+                    .map(|(mi, lists)| (*mi, lists.iter().flat_map(|list| &list.sub_dbs).collect()))
+                    .collect();
+                let grouped = group_by_key(
+                    &subs_per_mod,
+                    |sub| sub.file.clone().unwrap_or_default(),
+                    false,
+                );
                 let mut list = crate::adb::SubAdbs::default();
                 split_attrs(merged_attrs, &mut [], &mut list.extra_attrs);
-                for key in order {
-                    let vals = by_file.remove(&key).expect("key from order");
+                for (key, vals) in grouped {
                     let present: Vec<usize> = vals.iter().map(|(mi, _)| *mi).collect();
                     let scope = ctx.file_mods.clone();
                     ctx.note_absent(&format!("SubADB {key}"), &present, &scope);
