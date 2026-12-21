@@ -26,6 +26,22 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
             .is_some_and(|(a, b)| a == b)
 }
 
+/// Path as a slash-separated string (inner/pak-relative
+/// form on every OS). The one home for the
+/// `to_string_lossy().replace('\\', "/")` idiom that was
+/// open-coded at dozens of call sites.
+#[must_use]
+pub fn slash_path(path: impl AsRef<Path>) -> String {
+    path.as_ref().to_string_lossy().replace('\\', "/")
+}
+
+/// `path` relative to `root`, slash-separated; `None` when
+/// `path` is not under `root`.
+#[must_use]
+pub fn rel_slash(path: &Path, root: &Path) -> Option<String> {
+    path.strip_prefix(root).ok().map(slash_path)
+}
+
 /// Membership in a sorted known-shape table (the `KNOWN_*`
 /// registries are kept sorted; module tests assert it).
 /// Linear `contains` over e.g. the 306-entry public-params

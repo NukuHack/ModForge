@@ -1063,7 +1063,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         let Ok(rel) = file.strip_prefix(mod_dir) else {
             continue;
         };
-        let rel = rel.to_string_lossy().replace('\\', "/");
+        let rel = crate::util::slash_path(rel);
         if is_stage_rel(&rel) {
             continue;
         }

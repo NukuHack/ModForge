@@ -558,7 +558,7 @@ fn sum_by_content(
     dest: &std::path::Path,
     parts: &[(String, String, Vec<u8>)], // (modid, label, content)
 ) -> Vec<u8> {
-    let path = dest.to_string_lossy().replace('\\', "/");
+    let path = crate::util::slash_path(dest);
     let ext = dest
         .extension()
         .and_then(|e| e.to_str())
@@ -1296,7 +1296,7 @@ fn collect_loose_candidates(mods: &[&ModData], game_dir: &str, r: &mut Run) -> V
                 let Ok(rel) = f.strip_prefix(&root) else {
                     continue;
                 };
-                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                let rel_s = crate::util::slash_path(rel);
                 let low = rel_s.to_ascii_lowercase();
                 if top.is_empty()
                     && (rel_s.contains('/')
@@ -1641,7 +1641,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         let groups = group_identical_variants(variants);
         let first_variant = &groups[0].1[0].1;
         let base_dest = dds_base(&first_variant[0].1.dest);
-        let dest_s = base_dest.to_string_lossy().replace('\\', "/");
+        let dest_s = crate::util::slash_path(&base_dest);
         let is_dds_set = first_variant.len() > 1
             || variants.iter().any(|(_, parts)| parts.len() > 1)
             || dds_part_suffix(&first_variant[0].1.dest).is_some_and(|suf| !suf.is_empty());
@@ -1931,14 +1931,13 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 unique_keep_all_base(&unit.base_dest, &self.mods[*mi].id, parts, &self.reserved);
             for (suffix, _) in parts {
                 self.reserved.insert(
-                    format!("{}{}", base.to_string_lossy().replace('\\', "/"), suffix)
-                        .to_ascii_lowercase(),
+                    format!("{}{}", crate::util::slash_path(&base), suffix).to_ascii_lowercase(),
                 );
             }
             r.loose_notes.push(format!(
                 "keep-all: {dest_s} ({}) -> {}{}",
                 self.mods[*mi].id,
-                base.to_string_lossy().replace('\\', "/"),
+                crate::util::slash_path(&base),
                 if parts.len() > 1 {
                     format!(" (+{} parts)", parts.len() - 1)
                 } else {
@@ -1985,8 +1984,7 @@ fn unique_keep_all_base(
     let collides = |base: &PathBuf, reserved: &HashSet<String>| {
         parts.iter().any(|(suffix, _)| {
             reserved.contains(
-                &format!("{}{}", base.to_string_lossy().replace('\\', "/"), suffix)
-                    .to_ascii_lowercase(),
+                &format!("{}{}", crate::util::slash_path(base), suffix).to_ascii_lowercase(),
             )
         })
     };

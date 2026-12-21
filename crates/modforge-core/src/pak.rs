@@ -1088,7 +1088,7 @@ pub(crate) fn collect_mod_files<T>(
             .iter()
             .find_map(|data| file.strip_prefix(data).ok())
         {
-            let inner = rel.to_string_lossy().replace('\\', "/");
+            let inner = crate::util::slash_path(rel);
             if seen.insert(inner.to_lowercase()) {
                 out.extend(loose(inner, file));
             }

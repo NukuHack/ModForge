@@ -1037,7 +1037,7 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
                 let Ok(rel) = file.strip_prefix(&root) else {
                     continue;
                 };
-                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let rel_str = crate::util::slash_path(rel);
                 let in_lang_folder = rel_str.split('/').next().is_some_and(|first| {
                     first
                         .to_lowercase()
@@ -1083,7 +1083,7 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
         .chain(voiceovers.iter().map(|v| &v.dest))
     {
         if let Ok(rel) = dest.strip_prefix(&folder) {
-            claimed.insert(rel.to_string_lossy().replace('\\', "/").to_lowercase());
+            claimed.insert(crate::util::slash_path(rel).to_lowercase());
         }
     }
     let mut carried: Vec<CarriedPak> = Vec::new();
@@ -1172,20 +1172,8 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
     writes.sort();
     writes.dedup();
     // Stale prunes: recorded last time, not written this time.
-    let record = config_dir
-        .join("exported-paks")
-        .join(format!("{}.txt", mod_data.id));
-    let previous: Vec<String> = std::fs::read_to_string(&record)
-        .map(|t| t.lines().map(str::to_owned).collect())
-        .unwrap_or_default();
-    let current: Vec<String> = writes
-        .iter()
-        .filter_map(|p| {
-            p.strip_prefix(&folder)
-                .ok()
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-        })
-        .collect();
+    let previous = read_exported_paks_record(&exported_paks_record(config_dir, &mod_data.id));
+    let current = record_lines(&writes, &folder);
     let mut prunes = Vec::new();
     for rel in previous.iter().filter(|rel| !current.contains(rel)) {
         let Some(target) = stale_export_target(&folder, rel) else {
@@ -1447,6 +1435,29 @@ pub fn export_mod_full(
     })
 }
 
+/// The exported-paks record: one slash-relative pak path
+/// per line under the config dir, so a later export can
+/// prune paks it wrote before but no longer writes.
+fn exported_paks_record(config_dir: &Path, mod_id: &str) -> PathBuf {
+    config_dir
+        .join("exported-paks")
+        .join(format!("{mod_id}.txt"))
+}
+
+fn read_exported_paks_record(record: &Path) -> Vec<String> {
+    std::fs::read_to_string(record)
+        .map(|t| t.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// Pak paths as record lines (slash-relative to the mod
+/// folder; anything outside it is not recordable).
+fn record_lines(paks: &[PathBuf], folder: &Path) -> Vec<String> {
+    paks.iter()
+        .filter_map(|p| crate::util::rel_slash(p, folder))
+        .collect()
+}
+
 /// Paks `ModForge` itself exported last time but not this time are stale
 /// (their content was removed from the mod) and would keep loading in
 /// game. Only previously-recorded paks are pruned, never user-placed ones.
@@ -1456,21 +1467,10 @@ pub(super) fn prune_stale_exported_paks(
     config_dir: &Path,
     exported: &[PathBuf],
 ) -> Result<()> {
-    let record = config_dir
-        .join("exported-paks")
-        .join(format!("{}.txt", mod_data.id));
-    let previous: Vec<String> = std::fs::read_to_string(&record)
-        .map(|t| t.lines().map(str::to_owned).collect())
-        .unwrap_or_default();
+    let record = exported_paks_record(config_dir, &mod_data.id);
+    let previous = read_exported_paks_record(&record);
     let folder = mod_data.folder_in(game_dir);
-    let mut current: Vec<String> = exported
-        .iter()
-        .filter_map(|p| {
-            p.strip_prefix(&folder)
-                .ok()
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-        })
-        .collect();
+    let mut current = record_lines(exported, &folder);
     for rel in &previous {
         if current.contains(rel) {
             continue;
@@ -1515,19 +1515,12 @@ fn record_exported_paks(
     config_dir: &Path,
     exported: &[PathBuf],
 ) -> Result<()> {
-    let record = config_dir
-        .join("exported-paks")
-        .join(format!("{}.txt", mod_data.id));
+    let record = exported_paks_record(config_dir, &mod_data.id);
     let folder = mod_data.folder_in(game_dir);
-    let mut current: Vec<String> = std::fs::read_to_string(&record)
-        .map(|t| t.lines().map(str::to_owned).collect())
-        .unwrap_or_default();
-    for p in exported {
-        if let Ok(rel) = p.strip_prefix(&folder) {
-            let rel = rel.to_string_lossy().replace('\\', "/");
-            if !current.contains(&rel) {
-                current.push(rel);
-            }
+    let mut current = read_exported_paks_record(&record);
+    for rel in record_lines(exported, &folder) {
+        if !current.contains(&rel) {
+            current.push(rel);
         }
     }
     crate::util::write_atomic(&record, current.join("\n").as_bytes())
@@ -2060,7 +2053,7 @@ fn carry_nonloadable_loose(mod_data: &ModData, source: &Path, dest: &Path) -> Re
     let (sources, walk_warnings) = export_as_sources(source);
     warnings.extend(walk_warnings);
     for (file, rel) in &sources {
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let rel_str = crate::util::slash_path(rel);
         let lower = rel_str.to_lowercase();
         let carry = if is_metadata_file(rel) {
             false // manifest/config generated; mod.xml below
@@ -2187,7 +2180,7 @@ fn path_is_within(child: &Path, parent: &Path) -> bool {
 /// canonical casing, so `data/x.pak` and `Data/loose.lua`
 /// land in one `Data/`.
 fn export_as_rel(rel: &Path) -> PathBuf {
-    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    let rel_str = crate::util::slash_path(rel);
     let mut parts: Vec<&str> = rel_str.split('/').collect();
     if let Some(first) = parts.first_mut() {
         if first.eq_ignore_ascii_case("data") {
@@ -2235,10 +2228,7 @@ fn export_as_sources(source: &Path) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
                 let child_rel = rel.join(path.file_name().unwrap_or_default());
                 // Only Data/_stage is export staging; a shipped
                 // _stage folder anywhere else carries loose.
-                if is_stage_rel(&format!(
-                    "{}/x",
-                    child_rel.to_string_lossy().replace('\\', "/")
-                )) {
+                if is_stage_rel(&format!("{}/x", crate::util::slash_path(&child_rel))) {
                     continue;
                 }
                 walk(&path, &child_rel, files, warnings);
@@ -2281,10 +2271,7 @@ fn generated_inners(mod_data: &ModData, game_dir: &str) -> HashSet<String> {
             if let Ok(rel) = out.strip_prefix(&staging) {
                 // _stage/<stem>/<inner>
                 let inner: PathBuf = rel.components().skip(1).collect();
-                inners.insert(
-                    canonical_inner_path(&inner.to_string_lossy().replace('\\', "/"))
-                        .to_lowercase(),
-                );
+                inners.insert(canonical_inner_path(&crate::util::slash_path(inner)).to_lowercase());
             }
         }
     }
@@ -2354,7 +2341,7 @@ pub fn export_as_plan(
     let generated = generated_inners(mod_data, game_dir);
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
     for (file, rel) in &sources {
-        let key = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+        let key = crate::util::slash_path(rel).to_lowercase();
         if let Some(first) = seen.get(&key) {
             warnings.push(format!(
                 "collision: {} and {} both map to {}; the second is preserved under another name (paks are entry-merged)",
@@ -2380,7 +2367,7 @@ pub fn export_as_plan(
             ));
         }
         // Loose file the parsed model regenerates.
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let rel_str = crate::util::slash_path(rel);
         if let Some(inner) = rel_str.strip_prefix("Data/")
             && generated.contains(&canonical_inner_path(inner).to_lowercase())
         {
@@ -2569,7 +2556,7 @@ fn sideline_loose_conflicts(
             let Ok(rel) = file.strip_prefix(dest) else {
                 continue;
             };
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let rel_str = crate::util::slash_path(rel);
             let Some(inner) = rel_str.strip_prefix("Data/") else {
                 continue;
             };
@@ -2589,7 +2576,7 @@ fn sideline_loose_conflicts(
             let Ok(rel) = file.strip_prefix(dest) else {
                 continue;
             };
-            let name = rel.to_string_lossy().replace('\\', "/");
+            let name = crate::util::slash_path(rel);
             // Generated staging table inside <Language>_xml/
             // is export's own; leave it.
             if name

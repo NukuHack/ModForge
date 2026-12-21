@@ -319,7 +319,7 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
             let inner = data_dirs
                 .iter()
                 .find_map(|dir| path.strip_prefix(dir).ok())
-                .map_or(rel, |r| r.to_string_lossy().replace('\\', "/"));
+                .map_or(rel, crate::util::slash_path);
             let size = std::fs::metadata(&path).map_or(0, |m| m.len());
             out.push(IndexedFile::new(
                 None,
