@@ -1,10 +1,10 @@
 //! merge page.
 
 use super::{
-    card, cfg_badge, filled_frame, generate_mod_id, muted_label, muted_small, page_header,
-    pick_folder, primary_button, small_hover_button, vscroll, App, GameRunningGate, JobMsg,
-    MergeDiffCache, MergePlanCache, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS,
-    TEXT, TITLEBAR, WARNING,
+    card, cfg_badge, cumulative_offsets, filled_frame, flattened_rows, generate_mod_id,
+    muted_label, muted_small, page_header, pick_folder, primary_button, small_hover_button,
+    vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergePlanCache, ModData, Modal, Page,
+    PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
@@ -139,21 +139,6 @@ fn adb_entry_height(
     let title = title_lines as f32 * HEADER_LINE;
     // Title + spacing + cells + separator + slack.
     (title + SPACING + tallest + 17.0 + 6.0).max(118.0)
-}
-
-/// Rows intersecting `[view_min, view_max]` in content
-/// coordinates, given cumulative row `offsets`
-/// (`offsets.len() == rows + 1`). Flattened virtualization:
-/// the page scrolls as a whole, only rows near the page
-/// viewport render, spacers stand in for the rest.
-fn visible_range(offsets: &[f32], view_min: f32, view_max: f32) -> (usize, usize) {
-    let rows = offsets.len().saturating_sub(1);
-    let first = offsets
-        .partition_point(|&y| y < view_min)
-        .saturating_sub(1)
-        .min(rows);
-    let last = offsets.partition_point(|&y| y < view_max).min(rows);
-    (first, last.max(first))
 }
 
 /// Height estimate for one non-.adb conflict hunk (loose
@@ -1296,12 +1281,11 @@ impl App {
                     if let Some(offsets) = cached {
                         offsets
                     } else {
-                        let mut offsets = Vec::with_capacity(other.len() + 1);
-                        offsets.push(0.0f32);
-                        for c in &other {
-                            let h = conflict_hunk_height(c, labels, width) + 4.0;
-                            offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
-                        }
+                        let offsets = cumulative_offsets(
+                            other
+                                .iter()
+                                .map(|c| conflict_hunk_height(c, labels, width) + 4.0),
+                        );
                         let offsets = std::sync::Arc::new(offsets);
                         if let Some(cache) = &mut self.merge.plan_cache {
                             cache.hunk_offsets =
@@ -1310,22 +1294,10 @@ impl App {
                         offsets
                     }
                 };
-                let total = offsets.last().copied().unwrap_or(0.0);
-                let top = ui.cursor().top();
-                let clip = ui.clip_rect();
-                let (first, last) =
-                    visible_range(&offsets, clip.min.y - top - 400.0, clip.max.y - top + 400.0);
-                if first > 0 {
-                    ui.allocate_space(egui::vec2(width, offsets[first]));
-                }
-                ui.skip_ahead_auto_ids(first);
-                for c in &other[first..last] {
-                    self.merge_conflict_hunk(ui, c, labels);
+                flattened_rows(ui, width, &offsets, |ui, index| {
+                    self.merge_conflict_hunk(ui, other[index], labels);
                     ui.add_space(4.0);
-                }
-                if last < other.len() {
-                    ui.allocate_space(egui::vec2(width, total - offsets[last]));
-                }
+                });
             }
         }
 
@@ -1603,11 +1575,7 @@ impl App {
                     }
                 })
                 .collect();
-            let mut offsets = Vec::with_capacity(heights.len() + 1);
-            offsets.push(0.0f32);
-            for h in &heights {
-                offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
-            }
+            let offsets = cumulative_offsets(heights.iter().copied());
             let total_height = offsets.last().copied().unwrap_or(0.0);
             egui::ScrollArea::horizontal()
                 .id_salt(format!("adb_diff_{}", diff.dest))
@@ -1618,25 +1586,12 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_width(total_width);
                     ui.set_height(total_height);
-                    let top = ui.cursor().top();
-                    let clip = ui.clip_rect();
-                    let (first, last) =
-                        visible_range(&offsets, clip.min.y - top - 400.0, clip.max.y - top + 400.0);
-                    if first > 0 {
-                        ui.allocate_space(egui::vec2(total_width, offsets[first]));
-                    }
-                    // Stable widget ids per entry as the
-                    // rendered window slides (like show_rows).
-                    ui.skip_ahead_auto_ids(first);
-                    for row in first..last {
+                    flattened_rows(ui, total_width, &offsets, |ui, row| {
                         // Natural height: wrapped tokens are
                         // never clipped to the estimate.
                         let entry = &diff.entries[shown[row]];
                         self.merge_adb_entry_row(ui, entry, diff.vanilla_found, labels, &columns);
-                    }
-                    if last < shown.len() {
-                        ui.allocate_space(egui::vec2(total_width, total_height - offsets[last]));
-                    }
+                    });
                 });
         });
     }
@@ -2069,29 +2024,18 @@ impl App {
                     if let Some(offsets) = cached {
                         offsets
                     } else {
-                        let mut offsets = Vec::with_capacity(conflicts.len() + 1);
-                        offsets.push(0.0f32);
-                        for key in conflicts {
+                        let offsets = cumulative_offsets(conflicts.iter().map(|key| {
                             let display = plan.display_names.get(key).unwrap_or(key);
-                            let h = pak_conflict_height(display, plan.entries[key].len(), width);
-                            offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
-                        }
+                            pak_conflict_height(display, plan.entries[key].len(), width)
+                        }));
                         let offsets = std::sync::Arc::new(offsets);
                         self.merge.pak_offsets =
                             Some((width.to_bits(), std::sync::Arc::clone(&offsets)));
                         offsets
                     }
                 };
-                let total = offsets.last().copied().unwrap_or(0.0);
-                let top = ui.cursor().top();
-                let clip = ui.clip_rect();
-                let (first, last) =
-                    visible_range(&offsets, clip.min.y - top - 400.0, clip.max.y - top + 400.0);
-                if first > 0 {
-                    ui.allocate_space(egui::vec2(width, offsets[first]));
-                }
-                ui.skip_ahead_auto_ids(first);
-                for key in &conflicts[first..last] {
+                flattened_rows(ui, width, &offsets, |ui, index| {
+                    let key = &conflicts[index];
                     let display = plan.display_names.get(key).unwrap_or(key);
                     ui.monospace(display.as_str());
                     ui.horizontal_wrapped(|ui| {
@@ -2125,10 +2069,7 @@ impl App {
                             }
                         }
                     });
-                }
-                if last < conflicts.len() {
-                    ui.allocate_space(egui::vec2(width, total - offsets[last]));
-                }
+                });
             }
         }
         let unresolved = match self.merge.pak_unresolved {

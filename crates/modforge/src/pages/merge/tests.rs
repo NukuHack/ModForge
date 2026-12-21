@@ -1,6 +1,7 @@
 //! Tests for `merge` (split out of `merge.rs` for readability).
 
 use super::*;
+use crate::pages::widgets::visible_range;
 use modforge_core::mod_merge::{AdbEntryDiff, AdbFileDiff, AdbSide, ConflictKey};
 
 fn entry(sides: Vec<(usize, AdbChange, &str)>) -> AdbEntryDiff {

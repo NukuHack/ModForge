@@ -44,11 +44,11 @@ mod widgets;
 use files::{RawActions, RawSection, RowRawRequest, RowResolve};
 
 pub use widgets::{
-    attr_rows, card, cfg_badge, combo_value, danger_button, detail_column_ui, ensure_filtered,
-    entity_form, form_row, grid_row, header, kind_controls, kind_count, kind_status_line,
-    kind_warning_line, language_selector, list_column_ui, list_key, list_selectable,
-    list_selectable_font, list_width, load_prompt, loading_placeholder, loading_prompt,
-    muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
+    attr_rows, card, cfg_badge, combo_value, cumulative_offsets, danger_button, detail_column_ui,
+    ensure_filtered, entity_form, flattened_rows, form_row, grid_row, header, kind_controls,
+    kind_count, kind_status_line, kind_warning_line, language_selector, list_column_ui, list_key,
+    list_selectable, list_selectable_font, list_width, load_prompt, loading_placeholder,
+    loading_prompt, muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
     path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
     removable_list, search_field, section_label, stepped_pos, truncate_ellipsis, truncated_label,
     undo_redo_buttons, vscroll, vscroll_min, vscroll_rows, warning_line, wide_text, ListKey,

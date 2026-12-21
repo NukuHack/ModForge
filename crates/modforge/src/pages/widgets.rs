@@ -610,6 +610,61 @@ pub fn vscroll_rows(
     });
 }
 
+/// Cumulative row offsets from height estimates
+/// (`offsets.len() == rows + 1`, starting at 0).
+pub fn cumulative_offsets(heights: impl Iterator<Item = f32>) -> Vec<f32> {
+    let mut offsets = vec![0.0f32];
+    for h in heights {
+        offsets.push(offsets.last().copied().unwrap_or(0.0) + h);
+    }
+    offsets
+}
+
+/// Rows intersecting `[view_min, view_max]` in content
+/// coordinates, given cumulative row `offsets`
+/// (`offsets.len() == rows + 1`).
+pub fn visible_range(offsets: &[f32], view_min: f32, view_max: f32) -> (usize, usize) {
+    let rows = offsets.len().saturating_sub(1);
+    let first = offsets
+        .partition_point(|&y| y < view_min)
+        .saturating_sub(1)
+        .min(rows);
+    let last = offsets.partition_point(|&y| y < view_max).min(rows);
+    (first, last.max(first))
+}
+
+/// Flattened virtualization for rows inside a page-level
+/// scroll (merge conflicts/.adb entries/pak conflicts): no
+/// nested vertical scroll area — only rows near the page
+/// viewport render, spacers stand in for the rest, and
+/// auto-ids skip ahead so widget ids stay stable as the
+/// rendered window slides (like `show_rows`). Rows render
+/// at natural height, so a height-estimate error only
+/// shifts spacers, never clips. `offsets` comes from
+/// [`cumulative_offsets`].
+pub fn flattened_rows(
+    ui: &mut egui::Ui,
+    width: f32,
+    offsets: &[f32],
+    mut row: impl FnMut(&mut egui::Ui, usize),
+) {
+    let rows = offsets.len().saturating_sub(1);
+    let total = offsets.last().copied().unwrap_or(0.0);
+    let top = ui.cursor().top();
+    let clip = ui.clip_rect();
+    let (first, last) = visible_range(offsets, clip.min.y - top - 400.0, clip.max.y - top + 400.0);
+    if first > 0 {
+        ui.allocate_space(egui::vec2(width, offsets[first]));
+    }
+    ui.skip_ahead_auto_ids(first);
+    for index in first..last {
+        row(ui, index);
+    }
+    if last < rows {
+        ui.allocate_space(egui::vec2(width, total - offsets[last]));
+    }
+}
+
 /// Truncate to `keep` chars + '…' when longer than `limit`
 /// chars. Takes/returns `Cow`: borrowed row labels that fit
 /// (the common case) allocate nothing — callers used to clone
