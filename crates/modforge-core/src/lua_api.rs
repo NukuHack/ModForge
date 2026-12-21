@@ -526,6 +526,27 @@ pub fn api_tables() -> Vec<&'static str> {
     tables
 }
 
+/// How many API tables define a function `name` (the
+/// unknown-receiver completion detail). Counted once:
+/// recounting by scanning all 436 functions for every
+/// ranked candidate was O(candidates x table) per keystroke.
+#[must_use]
+pub fn function_name_count(name: &str) -> usize {
+    static COUNTS: std::sync::OnceLock<crate::util::FastMap<&'static str, usize>> =
+        std::sync::OnceLock::new();
+    COUNTS
+        .get_or_init(|| {
+            let mut counts = crate::util::FastMap::default();
+            for f in API_FUNCTIONS {
+                *counts.entry(f.name).or_insert(0) += 1;
+            }
+            counts
+        })
+        .get(name)
+        .copied()
+        .unwrap_or(0)
+}
+
 /// Functions of one API table (empty slice for unknown tables).
 #[must_use]
 pub fn table_functions(table: &str) -> &'static [ApiFunction] {
@@ -549,5 +570,7 @@ mod tests {
             .any(|f| f.name == "LogAlways"));
         assert!(table_functions("Nope").is_empty());
         assert!(table_functions("System")[0].takes_args());
+        assert!(function_name_count("LogAlways") >= 1);
+        assert_eq!(function_name_count("NoSuchFunction"), 0);
     }
 }

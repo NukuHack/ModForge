@@ -614,6 +614,10 @@ fn unknown_receiver_completions(source: &str, receiver: &str, prefix: &str) -> V
         .filter(|m| match_score(m, prefix).is_some())
         .collect();
     member_names.sort_unstable();
+    // The caller truncates to MAX_COMPLETIONS; building
+    // past it (a one-letter prefix ranks most of the API)
+    // formatted details nobody sees.
+    member_names.truncate(MAX_COMPLETIONS);
     let member_names_set: crate::util::FastSet<&str> = member_names.iter().copied().collect();
     items.extend(member_names.into_iter().map(|m| Completion {
         insert: m.to_owned(),
@@ -625,13 +629,13 @@ fn unknown_receiver_completions(source: &str, receiver: &str, prefix: &str) -> V
     let ranked = rank_api(crate::lua_api::API_FUNCTIONS.iter(), prefix);
     let mut seen: crate::util::FastSet<&str> = member_names_set;
     for f in ranked {
+        if items.len() >= MAX_COMPLETIONS {
+            break;
+        }
         if !seen.insert(f.name) {
             continue;
         }
-        let tables = crate::lua_api::API_FUNCTIONS
-            .iter()
-            .filter(|g| g.name == f.name)
-            .count();
+        let tables = crate::lua_api::function_name_count(f.name);
         let detail = if tables > 1 {
             format!("{}  (+{} more tables)", f.signature, tables - 1)
         } else {

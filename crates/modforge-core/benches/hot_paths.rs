@@ -215,6 +215,7 @@ fn benches(c: &mut Criterion) {
     dds[..4].copy_from_slice(b"DDS ");
     for (off, v) in [
         (4, 124u32),
+        (8, 0x2_0000),
         (12, 512),
         (16, 512),
         (28, 10),
@@ -250,6 +251,16 @@ fn benches(c: &mut Criterion) {
                     })
                 })
                 .count()
+        });
+    });
+
+    // Lua unknown-receiver completion, one-letter prefix:
+    // ranks most of the API table per keystroke.
+    let lua_src = "function M.OnUse(entity)\n    entity:G";
+    c.bench_function("lua_unknown_receiver_completion", |b| {
+        b.iter(|| {
+            modforge_core::lua::completions(black_box(lua_src), black_box(lua_src.len()))
+                .map(|c| c.items.len())
         });
     });
 
