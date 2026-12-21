@@ -1006,16 +1006,24 @@ pub(crate) fn collect_mod_files<T>(
     mut loose: impl FnMut(String, &Path) -> Option<T>,
     mut pak: impl FnMut(&Path, Vec<String>) -> Vec<T>,
 ) -> Vec<T> {
-    let data = mod_folder.join("Data");
+    // Every case-variant Data folder, like the mod load: a
+    // mod shipping `data/` on a case-sensitive filesystem
+    // had its scripts/entities silently uncollected.
+    let data_dirs = crate::paths::child_dirs_ci(mod_folder, "Data");
     let mut files = Vec::new();
-    collect_files(&data, &mut files);
+    for data in &data_dirs {
+        collect_files(data, &mut files);
+    }
     let files = crate::util::sorted_unique(files);
     let has_ext =
         |file: &Path, e: &str| file.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for file in files.iter().filter(|f| has_ext(f, ext)) {
-        if let Ok(rel) = file.strip_prefix(&data) {
+        if let Some(rel) = data_dirs
+            .iter()
+            .find_map(|data| file.strip_prefix(data).ok())
+        {
             let inner = rel.to_string_lossy().replace('\\', "/");
             if seen.insert(inner.to_lowercase()) {
                 out.extend(loose(inner, file));
@@ -1025,7 +1033,9 @@ pub(crate) fn collect_mod_files<T>(
     let dotted = format!(".{ext}");
     for file in &files {
         if has_ext(file, "pak")
-            && file.parent() == Some(data.as_path())
+            && file
+                .parent()
+                .is_some_and(|parent| data_dirs.iter().any(|data| data == parent))
             && let Ok(names) = entry_names(file)
         {
             let wanted: Vec<String> = names

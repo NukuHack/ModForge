@@ -16,7 +16,7 @@
 use crate::files::IndexedFile;
 use crate::language::Language;
 use crate::model::ModItem;
-use crate::paths::existing_child_ci;
+use crate::paths::{child_dirs_ci, existing_child_ci};
 use crate::xml::XmlNode;
 use std::path::{Path, PathBuf};
 
@@ -200,18 +200,7 @@ fn data_dirs(root: &Path, root_is_mod: bool) -> Vec<PathBuf> {
     }
     // Mod folder: every case-variant Data dir, canonical
     // spelling first — the same set the mod load reads.
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| {
-                    p.is_dir()
-                        && p.file_name()
-                            .is_some_and(|n| n.eq_ignore_ascii_case("Data"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    dirs.sort_by_key(|p| p.file_name().is_some_and(|n| n != "Data"));
+    let mut dirs = child_dirs_ci(root, "Data");
     if dirs.is_empty() {
         dirs.push(root.join("Data"));
     }

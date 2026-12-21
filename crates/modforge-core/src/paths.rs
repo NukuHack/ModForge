@@ -153,6 +153,31 @@ pub fn existing_child_ci(parent: &std::path::Path, name: &str) -> PathBuf {
     exact
 }
 
+/// Case-variant child folders of `folder` named `name`
+/// (`Data` beside `data` on a case-sensitive filesystem),
+/// canonical spelling first, then by path — the one home
+/// for the copies in mod load, row anchor and export,
+/// whose bool-only sort left the order of the non-canonical
+/// variants to read_dir order (load order differed by run).
+/// Empty when none exists.
+#[must_use]
+pub fn child_dirs_ci(folder: &std::path::Path, name: &str) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(folder)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.is_dir() && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.sort_by(|a, b| {
+        let rank = |p: &PathBuf| p.file_name().is_some_and(|n| n != name);
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+    });
+    dirs
+}
+
 /// Canonical casing for a pak inner path: known KCD2
 /// directory segments get their vanilla spelling
 /// (`libs/tables` -> `Libs/Tables`, `libs/ui/textures/icons`
@@ -323,6 +348,24 @@ mod tests {
         assert!(!is_stage_rel("Data/x_stage.pak"));
         assert!(!is_stage_rel("Localization/_stage/x.xml"));
         assert!(!is_stage_rel("_stage/x.xml"));
+    }
+
+    #[test]
+    fn child_dirs_ci_canonical_first() {
+        let dir = crate::util::temp_dir("child-dirs-ci");
+        for name in ["data", "Data", "DATA", "Other"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        let dirs = child_dirs_ci(&dir, "Data");
+        // Case-insensitive filesystems collapse the variants
+        // into one folder; either way canonical spelling is
+        // first and every hit is a Data variant.
+        assert_eq!(dirs[0].file_name().unwrap(), "Data");
+        assert!(dirs.iter().all(|d| d
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("Data"))));
+        assert!(child_dirs_ci(&dir, "Localization").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

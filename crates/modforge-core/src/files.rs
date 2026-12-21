@@ -295,12 +295,18 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
     }
     // Mod/game root (has Data/): loose files under Data/ are
     // inner-relative to Data/; other loose files (mod.manifest…)
-    // keep their root-relative path.
-    let data_dir = root.join("Data");
-    let has_data = data_dir.is_dir()
-        && root
-            .file_name()
-            .is_none_or(|n| !n.eq_ignore_ascii_case("Data"));
+    // keep their root-relative path. Case-variant Data folders
+    // all count (a mod shipping `data/` on Linux had its loose
+    // files indexed as `data/…`, so clones landed in
+    // `Data/data/…`).
+    let data_dirs = if root
+        .file_name()
+        .is_none_or(|n| !n.eq_ignore_ascii_case("Data"))
+    {
+        crate::paths::child_dirs_ci(root, "Data")
+    } else {
+        Vec::new()
+    };
     let mut files = Vec::new();
     crate::pak::collect_files(root, &mut files);
     files.sort();
@@ -316,12 +322,10 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
             let size = std::fs::metadata(&path).map_or(0, |m| m.len());
             paks.push((size, path, rel));
         } else {
-            let inner = if has_data {
-                path.strip_prefix(&data_dir)
-                    .map_or_else(|_| rel.clone(), |r| r.to_string_lossy().replace('\\', "/"))
-            } else {
-                rel
-            };
+            let inner = data_dirs
+                .iter()
+                .find_map(|dir| path.strip_prefix(dir).ok())
+                .map_or(rel, |r| r.to_string_lossy().replace('\\', "/"));
             let size = std::fs::metadata(&path).map_or(0, |m| m.len());
             out.push(IndexedFile::new(
                 None,
@@ -683,6 +687,19 @@ mod tests {
         assert_eq!(read_indexed(perk).unwrap(), b"<database/>");
         let tbl = index.iter().find(|f| f.extension() == "tbl").unwrap();
         assert_eq!(tbl.kind(), "Binary table");
+
+        // Lowercase data/ mod folder: loose inner is still
+        // Data-relative, not `data/…`.
+        let lower = fixture("index-lower");
+        std::fs::create_dir_all(lower.join("data/Libs")).unwrap();
+        std::fs::write(lower.join("data/Libs/loose.xml"), b"<x/>").unwrap();
+        let (index, _) = collect_file_index(&lower);
+        assert!(
+            index.iter().any(|f| f.inner == "Libs/loose.xml"),
+            "{:?}",
+            index.iter().map(|f| &f.inner).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&lower);
 
         // Nonexistent root: skipped, not an empty index.
         let (none, skipped) = collect_file_index(&dir.join("no-such-place"));

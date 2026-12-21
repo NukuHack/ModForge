@@ -2,7 +2,7 @@ use crate::cfg::load_mod_config;
 use crate::error::{Error, Result};
 use crate::localization::load_game_localizations;
 use crate::model::ModData;
-use crate::paths::existing_child_ci;
+use crate::paths::{child_dirs_ci, existing_child_ci};
 use crate::util::random_string;
 use crate::xml::{parse, XmlNode};
 use std::path::Path;
@@ -392,24 +392,10 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Opti
     // `data/x.pak` beside loose files in `Data/`) all load:
     // on case-sensitive filesystems picking one spelling
     // silently hid the other folder's paks.
-    let data_dirs: Vec<std::path::PathBuf> = {
-        let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(mod_path)
-            .map(|rd| {
-                rd.filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| {
-                        p.is_dir()
-                            && p.file_name()
-                                .is_some_and(|n| n.eq_ignore_ascii_case("Data"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        dirs.sort_by_key(|p| p.file_name().is_some_and(|n| n != "Data"));
-        if dirs.is_empty() {
-            dirs.push(mod_path.join("Data"));
-        }
-        dirs
-    };
+    let mut data_dirs = child_dirs_ci(mod_path, "Data");
+    if data_dirs.is_empty() {
+        data_dirs.push(mod_path.join("Data"));
+    }
     if data_dirs.len() > 1 {
         mod_data.load_warnings.push(format!(
             "case-variant Data folders merged on load: {}",

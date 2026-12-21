@@ -5,7 +5,9 @@ use crate::localization::{has_duplicate_keys, merge_table_entries, parse_table, 
 use crate::model::ModData;
 use crate::mods::{export_backup, starting_inventory_read, starting_inventory_write_table};
 use crate::pak::{delete_recursively, is_plain_dir, read_entries, safe_join, write_pak};
-use crate::paths::{canonical_inner_path, existing_child_ci, is_stage_inner, is_stage_rel};
+use crate::paths::{
+    canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner, is_stage_rel,
+};
 use crate::util::os_string;
 use crate::validate::is_patch_table_name;
 use std::collections::{HashMap, HashSet};
@@ -94,22 +96,6 @@ fn same_path(a: &Path, b: &Path) -> bool {
             .ok()
             .zip(b.canonicalize().ok())
             .is_some_and(|(a, b)| a == b)
-}
-
-/// Case-variant child folders (`Data` beside `data`), canonical
-/// spelling first. Empty when none exists.
-fn child_dirs_ci(folder: &Path, name: &str) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(folder)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| {
-                    p.is_dir() && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    dirs.sort_by_key(|p| p.file_name().is_some_and(|n| n != name));
-    dirs
 }
 
 /// Top-level `.pak` files in `dir`, sorted.
