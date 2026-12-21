@@ -326,7 +326,19 @@ impl App {
                 }
                 self.scripts_editor(ui);
                 for problem in self.scripts_syntax_problems() {
-                    ui.colored_label(DANGER, problem);
+                    // Clickable: jump to + select the span.
+                    let label = format!(
+                        "{} at line {}, column {}",
+                        problem.message, problem.line, problem.column
+                    );
+                    if ui
+                        .link(egui::RichText::new(label).color(DANGER))
+                        .on_hover_text("Go to this position")
+                        .clicked()
+                    {
+                        self.scripts.editor_jump = Some((problem.byte, problem.end));
+                        ui.ctx().request_repaint();
+                    }
                 }
                 if self.scripts.saved_text.contains("\r\n")
                     || self.scripts.saved_text.starts_with('\u{feff}')
@@ -334,7 +346,7 @@ impl App {
                     muted_small(
                         ui,
                         "BOM/CRLF preserved byte-exact while unedited; \
-                         editing may normalize line endings.",
+                         editing normalizes line endings to LF.",
                     );
                 }
                 ui.horizontal(|ui| {
@@ -516,11 +528,25 @@ impl App {
         // ScrollArea a long script grew the whole page (the
         // page-level scroll area) instead of the editor.
         let editor_height = self.page_list_height(300.0);
-        let mut output = egui::ScrollArea::vertical()
+        // Syntax-error jump: select the span, focus, and scroll
+        // its line into view (offset applied this frame only).
+        let jump = self.scripts.editor_jump.take();
+        let jump_scroll = jump.map(|(byte, _)| {
+            let line = self.scripts.text[..byte.min(self.scripts.text.len())]
+                .matches('\n')
+                .count();
+            let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::monospace(13.0)));
+            (line as f32 * row - editor_height / 3.0).max(0.0)
+        });
+        let mut scroll = egui::ScrollArea::vertical()
             .id_salt("script_editor_scroll")
             .auto_shrink([false, false])
             .max_height(editor_height)
-            .min_scrolled_height(editor_height)
+            .min_scrolled_height(editor_height);
+        if let Some(offset) = jump_scroll {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+        let mut output = scroll
             .show(ui, |ui| {
                 egui::TextEdit::multiline(&mut self.scripts.text)
                     .id_salt(editor_id)
@@ -533,7 +559,41 @@ impl App {
             })
             .inner;
         self.scripts.highlight_cache = highlight_cache;
+        if let Some((byte, end)) = jump {
+            let start = byte_to_char(&self.scripts.text, byte);
+            let stop = byte_to_char(&self.scripts.text, end.max(byte + 1));
+            output
+                .state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(start),
+                    egui::text::CCursor::new(stop),
+                )));
+            output.state.clone().store(ui.ctx(), output.response.id);
+            output.response.request_focus();
+            self.scripts.editor_cursor = Some(byte);
+        }
         if output.response.changed() {
+            // Normalize line endings (and BOM) on first edit:
+            // unedited text stays byte-exact, edited text is
+            // consistently LF so cursor/syntax/save agree.
+            let normalized = modforge_core::lua::normalize_line_endings(&self.scripts.text);
+            if normalized.as_ref() != self.scripts.text {
+                let old_cursor = output.cursor_range.map(|r| r.primary.index.0).unwrap_or(0);
+                let removed = self.scripts.text[..char_to_byte(&self.scripts.text, old_cursor)]
+                    .matches("\r\n")
+                    .count()
+                    + usize::from(self.scripts.text.starts_with('\u{feff}'));
+                self.scripts.text = normalized.into_owned();
+                let new_cursor = old_cursor.saturating_sub(removed);
+                output
+                    .state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(
+                        egui::text::CCursor::new(new_cursor),
+                    )));
+                output.state.clone().store(ui.ctx(), output.response.id);
+            }
             // Derived, not sticky: undo back to the saved text
             // is clean again.
             self.scripts.dirty = self.scripts.text != self.scripts.saved_text;
@@ -1447,7 +1507,7 @@ impl App {
 
     /// Syntax problems for the editor text, cached by hash+len so
     /// an unchanged buffer is not rescanned every frame.
-    pub(super) fn scripts_syntax_problems(&mut self) -> Vec<String> {
+    pub(super) fn scripts_syntax_problems(&mut self) -> Vec<modforge_core::lua::SyntaxProblem> {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.scripts.text.hash(&mut hasher);
@@ -1457,7 +1517,7 @@ impl App {
         {
             return problems.clone();
         }
-        let problems = modforge_core::lua::syntax_problems(&self.scripts.text);
+        let problems = modforge_core::lua::syntax_problem_details(&self.scripts.text);
         self.scripts.syntax_cache = Some((key.0, key.1, problems.clone()));
         problems
     }
@@ -1587,6 +1647,16 @@ impl App {
         };
         // Atomic: fs::write truncates in place, so a crash
         // mid-save would lose the script being saved.
+        // Edited text saves as LF; an unedited save keeps the
+        // original BOM/CRLF bytes exactly.
+        let normalized = if self.scripts.dirty {
+            modforge_core::lua::normalize_line_endings(&self.scripts.text)
+        } else {
+            std::borrow::Cow::Borrowed(self.scripts.text.as_str())
+        };
+        if normalized.as_ref() != self.scripts.text {
+            self.scripts.text = normalized.into_owned();
+        }
         match modforge_core::util::write_atomic(dest, self.scripts.text.as_bytes()) {
             Ok(()) => {
                 self.scripts.saved_text.clone_from(&self.scripts.text);

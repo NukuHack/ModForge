@@ -1124,7 +1124,7 @@ pub struct ScriptsState {
     pub entities_filtered_cache: Option<(String, IndexRows)>,
     /// Syntax problems cached by (text hash, text len): the check
     /// ran over the whole editor buffer every frame.
-    pub syntax_cache: Option<(u64, usize, Vec<String>)>,
+    pub syntax_cache: Option<(u64, usize, Vec<modforge_core::lua::SyntaxProblem>)>,
     /// Highlighted layout job cached by (text hash, text len):
     /// re-highlighting a long script on every layout call made
     /// opening/scrolling it crawl.
@@ -1147,6 +1147,9 @@ pub struct ScriptsState {
     /// Editor cursor as a byte offset into `text`, from the last frame.
     pub editor_cursor: Option<usize>,
     pub editor_focused: bool,
+    /// Pending syntax-error jump: byte span to select + scroll
+    /// to in the editor next frame (error label click).
+    pub editor_jump: Option<(usize, usize)>,
     /// (cursor, prefix) the user dismissed with Esc; the popup stays
     /// hidden until either changes.
     pub completion_dismissed: Option<(usize, String)>,

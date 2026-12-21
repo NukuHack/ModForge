@@ -85,10 +85,8 @@ pub fn load_script_refs(source: &str) -> Vec<String> {
     while i < bytes.len() {
         match bytes[i] {
             b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                if bytes.get(i + 2) == Some(&b'[') && bytes.get(i + 3) == Some(&b'[') {
-                    i = source[i + 4..]
-                        .find("]]")
-                        .map_or(bytes.len(), |end| i + 4 + end + 2);
+                if let Some((level, open_end)) = long_bracket_open(bytes, i + 2) {
+                    i = long_bracket_close(source, open_end, level).unwrap_or(bytes.len());
                 } else {
                     while i < bytes.len() && bytes[i] != b'\n' {
                         i += 1;
@@ -105,10 +103,9 @@ pub fn load_script_refs(source: &str) -> Vec<String> {
                 }
                 i += 1;
             }
-            b'[' if bytes.get(i + 1) == Some(&b'[') => {
-                i = source[i + 2..]
-                    .find("]]")
-                    .map_or(bytes.len(), |end| i + 2 + end + 2);
+            b'[' if long_bracket_open(bytes, i).is_some() => {
+                let (level, open_end) = long_bracket_open(bytes, i).expect("checked above");
+                i = long_bracket_close(source, open_end, level).unwrap_or(bytes.len());
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let start = i;
@@ -215,23 +212,89 @@ pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
     missing
 }
 
-/// Cheap syntax sanity: unterminated strings/comments and unbalanced
-/// block keywords. Not a full parser — catches the common breakage.
+/// One syntax problem with its position, so the editor can
+/// jump to (and select) the offending span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxProblem {
+    pub message: String,
+    /// Byte offset of the span start.
+    pub byte: usize,
+    /// Byte offset just past the span.
+    pub end: usize,
+    /// 1-based line of `byte`.
+    pub line: usize,
+    /// 1-based column (in chars) of `byte`.
+    pub column: usize,
+}
+
+fn problem(source: &str, message: &str, byte: usize, end: usize) -> SyntaxProblem {
+    let before = &source[..byte.min(source.len())];
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(1, |l| l.chars().count() + 1);
+    SyntaxProblem {
+        message: message.to_owned(),
+        byte,
+        end: end.max(byte).min(source.len()),
+        line,
+        column,
+    }
+}
+
+/// Normalize CRLF/CR line endings to LF (and drop a leading
+/// BOM): the editor buffer form. Unedited files keep their
+/// original bytes; once edited, the buffer is normalized so
+/// cursor math, syntax positions and saves are consistent.
 #[must_use]
-pub fn syntax_problems(source: &str) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut depth: i32 = 0;
+pub fn normalize_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if !text.contains('\r') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+/// Cheap syntax sanity: unterminated strings/comments and unbalanced
+/// block keywords, with positions. Not a full parser — catches the
+/// common breakage. The lexer follows real Lua here: long brackets
+/// with levels (`[==[ ]==]`, also in comments), backslash-newline
+/// (LF, CR or CRLF) inside a short string, a leading BOM and a
+/// `#!` first line are all valid — vanilla scripts use the
+/// backslash-CRLF form, which used to false-positive as an
+/// unterminated string.
+#[must_use]
+pub fn syntax_problem_details(source: &str) -> Vec<SyntaxProblem> {
     let bytes = source.as_bytes();
-    let mut i = 0;
+    // BOM and shebang line are not Lua tokens.
+    let mut i = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    if bytes.get(i) == Some(&b'#') {
+        while i < bytes.len() && bytes[i] != b'\n' {
+            i += 1;
+        }
+    }
+    // Stack of (keyword, byte) for block openers, so an
+    // unbalanced report points at the unclosed opener.
+    let mut stack: Vec<(&str, usize)> = Vec::new();
     while i < bytes.len() {
         match bytes[i] {
             b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                if bytes.get(i + 2) == Some(&b'[') && bytes.get(i + 3) == Some(&b'[') {
-                    if let Some(end) = source[i + 4..].find("]]") {
-                        i += 4 + end + 2;
-                    } else {
-                        problems.push("unterminated block comment".to_owned());
-                        return problems;
+                if let Some((level, open_end)) = long_bracket_open(bytes, i + 2) {
+                    match long_bracket_close(source, open_end, level) {
+                        Some(end) => i = end,
+                        None => {
+                            return vec![problem(
+                                source,
+                                "unterminated block comment",
+                                i,
+                                bytes.len(),
+                            )];
+                        }
                     }
                 } else {
                     while i < bytes.len() && bytes[i] != b'\n' {
@@ -240,56 +303,87 @@ pub fn syntax_problems(source: &str) -> Vec<String> {
                 }
             }
             quote @ (b'"' | b'\'') => {
+                let start = i;
                 i += 1;
                 let mut closed = false;
                 while i < bytes.len() {
                     match bytes[i] {
-                        b'\\' => i += 1,
-                        b'\n' => break,
+                        // Escape: skip the next char; a newline
+                        // (LF/CR/CRLF) after the backslash is a
+                        // line continuation, not the end.
+                        b'\\' => {
+                            i += 1;
+                            match bytes.get(i) {
+                                Some(b'\r') => {
+                                    i += 1;
+                                    if bytes.get(i) == Some(&b'\n') {
+                                        i += 1;
+                                    }
+                                }
+                                Some(_) => i += 1,
+                                None => {}
+                            }
+                        }
+                        b'\n' | b'\r' => break,
                         c if c == quote => {
                             closed = true;
+                            i += 1;
                             break;
                         }
-                        _ => {}
+                        _ => i += 1,
                     }
-                    i += 1;
                 }
                 if !closed {
-                    problems.push("unterminated string".to_owned());
-                    return problems;
-                }
-                i += 1;
-            }
-            b'[' if bytes.get(i + 1) == Some(&b'[') => {
-                if let Some(end) = source[i + 2..].find("]]") {
-                    i += 2 + end + 2;
-                } else {
-                    problems.push("unterminated long string".to_owned());
-                    return problems;
+                    return vec![problem(source, "unterminated string", start, i)];
                 }
             }
+            b'[' => match long_bracket_open(bytes, i) {
+                Some((level, open_end)) => match long_bracket_close(source, open_end, level) {
+                    Some(end) => i = end,
+                    None => {
+                        return vec![problem(source, "unterminated long string", i, bytes.len())];
+                    }
+                },
+                None => i += 1,
+            },
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                while i < bytes.len() && is_ident_byte(bytes[i]) {
                     i += 1;
                 }
                 match &source[start..i] {
-                    "function" | "if" | "do" | "repeat" => depth += 1,
-                    "end" | "until" => depth -= 1,
+                    kw @ ("function" | "if" | "do" | "repeat") => stack.push((kw, start)),
+                    kw @ ("end" | "until") if stack.pop().is_none() => {
+                        return vec![problem(source, &format!("unexpected '{kw}'"), start, i)];
+                    }
                     _ => {}
-                }
-                if depth < 0 {
-                    problems.push(format!("unexpected 'end' at byte {start}"));
-                    return problems;
                 }
             }
             _ => i += 1,
         }
     }
-    if depth != 0 {
-        problems.push(format!("unbalanced blocks: {depth} unclosed"));
+    if let Some((kw, at)) = stack.first() {
+        return vec![problem(
+            source,
+            &format!(
+                "unbalanced blocks: {} unclosed (first: '{kw}')",
+                stack.len()
+            ),
+            *at,
+            at + kw.len(),
+        )];
     }
-    problems
+    Vec::new()
+}
+
+/// [`syntax_problem_details`] as plain messages with positions,
+/// for scan/report output.
+#[must_use]
+pub fn syntax_problems(source: &str) -> Vec<String> {
+    syntax_problem_details(source)
+        .into_iter()
+        .map(|p| format!("{} at line {}, column {}", p.message, p.line, p.column))
+        .collect()
 }
 
 /// What a completion inserts, for icon/colour and cursor placement.
@@ -941,6 +1035,34 @@ mod tests {
         assert!(syntax_problems("do local x = 1 end").is_empty());
         assert!(syntax_problems("for i = 1, 3 do while x do break end end").is_empty());
         assert!(syntax_problems(entry_point_template("my_mod", "My Mod").as_str()).is_empty());
+    }
+
+    #[test]
+    fn syntax_vanilla_forms_are_not_false_positives() {
+        // Backslash-CRLF line continuation (vanilla player.lua).
+        assert!(syntax_problems("local s = \"a\\\r\nb\"\r\n").is_empty());
+        assert!(syntax_problems("local s = \"a\\\nb\"").is_empty());
+        assert!(syntax_problems("local s = \"a\\\rb\"").is_empty());
+        // Long brackets with levels, strings and comments.
+        assert!(syntax_problems("local s = [==[a ]] \"quoted\" ]==]").is_empty());
+        assert!(syntax_problems("--[==[ \"quoted\" ]] still comment ]==]\nlocal x = 1").is_empty());
+        assert!(syntax_problems("--[[ \"quoted\" ]]\nlocal x = 1").is_empty());
+        // BOM + shebang.
+        assert!(syntax_problems("\u{feff}#!/usr/bin/lua\nlocal x = 'y'").is_empty());
+        // Real errors still reported, with position.
+        let p = syntax_problem_details("local a = 1\nlocal s = \"oops\n");
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].message, "unterminated string");
+        assert_eq!((p[0].line, p[0].column), (2, 11));
+        let p = syntax_problem_details("function f()\n");
+        assert_eq!((p[0].line, p[0].column), (1, 1));
+        assert!(!syntax_problem_details("local s = [==[oops ]]").is_empty());
+    }
+
+    #[test]
+    fn normalize_line_endings_lf_and_no_bom() {
+        assert_eq!(normalize_line_endings("\u{feff}a\r\nb\rc\n"), "a\nb\nc\n");
+        assert_eq!(normalize_line_endings("a\nb"), "a\nb");
     }
 
     fn complete_at(src: &str) -> Option<Completions> {

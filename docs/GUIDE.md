@@ -572,7 +572,9 @@ them with signatures), method names after `entity:`, Lua keywords and standard
 library, and identifiers defined in the current file. Arrow keys select,
 Tab/Enter accepts (functions get `()` with the cursor inside), Esc dismisses.
 No completion inside strings or comments. Long scripts scroll inside the
-editor, not the page.
+editor, not the page. A syntax problem is a clickable line/column link that
+jumps to and selects the offending span. Unedited BOM/CRLF stays byte-exact;
+editing normalizes the buffer (and the save) to LF.
 
 The *Entities (.ent)* tab lists entity class definitions
 (`Data/Entities/<Name>.ent`, loose or in a pak) and edits their `Name`,
