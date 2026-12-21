@@ -1598,7 +1598,7 @@ mod tests {
         // Deleting the last item/icon must not prune the pak
         // whole: represented entries go, the rest stays.
         m.items.clear();
-        m.clear_icons();
+        m.set_icons(vec![]);
         export_mod(&m, game.to_str().unwrap(), &config).unwrap();
         let entries = read_entries(&mod_dir.join("Data/Tables.pak")).unwrap();
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();

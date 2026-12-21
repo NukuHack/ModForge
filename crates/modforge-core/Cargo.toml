@@ -28,9 +28,14 @@ quick-xml = "0.42"
 # zip 9's plain "deflate" already routes here, named explicitly so a
 # future zip default change cannot silently switch backends.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-tar = "0.4"
+# Extraction is manual (guarded reader, never unpack()); the
+# default xattr support is dead weight.
+tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-sevenz-rust2 = "0.28"
+# Extraction only: aes256 keeps encrypted-archive support,
+# bzip2/ppmd are decompression codecs; compress (the writer,
+# test-only below) and util are dropped from the shipped tree.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["aes256", "bzip2", "ppmd"] }
 unrar = "0.5"
 # ring provider instead of aws-lc: builds on all six CI platforms without cmake/nasm
 ureq = { version = "3", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
@@ -48,10 +53,8 @@ fs4 = "1"
 workspace = true
 
 [dev-dependencies]
-# deflate via flate2+zlib-rs (pure Rust, faster inflate than miniz_oxide);
-# zip 9's plain "deflate" already routes here, named explicitly so a
-# future zip default change cannot silently switch backends.
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Test fixtures write .7z archives; production only reads them.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
 criterion = { version = "0.8", default-features = false }
 
 [[bench]]

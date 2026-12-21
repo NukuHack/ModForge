@@ -1,4 +1,4 @@
-//! `userconfig.json` in the config dir. Same keys/order as Java:
+//! `userconfig.json` in the config dir. Same keys as Java:
 //! gameDir, userName, nexusModsDir, language (ISO code), autoLoadGameData.
 //! `loadAllIcons` and the leading `"version": 1` format stamp are
 //! Rust-side additions (Java ignores unknown keys). Reading
@@ -209,7 +209,9 @@ impl UserConfig {
 
     #[must_use]
     pub fn to_json(&self) -> String {
-        // Insertion-ordered keys, compact, like the Java JsonIO writer.
+        // Compact. serde_json is built without `preserve_order`,
+        // so Map is a BTreeMap: keys come out sorted, not in
+        // insertion (or Java) order. Readers don't care.
         let mut obj = serde_json::Map::new();
         obj.insert("version".into(), self.version.max(1).into());
         obj.insert("gameDir".into(), self.game_dir.clone().into());

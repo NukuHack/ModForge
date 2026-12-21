@@ -398,7 +398,7 @@ impl KcdPrefs {
             (self.direction == KcdDirection::Importer).to_string(),
         );
         props.set("png", (self.format == KcdRasterFormat::Png).to_string());
-        props.save_atomic(path, "ModForge KCD converter")
+        props.save(path, "ModForge KCD converter")
     }
 }
 

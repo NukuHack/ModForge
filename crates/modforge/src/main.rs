@@ -160,11 +160,6 @@ fn main() -> std::process::ExitCode {
             );
             return std::process::ExitCode::SUCCESS;
         }
-        // Intercepted above with args_os; unreachable via parse.
-        Ok(Command::ExtractRar { .. }) => {
-            eprintln!("usage: ModForge --extract-rar <archive> <staging-dir>");
-            return std::process::ExitCode::from(2);
-        }
         Ok(Command::Gui) => {}
     }
     let mut viewport = egui::ViewportBuilder::default()

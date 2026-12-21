@@ -4,7 +4,7 @@
 pub use crate::data_tables::{BuffOp, ItemEntry};
 use crate::data_tables::{BUFF_PARAMS, ENTRIES, VALUE_ENUMS};
 use crate::language::Language;
-use crate::util::{format_double, format_double_java, parse_double, stem_of};
+use crate::util::{format_double, format_double_java, is_uuid, parse_double, stem_of};
 use crate::xml::XmlNode;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -531,13 +531,7 @@ impl Attribute {
                 ),
             );
         }
-        // Java UUID.fromString also accepts shortened forms; only treat
-        // canonical 36-char values as UUIDs so ids stay verbatim. Shape
-        // check first: parse_str on every string attribute is wasted work.
-        if value.len() == 36
-            && value.as_bytes().get(8) == Some(&b'-')
-            && uuid::Uuid::parse_str(value).is_ok()
-        {
+        if is_uuid(value) {
             return Self::new(name, AttrValue::Uuid(value.to_owned()));
         }
         if let Some(d) = parse_double(value) {
@@ -1242,10 +1236,6 @@ impl ModData {
         self.icons.push(icon);
         self.icon_index.take();
     }
-    pub fn clear_icons(&mut self) {
-        self.icons.clear();
-        self.icon_index.take();
-    }
     pub fn retain_icons(&mut self, keep: impl FnMut(&Icon) -> bool) {
         self.icons.retain(keep);
         self.icon_index.take();
@@ -1439,7 +1429,7 @@ mod tests {
         );
         // The original's shared index is untouched.
         assert_eq!(m.get_icon("sword").unwrap().path.inner(), "icons/sword.dds");
-        m.clear_icons();
+        m.set_icons(vec![]);
         assert!(m.get_icon("sword").is_none());
     }
 

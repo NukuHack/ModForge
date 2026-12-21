@@ -561,7 +561,7 @@ impl Loadouts {
         for slot in LoadoutSlot::ALL {
             props.set(slot.label(), self.get(slot).join("\n"));
         }
-        props.save_atomic(path, "ModForge loadouts")
+        props.save(path, "ModForge loadouts")
     }
 }
 

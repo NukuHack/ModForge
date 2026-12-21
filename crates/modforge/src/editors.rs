@@ -444,7 +444,7 @@ impl App {
                 ui.label(format!("{} ({})", labels[3], editor.item.entry.id_key));
                 changed |= ui.text_edit_singleline(&mut editor.item.id).changed();
                 if ui.button(labels[4].as_ref()).clicked() {
-                    editor.item.id = uuid_like();
+                    editor.item.id = modforge_core::util::new_uuid();
                     changed = true;
                 }
                 if ui.button(labels[5].as_ref()).clicked() {
@@ -623,7 +623,9 @@ impl App {
             return Err(Error::msg(self.t("ui_no_item")));
         }
         if let Some((name, v)) = item.attributes().iter().find_map(|attr| match &attr.value {
-            AttrValue::Uuid(v) if !v.is_empty() && !is_uuid(v) => Some((attr.name, v)),
+            AttrValue::Uuid(v) if !v.is_empty() && !modforge_core::util::is_uuid(v) => {
+                Some((attr.name, v))
+            }
             _ => None,
         }) {
             return Err(Error::msg(format!("{name}: '{v}' is not a valid UUID")));
@@ -1144,30 +1146,6 @@ fn valid_rule_name(name: &str) -> bool {
         && name[1..]
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
-}
-
-fn is_uuid(v: &str) -> bool {
-    v.len() == 36
-        && v.bytes().enumerate().all(|(i, c)| {
-            if [8, 13, 18, 23].contains(&i) {
-                c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
-}
-
-fn uuid_like() -> String {
-    // random hex shaped as a UUID (no uuid crate needed in the GUI)
-    let hex = modforge_core::util::random_string(32);
-    format!(
-        "{}-{}-4{}-a{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[13..16],
-        &hex[17..20],
-        &hex[20..32]
-    )
 }
 
 /// One attribute row; returns true when edited.

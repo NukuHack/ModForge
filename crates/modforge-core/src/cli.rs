@@ -16,31 +16,14 @@ pub enum Command {
     Version,
     Help,
     Settings,
-    Set {
-        key: String,
-        value: String,
-    },
+    Set { key: String, value: String },
     Tex(TexCommand),
     ScanPaks(Box<ScanArgs>),
     ScanHelp,
     ExportPlan(String),
-    ListMods {
-        json: bool,
-    },
-    Conflicts {
-        json: bool,
-    },
-    Validate {
-        folder: PathBuf,
-        json: bool,
-    },
-    /// Child-process RAR extraction. The binary intercepts
-    /// this before `parse_args` so non-UTF8 paths survive
-    /// (`args_os`); parsed here too so the shape is tested.
-    ExtractRar {
-        archive: String,
-        staging: String,
-    },
+    ListMods { json: bool },
+    Conflicts { json: bool },
+    Validate { folder: PathBuf, json: bool },
 }
 
 #[derive(Debug)]
@@ -205,13 +188,8 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
             .map(|(folder, json)| Command::Validate { folder, json })
             .ok_or_else(|| "usage: ModForge --validate <mod-folder> [--json]".to_owned()),
         Some("--set") => parse_set(&args[1..]),
-        Some("--extract-rar") => match &args[1..] {
-            [archive, staging] => Ok(Command::ExtractRar {
-                archive: archive.clone(),
-                staging: staging.clone(),
-            }),
-            _ => Err("usage: ModForge --extract-rar <archive> <staging-dir>".into()),
-        },
+        // --extract-rar is intercepted by the binary before
+        // parse_args (args_os, so non-UTF8 paths survive).
         Some(other) => Err(format!("unknown argument: {other} (try --help)")),
     }
 }

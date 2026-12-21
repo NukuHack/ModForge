@@ -10,16 +10,17 @@ use indexmap::IndexMap;
 use std::path::Path;
 
 /// The `type` an XSD attribute declares. Only boolean/NCName change
-/// validation; anything else is kept verbatim, and a spec extended
-/// from vanilla data (not in the XSD) has no declared type at all —
-/// that was an empty-string sentinel before.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// validation; anything else is `Other` (the name itself is never
+/// read), and a spec extended from vanilla data (not in the XSD)
+/// has no declared type at all — that was an empty-string
+/// sentinel before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum XsdType {
     #[default]
     Undeclared,
     Boolean,
     NcName,
-    Other(String),
+    Other,
 }
 
 impl XsdType {
@@ -28,7 +29,7 @@ impl XsdType {
             None => XsdType::Undeclared,
             Some("boolean") => XsdType::Boolean,
             Some("NCName") => XsdType::NcName,
-            Some(other) => XsdType::Other(other.to_owned()),
+            Some(_) => XsdType::Other,
         }
     }
 }

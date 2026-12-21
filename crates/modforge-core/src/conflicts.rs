@@ -483,7 +483,7 @@ impl ConflictPrefs {
             "lookupWorkshopNames",
             self.lookup_workshop_names.to_string(),
         );
-        props.save_atomic(path, "ModForge conflict checker")
+        props.save(path, "ModForge conflict checker")
     }
 }
 

@@ -473,7 +473,6 @@ ModForge is written in Rust and bundles the following crates. Each is used under
 | x11-dl | 2.21.0 | MIT |
 | x11rb | 0.13.2 | MIT OR Apache-2.0 |
 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 |
-| xattr | 1.7.0 | MIT OR Apache-2.0 |
 | xcursor | 0.3.12 | MIT |
 | xkbcommon-dl | 0.4.2 | MIT |
 | xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib |

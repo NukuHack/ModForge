@@ -6,6 +6,7 @@
 //! internal references rewritten.
 
 use crate::model::{AttrValue, ListSeparator, ModItem};
+use crate::util::{is_uuid, new_uuid};
 use indexmap::{IndexMap, IndexSet};
 use std::collections::HashSet;
 
@@ -24,11 +25,6 @@ const REF_ATTRS: &[&str] = &[
     "UIName",
     "UIDesc",
 ];
-
-#[must_use]
-pub fn is_uuid(s: &str) -> bool {
-    s.len() == 36 && s.as_bytes().get(8) == Some(&b'-') && uuid::Uuid::parse_str(s).is_ok()
-}
 
 /// Ids `item` references through known reference attributes (or any
 /// attribute whose value token is a UUID), plus parsed child elements
@@ -492,7 +488,7 @@ pub fn clone_bundle<S: std::hash::BuildHasher>(
         };
         let new_id = if is_uuid(&item.id) {
             loop {
-                let candidate = uuid::Uuid::new_v4().to_string();
+                let candidate = new_uuid();
                 if !is_taken(&candidate) {
                     break candidate;
                 }

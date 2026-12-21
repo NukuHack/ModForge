@@ -731,6 +731,21 @@ pub fn parse_double(s: &str) -> Option<f64> {
     t.parse::<f64>().ok()
 }
 
+/// Canonical 36-char hyphenated UUID. Java `UUID.fromString`
+/// also accepts shortened forms; only the canonical shape
+/// counts, so ids stay verbatim. Shape check first:
+/// `parse_str` on every string attribute is wasted work.
+#[must_use]
+pub fn is_uuid(s: &str) -> bool {
+    s.len() == 36 && s.as_bytes().get(8) == Some(&b'-') && uuid::Uuid::parse_str(s).is_ok()
+}
+
+/// Fresh random (v4) UUID, canonical hyphenated form.
+#[must_use]
+pub fn new_uuid() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 fn random_bytes(n: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(n);
     while out.len() < n {

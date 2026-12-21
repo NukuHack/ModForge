@@ -127,11 +127,6 @@ impl Properties {
     pub fn save(&self, path: &Path, comment: &str) -> Result<()> {
         crate::util::write_atomic(path, self.store(comment).as_bytes())
     }
-
-    /// Same atomic write (kept name: loadouts/conflict prefs call it).
-    pub fn save_atomic(&self, path: &Path, comment: &str) -> Result<()> {
-        self.save(path, comment)
-    }
 }
 
 pub fn replace_file(tmp: &Path, target: &Path) -> Result<()> {
