@@ -58,6 +58,29 @@ fn prune_recovery_files(config_dir: &Path) {
     }
 }
 
+/// `recovery-<yyyyMMdd-HHmmss-mmm>.txt`, the exact shape
+/// [`dump_recovery`] writes. Anything else starting
+/// `recovery-` is the user's file: listing it here would
+/// point them at it as a crash dump and pruning would
+/// delete it.
+fn is_recovery_dump_name(name: &str) -> bool {
+    let Some(stamp) = name
+        .strip_prefix("recovery-")
+        .and_then(|n| n.strip_suffix(".txt"))
+    else {
+        return false;
+    };
+    // 8 digits, '-', 6 digits, '-', 3 digits.
+    stamp.len() == 19
+        && stamp.bytes().enumerate().all(|(i, b)| {
+            if i == 8 || i == 15 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+
 /// Existing recovery dumps in `config_dir`, oldest first (the
 /// timestamped names sort chronologically).
 #[must_use]
@@ -66,9 +89,9 @@ pub fn recovery_files(config_dir: &Path) -> Vec<PathBuf> {
         .map(|rd| {
             rd.filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
-                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                        n.starts_with("recovery-") && crate::util::ends_with_ignore_case(n, ".txt")
-                    })
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(is_recovery_dump_name)
                 })
                 .collect()
         })
@@ -102,16 +125,26 @@ mod tests {
         // Unrelated files are not listed.
         std::fs::write(dir.join("modforge.log"), "x").unwrap();
         std::fs::write(dir.join("recovery-notes.md"), "x").unwrap();
+        std::fs::write(dir.join("recovery-notes.txt"), "mine").unwrap();
         assert_eq!(recovery_files(&dir).len(), 1);
         assert!(recovery_files(&dir.join("missing")).is_empty());
 
         // Pruning keeps only the newest five dumps.
         for i in 0..7 {
-            std::fs::write(dir.join(format!("recovery-2000-01-0{i}.txt")), "old").unwrap();
+            std::fs::write(
+                dir.join(format!("recovery-2000010{i}-000000-000.txt")),
+                "old",
+            )
+            .unwrap();
         }
         set_recovery_snapshot(Some("newest".into()));
         dump_recovery(&dir).expect("dump written");
         let files = recovery_files(&dir);
         assert_eq!(files.len(), 5, "{files:?}");
+        // The user's own recovery-notes.txt is never pruned.
+        assert_eq!(
+            std::fs::read_to_string(dir.join("recovery-notes.txt")).unwrap(),
+            "mine"
+        );
     }
 }
