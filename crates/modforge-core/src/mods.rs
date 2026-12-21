@@ -674,7 +674,7 @@ pub fn export_backup(
                 .unwrap_or(f)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if rel.contains("_stage") {
+            if crate::paths::is_stage_rel(&rel) {
                 return false;
             }
             let name = os_string(f.file_name()).to_lowercase();
@@ -923,6 +923,10 @@ mod tests {
         std::fs::write(mod_dir.join("mod.manifest"), "<kcd_mod/>").unwrap();
         std::fs::write(mod_dir.join("Data/my_mod.pak"), "pak").unwrap();
         std::fs::write(mod_dir.join("Data/_stage/x.pak"), "stage").unwrap();
+        std::fs::create_dir_all(mod_dir.join("Data/_STAGE")).unwrap();
+        std::fs::write(mod_dir.join("Data/_STAGE/y.pak"), "stage").unwrap();
+        // Shipped pak whose name merely contains _stage.
+        std::fs::write(mod_dir.join("Data/x_stage.pak"), "pak").unwrap();
         let backups = dir.join("Backups");
         let made = export_backup(&mod_dir, &backups, "../../evil", 5)
             .unwrap()
@@ -930,6 +934,8 @@ mod tests {
         assert!(made.join("mod.manifest").exists());
         assert!(made.join("Data/my_mod.pak").exists());
         assert!(!made.join("Data/_stage/x.pak").exists());
+        assert!(!made.join("Data/_STAGE/y.pak").exists());
+        assert!(made.join("Data/x_stage.pak").exists());
         assert!(made.starts_with(&backups));
         starting_inventory_write(&mod_dir, &["sword".into(), "apple".into(), "sword".into()])
             .unwrap();

@@ -54,7 +54,7 @@
 //! and the conflict checker so the three cannot drift apart.
 
 use crate::error::{Error, Result};
-use crate::paths::existing_child_ci;
+use crate::paths::{existing_child_ci, is_stage_inner, is_stage_rel};
 use crate::util::ends_with_ignore_case;
 use crate::xml::XmlNode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1025,7 +1025,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             continue;
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
-        if rel.split('/').any(|c| c.eq_ignore_ascii_case("_stage")) {
+        if is_stage_rel(&rel) {
             continue;
         }
         if let Some(framework) = detect_framework_path(&rel) {
@@ -1161,6 +1161,9 @@ fn check_pak(
     };
     report.pak_entries += entries.len();
     for (inner, size) in &entries {
+        if is_stage_inner(inner) {
+            continue;
+        }
         if let Some(framework) = detect_framework_path(inner) {
             framework_evidence
                 .entry(framework)
@@ -1183,7 +1186,7 @@ fn check_pak(
     // central-directory data. A truncated .dds (<128 B) was
     // already flagged from the index and its prefix is the
     // whole entry, which dds_header_problems stays silent on.
-    let keep = |name: &str| is_table_xml(name) || is_main_dds(name);
+    let keep = |name: &str| !is_stage_inner(name) && (is_table_xml(name) || is_main_dds(name));
     let limit = |name: &str| is_main_dds(name).then_some(DDS_DX10_HEADER_BYTES);
     match crate::pak::read_entries_filtered_limited(pak_path, keep, limit) {
         Ok(entries) => {
@@ -1288,6 +1291,9 @@ mod tests {
         write(&tables.join("broken__mymod.xml"), b"<items><item></items>");
         // staging + non-Data files are not checked
         write(&dir.join("Data/_stage/Libs/Tables/staged.tbl"), b"");
+        // A shipped _stage folder nested in the table tree is
+        // content, not staging: its crash-class .tbl counts.
+        write(&tables.join("_stage/nested.tbl"), b"");
         write(&dir.join("Libs/Tables/outside.tbl"), b"");
         let pak = dir.join("Data/mymod.pak");
         write_pak(
@@ -1301,6 +1307,8 @@ mod tests {
                     b"<buffs><buff id=\"\"/></buffs>".to_vec(),
                 ),
                 ("Scripts/x.lua".to_owned(), b"print(1)".to_vec()),
+                // Staged scratch packed by accident: not checked.
+                ("_stage/Libs/Tables/staged.tbl".to_owned(), Vec::new()),
             ],
         )
         .unwrap();
@@ -1308,7 +1316,7 @@ mod tests {
         let report = validate_mod_folder(&dir).unwrap();
         assert_eq!(report.mod_id.as_deref(), Some("mymod"));
         assert_eq!(report.paks, 1);
-        assert_eq!(report.pak_entries, 5);
+        assert_eq!(report.pak_entries, 6);
         assert_eq!(report.table_xml_checked, 5);
         assert!(report.has_errors());
         // sorted: errors first, then warnings, then info
@@ -1326,13 +1334,13 @@ mod tests {
         ] {
             assert!(kinds(&report).contains(&want), "missing {want:?}");
         }
-        // loose + pak crash class are distinct findings
+        // loose + pak + shipped-nested-_stage crash class
         assert_eq!(
             kinds(&report)
                 .iter()
                 .filter(|k| **k == FindingKind::EmptyVanillaTbl)
                 .count(),
-            2
+            3
         );
         let pak_finding = report
             .findings

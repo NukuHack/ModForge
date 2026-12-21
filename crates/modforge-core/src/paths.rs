@@ -281,10 +281,49 @@ pub fn loc_import(game: &str, lang: Language) -> PathBuf {
         .join(format!("{}_xml.pak", lang.pak_stem()))
 }
 
+/// Export staging, Data-relative or pak-inner namespace:
+/// `_stage/<pak-stem>/<inner>`. The one home for the staging
+/// decision — substring/component copies of it silently
+/// dropped shipped files (`Data/x_stage.pak` from backups,
+/// `Data/Scripts/_stage/*.lua` from validate/conflicts/
+/// export-as/merge) and let `Data/_STAGE/` leak through
+/// case-sensitive copies. A `_stage` folder anywhere else
+/// (nested under `Scripts/`, under `Localization/`, a Sound
+/// Framework pack) is shipped content, not staging.
+#[must_use]
+pub fn is_stage_inner(inner: &str) -> bool {
+    inner
+        .get(.."_stage/".len())
+        .is_some_and(|p| p.eq_ignore_ascii_case("_stage/"))
+}
+
+/// [`is_stage_inner`] for a mod-relative path (`Data/_stage/…`).
+#[must_use]
+pub fn is_stage_rel(rel: &str) -> bool {
+    rel.get(.."data/".len())
+        .is_some_and(|p| p.eq_ignore_ascii_case("data/"))
+        && is_stage_inner(&rel["data/".len()..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn stage_paths_are_only_data_stage() {
+        assert!(is_stage_inner("_stage/Tables/Libs/Tables/x.xml"));
+        assert!(is_stage_inner("_STAGE/x.pak"));
+        assert!(!is_stage_inner("Scripts/_stage/x.lua"));
+        assert!(!is_stage_inner("_stage2/x.lua"));
+        assert!(!is_stage_inner("x_stage.pak"));
+        assert!(is_stage_rel("Data/_stage/Tables/x.xml"));
+        assert!(is_stage_rel("data/_STAGE/x.pak"));
+        assert!(!is_stage_rel("Data/Scripts/_stage/x.lua"));
+        assert!(!is_stage_rel("Data/x_stage.pak"));
+        assert!(!is_stage_rel("Localization/_stage/x.xml"));
+        assert!(!is_stage_rel("_stage/x.xml"));
+    }
 
     #[test]
     fn mods_only_workspace_resolution() {

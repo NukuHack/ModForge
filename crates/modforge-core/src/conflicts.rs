@@ -2,6 +2,7 @@
 
 use crate::error::Result;
 use crate::pak::{collect_files, entry_names};
+use crate::paths::{is_stage_inner, is_stage_rel};
 use crate::props::Properties;
 use crate::util::{datetime_string, os_string, unescape_xml};
 use std::collections::{BTreeMap, BTreeSet};
@@ -214,7 +215,11 @@ fn scan_inner(
                         }
                         n
                     })
-                    .filter(|n| !n.is_empty() && !is_patch_table(n))
+                    .filter(|n| {
+                        !n.is_empty()
+                            && !is_patch_table(n)
+                            && (mount == "localization" || !is_stage_inner(n))
+                    })
                     .map(|mut n| {
                         // Prefix in place: format! allocated a
                         // second string and dropped the first.
@@ -324,7 +329,7 @@ fn loose_entry(rel_lower: &str) -> Option<String> {
     let mounted = rel_lower.starts_with("data/") || rel_lower.starts_with("localization/");
     (mounted
         && !crate::util::ends_with_ignore_case(rel_lower, ".pak")
-        && !rel_lower.contains("/_stage/")
+        && !is_stage_rel(rel_lower)
         && !is_patch_table(rel_lower))
     .then(|| rel_lower.to_owned())
 }

@@ -9,7 +9,7 @@
 
 use crate::language::Language;
 use crate::model::{AttrValue, Attribute, ItemBody, ItemPath, ModData};
-use crate::paths::{mod_data_dir, mod_folder, mod_local_dir};
+use crate::paths::{is_stage_inner, mod_data_dir, mod_folder, mod_local_dir};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::PathBuf;
@@ -1143,7 +1143,9 @@ fn run<S: std::hash::BuildHasher>(
                     {
                         continue;
                     }
-                    if low.starts_with("_stage/") {
+                    // Staging is Data/_stage only; a shipped
+                    // Localization/_stage/… is content.
+                    if top == "Data" && is_stage_inner(&rel_s) {
                         continue;
                     }
                     if crate::util::ends_with_ignore_case(&low, ".pak") {
@@ -1187,7 +1189,7 @@ fn run<S: std::hash::BuildHasher>(
                 ));
                 continue;
             }
-            if low.starts_with("_stage/") {
+            if top == "Data" && is_stage_inner(&rel_s) {
                 continue;
             }
             let file_name = low.rsplit('/').next().unwrap_or(&low);
