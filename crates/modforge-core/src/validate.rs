@@ -32,6 +32,14 @@
 //! per file (count + sampled key names) so a vanilla-override
 //! mod does not flood the report key by key.
 //!
+//! It also recognises mods authored against the KCD2Tools
+//! Sound / Animation frameworks (INI packs, patch `.adb` /
+//! clipswaps / controllerdefs) and reports the dependency
+//! with its evidence paths — detect-and-link-out, never a
+//! port of either runtime, and not a finding: whether the
+//! framework is installed is the user's install, not this
+//! mod's defect.
+//!
 //! Nothing is rewritten: the checker only reports (an
 //! in-place fix offer is roadmap).
 //! The table classification itself ([`classify_table_entry`],
@@ -232,6 +240,99 @@ impl FindingKind {
     }
 }
 
+/// A KCD2Tools framework a mod can be authored against.
+/// Detection is by shipped file shape only (the formats are
+/// documented upstream and still moving; ROADMAP tracks
+/// them) — ModForge links out, it does not implement either
+/// runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Framework {
+    Sound,
+    Animation,
+}
+
+impl Framework {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sound => "sound-framework",
+            Self::Animation => "animation-framework",
+        }
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sound => "Sound Framework",
+            Self::Animation => "Animation Framework",
+        }
+    }
+
+    #[must_use]
+    pub const fn github_url(self) -> &'static str {
+        match self {
+            Self::Sound => "https://github.com/tkhquang/KCD2Tools/tree/main/SoundFramework",
+            Self::Animation => "https://github.com/tkhquang/KCD2Tools/tree/main/AnimationFramework",
+        }
+    }
+
+    #[must_use]
+    pub const fn nexus_url(self) -> &'static str {
+        match self {
+            Self::Sound => "https://www.nexusmods.com/kingdomcomedeliverance2/mods/3860",
+            Self::Animation => "https://www.nexusmods.com/kingdomcomedeliverance2/mods/3981",
+        }
+    }
+}
+
+/// One detected framework dependency: the framework plus the
+/// exact shipped paths that prove it (loose mod-relative, or
+/// `Data/<pak>:<inner>`), sorted and deduped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameworkDependency {
+    pub framework: Framework,
+    pub evidence: Vec<String>,
+}
+
+/// Classify one shipped path (loose mod-relative or pak
+/// inner, `/` separators) as framework-authored content:
+///
+/// - Sound: an `.ini` pack under a `SoundFramework/` folder
+///   (mod root, `Data/`, or a pak inner path);
+/// - Animation: `<database>__<modid>.adb` Mannequin patch,
+///   `clipswaps__<modid>.xml`, or
+///   `<stem>_controllerdefs__<modid>.xml`.
+///
+/// Case-insensitive like the game FS. A whole-database `.adb`
+/// (no `__<modid>` suffix) is ordinary mod content, not a
+/// framework patch, and does not match.
+#[must_use]
+pub fn detect_framework_path(rel: &str) -> Option<Framework> {
+    let file = rel.rsplit('/').next().unwrap_or(rel);
+    if ends_with_ignore_case(file, ".ini")
+        && rel
+            .split('/')
+            .any(|part| part.eq_ignore_ascii_case("SoundFramework"))
+    {
+        return Some(Framework::Sound);
+    }
+    let lower = file.to_ascii_lowercase();
+    let stem = lower
+        .rsplit_once('.')
+        .map_or(lower.as_str(), |(stem, _)| stem);
+    let patch_suffix = stem
+        .rsplit_once("__")
+        .is_some_and(|(base, suffix)| !base.is_empty() && !suffix.is_empty());
+    if patch_suffix
+        && (ends_with_ignore_case(file, ".adb")
+            || (ends_with_ignore_case(file, ".xml")
+                && (stem.starts_with("clipswaps__") || stem.contains("_controllerdefs__"))))
+    {
+        return Some(Framework::Animation);
+    }
+    None
+}
+
 /// Where a finding lives: a loose file (path is mod-relative)
 /// or an entry inside a pak (path is the inner path, origin
 /// carries the mod-relative pak path).
@@ -303,6 +404,11 @@ pub struct ValidationReport {
     pub lang_keys_defined: usize,
     /// Sorted by severity, then location; duplicates removed.
     pub findings: Vec<Finding>,
+    /// KCD2Tools framework dependencies detected from shipped
+    /// file shapes, in framework order. Not findings: the
+    /// framework being absent is an install state, and this
+    /// scan cannot see other mods.
+    pub frameworks: Vec<FrameworkDependency>,
 }
 
 impl ValidationReport {
@@ -341,6 +447,17 @@ impl ValidationReport {
                 f.kind.as_str(),
                 f.location(),
                 f.message()
+            );
+        }
+        for dep in &self.frameworks {
+            let _ = writeln!(
+                out,
+                "dependency [{}] {} — authored against it ({}); install it separately: {} · {}",
+                dep.framework.as_str(),
+                dep.framework.name(),
+                dep.evidence.join(", "),
+                dep.framework.github_url(),
+                dep.framework.nexus_url(),
             );
         }
         let _ = writeln!(
@@ -384,6 +501,13 @@ impl ValidationReport {
             "warnings": self.count(Severity::Warning),
             "infos": self.count(Severity::Info),
             "findings": findings,
+            "frameworks": self.frameworks.iter().map(|dep| serde_json::json!({
+                "kind": dep.framework.as_str(),
+                "name": dep.framework.name(),
+                "evidence": dep.evidence,
+                "github": dep.framework.github_url(),
+                "nexus": dep.framework.nexus_url(),
+            })).collect::<Vec<_>>(),
         })
         .to_string()
     }
@@ -734,6 +858,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
     // under Localization/. Staging (`_stage/`) is export
     // scratch, never shipped, so it is not checked.
     let mut lang = LangKeys::default();
+    let mut framework_evidence: BTreeMap<Framework, BTreeSet<String>> = BTreeMap::new();
     let mut files = Vec::new();
     crate::pak::collect_files(mod_dir, &mut files);
     files.sort();
@@ -744,6 +869,12 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         let rel = rel.to_string_lossy().replace('\\', "/");
         if rel.split('/').any(|c| c.eq_ignore_ascii_case("_stage")) {
             continue;
+        }
+        if let Some(framework) = detect_framework_path(&rel) {
+            framework_evidence
+                .entry(framework)
+                .or_default()
+                .insert(rel.clone());
         }
         let Some(inner) = strip_data_prefix(&rel) else {
             // Not table data; may still define localisation keys.
@@ -756,7 +887,14 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 continue;
             }
             report.paks += 1;
-            check_pak(&mut collector, &mut report, &mut lang, file, &rel);
+            check_pak(
+                &mut collector,
+                &mut report,
+                &mut lang,
+                &mut framework_evidence,
+                file,
+                &rel,
+            );
             continue;
         }
         report.loose_files += 1;
@@ -784,6 +922,13 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }
     }
 
+    report.frameworks = framework_evidence
+        .into_iter()
+        .map(|(framework, evidence)| FrameworkDependency {
+            framework,
+            evidence: evidence.into_iter().collect(),
+        })
+        .collect();
     lang.finish(&mut collector, &mut report);
     report.findings = collector.findings;
     report.findings.sort_by(|a, b| {
@@ -810,6 +955,7 @@ fn check_pak(
     collector: &mut Collector,
     report: &mut ValidationReport,
     lang: &mut LangKeys,
+    framework_evidence: &mut BTreeMap<Framework, BTreeSet<String>>,
     pak_path: &Path,
     pak_rel: &str,
 ) {
@@ -827,6 +973,12 @@ fn check_pak(
     };
     report.pak_entries += entries.len();
     for (inner, size) in &entries {
+        if let Some(framework) = detect_framework_path(inner) {
+            framework_evidence
+                .entry(framework)
+                .or_default()
+                .insert(format!("{pak_rel}:{inner}"));
+        }
         if let Some(kind) = classify_table_entry(inner, *size) {
             collector.push(
                 kind,
@@ -1262,6 +1414,86 @@ mod tests {
         assert!(report.findings.is_empty(), "{:?}", report.findings);
         assert_eq!(report.lang_keys_referenced, 2);
         assert_eq!(report.lang_keys_defined, 2);
+    }
+
+    #[test]
+    fn detect_framework_paths() {
+        use Framework as F;
+        let cases = [
+            ("SoundFramework/pack.ini", Some(F::Sound)),
+            ("Data/SoundFramework/Sub/PACK.INI", Some(F::Sound)),
+            ("soundframework/readme.txt", None),
+            ("Other/pack.ini", None),
+            ("Libs/Animations/human__mymod.adb", Some(F::Animation)),
+            ("Data/clipswaps__mymod.xml", Some(F::Animation)),
+            ("x/y_controllerdefs__mymod.xml", Some(F::Animation)),
+            // Whole-database .adb and plain patch tables are
+            // ordinary mod content, not framework patches.
+            ("Libs/Animations/human.adb", None),
+            ("Libs/Tables/item__mymod.xml", None),
+            ("clipswaps.xml", None),
+            ("__mymod.adb", None),
+            ("human__.adb", None),
+        ];
+        for (path, want) in cases {
+            assert_eq!(detect_framework_path(path), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn validate_reports_framework_dependencies() {
+        // Loose Sound pack + packed Animation patch: both
+        // reported with exact evidence, neither is a finding
+        // (no error, exit stays clean), text + JSON carry the
+        // links. A whole-database .adb does not match.
+        let dir = temp("validate-frameworks").join("fwmod");
+        manifest(&dir, "fwmod");
+        write(&dir.join("SoundFramework/voices.ini"), b"[pack]\n");
+        write(&dir.join("Data/Libs/Animations/human.adb"), b"<adb/>");
+        write_pak(
+            &dir.join("Data/fwmod.pak"),
+            &[
+                (
+                    "Libs/Animations/human__fwmod.adb".to_owned(),
+                    b"<adb/>".to_vec(),
+                ),
+                (
+                    "Libs/Animations/clipswaps__fwmod.xml".to_owned(),
+                    b"<x/>".to_vec(),
+                ),
+            ],
+        )
+        .unwrap();
+        let report = validate_mod_folder(&dir).unwrap();
+        assert!(!report.has_errors(), "{:?}", report.findings);
+        assert_eq!(report.frameworks.len(), 2, "{:?}", report.frameworks);
+        assert_eq!(report.frameworks[0].framework, Framework::Sound);
+        assert_eq!(report.frameworks[0].evidence, ["SoundFramework/voices.ini"]);
+        assert_eq!(report.frameworks[1].framework, Framework::Animation);
+        assert_eq!(
+            report.frameworks[1].evidence,
+            [
+                "Data/fwmod.pak:Libs/Animations/clipswaps__fwmod.xml",
+                "Data/fwmod.pak:Libs/Animations/human__fwmod.adb",
+            ]
+        );
+        let text = report.to_text();
+        assert!(text.contains("dependency [sound-framework]"), "{text}");
+        assert!(text.contains("mods/3981"), "{text}");
+        let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(json["frameworks"][0]["kind"], "sound-framework");
+        assert_eq!(
+            json["frameworks"][1]["evidence"].as_array().unwrap().len(),
+            2
+        );
+
+        // Plain mod: no dependencies, empty JSON array.
+        let dir = temp("validate-no-frameworks").join("plain");
+        manifest(&dir, "plain");
+        let report = validate_mod_folder(&dir).unwrap();
+        assert!(report.frameworks.is_empty());
+        let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(json["frameworks"].as_array().unwrap().len(), 0);
     }
 
     #[test]

@@ -835,7 +835,13 @@ Settings also has the **Check for updates on startup** toggle (inert while
 `MODFORGE_NO_UPDATE_CHECK` is set) and shows how much disk `Trash/` and
 `Backups/` use, with empty/clear buttons.
 
-### Validate a mod (headless)
+### Validate a mod
+
+**Check mod folder** (Mod Editor) runs the checker on the mod's
+folder on disk and shows every finding with its exact entry;
+importing a mod folder summarises error/warning counts and any
+framework dependency in a toast first. Nothing is rewritten — there
+is no silent fix.
 
 `ModForge --validate <mod-folder> [--json]` checks one mod folder
 without opening the GUI — for scripts/CI and for vetting a downloaded
@@ -858,7 +864,15 @@ info per localisation source: they may deliberately override
 base-game text or be used from Lua/dialog, which the scan does not
 read, so they are not called dead outright. The harmless 0-byte
 `__<mod>` patch-table `.tbl` shadow export generates is also info.
-Nothing is rewritten.
+Mods authored against the KCD2Tools frameworks are recognised by
+shipped file shape — a `SoundFramework/*.ini` pack, or Animation
+patch files (`<database>__<modid>.adb`, `clipswaps__<modid>.xml`,
+`*_controllerdefs__<modid>.xml`), loose or in a pak — and reported
+as a dependency with the exact evidence paths and GitHub/Nexus
+links, in the GUI check, the import toast, `--validate` text and
+`--json` (`frameworks`). A dependency is not a finding and does not
+change the exit code: whether the framework is installed is your
+install, not this mod's defect. Nothing is rewritten.
 
 *Technical:* loose `Data/` files plus `Data/*.pak` entries are
 classified from name + size alone (central directory); only table XML
@@ -995,7 +1009,7 @@ tried by hand; the logic underneath is tested.
 | Summed buff parameters of a loadout | Tested (logic) |
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
 | Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |
-| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id rows, table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors | Tested (fixture folders/paks per class) |
+| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id rows, table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries) + import summary toast | Tested (fixture folders/paks per class); GUI not screenshot-verified |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
 | `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |

@@ -16,7 +16,7 @@ TODOs — don't start them without the gate.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| PTF checker GUI surface: show the shipped checker findings (core + `--validate`, see GUIDE) when importing/loading a mod and offer in-place fix (detail below) | S–M | 🖥️ Fix flow on a real imported mod; fix never rewrites silently, exact entries shown first |
+| PTF checker in-place fix offer: findings now show in the GUI (Mod Editor **Check mod folder**, exact entries; import summarises counts + framework dependencies — GUIDE); remaining is offering the fix (drop the `.tbl`, clean dummy rows, re-pack) | S–M | 🖥️ Fix flow on a real imported mod; fix never rewrites silently, exact entries shown first |
 | PTF converter: full-file override → patched table with only differing rows/attrs (Warbox "Save Patch" is the reference; modding.wiki PTF guide) | M | 🎮 Converted mod loads *and applies*; delete-all-rows question answered first (below) |
 | Real binary `.tbl` writer: reverse format from vanilla `.tbl`/XML pairs, round-trip, generate valid (incl. empty) tables | L | 🎮 Only route making a vanilla-named override certainly apply; also load-time optimisation |
 
@@ -40,7 +40,7 @@ From the 2026-12-17 anyperk crash (game 1.5.6):
   harmless, nothing vanilla to shadow) vs vanilla-named
   (startup-crash risk). Shipped as the core checker behind
   `--validate` (loose + pak entries, dummy-row and table-XML
-  checks too; GUIDE). Remaining fix offer: drop the `.tbl`,
+  checks too; GUIDE). GUI surface shipped 2026-12-21 (Check mod folder + import summary, read-only). Remaining fix offer: drop the `.tbl`,
   optionally clean dummy empty-id rows, re-pack; show exact
   entries first, never rewrite silently.
 - Converter open question: can a patch express deleting every row
@@ -369,7 +369,7 @@ has a different crash/security surface.
   | Item | Effort | Gate / done means |
   |---|---|---|
   | ASI mod recognition/install/config: `.asi`/DLL + INI layout and install location per each mod's README, enable/disable, INI editing with comments preserved (cfg-editor rules), game-version fragility warning, conflict/crash attribution. Never build, inject or hook | M | 🎮🖥️ Windows install with a real ASI mod; read-only recognition first |
-  | Framework dependency detection: a mod shipping a `SoundFramework/` INI pack or Animation patch files (`<database>__<modid>.adb`, `clipswaps__<modid>.xml`, `*_controllerdefs__<modid>.xml`) shows its dependency with GitHub + Nexus links, warns if the framework is not installed; conflicts/merge treat patch files as non-conflicting-by-design (verify merge doesn't smart-merge a patch `.adb` into a whole database) | S–M | 🖥️ A framework-consuming mod (showcases above) recognised; no silent drop on merge/export |
+  | Framework dependency detection: detection shipped 2026-12-21 in the checker (loose + pak shapes, evidence paths, GitHub + Nexus links in GUI check / import toast / `--validate` text+JSON; GUIDE). Remaining: warn if the framework is not installed (needs an installed-mods scan the folder checker cannot see); conflicts/merge treat patch files as non-conflicting-by-design (verify merge doesn't smart-merge a patch `.adb` into a whole database) | S–M | 🖥️ A framework-consuming mod (showcases above) recognised; no silent drop on merge/export |
   | Framework authoring validation/scaffolding: Sound pack INI checks (referenced `.ogg`/text keys exist, subtitle/lip-sync fields) and pack scaffold; Animation patch export (only changed fragments/blends as `<database>__<modid>.adb` vs vanilla — the `.adb` parser/merger already exists) plus clipswaps/controllerdefs validation. Track upstream docs/version; do not fork either format | M | Authors ask first; 🎮 framework installed, authored pack/patch loads in game |
   | HotPak feeding: detect HotPak, point its `Paks=` watch config at the export output (or export to the watched path), surface reload status; opt-in, dev-only labelling matching upstream's own warning | S–M | 🎮🖥️ Windows, running game; export → in-game reload without restart |
   | Showcase corpus: framework-consuming examples above join the round-trip/merge corpus when available (Sound INI+`.ogg` mod-root extras, Animation patch `.adb`, GestureWheel `.bspace`) | S | Corpus run counts them; open/edit/merge/export no-loss verified, not assumed |

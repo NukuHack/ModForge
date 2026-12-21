@@ -185,6 +185,27 @@ impl App {
             for warning in &m.load_warnings {
                 self.warn(warning.clone());
             }
+            // PTF/framework check on the imported folder: exact
+            // entries stay one click away (Mod Editor → Check
+            // mod folder); the import itself only summarises,
+            // and nothing is rewritten.
+            if let Ok(report) = modforge_core::validate::validate_mod_folder(&folder) {
+                let errors = report.count(modforge_core::validate::Severity::Error);
+                let warnings = report.count(modforge_core::validate::Severity::Warning);
+                if errors + warnings > 0 {
+                    self.warn(format!(
+                        "Mod check: {errors} error(s), {warnings} warning(s) in the imported folder — Mod Editor → Check mod folder shows the exact entries"
+                    ));
+                }
+                for dep in &report.frameworks {
+                    self.warn(format!(
+                        "Depends on {} (KCD2Tools): {} — install it separately: {}",
+                        dep.framework.name(),
+                        dep.evidence.join(", "),
+                        dep.framework.nexus_url(),
+                    ));
+                }
+            }
             if self.forge().mods.iter().any(|x| x.id == m.id) {
                 self.warn_key("ui_mod_already_exists", &[&m.id]);
             } else {
@@ -432,6 +453,15 @@ impl App {
                 self.confirm(title, body, ConfirmAction::DeleteMod(index));
             }
             if ui
+                .button("Check mod folder")
+                .on_hover_text(
+                    "Run the PTF/table checker (same as --validate) on this mod's folder on disk: exact entries, localisation keys, framework dependencies. Nothing is rewritten",
+                )
+                .clicked()
+            {
+                self.check_mod_folder(index);
+            }
+            if ui
                 .button("Import table diff…")
                 .on_hover_text(
                     "Diff modified full tables (folder of XML/paks) against the base game; keep changed rows",
@@ -453,6 +483,40 @@ impl App {
                 self.navigate_back();
             }
         });
+    }
+
+    /// Explicit PTF/table check of the mod folder on disk
+    /// (the `--validate` checker in the GUI): shows every
+    /// finding with its exact loose/pak-entry location plus
+    /// framework dependencies. Read-only — the in-place fix
+    /// offer stays roadmap, nothing is rewritten silently.
+    /// Checks the folder the mod was loaded from when there
+    /// is one (an imported mod's real files), else its
+    /// installed folder.
+    pub(super) fn check_mod_folder(&mut self, index: usize) {
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let Some(m) = forge.mods.get(index) else {
+            return;
+        };
+        let folder = m
+            .source_folder
+            .clone()
+            .filter(|f| f.is_dir())
+            .unwrap_or_else(|| m.folder_in(&forge.user_config.game_dir));
+        let title = format!(
+            "Mod check — {}",
+            if m.name.is_empty() { &m.id } else { &m.name }
+        );
+        let body = match modforge_core::validate::validate_mod_folder(&folder) {
+            Ok(report) => report.to_text(),
+            Err(e) => format!(
+                "Could not check {}: {e}\nExport the mod first, or import it from its folder.",
+                folder.display()
+            ),
+        };
+        self.modal = Some(Modal::Message { title, body });
     }
 
     /// Full form validation, duplicate id included: save and
