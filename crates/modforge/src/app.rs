@@ -4007,6 +4007,15 @@ impl App {
             .show(ui, |ui| {
                 self.page_width = ui.available_width();
                 self.page_height = ui.available_height();
+                if self.page == Page::Browser {
+                    // Browser never page-scrolls: header and
+                    // controls stay put, the list and the
+                    // detail pane scroll independently.
+                    self.page_scroll_offset = 0.0;
+                    self.pending_scroll_restore = None;
+                    self.page_ui(ui);
+                    return;
+                }
                 let mut page_scroll = egui::ScrollArea::vertical()
                     .id_salt("page")
                     .auto_shrink([false, false]);

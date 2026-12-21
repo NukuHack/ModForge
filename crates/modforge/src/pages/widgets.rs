@@ -313,9 +313,28 @@ pub fn list_column_ui<R>(
 /// let a long unbreakable path (pak location in the
 /// detail header) widen the column and push the whole
 /// right side over; the allocation cannot grow.
-pub fn detail_column_ui<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub fn detail_column_ui<R>(
+    ui: &mut egui::Ui,
+    id_salt: &'static str,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let width = ui.available_width().max(0.0);
-    list_column_ui(ui, width, body)
+    let height = ui.available_height().max(0.0);
+    list_column_ui(ui, width, |ui| {
+        // The detail pane scrolls on its own, independently
+        // of the list and of the page: Browser itself never
+        // page-scrolls (see app shell), so a tall typed
+        // section + raw section stays inside this viewport
+        // instead of pushing the whole page down. Kinds
+        // must not nest another whole-detail scroll inside.
+        egui::ScrollArea::vertical()
+            .id_salt(id_salt)
+            .auto_shrink([false, false])
+            .max_height(height)
+            .min_scrolled_height(height)
+            .show(ui, body)
+            .inner
+    })
 }
 
 /// One line of text in exactly `width` px, truncated
@@ -570,7 +589,10 @@ pub fn vscroll(id_salt: &'static str, max_height: f32) -> egui::ScrollArea {
 }
 
 pub fn vscroll_min(id_salt: &'static str, min_height: f32, max_height: f32) -> egui::ScrollArea {
-    vscroll(id_salt, max_height).min_scrolled_height(min_height)
+    // Never force a viewport taller than the max: on a
+    // small window that pushed Browser columns past the
+    // bottom edge (the page itself no longer scrolls).
+    vscroll(id_salt, max_height).min_scrolled_height(min_height.min(max_height))
 }
 
 /// Truncate to `keep` chars + '…' when longer than `limit`

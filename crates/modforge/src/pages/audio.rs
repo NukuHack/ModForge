@@ -196,7 +196,7 @@ impl App {
                 });
             });
             ui.separator();
-            detail_column_ui(ui, |ui| {
+            detail_column_ui(ui, "audio_detail_scroll", |ui| {
                 if self.kind_load_state(BrowserKind::Audio).is_loaded() {
                     let height = self.browser_list_height();
                     self.audio_detail(ui, height);

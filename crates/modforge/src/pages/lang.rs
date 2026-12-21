@@ -84,7 +84,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                detail_column_ui(ui, |ui| {
+                detail_column_ui(ui, "lang_detail_scroll", |ui| {
                     muted_label(ui, self.t("ui_select_entry"));
                 });
             });
@@ -167,7 +167,7 @@ impl App {
                 }
             });
             ui.separator();
-            detail_column_ui(ui, |ui| {
+            detail_column_ui(ui, "lang_detail_scroll", |ui| {
                 // take instead of cloning the row (related list and
                 // all) every frame; restored below
                 let selected = self.take_lang_selected();

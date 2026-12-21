@@ -171,7 +171,7 @@ impl App {
                 });
             });
             ui.separator();
-            detail_column_ui(ui, |ui| {
+            detail_column_ui(ui, "materials_detail_scroll", |ui| {
                 if self.kind_load_state(BrowserKind::Materials).is_loaded() {
                     self.material_detail(ui, list_height);
                 } else {
@@ -281,131 +281,127 @@ impl App {
             material_index = 0;
         }
 
-        egui::ScrollArea::vertical()
-            .id_salt("material_detail")
-            .auto_shrink([false, false])
-            .max_height(height)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let Some(material) = material_mut(&mut entry.collected.file, material_index) else {
-                    return;
-                };
-                ui.label(egui::RichText::new("Attributes").strong());
-                changed |= attr_rows(ui, &mut material.attrs);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut new_attr_name)
-                            .hint_text("new attribute")
-                            .desired_width(220.0),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut new_attr_value)
-                            .hint_text("value")
-                            .desired_width(220.0),
-                    );
-                    if ui.button("Add attribute").clicked()
-                        && modforge_core::util::is_xml_name(new_attr_name.trim())
-                    {
-                        material
-                            .set_attr(new_attr_name.trim(), std::mem::take(&mut new_attr_value));
-                        new_attr_name.clear();
-                        changed = true;
-                    }
-                });
-
-                for child in &mut material.children {
-                    match child {
-                        MaterialChild::Textures(textures) => {
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new("Textures").strong());
-                            for texture in &mut textures.textures {
-                                // Texture file is a clickable
-                                // relation to Browser Textures.
-                                let file = texture.file().unwrap_or("").to_owned();
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} —",
-                                            texture.map().unwrap_or("?")
-                                        ))
-                                        .color(ACCENT),
-                                    );
-                                    if !file.is_empty()
-                                        && ui
-                                            .link(&file)
-                                            .on_hover_text("Open in Browser Textures")
-                                            .clicked()
-                                    {
-                                        open_texture = Some(file.clone());
-                                    }
-                                });
-                                changed |= attr_rows(ui, &mut texture.attrs);
-                                if let Some(tex_mod) = &mut texture.tex_mod {
-                                    muted_small(ui, "TexMod");
-                                    changed |= attr_rows(ui, &mut tex_mod.attrs);
-                                }
-                            }
-                        }
-                        MaterialChild::PublicParams(attrs) => {
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new("PublicParams").strong());
-                            changed |= attr_rows(ui, attrs);
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut new_param_name)
-                                        .hint_text("new param")
-                                        .desired_width(220.0),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut new_param_value)
-                                        .hint_text("value")
-                                        .desired_width(220.0),
-                                );
-                                if ui.button("Add param").clicked()
-                                    && modforge_core::util::is_xml_name(new_param_name.trim())
-                                {
-                                    let name = new_param_name.trim().to_owned();
-                                    let value = std::mem::take(&mut new_param_value);
-                                    match attrs.iter_mut().find(|(n, _)| *n == name) {
-                                        Some(slot) => slot.1 = value,
-                                        None => attrs.push((name, value)),
-                                    }
-                                    new_param_name.clear();
-                                    changed = true;
-                                }
-                            });
-                        }
-                        MaterialChild::VertexDeform { attrs, children } => {
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new("VertexDeform").strong());
-                            changed |= attr_rows(ui, attrs);
-                            for node in children.iter() {
-                                muted_small(ui, node.summary());
-                            }
-                        }
-                        MaterialChild::SubMaterials(_) => {}
-                        MaterialChild::FeatureSlots(attrs)
-                        | MaterialChild::MaterialPropagationFlags(attrs) => {
-                            ui.add_space(8.0);
-                            changed |= attr_rows(ui, attrs);
-                        }
-                        MaterialChild::Decals(decals) => {
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new(format!("Decals ({})", decals.decals.len()))
-                                    .strong(),
-                            );
-                            for attrs in &mut decals.decals {
-                                changed |= attr_rows(ui, attrs);
-                            }
-                        }
-                        MaterialChild::Unknown(node) => {
-                            ui.add_space(8.0);
-                            muted_small(ui, format!("Preserved as-is: {}", node.summary()));
-                        }
-                    }
+        // Typed form flows in the detail pane scroll.
+        {
+            ui.set_width(ui.available_width());
+            let Some(material) = material_mut(&mut entry.collected.file, material_index) else {
+                return;
+            };
+            ui.label(egui::RichText::new("Attributes").strong());
+            changed |= attr_rows(ui, &mut material.attrs);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut new_attr_name)
+                        .hint_text("new attribute")
+                        .desired_width(220.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut new_attr_value)
+                        .hint_text("value")
+                        .desired_width(220.0),
+                );
+                if ui.button("Add attribute").clicked()
+                    && modforge_core::util::is_xml_name(new_attr_name.trim())
+                {
+                    material.set_attr(new_attr_name.trim(), std::mem::take(&mut new_attr_value));
+                    new_attr_name.clear();
+                    changed = true;
                 }
             });
+
+            for child in &mut material.children {
+                match child {
+                    MaterialChild::Textures(textures) => {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Textures").strong());
+                        for texture in &mut textures.textures {
+                            // Texture file is a clickable
+                            // relation to Browser Textures.
+                            let file = texture.file().unwrap_or("").to_owned();
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} —",
+                                        texture.map().unwrap_or("?")
+                                    ))
+                                    .color(ACCENT),
+                                );
+                                if !file.is_empty()
+                                    && ui
+                                        .link(&file)
+                                        .on_hover_text("Open in Browser Textures")
+                                        .clicked()
+                                {
+                                    open_texture = Some(file.clone());
+                                }
+                            });
+                            changed |= attr_rows(ui, &mut texture.attrs);
+                            if let Some(tex_mod) = &mut texture.tex_mod {
+                                muted_small(ui, "TexMod");
+                                changed |= attr_rows(ui, &mut tex_mod.attrs);
+                            }
+                        }
+                    }
+                    MaterialChild::PublicParams(attrs) => {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("PublicParams").strong());
+                        changed |= attr_rows(ui, attrs);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut new_param_name)
+                                    .hint_text("new param")
+                                    .desired_width(220.0),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut new_param_value)
+                                    .hint_text("value")
+                                    .desired_width(220.0),
+                            );
+                            if ui.button("Add param").clicked()
+                                && modforge_core::util::is_xml_name(new_param_name.trim())
+                            {
+                                let name = new_param_name.trim().to_owned();
+                                let value = std::mem::take(&mut new_param_value);
+                                match attrs.iter_mut().find(|(n, _)| *n == name) {
+                                    Some(slot) => slot.1 = value,
+                                    None => attrs.push((name, value)),
+                                }
+                                new_param_name.clear();
+                                changed = true;
+                            }
+                        });
+                    }
+                    MaterialChild::VertexDeform { attrs, children } => {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("VertexDeform").strong());
+                        changed |= attr_rows(ui, attrs);
+                        for node in children.iter() {
+                            muted_small(ui, node.summary());
+                        }
+                    }
+                    MaterialChild::SubMaterials(_) => {}
+                    MaterialChild::FeatureSlots(attrs)
+                    | MaterialChild::MaterialPropagationFlags(attrs) => {
+                        ui.add_space(8.0);
+                        changed |= attr_rows(ui, attrs);
+                    }
+                    MaterialChild::Decals(decals) => {
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!("Decals ({})", decals.decals.len()))
+                                .strong(),
+                        );
+                        for attrs in &mut decals.decals {
+                            changed |= attr_rows(ui, attrs);
+                        }
+                    }
+                    MaterialChild::Unknown(node) => {
+                        ui.add_space(8.0);
+                        muted_small(ui, format!("Preserved as-is: {}", node.summary()));
+                    }
+                }
+            }
+        }
 
         self.materials.material_index = material_index;
         self.materials.new_attr_name = new_attr_name;

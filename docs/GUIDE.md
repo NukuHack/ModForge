@@ -180,7 +180,9 @@ One sidebar entry for everything you browse and edit in place. The kind
 row at the top picks what you are looking at — **Files, Items, Storm,
 Localization, Textures, Audio, Materials, ADB, Scripts**. There is no
 view mode: each kind has **one list** (its own rows) and **one detail
-pane** for the selected row, stacked as sections:
+pane** for the selected row, stacked as sections. The Browser page
+itself never scrolls — header and controls stay put while the list
+and the detail pane scroll independently:
 
 - the **typed section**: the kind's own editor or preview — the items
   table with bundles and related rows, the audio player, the typed

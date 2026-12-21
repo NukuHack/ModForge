@@ -552,7 +552,7 @@ impl App {
                 });
             });
             ui.separator();
-            detail_column_ui(ui, |ui| {
+            detail_column_ui(ui, "adb_detail_scroll", |ui| {
                 if self.kind_load_state(BrowserKind::Adb).is_loaded() {
                     self.adb_detail(ui, list_height);
                 } else {
@@ -669,137 +669,127 @@ impl App {
             );
         }
 
-        egui::ScrollArea::vertical()
-            .id_salt("adb_detail")
-            .auto_shrink([false, false])
-            .max_height(height)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let db = &mut entry.collected.db;
-                ui.label(egui::RichText::new("AnimDB attributes").strong());
+        // Typed form flows in the detail pane scroll.
+        {
+            ui.set_width(ui.available_width());
+            let db = &mut entry.collected.db;
+            ui.label(egui::RichText::new("AnimDB attributes").strong());
+            let mut attrs = root_attrs(db);
+            if attr_rows(ui, &mut attrs) {
+                apply_root_attrs(db, attrs);
+                changed = true;
+            }
+            if let Some((name, value)) = add_attr_row(ui, &mut draft_name, &mut draft_value) {
                 let mut attrs = root_attrs(db);
-                if attr_rows(ui, &mut attrs) {
-                    apply_root_attrs(db, attrs);
-                    changed = true;
-                }
-                if let Some((name, value)) = add_attr_row(ui, &mut draft_name, &mut draft_value) {
-                    let mut attrs = root_attrs(db);
-                    attrs.push((name, value));
-                    apply_root_attrs(db, attrs);
-                    changed = true;
-                }
+                attrs.push((name, value));
+                apply_root_attrs(db, attrs);
+                changed = true;
+            }
 
-                for section in &mut db.sections {
-                    match section {
-                        modforge_core::adb::AnimDbSection::FragmentList(list) => {
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Fragment groups ({})",
-                                    list.groups.len()
-                                ))
+            for section in &mut db.sections {
+                match section {
+                    modforge_core::adb::AnimDbSection::FragmentList(list) => {
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!("Fragment groups ({})", list.groups.len()))
                                 .strong(),
-                            );
-                            for (gi, group) in list.groups.iter_mut().enumerate() {
-                                let fragments = group.fragments().count();
-                                egui::CollapsingHeader::new(format!(
-                                    "{} ({fragments} fragment(s))",
-                                    group.id
-                                ))
-                                .id_salt(("adb_group", gi, &group.id))
-                                .show(ui, |ui| {
-                                    let mut attrs = group.extra_attrs.clone();
-                                    if attr_rows(ui, &mut attrs) {
-                                        group.extra_attrs = attrs;
-                                        changed = true;
-                                    }
-                                    for (fi, child) in group.children.iter_mut().enumerate() {
-                                        match child {
-                                            FragmentGroupChild::Fragment(fragment) => {
-                                                let title = format!(
-                                                    "Fragment {fi}{}",
-                                                    fragment
-                                                        .tags
-                                                        .as_ref()
-                                                        .map_or_else(String::new, |t| {
-                                                            format!(" [{t}]")
-                                                        })
-                                                );
-                                                egui::CollapsingHeader::new(title)
-                                                    .id_salt(("adb_fragment", gi, fi))
-                                                    .show(ui, |ui| {
-                                                        changed |= fragment_ui(
-                                                            ui,
-                                                            fragment,
-                                                            &mut draft_name,
-                                                            &mut draft_value,
-                                                        );
-                                                    });
-                                            }
-                                            FragmentGroupChild::Unknown(node) => {
-                                                muted_small(
-                                                    ui,
-                                                    format!("Preserved as-is: {}", node.summary()),
-                                                );
-                                            }
+                        );
+                        for (gi, group) in list.groups.iter_mut().enumerate() {
+                            let fragments = group.fragments().count();
+                            egui::CollapsingHeader::new(format!(
+                                "{} ({fragments} fragment(s))",
+                                group.id
+                            ))
+                            .id_salt(("adb_group", gi, &group.id))
+                            .show(ui, |ui| {
+                                let mut attrs = group.extra_attrs.clone();
+                                if attr_rows(ui, &mut attrs) {
+                                    group.extra_attrs = attrs;
+                                    changed = true;
+                                }
+                                for (fi, child) in group.children.iter_mut().enumerate() {
+                                    match child {
+                                        FragmentGroupChild::Fragment(fragment) => {
+                                            let title = format!(
+                                                "Fragment {fi}{}",
+                                                fragment
+                                                    .tags
+                                                    .as_ref()
+                                                    .map_or_else(String::new, |t| {
+                                                        format!(" [{t}]")
+                                                    })
+                                            );
+                                            egui::CollapsingHeader::new(title)
+                                                .id_salt(("adb_fragment", gi, fi))
+                                                .show(ui, |ui| {
+                                                    changed |= fragment_ui(
+                                                        ui,
+                                                        fragment,
+                                                        &mut draft_name,
+                                                        &mut draft_value,
+                                                    );
+                                                });
+                                        }
+                                        FragmentGroupChild::Unknown(node) => {
+                                            muted_small(
+                                                ui,
+                                                format!("Preserved as-is: {}", node.summary()),
+                                            );
                                         }
                                     }
-                                });
-                            }
+                                }
+                            });
                         }
-                        modforge_core::adb::AnimDbSection::FragmentBlendList(list) => {
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Fragment blends ({})",
-                                    list.blends.len()
-                                ))
+                    }
+                    modforge_core::adb::AnimDbSection::FragmentBlendList(list) => {
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!("Fragment blends ({})", list.blends.len()))
                                 .strong(),
-                            );
-                            for (bi, blend) in list.blends.iter_mut().enumerate() {
-                                egui::CollapsingHeader::new(format!(
-                                    "{} → {} ({} variant(s))",
-                                    blend.from,
-                                    blend.to,
-                                    blend.variants.len()
-                                ))
-                                .id_salt(("adb_blend", bi, &blend.from, &blend.to))
-                                .show(ui, |ui| {
-                                    changed |=
-                                        blend_ui(ui, blend, &mut draft_name, &mut draft_value);
-                                });
-                            }
-                            for node in &list.extra_children {
-                                muted_small(ui, format!("Preserved as-is: {}", node.summary()));
-                            }
+                        );
+                        for (bi, blend) in list.blends.iter_mut().enumerate() {
+                            egui::CollapsingHeader::new(format!(
+                                "{} → {} ({} variant(s))",
+                                blend.from,
+                                blend.to,
+                                blend.variants.len()
+                            ))
+                            .id_salt(("adb_blend", bi, &blend.from, &blend.to))
+                            .show(ui, |ui| {
+                                changed |= blend_ui(ui, blend, &mut draft_name, &mut draft_value);
+                            });
                         }
-                        modforge_core::adb::AnimDbSection::SubAdbs(list) => {
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new(format!("SubADBs ({})", list.sub_dbs.len()))
-                                    .strong(),
-                            );
-                            for sub in &list.sub_dbs {
-                                muted_small(
-                                    ui,
-                                    format!(
-                                        "{} — {} fragment id(s){}",
-                                        sub.file.as_deref().unwrap_or("(no File)"),
-                                        sub.fragment_ids.len(),
-                                        sub.optional.as_ref().map_or_else(String::new, |o| {
-                                            format!(", optional={o}")
-                                        }),
-                                    ),
-                                );
-                            }
-                        }
-                        modforge_core::adb::AnimDbSection::Unknown(node) => {
-                            ui.add_space(8.0);
+                        for node in &list.extra_children {
                             muted_small(ui, format!("Preserved as-is: {}", node.summary()));
                         }
                     }
+                    modforge_core::adb::AnimDbSection::SubAdbs(list) => {
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!("SubADBs ({})", list.sub_dbs.len()))
+                                .strong(),
+                        );
+                        for sub in &list.sub_dbs {
+                            muted_small(
+                                ui,
+                                format!(
+                                    "{} — {} fragment id(s){}",
+                                    sub.file.as_deref().unwrap_or("(no File)"),
+                                    sub.fragment_ids.len(),
+                                    sub.optional.as_ref().map_or_else(String::new, |o| {
+                                        format!(", optional={o}")
+                                    }),
+                                ),
+                            );
+                        }
+                    }
+                    modforge_core::adb::AnimDbSection::Unknown(node) => {
+                        ui.add_space(8.0);
+                        muted_small(ui, format!("Preserved as-is: {}", node.summary()));
+                    }
                 }
-            });
+            }
+        }
 
         self.adb.new_attr_name = draft_name;
         self.adb.new_attr_value = draft_value;

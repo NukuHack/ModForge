@@ -258,7 +258,7 @@ impl App {
                 }
             });
             ui.separator();
-            detail_column_ui(ui, |ui| {
+            detail_column_ui(ui, "items_detail_scroll", |ui| {
                 self.item_detail(ui);
             });
         });
@@ -634,11 +634,10 @@ impl App {
         let mut jump_pos: Option<usize> = None;
         let mut jump_link: Option<AttrLink> = None;
         let mut show_in_files = false;
-        // One scroll area for actions + related + attributes, with its
-        // own id so it never shares scroll state with the items list,
-        // and auto_shrink off so the scrollbar stays at the right edge
-        // instead of jumping with the widest visible row.
-        vscroll_min("item_detail", 320.0, self.browser_list_height()).show(ui, |ui| {
+        // Actions + related + attributes flow in the detail
+        // pane's own scroll (detail_column_ui); no nested
+        // whole-detail scroll here.
+        {
             ui.group(|ui| {
                 section_label(ui, "Actions");
                 ui.horizontal_wrapped(|ui| {
@@ -677,9 +676,7 @@ impl App {
                     }
                     // Only rows that actually reference
                     // localization keys (STORM documents don't).
-                    if detail.has_lang_keys
-                        && ui.button(self.tr("ui_edit_lang")).clicked()
-                    {
+                    if detail.has_lang_keys && ui.button(self.tr("ui_edit_lang")).clicked() {
                         self.open_lang_editor_item(&item);
                     }
                     if ui.button(self.tr("ui_starting_inventory_toggle")).clicked() {
@@ -878,10 +875,9 @@ impl App {
                     }
                 });
             }
-        });
-        // Raw section below the typed scroll (not nested
-        // inside it: a nested scroll area clips to a
-        // sliver at the fold, as Materials/ADB avoid).
+        }
+        // Raw section below the typed section, same detail
+        // scroll.
         // Raw section: this row's containing file
         // opened at the row (highlighted), editable
         // under the shared dirty rules. The

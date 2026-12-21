@@ -317,7 +317,7 @@ impl App {
                 });
             });
             ui.separator();
-            detail_column_ui(ui, |ui| {
+            detail_column_ui(ui, "files_detail_scroll", |ui| {
                 if loaded {
                     self.file_detail(ui, list_height, target, kind, textures);
                 } else {
@@ -1302,14 +1302,9 @@ impl App {
                 muted_small(ui, format!("  {part}"));
             }
         }
-        egui::ScrollArea::vertical()
-            .id_salt(("file_detail", target.is_textures()))
-            .auto_shrink([false, false])
-            .max_height(height)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.file_detail_body(ui, target, entry);
-            });
+        // Raw body flows in the detail pane scroll.
+        ui.set_width(ui.available_width());
+        self.file_detail_body(ui, target, entry);
     }
 
     fn file_detail_body(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {

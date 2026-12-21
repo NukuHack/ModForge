@@ -5,8 +5,8 @@ use super::{
     kind_status_line, kind_warning_line, list_column, list_column_ui, list_selectable, list_width,
     load_prompt, loading_prompt, mod_folder, muted_label, muted_small, primary_button,
     search_field, truncate_ellipsis, vscroll_min, warning_line, App, BrowserKind, JobMsg, ListKey,
-    PageSource, PathBuf, ScriptsAfterLoad, ScriptsState, ScriptsTab, ACCENT, DANGER, MUTED,
-    SUCCESS, TEXT, WARNING,
+    PageSource, PathBuf, ScriptsAfterLoad, ScriptsTab, ACCENT, DANGER, MUTED, SUCCESS, TEXT,
+    WARNING,
 };
 use crate::app::ScriptsPayload;
 
@@ -240,7 +240,7 @@ impl App {
                 });
             });
             ui.separator();
-            detail_column_ui(ui, |ui| {
+            detail_column_ui(ui, "scripts_detail_scroll", |ui| {
                 if let Some(selected) = self.selected_index(BrowserKind::Scripts)
                     && let Some(script) = self.scripts.scripts.get(selected)
                 {
@@ -788,7 +788,6 @@ impl App {
                 )
             })
         });
-        let detail_offset = list_width(ui);
         // Entity note + count is the status line (same
         // position as every kind).
         // Take the list instead of cloning every entity per frame;
@@ -829,16 +828,15 @@ impl App {
             },
             &["entities"],
         );
-        let ScriptsState {
-            known_scripts: known,
-            entity_name,
-            entity_script,
-            entity_invisible,
-            new_entity_name,
-            new_entity_script,
-            ..
-        } = &mut self.scripts;
-        let known: &std::collections::HashSet<String> = known;
+        // Drafts + known set taken out so the detail pane
+        // (its own scroll) can also render the raw section
+        // with &mut self; restored after the columns.
+        let known = std::mem::take(&mut self.scripts.known_scripts);
+        let mut entity_name = std::mem::take(&mut self.scripts.entity_name);
+        let mut entity_script = std::mem::take(&mut self.scripts.entity_script);
+        let mut entity_invisible = self.scripts.entity_invisible;
+        let mut new_entity_name = std::mem::take(&mut self.scripts.new_entity_name);
+        let mut new_entity_script = std::mem::take(&mut self.scripts.new_entity_script);
         let mut visible = 0..0;
         let mut select: Option<usize> = None;
         let mut save = false;
@@ -887,8 +885,7 @@ impl App {
                 });
             });
             ui.separator();
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
+            detail_column_ui(ui, "entities_detail_scroll", |ui| {
                 if let Some(ent) = entity_selected.and_then(|i| entities.get(i)) {
                     ui.add(
                         egui::Label::new(
@@ -905,18 +902,18 @@ impl App {
                     .on_hover_text(&ent.inner);
                     pick_for_edit = entity_form(
                         ui,
-                        entity_name,
+                        &mut entity_name,
                         "",
-                        entity_script,
+                        &mut entity_script,
                         "Scripts/Entities/MyThing.lua (made-up is fine)",
                         !read_only,
                     );
-                    ui.checkbox(entity_invisible, "Invisible (editor helper)");
+                    ui.checkbox(&mut entity_invisible, "Invisible (editor helper)");
                     for (attr, value) in &ent.extra_attrs {
                         muted_small(ui, format!("{attr}=\"{value}\" (preserved)"));
                     }
                     warning_line(ui, "Edited save will drop/move", ent.lossy_warnings());
-                    let script = normalize_script_path(entity_script);
+                    let script = normalize_script_path(&entity_script);
                     match &script {
                         None => {
                             muted_label(ui, "No script — valid for area/volume-style entities.");
@@ -956,39 +953,34 @@ impl App {
                     ui.add_space(10.0);
                     ui.separator();
                 }
-                if read_only {
-                    return;
-                }
-                ui.label(egui::RichText::new("New entity").strong().color(TEXT));
-                let hint: std::borrow::Cow<'_, str> = if new_entity_name.trim().is_empty() {
-                    "Scripts/Entities/MyThing.lua".into()
-                } else {
-                    default_script_path(new_entity_name.trim()).into()
-                };
-                pick_for_new = entity_form(
-                    ui,
-                    new_entity_name,
-                    "MyThing",
-                    new_entity_script,
-                    &hint,
-                    true,
-                );
-                muted_small(
-                    ui,
-                    "Leave Script empty for the default path. The file does not \
+                if !read_only {
+                    ui.label(egui::RichText::new("New entity").strong().color(TEXT));
+                    let hint: std::borrow::Cow<'_, str> = if new_entity_name.trim().is_empty() {
+                        "Scripts/Entities/MyThing.lua".into()
+                    } else {
+                        default_script_path(new_entity_name.trim()).into()
+                    };
+                    pick_for_new = entity_form(
+                        ui,
+                        &mut new_entity_name,
+                        "MyThing",
+                        &mut new_entity_script,
+                        &hint,
+                        true,
+                    );
+                    muted_small(
+                        ui,
+                        "Leave Script empty for the default path. The file does not \
                          need to exist yet.",
-                );
-                if primary_button(ui, "Create .ent").clicked() {
-                    create = true;
+                    );
+                    if primary_button(ui, "Create .ent").clicked() {
+                        create = true;
+                    }
                 }
-            });
-        });
-        self.scripts.entities = entities;
-        if let Some((file, form_dirty)) = &raw_entity {
-            ui.horizontal_top(|ui| {
-                ui.add_space(detail_offset + 8.0);
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
+                // Raw section inside the detail scroll (it
+                // used to sit below the columns, forcing
+                // the whole page to scroll to reach it).
+                if let Some((file, form_dirty)) = &raw_entity {
                     let height = self.browser_list_height();
                     self.raw_section_ui(
                         ui,
@@ -1001,9 +993,16 @@ impl App {
                         },
                         file,
                     );
-                });
+                }
             });
-        }
+        });
+        self.scripts.entities = entities;
+        self.scripts.known_scripts = known;
+        self.scripts.entity_name = entity_name;
+        self.scripts.entity_script = entity_script;
+        self.scripts.entity_invisible = entity_invisible;
+        self.scripts.new_entity_name = new_entity_name;
+        self.scripts.new_entity_script = new_entity_script;
         self.note_list_visible("entities_list", visible);
         if select.is_none() {
             select = keyboard_idx;
