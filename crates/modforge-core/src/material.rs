@@ -23,7 +23,7 @@
 //! shapes seen in the vanilla `Materials/` examples this parser
 //! was built from, for the accepted-but-unused audit.
 
-use crate::xml::{attr_in, clean_node, XmlNode};
+use crate::xml::{attr_in, clean_node, has_declaration, XmlNode};
 
 /// One parsed `.mtl` document.
 #[derive(Debug, Clone, PartialEq)]
@@ -126,17 +126,6 @@ impl SubMaterials {
             _ => None,
         })
     }
-    /// Referenced material paths from `<MaterialRef>` slots.
-    #[must_use]
-    pub fn refs(&self) -> Vec<&str> {
-        self.entries
-            .iter()
-            .filter_map(|entry| match entry {
-                SubEntry::Ref(attrs) => attr_in(attrs, "Name"),
-                _ => None,
-            })
-            .collect()
-    }
 }
 
 impl MaterialFile {
@@ -151,11 +140,7 @@ impl MaterialFile {
     /// Parse `.mtl` text; see [`Self::parse`].
     #[must_use]
     pub fn parse_str(text: &str) -> Option<Self> {
-        let has_declaration = text
-            .trim_start_matches('\u{feff}')
-            .trim_start()
-            .starts_with("<?xml");
-        Self::from_root(&crate::xml::parse_str(text)?, has_declaration)
+        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
     }
 
     /// Build from an already-parsed XML root.
@@ -217,12 +202,6 @@ impl MaterialFile {
         self.materials()
             .flat_map(Material::textures)
             .filter_map(|texture| texture.file().filter(|file| !file.is_empty()))
-    }
-
-    /// The document as an XML tree.
-    #[must_use]
-    pub fn to_xml_node(&self) -> XmlNode {
-        material_to_node(&self.root)
     }
 
     /// Serialize in the vanilla layout (tab indentation,
@@ -385,78 +364,9 @@ fn texture_from_node(node: &XmlNode) -> Texture {
     }
 }
 
-fn node_with(tag: &str, attrs: &[(String, String)], children: Vec<XmlNode>) -> XmlNode {
-    let mut node = XmlNode::new(tag);
-    node.attrs = attrs.to_vec();
-    node.children = children;
-    node
-}
-
-fn material_to_node(material: &Material) -> XmlNode {
-    node_with(
-        "Material",
-        &material.attrs,
-        material.children.iter().map(child_to_node).collect(),
-    )
-}
-
-fn child_to_node(child: &MaterialChild) -> XmlNode {
-    match child {
-        MaterialChild::Textures(textures) => {
-            let mut children: Vec<XmlNode> =
-                textures.textures.iter().map(texture_to_node).collect();
-            children.extend(textures.extra_children.iter().cloned());
-            node_with("Textures", &textures.extra_attrs, children)
-        }
-        MaterialChild::SubMaterials(sub) => node_with(
-            "SubMaterials",
-            &sub.extra_attrs,
-            sub.entries
-                .iter()
-                .map(|entry| match entry {
-                    SubEntry::Material(material) => material_to_node(material),
-                    SubEntry::Ref(attrs) => node_with("MaterialRef", attrs, Vec::new()),
-                    SubEntry::Unknown(node) => node.clone(),
-                })
-                .collect(),
-        ),
-        MaterialChild::FeatureSlots(attrs) => node_with("FeatureSlots", attrs, Vec::new()),
-        MaterialChild::MaterialPropagationFlags(attrs) => {
-            node_with("MaterialPropagationFlags", attrs, Vec::new())
-        }
-        MaterialChild::Decals(decals) => {
-            let mut children: Vec<XmlNode> = decals
-                .decals
-                .iter()
-                .map(|attrs| node_with("Decal", attrs, Vec::new()))
-                .collect();
-            children.extend(decals.extra_children.iter().cloned());
-            node_with("Decals", &decals.extra_attrs, children)
-        }
-        MaterialChild::PublicParams(attrs) => node_with("PublicParams", attrs, Vec::new()),
-        MaterialChild::VertexDeform { attrs, children } => {
-            node_with("VertexDeform", attrs, children.clone())
-        }
-        MaterialChild::Unknown(node) => node.clone(),
-    }
-}
-
-fn texture_to_node(texture: &Texture) -> XmlNode {
-    let mut children = Vec::new();
-    if let Some(tex_mod) = &texture.tex_mod {
-        children.push(node_with(
-            "TexMod",
-            &tex_mod.attrs,
-            tex_mod.children.clone(),
-        ));
-    }
-    children.extend(texture.extra_children.iter().cloned());
-    node_with("Texture", &texture.attrs, children)
-}
-
-/// Direct typed rendering for `serialize` (no `to_xml_node`
-/// deep clone); mirrors `material_to_node`/`child_to_node`
-/// exactly, including extra-children-after-typed order.
+/// Direct typed rendering for `serialize` (no deep-cloned
+/// `XmlNode` tree), including extra-children-after-typed
+/// order.
 fn attrs_of(attrs: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
     attrs.iter().map(|(n, v)| (n.as_str(), v.as_str()))
 }

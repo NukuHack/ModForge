@@ -53,10 +53,6 @@ impl FormatProfile {
     pub const fn is_srgb(&self) -> bool {
         self.row().3
     }
-    #[must_use]
-    pub const fn target_name(&self) -> &'static str {
-        Self::target_label(self.target())
-    }
     /// Label for an actual encode target (the import path
     /// can fall back to RGBA8 for tiny textures, and the
     /// summary must name what was written, not the profile).

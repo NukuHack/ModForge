@@ -53,7 +53,7 @@ impl App {
             summary.commented_settings += usize::from(a.commented_key.is_some());
         }
         self.config_cache.summary = summary;
-        // Match CfgDocument::commented_keys exactly, including its
+        // Commented keys from the analysis pass, plus the
         // raw-line fallback for semicolon settings inside block
         // comments (analysis only parses those as plain settings).
         self.config_cache.commented = doc

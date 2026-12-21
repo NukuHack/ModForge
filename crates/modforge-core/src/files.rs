@@ -147,16 +147,6 @@ impl IndexedFile {
             || crate::util::contains_ignore_case(&self.inner, needle)
             || crate::util::contains_ignore_case(&self.source, needle)
     }
-
-    /// Type filter match: extension or kind, case-insensitive.
-    /// Comma-separated alternatives match any of them (`lua,ent`
-    /// for the Browser Scripts preset, `dds,dds.*` for split
-    /// textures); blank alternatives are ignored, so an all-blank
-    /// needle matches everything like the empty one.
-    #[must_use]
-    pub fn matches_type(&self, needle: &str) -> bool {
-        TypeFilter::parse(needle).matches(self)
-    }
 }
 
 /// Parsed type filter: comma-separated extension/kind
@@ -188,6 +178,10 @@ impl TypeFilter {
         self.alts.is_empty()
     }
 
+    /// Extension or kind match, case-insensitive; any
+    /// alternative matching is enough (`lua,ent`, `dds,dds.*`
+    /// for split textures), and an all-blank needle matches
+    /// everything like the empty one.
     #[must_use]
     pub fn matches(&self, file: &IndexedFile) -> bool {
         self.alts.is_empty()
@@ -489,12 +483,6 @@ pub fn split_dds_base_ref(inner: &str) -> Option<&str> {
     Some(&inner[..end - 1])
 }
 
-/// Owned [`split_dds_base_ref`].
-#[must_use]
-pub fn split_dds_base(inner: &str) -> Option<String> {
-    split_dds_base_ref(inner).map(str::to_owned)
-}
-
 /// Whether `inner` is a split-DDS set member (main or part).
 #[must_use]
 pub fn is_split_dds_member(inner: &str) -> bool {
@@ -540,17 +528,6 @@ pub fn clone_set(entries: &[IndexedFile], selected: &IndexedFile) -> Vec<Indexed
     }
     set.sort_by_key(|e| e.inner.len());
     set
-}
-
-/// Where cloning `inner` into a mod lands:
-/// `<mod>/Data/<inner>` (existing `data/` spelling kept,
-/// known inner segments canonicalized), path-safety checked.
-#[must_use]
-pub fn clone_target(mod_folder: &Path, inner: &str) -> Option<PathBuf> {
-    crate::pak::safe_join(
-        &crate::paths::existing_child_ci(mod_folder, "Data"),
-        &crate::paths::canonical_inner_path(inner),
-    )
 }
 
 /// Write `bytes` to `base/<inner>` preserving the inner path
@@ -619,10 +596,7 @@ impl GenericXml {
     pub fn parse_str(text: &str) -> Option<Self> {
         let root = crate::xml::parse_str(text)?;
         Some(GenericXml {
-            has_declaration: text
-                .trim_start_matches('\u{feff}')
-                .trim_start()
-                .starts_with("<?xml"),
+            has_declaration: crate::xml::has_declaration(text),
             root: crate::xml::clean_node(&root),
             lossy: crate::xml::lossy_warnings(text.as_bytes()),
         })
@@ -726,9 +700,17 @@ mod tests {
     fn clone_and_extract_preserve_paths_and_respect_overwrite() {
         let dir = fixture("clone");
         let mod_folder = dir.join("my_mod");
-        let target = clone_target(&mod_folder, "Libs/Tables/rpg/perk.xml").unwrap();
+        let target = crate::pak::safe_join(
+            &crate::paths::existing_child_ci(&mod_folder, "Data"),
+            &crate::paths::canonical_inner_path("Libs/Tables/rpg/perk.xml"),
+        )
+        .unwrap();
         assert_eq!(target, mod_folder.join("Data/Libs/Tables/rpg/perk.xml"));
-        assert!(clone_target(&mod_folder, "../escape.xml").is_none());
+        assert!(crate::pak::safe_join(
+            &crate::paths::existing_child_ci(&mod_folder, "Data"),
+            &crate::paths::canonical_inner_path("../escape.xml"),
+        )
+        .is_none());
         let data = mod_folder.join("Data");
         assert!(write_preserving(&data, "Libs/Tables/rpg/perk.xml", b"one", false).unwrap());
         assert_eq!(std::fs::read(&target).unwrap(), b"one");
@@ -788,27 +770,27 @@ mod tests {
     }
 
     #[test]
-    fn matches_type_accepts_comma_alternatives() {
+    fn type_filter_accepts_comma_alternatives() {
         let file = |inner: &str| IndexedFile::new(None, "loose".into(), inner.to_owned(), 1, None);
         // Browser generic-view presets.
-        assert!(file("Scripts/a.lua").matches_type("lua,ent"));
-        assert!(file("Entities/b.ent").matches_type("lua,ent"));
-        assert!(!file("Libs/c.xml").matches_type("lua,ent"));
-        assert!(file("Objects/tex.dds").matches_type("dds,dds.*"));
-        assert!(file("Objects/tex.dds.1").matches_type("dds,dds.*"));
-        assert!(file("Objects/tex.dds.a").matches_type("dds,dds.*"));
-        assert!(!file("Objects/tex.png").matches_type("dds,dds.*"));
+        assert!(TypeFilter::parse("lua,ent").matches(&file("Scripts/a.lua")));
+        assert!(TypeFilter::parse("lua,ent").matches(&file("Entities/b.ent")));
+        assert!(!TypeFilter::parse("lua,ent").matches(&file("Libs/c.xml")));
+        assert!(TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.dds")));
+        assert!(TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.dds.1")));
+        assert!(TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.dds.a")));
+        assert!(!TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.png")));
         // Not split parts: real extension/kind win (the old
         // ".dds." substring test claimed these as textures).
-        assert!(!file("Objects/tex.dds.bak").matches_type("dds,dds.*"));
+        assert!(!TypeFilter::parse("dds,dds.*").matches(&file("Objects/tex.dds.bak")));
         assert_eq!(file("Objects/tex.dds.bak").extension(), "bak");
         assert_eq!(file("Objects/tex.dds.1.png").extension(), "png");
         // Single needle, kind match, blanks, case: unchanged.
-        assert!(file("Libs/c.mtl").matches_type("xml"));
-        assert!(file("Dialog/d.ogg").matches_type("Audio"));
-        assert!(file("Libs/c.xml").matches_type(""));
-        assert!(file("Libs/c.xml").matches_type(" , "));
-        assert!(file("Scripts/a.lua").matches_type(" LUA , ent "));
+        assert!(TypeFilter::parse("xml").matches(&file("Libs/c.mtl")));
+        assert!(TypeFilter::parse("Audio").matches(&file("Dialog/d.ogg")));
+        assert!(TypeFilter::parse("").matches(&file("Libs/c.xml")));
+        assert!(TypeFilter::parse(" , ").matches(&file("Libs/c.xml")));
+        assert!(TypeFilter::parse(" LUA , ent ").matches(&file("Scripts/a.lua")));
     }
 
     /// Synthetic base-game-scale filter benchmark (1M rows):
@@ -854,7 +836,7 @@ mod tests {
                 hits = entries.iter().filter(|e| old_matches(e, needle)).count();
             }
             eprintln!(
-                "old matches_type {needle:?}: {:?}/scan, {hits} hits",
+                "old type filter {needle:?}: {:?}/scan, {hits} hits",
                 start.elapsed() / 5
             );
             let start = std::time::Instant::now();
@@ -864,7 +846,7 @@ mod tests {
                 hits = entries.iter().filter(|e| filter.matches(e)).count();
             }
             eprintln!(
-                "matches_type {needle:?}: {:?}/scan, {hits} hits",
+                "type filter {needle:?}: {:?}/scan, {hits} hits",
                 start.elapsed() / 5
             );
         }
@@ -953,19 +935,23 @@ mod tests {
             .unwrap();
         assert_eq!(clone_set(&index, readme).len(), 1);
         assert_eq!(
-            clone_target(&dir.join("my_mod"), "libs/ui/textures/icons/a.dds").unwrap(),
+            crate::pak::safe_join(
+                &crate::paths::existing_child_ci(&dir.join("my_mod"), "Data"),
+                &crate::paths::canonical_inner_path("libs/ui/textures/icons/a.dds"),
+            )
+            .unwrap(),
             dir.join("my_mod/Data/Libs/UI/Textures/Icons/a.dds")
         );
-        assert_eq!(split_dds_base("x.dds.12a").as_deref(), Some("x.dds"));
+        assert_eq!(split_dds_base_ref("x.dds.12a"), Some("x.dds"));
         assert_eq!(split_dds_base_ref("x.dds.a"), Some("x.dds"));
         assert_eq!(split_dds_base_ref("x.dds.1aa"), None);
         assert_eq!(split_dds_base_ref("x.ddsa"), None);
         assert_eq!(split_dds_base_ref("x.dds."), None);
         assert_eq!(split_dds_base_ref("a.dds.1/b.png"), None);
-        assert_eq!(split_dds_base("x.dds.bak"), None);
-        assert_eq!(split_dds_base("x.png"), None);
+        assert_eq!(split_dds_base_ref("x.dds.bak"), None);
+        assert_eq!(split_dds_base_ref("x.png"), None);
         // length-changing lowercase (İ) before .dds must not mis-slice
-        assert_eq!(split_dds_base("İx.DDS.1A").as_deref(), Some("İx.DDS"));
+        assert_eq!(split_dds_base_ref("İx.DDS.1A"), Some("İx.DDS"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

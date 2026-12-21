@@ -298,14 +298,6 @@ impl AnimDb {
         })
     }
 
-    /// Sub-ADB delegations across every `<SubADBs>` section.
-    pub fn sub_dbs(&self) -> impl Iterator<Item = &SubAdb> {
-        self.sections.iter().flat_map(|section| match section {
-            AnimDbSection::SubAdbs(list) => list.sub_dbs.iter(),
-            _ => [].iter(),
-        })
-    }
-
     /// All fragment blends across every `<FragmentBlendList>` section.
     pub fn blends(&self) -> impl Iterator<Item = &FragmentBlend> {
         self.sections.iter().flat_map(|section| match section {
@@ -355,17 +347,6 @@ impl AnimDb {
             .flat_map(names)
     }
 
-    /// The document as an XML tree.
-    #[must_use]
-    pub fn to_xml_node(&self) -> XmlNode {
-        let mut root = XmlNode::new("AnimDB");
-        push_attr(&mut root, "FragDef", self.frag_def.as_deref());
-        push_attr(&mut root, "TagDef", self.tag_def.as_deref());
-        root.attrs.extend(self.extra_attrs.iter().cloned());
-        root.children = self.sections.iter().map(section_to_node).collect();
-        root
-    }
-
     /// Serialize in the vanilla layout: `us-ascii` declaration, tab
     /// indentation, self-closing leaves. Semantic round-trip:
     /// `AnimDb::parse_str(&db.serialize()) == Some(db)`.
@@ -389,19 +370,6 @@ impl FragmentGroup {
             FragmentGroupChild::Fragment(fragment) => Some(fragment),
             FragmentGroupChild::Unknown(_) => None,
         })
-    }
-}
-
-impl BlendTiming {}
-
-impl Procedural {
-    /// A param's `value` by name.
-    #[must_use]
-    pub fn param(&self, name: &str) -> Option<&str> {
-        self.params
-            .iter()
-            .find(|p| p.name == name)
-            .and_then(|p| p.value.as_deref())
     }
 }
 
@@ -633,227 +601,10 @@ fn variant_from_node(node: &XmlNode) -> BlendVariant {
     }
 }
 
-fn push_attr(node: &mut XmlNode, name: &str, value: Option<&str>) {
-    if let Some(value) = value {
-        node.attrs.push((name.to_owned(), value.to_owned()));
-    }
-}
-
-fn node_with_attrs(
-    tag: &str,
-    known: &[(&str, Option<&str>)],
-    extra: &[(String, String)],
-    children: Vec<XmlNode>,
-) -> XmlNode {
-    let mut node = XmlNode::new(tag);
-    for (name, value) in known {
-        push_attr(&mut node, name, *value);
-    }
-    node.attrs.extend(extra.iter().cloned());
-    node.children = children;
-    node
-}
-
-fn section_to_node(section: &AnimDbSection) -> XmlNode {
-    match section {
-        AnimDbSection::FragmentList(list) => node_with_attrs(
-            "FragmentList",
-            &[],
-            &list.extra_attrs,
-            list.groups.iter().map(group_to_node).collect(),
-        ),
-        AnimDbSection::FragmentBlendList(list) => {
-            let mut children: Vec<XmlNode> = list.blends.iter().map(blend_to_node).collect();
-            children.extend(list.extra_children.iter().cloned());
-            node_with_attrs("FragmentBlendList", &[], &list.extra_attrs, children)
-        }
-        AnimDbSection::SubAdbs(list) => {
-            let mut children: Vec<XmlNode> = list
-                .sub_dbs
-                .iter()
-                .map(|sub| {
-                    let mut sub_children: Vec<XmlNode> = sub
-                        .fragment_ids
-                        .iter()
-                        .map(|name| {
-                            node_with_attrs(
-                                "FragmentID",
-                                &[("Name", Some(name.as_str()))],
-                                &[],
-                                Vec::new(),
-                            )
-                        })
-                        .collect();
-                    sub_children.extend(sub.extra_children.iter().cloned());
-                    node_with_attrs(
-                        "SubADB",
-                        &[
-                            ("File", sub.file.as_deref()),
-                            ("Optional", sub.optional.as_deref()),
-                        ],
-                        &sub.extra_attrs,
-                        sub_children,
-                    )
-                })
-                .collect();
-            children.extend(list.extra_children.iter().cloned());
-            node_with_attrs("SubADBs", &[], &list.extra_attrs, children)
-        }
-        AnimDbSection::Unknown(node) => node.clone(),
-    }
-}
-
-fn group_to_node(group: &FragmentGroup) -> XmlNode {
-    node_with_attrs(
-        &group.id,
-        &[],
-        &group.extra_attrs,
-        group
-            .children
-            .iter()
-            .map(|child| match child {
-                FragmentGroupChild::Fragment(fragment) => fragment_to_node(fragment),
-                FragmentGroupChild::Unknown(node) => node.clone(),
-            })
-            .collect(),
-    )
-}
-
-fn fragment_to_node(fragment: &Fragment) -> XmlNode {
-    node_with_attrs(
-        "Fragment",
-        &[
-            ("BlendOutDuration", fragment.blend_out_duration.as_deref()),
-            ("GUID", fragment.guid.as_deref()),
-            ("Tags", fragment.tags.as_deref()),
-            ("FragTags", fragment.frag_tags.as_deref()),
-            ("selectTime", fragment.select_time.as_deref()),
-            ("startTime", fragment.start_time.as_deref()),
-            ("enterTime", fragment.enter_time.as_deref()),
-        ],
-        &fragment.extra_attrs,
-        fragment.layers.iter().map(layer_to_node).collect(),
-    )
-}
-
-fn layer_to_node(layer: &Layer) -> XmlNode {
-    match layer {
-        Layer::Anim(layer) => node_with_attrs(
-            "AnimLayer",
-            &[],
-            &layer.extra_attrs,
-            layer
-                .entries
-                .iter()
-                .map(|entry| match entry {
-                    AnimEntry::Blend(blend) => blend_timing_to_node(blend),
-                    AnimEntry::Animation(animation) => animation_to_node(animation),
-                    AnimEntry::Unknown(node) => node.clone(),
-                })
-                .collect(),
-        ),
-        Layer::Proc(layer) => node_with_attrs(
-            "ProcLayer",
-            &[],
-            &layer.extra_attrs,
-            layer
-                .entries
-                .iter()
-                .map(|entry| match entry {
-                    ProcEntry::Blend(blend) => blend_timing_to_node(blend),
-                    ProcEntry::Procedural(procedural) => procedural_to_node(procedural),
-                    ProcEntry::Unknown(node) => node.clone(),
-                })
-                .collect(),
-        ),
-        Layer::Unknown(node) => node.clone(),
-    }
-}
-
-fn blend_timing_to_node(blend: &BlendTiming) -> XmlNode {
-    node_with_attrs(
-        "Blend",
-        &[
-            ("ExitTime", blend.exit_time.as_deref()),
-            ("StartTime", blend.start_time.as_deref()),
-            ("Duration", blend.duration.as_deref()),
-            ("terminal", blend.terminal.as_deref()),
-        ],
-        &blend.extra_attrs,
-        blend.children.clone(),
-    )
-}
-
-fn animation_to_node(animation: &Animation) -> XmlNode {
-    node_with_attrs(
-        "Animation",
-        &[
-            ("name", Some(animation.name.as_str())),
-            ("flags", animation.flags.as_deref()),
-        ],
-        &animation.extra_attrs,
-        animation.children.clone(),
-    )
-}
-
-fn procedural_to_node(procedural: &Procedural) -> XmlNode {
-    let mut children = Vec::new();
-    if procedural.has_params {
-        let mut params = XmlNode::new("ProceduralParams");
-        params.children = procedural.params.iter().map(param_to_node).collect();
-        children.push(params);
-    }
-    children.extend(procedural.extra_children.iter().cloned());
-    node_with_attrs(
-        "Procedural",
-        &[("type", Some(procedural.kind.as_str()))],
-        &procedural.extra_attrs,
-        children,
-    )
-}
-
-fn param_to_node(param: &ProceduralParam) -> XmlNode {
-    node_with_attrs(
-        &param.name,
-        &[("value", param.value.as_deref())],
-        &param.extra_attrs,
-        param.children.clone(),
-    )
-}
-
-fn blend_to_node(blend: &FragmentBlend) -> XmlNode {
-    let mut children: Vec<XmlNode> = blend.variants.iter().map(variant_to_node).collect();
-    children.extend(blend.extra_children.iter().cloned());
-    node_with_attrs(
-        "Blend",
-        &[
-            ("from", Some(blend.from.as_str())),
-            ("to", Some(blend.to.as_str())),
-        ],
-        &blend.extra_attrs,
-        children,
-    )
-}
-
-fn variant_to_node(variant: &BlendVariant) -> XmlNode {
-    let mut children: Vec<XmlNode> = variant.fragments.iter().map(fragment_to_node).collect();
-    children.extend(variant.extra_children.iter().cloned());
-    node_with_attrs(
-        "Variant",
-        &[
-            ("from", Some(variant.from.as_str())),
-            ("to", Some(variant.to.as_str())),
-            ("fromFrag", variant.from_frag.as_deref()),
-        ],
-        &variant.extra_attrs,
-        children,
-    )
-}
-
-/// Direct typed rendering for `serialize` (no `to_xml_node`
-/// deep clone — that was ~84% of serialize time at scale);
-/// mirrors the `*_to_node` builders exactly, including
-/// known-attrs-first and extra-children-after-typed order.
+/// Direct typed rendering for `serialize` (no deep-cloned
+/// `XmlNode` tree — that was ~84% of serialize time at
+/// scale), including known-attrs-first and
+/// extra-children-after-typed order.
 fn known_attrs<'a>(
     known: &'a [(&'a str, Option<&'a str>)],
     extra: &'a [(String, String)],
@@ -1867,7 +1618,14 @@ mod tests {
             panic!("expected procedural");
         };
         assert_eq!(procedural.kind, "ColliderMode");
-        assert_eq!(procedural.param("ColliderMode"), Some("Interactive"));
+        assert_eq!(
+            procedural
+                .params
+                .iter()
+                .find(|param| param.name == "ColliderMode")
+                .and_then(|param| param.value.as_deref()),
+            Some("Interactive")
+        );
 
         let blend = db.blends().next().unwrap();
         assert_eq!(

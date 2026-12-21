@@ -5,7 +5,7 @@
 //! round-trip, unknown shapes preserved and reported by
 //! `novel_shapes()` instead of failing the parse.
 
-use crate::xml::{attr_in, clean_node, XmlNode};
+use crate::xml::{clean_node, has_declaration, XmlNode};
 
 /// One element with verbatim attributes and preserved
 /// children. Was a struct identical to [`XmlNode`] with
@@ -24,7 +24,7 @@ pub(crate) fn serialize_root(root: &XmlNode, declaration: bool) -> String {
 }
 
 /// Serialize a typed root directly from its parts — no
-/// `to_xml_node()` deep clone of every section first.
+/// deep clone of every section first.
 pub(crate) fn serialize_parts(
     tag: &str,
     attrs: &[(String, String)],
@@ -48,12 +48,6 @@ pub(crate) fn serialize_parts(
     out
 }
 
-fn has_declaration(text: &str) -> bool {
-    text.trim_start_matches('\u{feff}')
-        .trim_start()
-        .starts_with("<?xml")
-}
-
 // ── Blend spaces ──────────────────────────────────────────────────────────
 
 /// `.bspace` (`<ParaGroup>`) or `.comb` (`<CombinedBlendSpace>`).
@@ -70,11 +64,8 @@ pub struct BlendSpace {
 impl BlendSpace {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::parse_str(&crate::xml::decode_bytes(bytes)?)
-    }
-    #[must_use]
-    pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
+        let text = crate::xml::decode_bytes(bytes)?;
+        Self::from_root(&crate::xml::parse_str(&text)?, has_declaration(&text))
     }
     #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
@@ -89,15 +80,6 @@ impl BlendSpace {
             extra_attrs: root.attrs.clone(),
             sections: root.children.iter().map(clean_node).collect(),
         })
-    }
-    /// Dimension params (the blend axes).
-    #[must_use]
-    pub fn dimensions(&self) -> Vec<&XmlNode> {
-        self.sections
-            .iter()
-            .filter(|s| s.tag == "Dimensions")
-            .flat_map(|s| s.children.iter())
-            .collect()
     }
     /// Example animation names (`.bspace`) or referenced blend
     /// spaces (`.comb`).
@@ -114,20 +96,6 @@ impl BlendSpace {
             }
         }
         out
-    }
-    #[must_use]
-    pub fn to_xml_node(&self) -> XmlNode {
-        XmlNode {
-            tag: if self.combined {
-                "CombinedBlendSpace"
-            } else {
-                "ParaGroup"
-            }
-            .to_owned(),
-            attrs: self.extra_attrs.clone(),
-            children: self.sections.clone(),
-            text: String::new(),
-        }
     }
     #[must_use]
     pub fn serialize(&self) -> String {
@@ -225,14 +193,6 @@ pub struct Prefab {
 
 impl Prefab {
     #[must_use]
-    pub fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::parse_str(&crate::xml::decode_bytes(bytes)?)
-    }
-    #[must_use]
-    pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
-    }
-    #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
         if root.tag != "Prefab" {
             return None;
@@ -243,10 +203,6 @@ impl Prefab {
             sections: root.children.iter().map(clean_node).collect(),
         })
     }
-    #[must_use]
-    pub fn id(&self) -> Option<&str> {
-        attr_in(&self.attrs, "Id")
-    }
     /// `<Object>` entries across `<Objects>` sections.
     #[must_use]
     pub fn objects(&self) -> Vec<&XmlNode> {
@@ -255,15 +211,6 @@ impl Prefab {
             .filter(|s| s.tag == "Objects")
             .flat_map(|s| s.children.iter())
             .collect()
-    }
-    #[must_use]
-    pub fn to_xml_node(&self) -> XmlNode {
-        XmlNode {
-            tag: "Prefab".to_owned(),
-            attrs: self.attrs.clone(),
-            children: self.sections.clone(),
-            text: String::new(),
-        }
     }
     #[must_use]
     pub fn serialize(&self) -> String {
@@ -396,15 +343,6 @@ impl CommandList {
         })
     }
     #[must_use]
-    pub fn to_xml_node(&self) -> XmlNode {
-        XmlNode {
-            tag: "Commands".to_owned(),
-            attrs: self.extra_attrs.clone(),
-            children: self.commands.clone(),
-            text: String::new(),
-        }
-    }
-    #[must_use]
     pub fn serialize(&self) -> String {
         if self.rootless {
             let mut out = String::new();
@@ -475,11 +413,6 @@ pub struct AnimJson {
 }
 
 impl AnimJson {
-    #[must_use]
-    pub fn parse(bytes: &[u8]) -> Option<Self> {
-        let value = crate::services::parse_json_lenient(bytes).ok()?;
-        Self::from_value(&value)
-    }
     #[must_use]
     pub fn from_value(value: &serde_json::Value) -> Option<Self> {
         let object = value.as_object()?;
@@ -575,31 +508,33 @@ mod tests {
 	</Blendable>
 </ParaGroup>
 "#;
-        let file = BlendSpace::parse_str(text).unwrap();
+        let file = BlendSpace::parse(text.as_bytes()).unwrap();
         assert!(!file.combined);
         assert_eq!(file.animation_names(), ["walk"]);
         assert!(file.novel_shapes().is_empty(), "{:?}", file.novel_shapes());
-        assert_eq!(BlendSpace::parse_str(&file.serialize()), Some(file));
+        assert_eq!(BlendSpace::parse(file.serialize().as_bytes()), Some(file));
 
-        let comb = BlendSpace::parse_str(
-            r#"<CombinedBlendSpace><Dimensions><Param name="MoveSpeed" /></Dimensions><BlendSpaces><BlendSpace AName="a.bspace" /></BlendSpaces></CombinedBlendSpace>"#,
+        let comb = BlendSpace::parse(
+            r#"<CombinedBlendSpace><Dimensions><Param name="MoveSpeed" /></Dimensions><BlendSpaces><BlendSpace AName="a.bspace" /></BlendSpaces></CombinedBlendSpace>"#.as_bytes(),
         )
         .unwrap();
         assert!(comb.combined);
         assert_eq!(comb.animation_names(), ["a.bspace"]);
-        assert!(BlendSpace::parse_str("<Nope />").is_none());
+        assert!(BlendSpace::parse(b"<Nope />").is_none());
     }
 
     #[test]
     fn prefab_and_commands_round_trip() {
-        let prefab = Prefab::parse_str(
+        let prefab_root = crate::xml::parse_str(
             r#"<Prefab Id="abc"><Objects><Object EntityClass="AnimalSpawner" Id="x" Name="s" Type="Entity"><Properties RespawnDays="1" /></Object></Objects></Prefab>"#,
         )
         .unwrap();
-        assert_eq!(prefab.id(), Some("abc"));
+        let prefab = Prefab::from_root(&prefab_root, false).unwrap();
+        assert_eq!(prefab.attrs, [("Id".to_owned(), "abc".to_owned())]);
         assert_eq!(prefab.objects().len(), 1);
         assert!(prefab.novel_shapes().is_empty());
-        assert_eq!(Prefab::parse_str(&prefab.serialize()), Some(prefab));
+        let reparsed = crate::xml::parse_str(&prefab.serialize()).unwrap();
+        assert_eq!(Prefab::from_root(&reparsed, false), Some(prefab));
 
         let commands = CommandList::parse_str(
             r#"<Commands><WaitUntilReady /><Wait seconds="5" /><Console command="goto x" /></Commands>"#,
@@ -615,19 +550,20 @@ mod tests {
 
     #[test]
     fn anim_json_shapes() {
-        let json = AnimJson::parse(
+        let parse =
+            |bytes: &[u8]| AnimJson::from_value(&crate::services::parse_json_lenient(bytes).ok()?);
+        let json = parse(
             br#"{"entries": [{"path": "a.dba", "condition": {"and": {"conditions": [{"inFolder": {"path": "a/"}}, {"nameContains": {"substring": "x"}}]}},},],}"#,
         )
         .unwrap();
         assert_eq!(json.entries.len(), 1);
         assert!(json.novel_shapes().is_empty(), "{:?}", json.novel_shapes());
-        let novel =
-            AnimJson::parse(br#"{"entries": [{"path": "a", "future": 1}], "extra": 2}"#).unwrap();
+        let novel = parse(br#"{"entries": [{"path": "a", "future": 1}], "extra": 2}"#).unwrap();
         assert_eq!(
             novel.novel_shapes(),
             ["entry key \"future\"", "top-level key \"extra\""]
         );
-        assert!(AnimJson::parse(br#"{"nope": []}"#).is_none());
+        assert!(parse(br#"{"nope": []}"#).is_none());
     }
 }
 
@@ -645,11 +581,8 @@ pub struct CharacterDefinition {
 impl CharacterDefinition {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::parse_str(&crate::xml::decode_bytes(bytes)?)
-    }
-    #[must_use]
-    pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
+        let text = crate::xml::decode_bytes(bytes)?;
+        Self::from_root(&crate::xml::parse_str(&text)?, has_declaration(&text))
     }
     #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
@@ -670,15 +603,6 @@ impl CharacterDefinition {
             .filter(|s| s.tag == "AttachmentList")
             .flat_map(|s| s.children.iter())
             .collect()
-    }
-    #[must_use]
-    pub fn to_xml_node(&self) -> XmlNode {
-        XmlNode {
-            tag: "CharacterDefinition".to_owned(),
-            attrs: self.extra_attrs.clone(),
-            children: self.sections.clone(),
-            text: String::new(),
-        }
     }
     #[must_use]
     pub fn serialize(&self) -> String {
@@ -715,25 +639,12 @@ pub struct GameXml {
 
 impl GameXml {
     #[must_use]
-    pub fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::parse_str(&crate::xml::decode_bytes(bytes)?)
-    }
-    #[must_use]
-    pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
-    }
-    #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
         known_game_xml(&root.tag)?;
         Some(GameXml {
             has_declaration,
             root: clean_node(root),
         })
-    }
-    /// Top-level sections.
-    #[must_use]
-    pub fn sections(&self) -> &[XmlNode] {
-        &self.root.children
     }
     /// Entry count: grandchildren across sections (rows), or
     /// sections when there are none.
@@ -967,14 +878,6 @@ pub struct SkaldDatabase {
 
 impl SkaldDatabase {
     #[must_use]
-    pub fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::parse_str(&crate::xml::decode_bytes(bytes)?)
-    }
-    #[must_use]
-    pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
-    }
-    #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
         if root.tag != "Database" {
             return None;
@@ -997,26 +900,6 @@ impl SkaldDatabase {
             entries: skald.children.iter().map(clean_node).collect(),
             extra_children,
         })
-    }
-    #[must_use]
-    pub fn name(&self) -> Option<&str> {
-        attr_in(&self.attrs, "Name")
-    }
-    #[must_use]
-    pub fn to_xml_node(&self) -> XmlNode {
-        let mut children = vec![XmlNode {
-            tag: "Skald".to_owned(),
-            attrs: self.skald_attrs.clone(),
-            children: self.entries.clone(),
-            text: String::new(),
-        }];
-        children.extend(self.extra_children.iter().cloned());
-        XmlNode {
-            tag: "Database".to_owned(),
-            attrs: self.attrs.clone(),
-            children,
-            text: String::new(),
-        }
     }
     #[must_use]
     pub fn serialize(&self) -> String {

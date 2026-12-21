@@ -2,7 +2,7 @@
 
 use crate::error::{Error, Result};
 use indexmap::IndexMap;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -1130,32 +1130,6 @@ impl CfgDocument {
         counts.into_iter().collect()
     }
     #[must_use]
-    pub fn commented_keys(&self) -> BTreeSet<String> {
-        // Same verdicts as analysis().commented_key, without
-        // building the whole per-line analysis Vec.
-        let mut keys = BTreeSet::new();
-        let mut in_block = false;
-        for line in &self.lines {
-            let CfgLine::Raw(text) = line else { continue };
-            let was_in_block = in_block;
-            let block_line = block_comment_step(text, &mut in_block);
-            let key = if was_in_block || block_line {
-                parse_setting(text.trim())
-                    .map(|(key, _)| key)
-                    .or_else(|| commented_setting(text).map(|(key, _)| key))
-            } else {
-                commented_setting(text).map(|(key, _)| key)
-            };
-            if let Some(key) = key {
-                let lower = crate::util::ascii_lowercase_cow(&key);
-                if !keys.contains(lower.as_ref()) {
-                    keys.insert(lower.into_owned());
-                }
-            }
-        }
-        keys
-    }
-    #[must_use]
     pub fn analysis(&self) -> Vec<CfgLineAnalysis> {
         let mut out: Vec<CfgLineAnalysis> = self
             .lines
@@ -1922,6 +1896,7 @@ pub fn parse_cvar_dump(text: &str) -> Vec<DumpedCvar> {
 #[cfg(test)]
 mod document_tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn parse_config_last_assignment_wins_at_its_position() {

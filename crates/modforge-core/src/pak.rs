@@ -94,13 +94,6 @@ fn normalized(name: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Entry count, or Err when the pak cannot be opened at all
-/// (callers that use the parallel mapper, which swallows open
-/// failures into an empty vec, use this to report the loss).
-pub fn entry_count(path: &Path) -> Result<usize> {
-    Ok(open_pak(path)?.len())
-}
-
 /// Read a single entry by inner path (case-insensitive, `\\`
 /// normalized). Exact-name lookup first, so opening one script
 /// out of Scripts.pak does not walk all 26k central-directory
@@ -179,20 +172,7 @@ pub fn hash_entry(path: &Path, inner: &str) -> Result<Option<(u64, u64)>> {
 }
 
 pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
-    read_entries_filtered_limited(path, keep, |_| None)
-}
-
-/// [`read_entries_filtered`] where `limit` caps how many bytes
-/// of each kept entry are decompressed (`None` = whole entry):
-/// a header check over every texture in a pak must not inflate
-/// every texture to read its first 148 bytes. One pak open for
-/// the whole filtered set, unlike per-entry prefix reads.
-pub fn read_entries_filtered_limited(
-    path: &Path,
-    keep: impl Fn(&str) -> bool,
-    limit: impl Fn(&str) -> Option<u64>,
-) -> Result<Vec<PakEntry>> {
-    let (entries, failures) = read_entries_filtered_partial(path, keep, limit)?;
+    let (entries, failures) = read_entries_filtered_partial(path, keep, |_| None)?;
     match failures.into_iter().next() {
         Some((_, detail)) => Err(Error::msg(detail)),
         None => Ok(entries),
@@ -202,12 +182,17 @@ pub fn read_entries_filtered_limited(
 /// `(entry name, detail)` for entries a partial read skipped.
 pub type EntryFailures = Vec<(String, String)>;
 
-/// [`read_entries_filtered_limited`] keeping the readable
-/// entries when some are corrupt/oversized: failures come
-/// back as `(entry name, detail)` instead of poisoning the
-/// whole pak. Browsing/validation callers use this so one
-/// bad entry cannot hide every other check; whole-pak
-/// readers (merge/export) keep the strict form above.
+/// Partial form keeping the readable entries when some are
+/// corrupt/oversized: failures come back as `(entry name,
+/// detail)` instead of poisoning the whole pak.
+/// Browsing/validation callers use this so one bad entry
+/// cannot hide every other check; whole-pak readers
+/// (merge/export) keep the strict form above. `limit` caps
+/// how many bytes of each kept entry are decompressed
+/// (`None` = whole entry): a header check over every
+/// texture in a pak must not inflate every texture to read
+/// its first 148 bytes. One pak open for the whole filtered
+/// set, unlike per-entry prefix reads.
 pub fn read_entries_filtered_partial(
     path: &Path,
     keep: impl Fn(&str) -> bool,

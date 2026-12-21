@@ -32,10 +32,6 @@ impl XmlNode {
         set_attr_in(&mut self.attrs, name, value.into());
     }
     #[must_use]
-    pub fn child(&self, tag: &str) -> Option<&XmlNode> {
-        self.children.iter().find(|c| c.tag == tag)
-    }
-    #[must_use]
     pub fn find_deep(&self, tag: &str) -> Option<&XmlNode> {
         if self.tag == tag {
             return Some(self);
@@ -592,6 +588,15 @@ pub(crate) fn clean_node(node: &XmlNode) -> XmlNode {
     }
 }
 
+/// Whether the text carries an `<?xml …?>` declaration
+/// (BOM/leading whitespace tolerated): typed serializers
+/// re-emit the declaration iff the source had one.
+pub(crate) fn has_declaration(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with("<?xml")
+}
+
 pub(crate) fn attr_in<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs
         .iter()
@@ -644,9 +649,9 @@ pub(crate) fn render_node_tab(node: &XmlNode, depth: usize, out: &mut String, mi
 /// formats) and 2-space (STORM/item) layouts, and by the
 /// typed serializers, which render their structs directly
 /// through [`Self::element`] instead of deep-cloning a whole
-/// `XmlNode` tree first (`to_xml_node` + render cloned every
-/// tag/attribute string: ~84% of `AnimDb::serialize` time on
-/// a synthetic 6.5k-fragment database).
+/// `XmlNode` tree first (that cloned every tag/attribute
+/// string: ~84% of `AnimDb::serialize` time on a synthetic
+/// 6.5k-fragment database).
 pub(crate) struct XmlWriter<'a> {
     out: &'a mut String,
     indent: &'static str,
@@ -766,7 +771,8 @@ mod tests {
     fn parse_and_render() {
         let doc = parse_str("<?xml version=\"1.0\"?><!DOCTYPE storm SYSTEM \"storm.dtd\"><a x=\"1&amp;2\"><b>hi &lt;there&gt;</b><c/></a>").unwrap();
         assert_eq!(doc.attr("x"), Some("1&2"));
-        assert_eq!(doc.child("b").unwrap().text, "hi <there>");
+        assert_eq!(doc.children[0].tag, "b");
+        assert_eq!(doc.children[0].text, "hi <there>");
         let out = doc.render(0);
         assert!(out.contains("<c />"), "{out}");
         assert!(parse_str("<a><b></a>").is_none());
