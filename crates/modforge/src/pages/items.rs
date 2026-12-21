@@ -953,7 +953,7 @@ impl App {
             let source = super::PageSource::from_mod_index(self.item_source());
             self.show_in_files(&inner, source);
         } else if let Some(link) = jump_link {
-            self.open_relation(&link);
+            self.goto_relation(&link);
         } else if let Some(pos) = jump_pos
             && let Some((source, target)) = self.pool_item_with_source(pos)
         {

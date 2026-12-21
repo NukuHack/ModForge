@@ -431,7 +431,7 @@ impl App {
         self.materials.new_param_name = new_param_name;
         self.materials.new_param_value = new_param_value;
         if let Some(file) = open_texture {
-            self.open_relation(&super::AttrLink::Texture(file));
+            self.goto_relation(&super::AttrLink::Texture(file));
         }
         if changed {
             if let Some(entry) = self.materials.entries.get_mut(selected) {

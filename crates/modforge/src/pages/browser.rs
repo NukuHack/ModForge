@@ -273,7 +273,7 @@ impl App {
     /// Clickable relation → goto target. Origin is the item
     /// source the relation was clicked from; relations never
     /// load (`LoadPolicy::Never`).
-    pub(crate) fn open_relation(&mut self, link: &super::AttrLink) {
+    pub(crate) fn goto_relation(&mut self, link: &super::AttrLink) {
         use super::AttrLink;
         let origin = super::PageSource::from_mod_index(self.item_source());
         let (kind, identity) = match link {

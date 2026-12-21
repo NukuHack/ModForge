@@ -850,7 +850,7 @@ impl App {
                 });
             });
             if let Some(name) = open_anim {
-                self.open_relation(&super::AttrLink::File(name));
+                self.goto_relation(&super::AttrLink::File(name));
             }
         }
         if changed {

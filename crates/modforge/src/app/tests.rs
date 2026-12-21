@@ -244,7 +244,7 @@ mod smoke_tests {
 
     #[test]
     fn dirty_raw_xml_clones_only_for_its_own_entry() {
-        // The Generic detail is shared across kinds: dirty
+        // The raw detail is shared across kinds: dirty
         // edits for file A must clone/extract as A's edited
         // text, but file B clones as B's raw bytes — never
         // A's XML under B's inner path.
@@ -1531,7 +1531,7 @@ mod smoke_tests {
             ),
             (AttrLink::Adb("idle.adb".to_owned()), BrowserKind::Adb),
         ] {
-            app.open_relation(&link);
+            app.goto_relation(&link);
             assert_eq!(app.browser.kind, kind, "{link:?}");
             assert_eq!(app.page, Page::Browser);
             assert_unloaded(&app);
@@ -1680,7 +1680,7 @@ mod smoke_tests {
         // nothing; deliberate load landing selects the row.
         let mut app = test_app();
         app.page = Page::Browser;
-        app.open_relation(&crate::pages::AttrLink::Audio("Music/b.ogg".to_owned()));
+        app.goto_relation(&crate::pages::AttrLink::Audio("Music/b.ogg".to_owned()));
         assert_eq!(app.browser.kind, BrowserKind::Audio);
         assert!(app.browser.pending_selection.is_some(), "pending waits");
         assert_eq!(app.selected_index(BrowserKind::Audio), None);
@@ -1702,14 +1702,14 @@ mod smoke_tests {
             forge.game_data_loaded = true;
         }
         app.set_item_source(Some(0));
-        app.open_relation(&crate::pages::AttrLink::Item("base_perk".to_owned()));
+        app.goto_relation(&crate::pages::AttrLink::Item("base_perk".to_owned()));
         assert_eq!(
             app.selected_item().map(|i| i.id.as_str()),
             Some("base_perk"),
             "base-game fallback row selected"
         );
         assert_eq!(app.item_source(), None, "source moves with the row");
-        app.open_relation(&crate::pages::AttrLink::Item("no_such_item".to_owned()));
+        app.goto_relation(&crate::pages::AttrLink::Item("no_such_item".to_owned()));
         assert!(
             app.toasts
                 .iter()
@@ -1736,7 +1736,7 @@ mod smoke_tests {
                 .or_default()
                 .insert("nm_sword".to_owned(), "Sword".to_owned());
         }
-        app.open_relation(&crate::pages::AttrLink::Localization("nm_sword".to_owned()));
+        app.goto_relation(&crate::pages::AttrLink::Localization("nm_sword".to_owned()));
         assert_eq!(app.browser.kind, BrowserKind::Localization);
         assert_eq!(
             app.lang_selected()

@@ -1094,7 +1094,7 @@ pub fn loading_label(ui: &mut egui::Ui, text: &str) {
     });
 }
 
-pub fn load_button(ui: &mut egui::Ui, text: &str) -> bool {
+fn load_button(ui: &mut egui::Ui, text: &str) -> bool {
     let mut clicked = false;
     ui.vertical_centered(|ui| {
         ui.add_space(24.0);
