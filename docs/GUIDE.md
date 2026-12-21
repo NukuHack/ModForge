@@ -204,6 +204,21 @@ Localization, Textures, Audio, Materials, ADB, Scripts** — and the big
 | ADB | typed `.adb` editor | `adb` |
 | Scripts | Lua + Entities (.ent) editor | `lua,ent` |
 
+Every kind's detail also carries a collapsible **Raw file** section
+(collapsed by default, remembered per kind): the selected file as a
+plain file — XML tree editor, text, hex paging, clone/extract, save /
+save-as, copy path — under the typed editor, without leaving the
+kind's list, search or selection. Expanding it loads the file in the
+background; a Lua script's raw section is hex only (the editor above
+is its text view), Textures lists its split-DDS parts above the hex,
+and Items/Storm/Localization show the row's containing file
+read-only for now. The Files detail shows a typed preview first
+(DDS image, audio player, material/ADB/XML summary) with
+**Open in … editor** for real typed editing. Unsaved typed edits and
+unsaved raw edits for the same file guard each other: clone/extract
+disable while typed edits are unsaved, and neither side's Save
+overwrites the other's unsaved work.
+
 Every kind shares the same scaffold by default: header row (title,
 **Load all kinds**), one-line note, kind/toggle row, fixed-height
 controls row, one always-allocated status line under it (source/count,

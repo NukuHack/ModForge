@@ -338,64 +338,250 @@ impl App {
                 .as_deref()
                 .is_some_and(|l| entry.location_eq(l))
         {
-            // Detail slot holds another kind's Generic file;
+            // Detail slot holds another kind's raw file;
             // selecting in this list reloads it (open_file).
             muted_label(ui, "Select a file to preview it.");
             return;
         }
-        if self.files_state(target).detail.is_none()
-            && !self
-                .files_state(target)
-                .detail_pending
-                .as_deref()
-                .is_some_and(|l| entry.location_eq(l))
-        {
-            // Detail was invalidated by an edit/save elsewhere:
-            // re-read so the preview shows the edited version.
-            self.spawn_file_detail(target, entry.clone());
-        }
+        // Detail was invalidated by an edit/save elsewhere:
+        // re-read so the preview shows the edited version.
+        // (A dirty detail is never invalidated, so this
+        // cannot discard edits.)
+        let _ = self.ensure_file_detail(target, &entry, false);
         self.file_detail_entry(ui, height, target, textures, &entry);
     }
 
-    /// Generic detail for a kind entry (Materials/ADB/Audio/
-    /// Scripts): same list on the left, only this right side
-    /// changes with the Specific/Generic toggle. Detail loads
-    /// on a worker like `open_file`; dirty Generic edits are
-    /// never silently replaced by a new selection.
+    /// Generic detail for a kind entry (the old Generic
+    /// view, kept until the toggle is deleted): header,
+    /// actions and raw body for the selected file.
     pub(super) fn generic_detail_ui(
         &mut self,
         ui: &mut egui::Ui,
         height: f32,
         entry: &IndexedFile,
     ) {
-        if !self
-            .files_state(FilesTarget::Shared)
-            .detail_entry
-            .as_ref()
-            .is_some_and(|d| d.same_location(entry))
-            && !self
-                .files_state(FilesTarget::Shared)
-                .detail_pending
-                .as_deref()
-                .is_some_and(|l| entry.location_eq(l))
-        {
-            if self.files.dirty() {
-                muted_label(
-                    ui,
-                    "Unsaved Generic edits for another file — save or discard them first.",
-                );
-                if ui.button("Discard Generic edits").clicked() {
-                    self.files.detail = None;
-                    self.files.detail_entry = None;
-                }
-                return;
-            }
-            self.spawn_file_detail(FilesTarget::Shared, entry.clone());
-        }
         self.file_detail_entry(ui, height, FilesTarget::Shared, false, entry);
     }
 
-    fn spawn_file_detail(&mut self, target: FilesTarget, entry: IndexedFile) {
+    /// Raw-file section for a kind detail: file actions,
+    /// then a collapsible raw body (XML tree / text / hex)
+    /// remembered per kind and collapsed by default.
+    /// Expanding is the deliberate trigger that loads the
+    /// detail on a worker (placeholder meanwhile); a
+    /// collapsed section loads nothing. Dirty raw edits
+    /// are never silently replaced by a new selection.
+    /// `typed_dirty` is the kind editor's unsaved state
+    /// for this same file: clone/extract would copy the
+    /// saved file, not those edits, so they disable with
+    /// the reason instead of copying stale content.
+    pub(super) fn raw_section_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        section: RawSection,
+        entry: &IndexedFile,
+    ) {
+        let RawSection {
+            kind,
+            height,
+            hex_only,
+            actions,
+            typed_dirty,
+        } = section;
+        if actions != RawActions::None {
+            let action = self.file_actions_ui(ui, FilesTarget::Shared, entry, actions, typed_dirty);
+            self.handle_file_action(ui, FilesTarget::Shared, entry, action.as_ref());
+        }
+        let expanded = self.raw_header_ui(ui, kind, self.raw_dirty_for(entry));
+        if typed_dirty {
+            ui.label(
+                egui::RichText::new(
+                    "Unsaved typed edits above — the raw section shows the saved file; \
+                     save the typed edits first.",
+                )
+                .color(WARNING)
+                .size(12.0),
+            );
+        }
+        if self.raw_dirty_for(entry) {
+            ui.label(
+                egui::RichText::new(
+                    "Unsaved raw edits — the typed section above still shows the saved \
+                     version; save the raw edits first.",
+                )
+                .color(WARNING)
+                .size(12.0),
+            );
+        }
+        if !expanded {
+            return;
+        }
+        if self.ensure_file_detail(FilesTarget::Shared, entry, hex_only) {
+            self.raw_body_ui(ui, height, FilesTarget::Shared, entry, None);
+        } else {
+            muted_label(
+                ui,
+                "Unsaved raw edits for another file — save or discard them first.",
+            );
+            if ui.button("Discard raw edits").clicked() {
+                self.files.detail = None;
+                self.files.detail_entry = None;
+            }
+        }
+    }
+
+    /// Raw section for a row kind (Items/Storm/
+    /// Localization): the row's containing file, read-only
+    /// with a note until the row-anchor work lands. No
+    /// jump to a Files list — the row list, search and
+    /// selection stay exactly where they were.
+    pub(super) fn row_raw_section_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        kind: BrowserKind,
+        containing: &str,
+        note: &str,
+    ) {
+        if self.raw_header_ui(ui, kind, false) {
+            muted_small(ui, format!("Containing file: {containing}"));
+            muted_small(ui, note.to_owned());
+        }
+    }
+
+    /// Collapsible "Raw file" header, expansion remembered
+    /// per kind (`KindState::raw_expanded`, collapsed by
+    /// default). Returns whether the body should render.
+    fn raw_header_ui(&mut self, ui: &mut egui::Ui, kind: BrowserKind, dirty: bool) -> bool {
+        ui.add_space(6.0);
+        let expanded = self.browser.kinds[kind].raw_expanded;
+        let label = self.t("ui_browser_raw_file");
+        ui.horizontal(|ui| {
+            if ui
+                .button(if expanded { "-" } else { "+" })
+                .on_hover_text(if expanded {
+                    "Collapse raw file"
+                } else {
+                    "Expand raw file"
+                })
+                .clicked()
+            {
+                self.browser.kinds[kind].raw_expanded = !expanded;
+            }
+            ui.label(egui::RichText::new(label).strong().color(ACCENT));
+            if dirty {
+                ui.label(egui::RichText::new("●").color(WARNING).size(11.0))
+                    .on_hover_text("Unsaved raw edits");
+            }
+        });
+        self.browser.kinds[kind].raw_expanded
+    }
+
+    /// Unsaved raw XML edits belong to this file.
+    pub(super) fn raw_dirty_for(&self, entry: &IndexedFile) -> bool {
+        self.files.dirty()
+            && self
+                .files
+                .detail_entry
+                .as_ref()
+                .is_some_and(|d| d.same_location(entry))
+    }
+
+    /// Unsaved raw edits belong to a file of this kind
+    /// (unload guard: freeing the kind must not strand
+    /// them in the shared detail slot).
+    pub(super) fn raw_dirty_for_kind(&self, kind: BrowserKind) -> bool {
+        if !self.files.dirty() {
+            return false;
+        }
+        let Some(detail) = &self.files.detail_entry else {
+            return false;
+        };
+        let inner = &detail.inner;
+        match kind {
+            BrowserKind::Materials => modforge_core::util::ends_with_ignore_case(inner, ".mtl"),
+            BrowserKind::Adb => modforge_core::util::ends_with_ignore_case(inner, ".adb"),
+            BrowserKind::Scripts => modforge_core::util::ends_with_ignore_case(inner, ".ent"),
+            _ => false,
+        }
+    }
+
+    /// Unsaved typed-editor edits (Materials/ADB entry, or
+    /// the Scripts entity form) belong to this file: a raw
+    /// save would be overwritten by the typed save (or
+    /// overwrite it), so raw save refuses until one side
+    /// is saved/discarded.
+    fn typed_dirty_for(&self, entry: &IndexedFile) -> bool {
+        let same = |inner: &str, loose: &Option<PathBuf>, pak: &Option<PathBuf>| {
+            modforge_core::util::eq_ignore_case(inner, &entry.inner)
+                && loose == &entry.loose
+                && pak.as_deref() == entry.pak.as_deref().map(|v| &**v)
+        };
+        self.materials
+            .entries
+            .iter()
+            .any(|e| e.dirty() && same(&e.collected.inner, &e.collected.loose, &e.collected.pak))
+            || self.adb.entries.iter().any(|e| {
+                e.dirty() && same(&e.collected.inner, &e.collected.loose, &e.collected.pak)
+            })
+            || self.scripts_entity_form_dirty(entry)
+    }
+
+    fn scripts_entity_form_dirty(&self, entry: &IndexedFile) -> bool {
+        let Some(ent) = self
+            .entity_index()
+            .and_then(|i| self.scripts.entities.get(i))
+        else {
+            return false;
+        };
+        if !modforge_core::util::eq_ignore_case(&ent.inner, &entry.inner) {
+            return false;
+        }
+        let script = modforge_core::entities::normalize_script_path(&self.scripts.entity_script);
+        self.scripts.entity_name.trim() != ent.name
+            || script != ent.script
+            || self.scripts.entity_invisible != ent.invisible
+    }
+
+    /// Make sure the detail slot holds (or is loading)
+    /// this entry in the wanted form. False only when
+    /// dirty raw edits for another file block replacing
+    /// the slot — those are never silently discarded.
+    fn ensure_file_detail(
+        &mut self,
+        target: FilesTarget,
+        entry: &IndexedFile,
+        hex_only: bool,
+    ) -> bool {
+        let state = self.files_state(target);
+        let is_entry = state
+            .detail_entry
+            .as_ref()
+            .is_some_and(|d| d.same_location(entry));
+        if is_entry
+            && state
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.hex_only == hex_only)
+        {
+            return true;
+        }
+        if state
+            .detail_pending
+            .as_deref()
+            .is_some_and(|l| entry.location_eq(l))
+        {
+            // A load for this entry is already running; if
+            // it lands in the other form (hex vs normal),
+            // the next frame respawns the wanted one.
+            return true;
+        }
+        if state.dirty() {
+            return false;
+        }
+        self.spawn_file_detail(target, entry.clone(), hex_only);
+        true
+    }
+
+    fn spawn_file_detail(&mut self, target: FilesTarget, entry: IndexedFile, hex_only: bool) {
         let state = self.files_state_mut(target);
         state.drafts.clear();
         state.detail = None;
@@ -405,7 +591,7 @@ impl App {
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
-            let detail = build_file_detail(&entry);
+            let detail = build_file_detail(&entry, hex_only);
             let _ = tx.send(JobMsg::FileDetailLoaded(target, location, Box::new(detail)));
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
@@ -413,6 +599,11 @@ impl App {
         });
     }
 
+    /// Files/Textures detail: header, typed preview
+    /// (Files) or DDS preview (Textures), file actions,
+    /// then the collapsible raw section. One detail pane,
+    /// no mode: expanding Raw never touches the list,
+    /// search or selection.
     fn file_detail_entry(
         &mut self,
         ui: &mut egui::Ui,
@@ -442,23 +633,154 @@ impl App {
                 warning_line(ui, "Edited save will drop/move", &xml.lossy);
             }
         }
-
-        // Browser Textures kind: decoded DDS preview (split
-        // set assembled) above the generic actions, so clone/
-        // extract/hex below still work on the raw parts.
-        if textures && modforge_core::files::split_dds_base(&entry.inner).is_some() {
-            self.texture_preview_ui(ui, entry);
+        let is_dds = modforge_core::files::split_dds_base(&entry.inner).is_some();
+        if textures && is_dds {
+            self.texture_preview_ui(ui, target, entry);
+        } else if self.browser.kind == BrowserKind::Files {
+            self.typed_preview_ui(ui, target, entry);
         }
+        let action = self.file_actions_ui(ui, target, entry, RawActions::Full, false);
+        self.handle_file_action(ui, target, entry, action.as_ref());
+        let kind = self.browser.kind;
+        let raw_dirty = self.files_state(target).dirty()
+            && self
+                .files_state(target)
+                .detail_entry
+                .as_ref()
+                .is_some_and(|d| d.same_location(entry));
+        // The old Generic view is this same detail with
+        // the raw body already open (until the toggle is
+        // deleted); every other detail collapses it.
+        if self.browser.view == crate::app::BrowserView::Generic
+            || self.raw_header_ui(ui, kind, raw_dirty)
+        {
+            if self.ensure_file_detail(target, entry, false) {
+                // Split DDS: list the set parts above the
+                // hex of the selected part; clone/extract
+                // still carry the whole set.
+                let parts: Option<Vec<String>> = is_dds.then(|| {
+                    clone_set(&self.files_state(target).entries, entry)
+                        .iter()
+                        .map(|part| {
+                            format!(
+                                "{} · {}",
+                                part.inner,
+                                modforge_core::util::human_bytes(part.size)
+                            )
+                        })
+                        .collect()
+                });
+                self.raw_body_ui(ui, height, target, entry, parts.as_deref());
+            } else {
+                muted_label(
+                    ui,
+                    "Unsaved raw edits for another file — save or discard them first.",
+                );
+            }
+        }
+    }
 
-        // Actions row: save/copy for XML, clone/extract for all.
+    /// Typed preview in the Files detail: what the file
+    /// is, without leaving Files. Real typed editing
+    /// stays in the kind editor (Open in … editor above)
+    /// — one editor owner per kind, no second dirty path.
+    /// Summaries derive from the loaded detail each frame,
+    /// so raw XML edits update them live.
+    fn typed_preview_ui(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
+        let Some(kind) = super::browser::specific_kind_for(&entry.inner) else {
+            return;
+        };
+        match kind {
+            BrowserKind::Textures
+                if modforge_core::files::split_dds_base(&entry.inner).is_some() =>
+            {
+                self.texture_preview_ui(ui, target, entry);
+            }
+            BrowserKind::Audio if modforge_core::audio::is_playable_audio(&entry.inner) => {
+                let audio = modforge_core::audio::CollectedAudio {
+                    inner: entry.inner.clone(),
+                    source: entry.source.to_string(),
+                    pak: entry.pak.as_deref().cloned(),
+                    loose: entry.loose.clone(),
+                    size: entry.size,
+                };
+                self.audio_player_bar(ui, &audio);
+            }
+            BrowserKind::Audio => {
+                muted_small(
+                    ui,
+                    "Audio bank/container — the player decodes .ogg/.wav only; \
+                     clone/extract below still work.",
+                );
+            }
+            BrowserKind::Scripts
+                if modforge_core::util::ends_with_ignore_case(&entry.inner, ".lua") =>
+            {
+                muted_small(
+                    ui,
+                    "Lua script — Open in Scripts editor to edit it; the raw text is below.",
+                );
+            }
+            _ => {
+                // XML kinds: summary of the parsed document
+                // (root, key attributes, child shape), or
+                // the loading state while the worker reads.
+                let detail = self.files_state(target).detail.as_ref();
+                match detail.and_then(|d| d.xml.as_ref()) {
+                    Some(xml) => {
+                        for line in xml_summary_lines(kind, &xml.root) {
+                            muted_small(ui, line);
+                        }
+                    }
+                    None if detail.is_none() => {
+                        muted_small(ui, "Loading preview…");
+                    }
+                    None => {
+                        muted_small(
+                            ui,
+                            format!(
+                                "{} file — Open in {} editor for the typed view.",
+                                entry.kind(),
+                                self.t(kind.title_key())
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// File action row: save/copy for XML, Open in …
+    /// editor (never a jump to the kind already shown),
+    /// copy path, clone/extract. Clone/extract disable
+    /// while typed edits for this file are unsaved —
+    /// they would copy the saved file, not the edits.
+    fn file_actions_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: FilesTarget,
+        entry: &IndexedFile,
+        actions: RawActions,
+        typed_dirty: bool,
+    ) -> Option<FileAction> {
         let mut action: Option<FileAction> = None;
-        ui.horizontal(|ui| {
-            let dirty = self.files_state(target).dirty();
+        ui.horizontal_wrapped(|ui| {
+            let dirty = self.files_state(target).dirty()
+                && self
+                    .files_state(target)
+                    .detail_entry
+                    .as_ref()
+                    .is_some_and(|d| d.same_location(entry));
             let has_xml = self
                 .files_state(target)
-                .detail
+                .detail_entry
                 .as_ref()
-                .is_some_and(|d| d.xml.is_some());
+                .is_some_and(|d| d.same_location(entry))
+                && self
+                    .files_state(target)
+                    .detail
+                    .as_ref()
+                    .is_some_and(|d| d.xml.is_some());
             if ui
                 .add_enabled(
                     has_xml && entry.loose.is_some() && dirty,
@@ -481,8 +803,7 @@ impl App {
                 action = Some(FileAction::CopyXml);
             }
             if let Some(kind) = super::browser::specific_kind_for(&entry.inner)
-                && (self.browser.kind == BrowserKind::Files
-                    || self.browser.view == crate::app::BrowserView::Generic)
+                && kind != self.browser.kind
                 && ui
                     .button(format!("Open in {} editor", self.t(kind.title_key())))
                     .clicked()
@@ -494,59 +815,55 @@ impl App {
                 self.success("Inner path copied.".to_owned());
             }
             ui.separator();
-            let mut clone_mod = self.files_state(target).clone_mod;
-            self.mod_selector(ui, "files_clone_mod", &mut clone_mod, false, None);
-            self.files_state_mut(target).clone_mod = clone_mod;
-            if ui
-                .add_enabled(clone_mod.is_some(), egui::Button::new("Clone into mod"))
-                .on_hover_text(
-                    "Copy to <mod>/Data/<inner path> (edited XML clones the edited text)",
-                )
-                .clicked()
-            {
-                action = Some(FileAction::Clone);
+            if actions == RawActions::Full {
+                let mut clone_mod = self.files_state(target).clone_mod;
+                self.mod_selector(ui, "files_clone_mod", &mut clone_mod, false, None);
+                self.files_state_mut(target).clone_mod = clone_mod;
+                let clone = ui.add_enabled(
+                    clone_mod.is_some() && !typed_dirty,
+                    egui::Button::new("Clone into mod"),
+                );
+                let clone = if typed_dirty {
+                    clone.on_hover_text("Save the typed edits first — clone copies the saved file")
+                } else {
+                    clone.on_hover_text(
+                        "Copy to <mod>/Data/<inner path> (edited XML clones the edited text)",
+                    )
+                };
+                if clone.clicked() {
+                    action = Some(FileAction::Clone);
+                }
             }
-            if ui.button("Extract to…").clicked() {
+            let extract = ui.add_enabled(!typed_dirty, egui::Button::new("Extract to…"));
+            let extract = if typed_dirty {
+                extract.on_hover_text("Save the typed edits first — extract copies the saved file")
+            } else {
+                extract
+            };
+            if extract.clicked() {
                 action = Some(FileAction::Extract);
             }
             if has_xml && let Some(detail) = &mut self.files_state_mut(target).detail {
                 ui.checkbox(&mut detail.show_raw, "Raw XML");
             }
         });
+        action
+    }
 
-        if self.files_state(target).detail.is_none()
-            && self.files_state(target).detail_pending.is_some()
-        {
-            loading_placeholder(ui, height.min(320.0));
-            return;
-        }
-        // Textures Specific is the preview above; the hex
-        // dump is Generic-view only.
-        if textures && modforge_core::files::split_dds_base(&entry.inner).is_some() {
-            match action {
-                Some(FileAction::OpenSpecific) => self.open_specific(entry),
-                Some(FileAction::Clone) => self.clone_file_entry(target, entry),
-                Some(FileAction::Extract) => self.extract_file_entry(target, entry),
-                _ => {}
-            }
-            return;
-        }
-        egui::ScrollArea::vertical()
-            .id_salt("file_detail")
-            .auto_shrink([false, false])
-            .max_height(height)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.file_detail_body(ui, target, entry);
-            });
-
+    fn handle_file_action(
+        &mut self,
+        ui: &egui::Ui,
+        target: FilesTarget,
+        entry: &IndexedFile,
+        action: Option<&FileAction>,
+    ) {
         match action {
             Some(FileAction::OpenSpecific) => self.open_specific(entry),
             Some(FileAction::Save) => self.save_file_xml_entry(target, entry),
             Some(FileAction::SaveAs) => self.save_file_xml_as_entry(target, entry),
             Some(FileAction::CopyXml) => {
                 // Only the detail's own entry: copying another
-                // kind's Generic XML under this file's name
+                // kind's raw XML under this file's name
                 // would misattribute it.
                 let detail_is_entry = self
                     .files_state(target)
@@ -575,6 +892,46 @@ impl App {
             Some(FileAction::Extract) => self.extract_file_entry(target, entry),
             None => {}
         }
+    }
+
+    /// Raw body: loading placeholder while the worker
+    /// reads/parses, then the XML tree / text / hex in
+    /// its own scroll area (the detail column's scroll,
+    /// like the typed editors beside it).
+    fn raw_body_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        target: FilesTarget,
+        entry: &IndexedFile,
+        parts: Option<&[String]>,
+    ) {
+        if self.files_state(target).detail.is_none()
+            && self.files_state(target).detail_pending.is_some()
+        {
+            loading_placeholder(ui, height.min(320.0));
+            return;
+        }
+        if let Some(parts) = parts {
+            muted_small(
+                ui,
+                format!(
+                    "Split-DDS set ({} part(s)); clone/extract carry the whole set:",
+                    parts.len()
+                ),
+            );
+            for part in parts {
+                muted_small(ui, format!("  {part}"));
+            }
+        }
+        egui::ScrollArea::vertical()
+            .id_salt(("file_detail", target.is_textures()))
+            .auto_shrink([false, false])
+            .max_height(height)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.file_detail_body(ui, target, entry);
+            });
     }
 
     fn file_detail_body(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
@@ -667,8 +1024,8 @@ impl App {
     /// convert-to-PNG. Decode happens once per selected
     /// location and is cached (failures included); selecting
     /// is the deliberate trigger, like the hex/text preview.
-    fn texture_preview_ui(&mut self, ui: &mut egui::Ui, entry: &IndexedFile) {
-        self.ensure_texture_preview(entry);
+    fn texture_preview_ui(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
+        self.ensure_texture_preview(target, entry);
         let mut save_png = false;
         if self
             .browser
@@ -697,11 +1054,11 @@ impl App {
             }
         }
         if save_png {
-            self.save_texture_png(entry);
+            self.save_texture_png(target, entry);
         }
     }
 
-    fn ensure_texture_preview(&mut self, entry: &IndexedFile) {
+    fn ensure_texture_preview(&mut self, target: FilesTarget, entry: &IndexedFile) {
         if self
             .browser
             .texture_preview
@@ -717,7 +1074,7 @@ impl App {
         }
         let location = entry.location();
         self.browser.texture_pending = Some(location.clone());
-        let set = clone_set(&self.textures.entries, entry);
+        let set = clone_set(&self.files_state(target).entries, entry);
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -731,7 +1088,7 @@ impl App {
 
     /// Convert the selected texture to a PNG file (decoded
     /// fresh; the preview cache keeps only the GPU texture).
-    fn save_texture_png(&self, entry: &IndexedFile) {
+    fn save_texture_png(&self, target: FilesTarget, entry: &IndexedFile) {
         let stem = entry
             .inner
             .rsplit('/')
@@ -749,7 +1106,7 @@ impl App {
         };
         // Decode + encode + write on a worker: a 4K texture
         // must not freeze the click frame.
-        let set = clone_set(&self.textures.entries, entry);
+        let set = clone_set(&self.files_state(target).entries, entry);
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -887,7 +1244,7 @@ impl App {
             crate::app::SelectionId::file(&entry.inner, &entry.source),
             index,
         );
-        self.spawn_file_detail(target, entry);
+        self.spawn_file_detail(target, entry, false);
     }
 
     /// Page more binary bytes into the hex preview (chunk size
@@ -916,7 +1273,7 @@ impl App {
     /// Ctrl+S / Save: write edited XML back to its loose file.
     pub fn save_file_xml(&mut self, target: FilesTarget) {
         // The detail's own entry, not the Files selection:
-        // in a kind's Generic view the detail is that kind's
+        // in a kind's raw section the detail is that kind's
         // file while `selected` still points at the Files
         // list — saving through it overwrote a different file.
         let Some(entry) = self.files_state(target).detail_entry.clone() else {
@@ -936,8 +1293,15 @@ impl App {
         {
             return;
         }
+        if self.typed_dirty_for(entry) {
+            self.warn(
+                "Unsaved typed edits for this file — save or discard them before saving raw XML."
+                    .to_owned(),
+            );
+            return;
+        }
         let entry = entry.clone();
-        let Some(path) = entry.loose else {
+        let Some(path) = entry.loose.clone() else {
             self.warn("This file is inside a pak — use Save as… or Clone into mod.".to_owned());
             return;
         };
@@ -950,7 +1314,7 @@ impl App {
         let Some(text) = detail.xml.as_ref().map(GenericXml::serialize) else {
             return;
         };
-        match modforge_core::util::write_xml(&text, &path) {
+        let saved = match modforge_core::util::write_xml(&text, &path) {
             Ok(()) => {
                 detail.saved_text = Some(text);
                 detail.dirty = false;
@@ -960,8 +1324,65 @@ impl App {
                     .map(|xml| std::mem::take(&mut xml.lossy))
                     .unwrap_or_default();
                 self.success(super::EntrySave::saved_message(&path, &lossy));
+                true
             }
-            Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
+            Err(e) => {
+                self.error(format!("Cannot save {}: {e}", path.display()));
+                false
+            }
+        };
+        if saved {
+            self.after_raw_save(&entry);
+        }
+    }
+
+    /// A raw XML save changed the file under its typed
+    /// editor: drop derived previews (the raw detail
+    /// re-reads) and reload the typed kind when it is
+    /// already loaded from the pointed source and clean,
+    /// so its form shows the saved version instead of
+    /// silently overwriting it on the next typed save.
+    /// Never loads an unloaded kind.
+    fn after_raw_save(&mut self, entry: &IndexedFile) {
+        self.invalidate_previews();
+        match super::browser::specific_kind_for(&entry.inner) {
+            Some(BrowserKind::Materials)
+                if !self.materials.dirty
+                    && self.materials.loaded_source.is_some()
+                    && self.materials.loaded_source
+                        == Some(
+                            self.browser.kinds[BrowserKind::Materials]
+                                .list
+                                .pointed
+                                .clone(),
+                        ) =>
+            {
+                let source = self.browser.kinds[BrowserKind::Materials]
+                    .list
+                    .pointed
+                    .clone();
+                self.load_materials_source(&source);
+            }
+            Some(BrowserKind::Adb)
+                if !self.adb.dirty
+                    && self.adb.loaded_source.is_some()
+                    && self.adb.loaded_source
+                        == Some(self.browser.kinds[BrowserKind::Adb].list.pointed.clone()) =>
+            {
+                let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
+                self.load_adb_source(&source);
+            }
+            Some(BrowserKind::Scripts)
+                if modforge_core::util::ends_with_ignore_case(&entry.inner, ".ent")
+                    && !self.scripts.dirty
+                    && self.scripts_loaded() =>
+            {
+                self.scripts_reload_with(
+                    Some(super::ScriptsAfterLoad::ReselectEntity(entry.inner.clone())),
+                    true,
+                );
+            }
+            _ => {}
         }
     }
 
@@ -1002,7 +1423,7 @@ impl App {
                 Err(e) => Err(e),
             }
         };
-        match written {
+        let saved_in_place = match written {
             Ok(()) => {
                 let was_dirty = detail.dirty;
                 detail.saved_text = Some(text);
@@ -1019,14 +1440,21 @@ impl App {
                     Vec::new()
                 };
                 self.success(super::EntrySave::saved_message(&path, &lossy));
+                entry.loose.as_deref() == Some(path.as_path())
             }
-            Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
+            Err(e) => {
+                self.error(format!("Cannot save {}: {e}", path.display()));
+                false
+            }
+        };
+        if saved_in_place {
+            self.after_raw_save(&entry);
         }
     }
 
     /// Bytes a clone/extract writes: edited XML when the
     /// dirty detail belongs to this entry, else the file's
-    /// raw bytes. The Generic detail is shared across kinds,
+    /// raw bytes. The raw detail slot is shared across kinds,
     /// so a dirty detail for file A must never clone/extract
     /// into file B's inner path (it did: no location check).
     pub(crate) fn entry_bytes(
@@ -1186,7 +1614,7 @@ impl App {
 
 /// Read + parse one file's preview/detail. Runs on a worker
 /// thread (see `open_file`); pure given the indexed entry.
-fn build_file_detail(entry: &IndexedFile) -> FileDetail {
+fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
     let note = |preview| FileDetail {
         preview,
         xml: None,
@@ -1194,7 +1622,20 @@ fn build_file_detail(entry: &IndexedFile) -> FileDetail {
         saved_text: None,
         dirty: false,
         show_raw: false,
+        hex_only,
     };
+    if hex_only {
+        // Lua raw section: hex of the saved file, paged
+        // with Load next like any binary preview.
+        let preview = match read_indexed_prefix(entry, 512) {
+            Ok(bytes) => FilePreview::Hex {
+                loaded: bytes.len(),
+                text: hex_dump(&bytes),
+            },
+            Err(e) => FilePreview::Note(format!("Cannot read: {e}")),
+        };
+        return note(preview);
+    }
     if entry.size > PREVIEW_CAP {
         // Binary files still page in as hex; text/XML over
         // the cap stays a note (clone/extract work either way).
@@ -1259,6 +1700,7 @@ fn build_file_detail(entry: &IndexedFile) -> FileDetail {
                 saved_text,
                 dirty: false,
                 show_raw: false,
+                hex_only,
             }
         }
         Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
@@ -1346,6 +1788,90 @@ fn decode_texture_set(
         note.push_str(" · alpha companion present (not shown; clone/extract carry the whole set)");
     }
     Ok((rgba, note))
+}
+
+/// Which file actions a raw section renders above its
+/// header. `ExtractCopyOnly` is for kinds whose typed
+/// detail already clones correctly (ADB: typed-edited
+/// bytes, `Data/` prefix stripped) — a second clone
+/// button copying the saved file would be a trap.
+/// One kind detail's raw section parameters.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RawSection {
+    pub kind: BrowserKind,
+    pub height: f32,
+    pub hex_only: bool,
+    pub actions: RawActions,
+    pub typed_dirty: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RawActions {
+    Full,
+    ExtractCopyOnly,
+    None,
+}
+
+/// Bounded typed summary of an XML file for the Files
+/// preview: root + key attributes, then the child shape
+/// (material textures / ADB section counts / table rows).
+/// Deterministic order; derived from the parsed detail,
+/// so raw edits update it live.
+fn xml_summary_lines(kind: BrowserKind, root: &XmlNode) -> Vec<String> {
+    let mut lines = Vec::new();
+    let attrs: Vec<String> = root
+        .attrs
+        .iter()
+        .take(6)
+        .map(|(name, value)| format!("{name}=\"{value}\""))
+        .collect();
+    lines.push(if attrs.is_empty() {
+        format!("<{}>", root.tag)
+    } else {
+        format!("<{} {}>", root.tag, attrs.join(" "))
+    });
+    if kind == BrowserKind::Materials {
+        let mut textures: Vec<String> = Vec::new();
+        fn collect_textures(node: &XmlNode, out: &mut Vec<String>) {
+            if node.tag.eq_ignore_ascii_case("Texture") {
+                let map = node.attr("Map").unwrap_or("?");
+                let file = node.attr("File").unwrap_or("");
+                if !file.is_empty() {
+                    out.push(format!("{map}: {file}"));
+                }
+            }
+            for child in &node.children {
+                collect_textures(child, out);
+            }
+        }
+        collect_textures(root, &mut textures);
+        let total = textures.len();
+        lines.extend(textures.into_iter().take(12));
+        if total > 12 {
+            lines.push(format!("… and {} more texture(s)", total - 12));
+        }
+    } else {
+        // Child tag counts, sorted by tag (never
+        // collection iteration order).
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for child in &root.children {
+            match counts.iter_mut().find(|(tag, _)| *tag == child.tag) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((&child.tag, 1)),
+            }
+        }
+        counts.sort_by(|a, b| a.0.cmp(b.0));
+        if !counts.is_empty() {
+            lines.push(
+                counts
+                    .iter()
+                    .map(|(tag, count)| format!("{tag} ×{count}"))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            );
+        }
+    }
+    lines
 }
 
 enum FileAction {

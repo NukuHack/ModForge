@@ -526,8 +526,9 @@ pub struct KindSpec {
     pub sources: SourceCapabilities,
     /// Ctrl+F search field id for the kind's own list.
     pub search_id: &'static str,
-    /// Raw-file section in the detail pane (Phase 3);
-    /// false everywhere while the Generic view provides it.
+    /// Raw-file section in the detail pane: every kind
+    /// has one (row kinds show the containing file
+    /// read-only until the row-anchor phase).
     pub has_raw_section: bool,
 }
 
@@ -549,7 +550,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "",
         sources: FILE_SOURCES,
         search_id: "files_search",
-        has_raw_section: false,
+        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_items",
@@ -557,7 +558,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "xml",
         sources: POOL_SOURCES,
         search_id: "item_search",
-        has_raw_section: false,
+        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_storm",
@@ -565,7 +566,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "xml",
         sources: POOL_SOURCES,
         search_id: "item_search",
-        has_raw_section: false,
+        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_localization",
@@ -573,7 +574,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "xml",
         sources: POOL_SOURCES,
         search_id: "lang_search",
-        has_raw_section: false,
+        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_textures",
@@ -581,7 +582,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "dds,dds.*",
         sources: FILE_SOURCES,
         search_id: "files_search",
-        has_raw_section: false,
+        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_audio",
@@ -589,7 +590,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "audio",
         sources: FILE_SOURCES,
         search_id: "audio_search",
-        has_raw_section: false,
+        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_materials",
@@ -597,7 +598,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "mtl",
         sources: FILE_SOURCES,
         search_id: "materials_search",
-        has_raw_section: false,
+        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_adb",
@@ -605,7 +606,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "adb",
         sources: FILE_SOURCES,
         search_id: "adb_search",
-        has_raw_section: false,
+        has_raw_section: true,
     },
     KindSpec {
         title_key: "ui_scripts",
@@ -613,7 +614,7 @@ pub const KIND_SPECS: [KindSpec; 9] = [
         default_type_filter: "lua,ent",
         sources: POOL_SOURCES,
         search_id: "scripts_search",
-        has_raw_section: false,
+        has_raw_section: true,
     },
 ];
 

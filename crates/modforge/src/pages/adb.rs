@@ -609,6 +609,17 @@ impl App {
         let mut draft_value = std::mem::take(&mut self.adb.new_attr_value);
         let mut changed = false;
 
+        let raw_dirty = {
+            let c = &self.adb.entries[selected].collected;
+            let file = modforge_core::files::IndexedFile::from_parts(
+                c.pak.clone(),
+                c.source.clone(),
+                c.inner.clone(),
+                c.size,
+                c.loose.clone(),
+            );
+            self.raw_dirty_for(&file)
+        };
         let entry = &mut self.adb.entries[selected];
         entry.ensure_saved_text();
         ui.label(
@@ -647,6 +658,15 @@ impl App {
             "Edited save will drop/move",
             entry.collected.lossy_warnings(),
         );
+        if raw_dirty {
+            ui.label(
+                egui::RichText::new(
+                    "Unsaved raw XML edits for this .adb — save or discard them                      before saving the typed form.",
+                )
+                .color(WARNING)
+                .size(12.0),
+            );
+        }
 
         egui::ScrollArea::vertical()
             .id_salt("adb_detail")
@@ -828,6 +848,32 @@ impl App {
             self.adb.refresh_dirty();
             self.adb.filter_cache = None;
         }
+        // Raw section: the .adb as a plain file under the
+        // typed form. Extract/copy/save-as only — clone
+        // stays the typed row above (edited bytes, Data/
+        // prefix stripped).
+        if let Some(entry) = self.adb.entries.get(selected) {
+            let c = &entry.collected;
+            let file = modforge_core::files::IndexedFile::from_parts(
+                c.pak.clone(),
+                c.source.clone(),
+                c.inner.clone(),
+                c.size,
+                c.loose.clone(),
+            );
+            let typed_dirty = entry.dirty();
+            self.raw_section_ui(
+                ui,
+                super::RawSection {
+                    kind: BrowserKind::Adb,
+                    height,
+                    hex_only: false,
+                    actions: super::RawActions::ExtractCopyOnly,
+                    typed_dirty,
+                },
+                &file,
+            );
+        }
     }
 
     /// Load .adb files for the selector source: base game
@@ -878,6 +924,22 @@ impl App {
         let Some(selected) = self.selected_index(BrowserKind::Adb, ListSlot::List) else {
             return;
         };
+        if let Some(entry) = self.adb.entries.get(selected) {
+            let c = &entry.collected;
+            let file = modforge_core::files::IndexedFile::from_parts(
+                c.pak.clone(),
+                c.source.clone(),
+                c.inner.clone(),
+                c.size,
+                c.loose.clone(),
+            );
+            if self.raw_dirty_for(&file) {
+                self.warn(
+                    "Unsaved raw XML edits for this .adb — save or discard them first.".to_owned(),
+                );
+                return;
+            }
+        }
         let Some(entry) = self.adb.entries.get_mut(selected) else {
             return;
         };

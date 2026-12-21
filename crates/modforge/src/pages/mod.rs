@@ -40,6 +40,8 @@ mod skin;
 mod textures;
 mod widgets;
 
+use files::{RawActions, RawSection};
+
 pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, danger_button, ensure_filtered, entity_form, form_row,
     grid_row, header, kind_controls, kind_status_line, kind_warning_line, language_selector,
@@ -663,6 +665,11 @@ pub struct FileDetail {
     pub saved_text: Option<String>,
     pub dirty: bool,
     pub show_raw: bool,
+    /// Hex-only raw section (Lua script: the text editor
+    /// above is the text view, so raw is hex). A detail
+    /// built hex-only must not serve a normal raw section
+    /// for the same file, or vice versa.
+    pub hex_only: bool,
 }
 
 /// A clone/extract write parked behind the overwrite

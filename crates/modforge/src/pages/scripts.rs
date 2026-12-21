@@ -353,6 +353,45 @@ impl App {
                             self.scripts_save(&mod_id);
                         }
                     });
+                    // Raw section: hex only — the editor
+                    // above is the text view, a second copy
+                    // of the buffer would only diverge.
+                    // Clone/extract/copy path live here.
+                    if let Some(script) = self
+                        .selected_index(BrowserKind::Scripts, ListSlot::List)
+                        .and_then(|i| self.scripts.scripts.get(i))
+                    {
+                        let size = script
+                            .loose
+                            .as_ref()
+                            .and_then(|path| std::fs::metadata(path).ok())
+                            .map_or(self.scripts.text.len() as u64, |m| m.len());
+                        let source = script
+                            .pak
+                            .as_ref()
+                            .and_then(|path| path.file_name())
+                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                        let file = modforge_core::files::IndexedFile::from_parts(
+                            script.pak.clone(),
+                            source,
+                            script.inner.clone(),
+                            size,
+                            script.loose.clone(),
+                        );
+                        let height = self.browser_list_height();
+                        let typed_dirty = self.scripts.dirty;
+                        self.raw_section_ui(
+ ui,
+ super::RawSection {
+ kind: BrowserKind::Scripts,
+ height,
+ hex_only: true,
+ actions: super::RawActions::Full,
+ typed_dirty,
+ },
+ &file,
+ );
+                    }
                 }
             });
         });
@@ -628,6 +667,46 @@ impl App {
             return;
         }
         let read_only = mod_id.is_empty();
+        // Raw section data for the selected entity,
+        // captured before the list is taken out below
+        // (the detail closure borrows disjoint fields, so
+        // the raw section renders after the columns,
+        // aligned to the detail column).
+        let raw_entity = self.entity_index().and_then(|i| {
+            self.scripts.entities.get(i).map(|ent| {
+                let size = ent
+                    .loose
+                    .as_ref()
+                    .and_then(|path| std::fs::metadata(path).ok())
+                    .map_or_else(
+                        || {
+                            ent.original
+                                .as_ref()
+                                .map_or(0, |original| original.text.len() as u64)
+                        },
+                        |m| m.len(),
+                    );
+                let source = ent
+                    .pak
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let form_dirty = self.scripts.entity_name.trim() != ent.name
+                    || normalize_script_path(&self.scripts.entity_script) != ent.script
+                    || self.scripts.entity_invisible != ent.invisible;
+                (
+                    modforge_core::files::IndexedFile::from_parts(
+                        ent.pak.clone(),
+                        source,
+                        ent.inner.clone(),
+                        size,
+                        ent.loose.clone(),
+                    ),
+                    form_dirty,
+                )
+            })
+        });
+        let detail_offset = list_width(ui);
         // Generic/entity note is the status line in
         // scripts_page (same position as every kind).
         let _ = generic;
@@ -803,6 +882,26 @@ impl App {
             });
         });
         self.scripts.entities = entities;
+        if let Some((file, form_dirty)) = &raw_entity {
+            ui.horizontal_top(|ui| {
+                ui.add_space(detail_offset + 8.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    let height = self.browser_list_height();
+                    self.raw_section_ui(
+                        ui,
+                        super::RawSection {
+                            kind: BrowserKind::Scripts,
+                            height,
+                            hex_only: false,
+                            actions: super::RawActions::Full,
+                            typed_dirty: *form_dirty,
+                        },
+                        file,
+                    );
+                });
+            });
+        }
         if let Some(i) = select {
             self.set_entity_selection(Some(i));
             if let Some(ent) = self.scripts.entities.get(i) {
@@ -883,6 +982,26 @@ impl App {
         let Some(mut ent) = self.scripts.entities.get(selected).cloned() else {
             return;
         };
+        {
+            let source = ent
+                .pak
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let file = modforge_core::files::IndexedFile::from_parts(
+                ent.pak.clone(),
+                source,
+                ent.inner.clone(),
+                0,
+                ent.loose.clone(),
+            );
+            if self.raw_dirty_for(&file) {
+                self.warn(
+                    "Unsaved raw XML edits for this .ent — save or discard them first.".to_owned(),
+                );
+                return;
+            }
+        }
         let name = self.scripts.entity_name.trim().to_owned();
         if !entity_name_valid(&name) {
             self.warn("Entity name is empty or contains path characters".to_owned());

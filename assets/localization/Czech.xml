@@ -1360,4 +1360,9 @@
 		<Cell/>
 		<Cell>Obecné</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_browser_raw_file</Cell>
+		<Cell/>
+		<Cell>Surový soubor</Cell>
+	</Row>
 </Table>

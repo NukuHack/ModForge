@@ -1360,4 +1360,9 @@
 		<Cell/>
 		<Cell>Generisch</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_browser_raw_file</Cell>
+		<Cell/>
+		<Cell>Rohdatei</Cell>
+	</Row>
 </Table>

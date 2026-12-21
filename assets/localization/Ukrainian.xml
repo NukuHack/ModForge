@@ -1360,4 +1360,9 @@
 		<Cell/>
 		<Cell>Загальний</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_browser_raw_file</Cell>
+		<Cell/>
+		<Cell>Необроблений файл</Cell>
+	</Row>
 </Table>

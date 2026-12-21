@@ -276,6 +276,7 @@ mod smoke_tests {
             saved_text: Some("<root a=\"1\"/>".to_owned()),
             dirty: true,
             show_raw: false,
+            hex_only: false,
         });
         let (_, bytes_a) = app
             .entry_bytes(FilesTarget::Shared, &entry_a)
@@ -531,6 +532,7 @@ mod smoke_tests {
             saved_text: None,
             dirty: true,
             show_raw: false,
+            hex_only: false,
         };
         app.files.detail = Some(dirty_detail());
         let fingerprint = app.files.dirty_fingerprint();
@@ -645,6 +647,7 @@ mod smoke_tests {
             saved_text: None,
             dirty: true,
             show_raw: false,
+            hex_only: false,
         };
         type MakeDirty = Box<dyn Fn(&mut App)>;
         let cases: Vec<(DirtySource, MakeDirty)> = vec![
@@ -960,6 +963,31 @@ mod smoke_tests {
                 render(app);
             }
         }
+    }
+
+    #[test]
+    fn browser_raw_sections_render_expanded() {
+        // Phase 3 parity: every kind's detail carries a
+        // raw section (row kinds: containing-file note),
+        // expanded here so the lazy worker load, placeholder
+        // and raw body all render. Collapsed is the default
+        // and loads nothing (kind_spec_table_and_load_state).
+        for kind in BrowserKind::ALL {
+            let mut app = populated_app();
+            app.page = Page::Browser;
+            for state_kind in BrowserKind::ALL {
+                app.browser.kinds[state_kind].raw_expanded = true;
+            }
+            app.set_browser(kind, BrowserView::Specific);
+            render(app);
+        }
+        // Files typed previews: DDS (populated selection)
+        // plus an audio file and a material selected in
+        // the Files list.
+        let mut app = populated_app();
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Files, BrowserView::Specific);
+        render(app);
     }
 
     #[test]
@@ -1311,6 +1339,7 @@ mod smoke_tests {
             saved_text: Some("<root a=\"1\"/>".to_owned()),
             dirty: true,
             show_raw: false,
+            hex_only: false,
         };
         app.files.detail = Some(dirty_detail());
         app.files.loaded_source = Some(PageSource::BaseGame);
@@ -1548,7 +1577,7 @@ mod smoke_tests {
         for (i, kind) in BrowserKind::ALL.into_iter().enumerate() {
             assert_eq!(kind as usize, i);
             assert_eq!(kind.spec().title_key, kind.title_key());
-            assert!(!kind.spec().has_raw_section, "Phase 3 flips raw section");
+            assert!(kind.spec().has_raw_section, "{kind:?} raw section");
             assert_eq!(kind.spec().default_type_filter, kind.generic_type_filter());
         }
         assert!(BrowserKind::Files.spec().sources.custom);

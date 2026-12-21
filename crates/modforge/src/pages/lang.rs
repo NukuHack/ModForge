@@ -186,6 +186,19 @@ impl App {
                             }
                         });
                     }
+                    // Raw section: the containing
+                    // localization XML, read-only until the
+                    // row-anchor work lands.
+                    let containing = format!(
+                        "{} localization XML",
+                        self.lang_choice().display_name()
+                    );
+                    self.row_raw_section_ui(
+                        ui,
+                        BrowserKind::Localization,
+                        &containing,
+                        "Read-only for now: opening the containing XML at this key is the next Browser phase. Edit the value above.",
+                    );
                 } else {
                     muted_label(ui, self.t("ui_select_entry"));
                 }

@@ -195,7 +195,8 @@ impl App {
                             None => muted_label(ui, "Select an audio file to inspect it."),
                         }
                     } else {
-                        self.audio_detail(ui);
+                        let height = self.browser_list_height();
+                        self.audio_detail(ui, height);
                     }
                 } else {
                     muted_label(ui, "Select an audio file to inspect it.");
@@ -221,7 +222,7 @@ impl App {
         }
     }
 
-    fn audio_detail(&mut self, ui: &mut egui::Ui) {
+    fn audio_detail(&mut self, ui: &mut egui::Ui, height: f32) {
         let Some(selected) = self.selected_index(BrowserKind::Audio, ListSlot::List) else {
             muted_label(ui, "Select an audio file to inspect it.");
             return;
@@ -273,13 +274,34 @@ impl App {
             Some(AudioAction::Extract) => self.extract_selected_audio(),
             None => {}
         }
+        // Raw section: hex of the track. No file actions
+        // here — the typed row above already clones/
+        // extracts correctly (Data/ prefix stripped).
+        let file = modforge_core::files::IndexedFile::from_parts(
+            entry.pak.clone(),
+            entry.source.clone(),
+            entry.inner.clone(),
+            entry.size,
+            entry.loose.clone(),
+        );
+        self.raw_section_ui(
+            ui,
+            super::RawSection {
+                kind: BrowserKind::Audio,
+                height,
+                hex_only: false,
+                actions: super::RawActions::None,
+                typed_dirty: false,
+            },
+            &file,
+        );
     }
 
     /// Player bar for the selected file: play/pause, restart,
     /// stop, elapsed/total, and a click/drag progress bar.
     /// Seeking a file that is not playing starts it at the
     /// chosen position; unknown length disables the bar.
-    fn audio_player_bar(&mut self, ui: &mut egui::Ui, entry: &CollectedAudio) {
+    pub(super) fn audio_player_bar(&mut self, ui: &mut egui::Ui, entry: &CollectedAudio) {
         let is_current = self.audio.playing.as_deref() == Some(entry.location().as_str());
         let paused = self.audio.sink.as_ref().is_some_and(rodio::Sink::is_paused);
         // Vorbis reports no duration: fall back to the Ogg

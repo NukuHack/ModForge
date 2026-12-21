@@ -197,15 +197,31 @@ impl App {
             Page::Materials => self.save_material(),
             Page::Files => self.save_file_xml(crate::app::FilesTarget::Shared),
             Page::Adb => self.save_adb(),
-            // Browser: save by active kind/view. Generic is
-            // always the Files body; Specific delegates to the
-            // kind's own save (Items/Storm/Localization/Audio
+            // Browser: save by active kind. The typed editor
+            // wins while it is dirty; with typed work clean,
+            // Ctrl+S saves unsaved raw XML in the detail's
+            // raw section (Items/Storm/Localization/Audio
             // save through their editors/actions, not Ctrl+S).
             Page::Browser => match (self.browser.kind, self.browser.view) {
                 (BrowserKind::Textures, _) => {
                     self.save_file_xml(crate::app::FilesTarget::Textures);
                 }
                 (_, BrowserView::Generic) | (BrowserKind::Files, BrowserView::Specific) => {
+                    self.save_file_xml(crate::app::FilesTarget::Shared);
+                }
+                (BrowserKind::Scripts, BrowserView::Specific) if self.scripts.dirty => {
+                    let mod_id = self.scripts.mod_id.clone();
+                    if !mod_id.is_empty() {
+                        self.scripts_save(&mod_id);
+                    }
+                }
+                (BrowserKind::Materials, BrowserView::Specific) if self.materials.dirty => {
+                    self.save_material();
+                }
+                (BrowserKind::Adb, BrowserView::Specific) if self.adb.dirty => self.save_adb(),
+                (BrowserKind::Scripts | BrowserKind::Materials | BrowserKind::Adb, _)
+                    if self.files.dirty() =>
+                {
                     self.save_file_xml(crate::app::FilesTarget::Shared);
                 }
                 (BrowserKind::Scripts, BrowserView::Specific) => {

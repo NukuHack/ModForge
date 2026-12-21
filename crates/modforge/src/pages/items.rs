@@ -823,6 +823,16 @@ impl App {
                     }
                 });
             }
+            // Raw section: this row's containing file,
+            // read-only until the row-anchor work lands.
+            // The list/search/selection stay put — no jump
+            // to a Files list.
+            self.row_raw_section_ui(
+                ui,
+                self.item_kind(),
+                &item.path.to_string(),
+                "Read-only for now: opening the containing XML at this row is the next Browser phase. Edit the row above, or copy it to a mod.",
+            );
         });
         if let Some(link) = jump_link {
             match link {

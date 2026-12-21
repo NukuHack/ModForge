@@ -488,7 +488,7 @@ impl App {
                 self.lang_filtered = None;
             }
             UnloadTarget::Kind(BrowserKind::Materials) => {
-                if self.materials.dirty {
+                if self.materials.dirty || self.raw_dirty_for_kind(BrowserKind::Materials) {
                     self.warn("Unload refused: unsaved material edits".to_owned());
                     return;
                 }
@@ -500,7 +500,7 @@ impl App {
                 self.materials.source_label.clear();
             }
             UnloadTarget::Kind(BrowserKind::Adb) => {
-                if self.adb.dirty {
+                if self.adb.dirty || self.raw_dirty_for_kind(BrowserKind::Adb) {
                     self.warn("Unload refused: unsaved ADB edits".to_owned());
                     return;
                 }
@@ -548,7 +548,7 @@ impl App {
                 }
             }
             UnloadTarget::Kind(BrowserKind::Scripts) => {
-                if self.scripts.dirty {
+                if self.scripts.dirty || self.raw_dirty_for_kind(BrowserKind::Scripts) {
                     self.warn("Unload refused: unsaved script edits".to_owned());
                     return;
                 }

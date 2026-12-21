@@ -213,6 +213,17 @@ impl App {
         let mut changed = false;
         let mut open_texture: Option<String> = None;
 
+        let raw_dirty = {
+            let c = &self.materials.entries[selected].collected;
+            let file = modforge_core::files::IndexedFile::from_parts(
+                c.pak.clone(),
+                c.source.clone(),
+                c.inner.clone(),
+                c.size,
+                c.loose.clone(),
+            );
+            self.raw_dirty_for(&file)
+        };
         let entry = &mut self.materials.entries[selected];
         entry.ensure_saved_text();
         ui.label(
@@ -234,6 +245,15 @@ impl App {
             "Edited save will drop/move",
             entry.collected.lossy_warnings(),
         );
+        if raw_dirty {
+            ui.label(
+                egui::RichText::new(
+                    "Unsaved raw XML edits for this material — save or discard them                      before saving the typed form.",
+                )
+                .color(WARNING)
+                .size(12.0),
+            );
+        }
         // Sub-material selector.
         let sub_names: Vec<String> = entry
             .collected
@@ -403,6 +423,31 @@ impl App {
             self.materials.refresh_dirty();
             self.materials.filter_cache = None;
         }
+        // Raw section: the .mtl as a plain file (XML tree /
+        // text / hex, clone/extract/copy path) under the
+        // typed form — same list, selection and search.
+        if let Some(entry) = self.materials.entries.get(selected) {
+            let c = &entry.collected;
+            let file = modforge_core::files::IndexedFile::from_parts(
+                c.pak.clone(),
+                c.source.clone(),
+                c.inner.clone(),
+                c.size,
+                c.loose.clone(),
+            );
+            let typed_dirty = entry.dirty();
+            self.raw_section_ui(
+                ui,
+                super::RawSection {
+                    kind: BrowserKind::Materials,
+                    height,
+                    hex_only: false,
+                    actions: super::RawActions::Full,
+                    typed_dirty,
+                },
+                &file,
+            );
+        }
     }
 
     /// Load materials for the mod-selector source: base game
@@ -462,6 +507,23 @@ impl App {
         let Some(selected) = self.selected_index(BrowserKind::Materials, ListSlot::List) else {
             return;
         };
+        if let Some(entry) = self.materials.entries.get(selected) {
+            let c = &entry.collected;
+            let file = modforge_core::files::IndexedFile::from_parts(
+                c.pak.clone(),
+                c.source.clone(),
+                c.inner.clone(),
+                c.size,
+                c.loose.clone(),
+            );
+            if self.raw_dirty_for(&file) {
+                self.warn(
+                    "Unsaved raw XML edits for this material — save or discard them first."
+                        .to_owned(),
+                );
+                return;
+            }
+        }
         let Some(entry) = self.materials.entries.get_mut(selected) else {
             return;
         };
