@@ -148,8 +148,13 @@ first two before the page so preview/validation share them):
 - Validation: power-of-two dimensions where the profile requires
   it, complete mip chain down to 1×1 (or the game's floor),
   alpha companion present when profile expects gloss/alpha,
-  warnings surfaced in page + `--validate` (shipped; DDS findings would join it) instead of
-  failing silently in game.
+  warnings surfaced in page + `--validate` instead of
+  failing silently in game. First DDS finding shipped
+  2026-12-21: main `.dds` shorter than a header (128 B) warns in
+  `--validate`/Check mod folder, loose + pak, from name+size
+  alone; split parts and parts-only mip overrides are not
+  flagged. The dimension/mip/alpha checks above need header
+  reads per texture and stay open.
 - Open format questions stay gated: BC5 `_ddna` UNORM vs SNORM
   (GUIDE) needs a real file/`tex info`; BC4/BC7 encode quality
   vs `rc.exe` output is 🎮 in-game comparison before claiming

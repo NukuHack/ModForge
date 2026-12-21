@@ -46,6 +46,11 @@ pub enum JobMsg {
     ConflictScan(Box<ScanResult>),
     /// Modal body text, Ok = done title, Err = error title.
     ArchiveDone(Result<String, Error>),
+    /// Check mod folder done on a worker (title, report
+    /// text): the checker reads pak central directories and
+    /// decompresses table XML, which froze the frame when it
+    /// ran on the click.
+    ModCheckDone(String, String),
     /// Converter log either way; Err marks failure for the toast.
     KcdDone(Result<Vec<String>, Vec<String>>),
     /// Items page Load / game-data Load now: base-game data

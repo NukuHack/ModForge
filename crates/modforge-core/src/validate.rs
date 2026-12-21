@@ -100,6 +100,17 @@ pub fn classify_table_entry(inner: &str, size: u64) -> Option<FindingKind> {
     None
 }
 
+/// Classify one shipped entry as a broken texture by name +
+/// size alone (central-directory data; nothing decompressed).
+/// Only the main `.dds` is checked: split parts (`.dds.1`,
+/// `.dds.a`, …) are mip/alpha payload and may legitimately be
+/// tiny, and a partial mip override ships parts without a
+/// main on purpose — neither is flagged.
+#[must_use]
+pub fn classify_texture_entry(inner: &str, size: u64) -> Option<FindingKind> {
+    (ends_with_ignore_case(inner, ".dds") && size < 128).then_some(FindingKind::TruncatedDds)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
     Error,
@@ -157,6 +168,12 @@ pub enum FindingKind {
     /// table XML in the mod. Info: overriding base-game text
     /// and Lua/dialog use look exactly like dead strings here.
     UnusedLangKey,
+    /// Main `.dds` shorter than a DDS header (128 bytes:
+    /// magic + header): cannot be a texture, split-set main
+    /// included (its parts carry payload, the main carries
+    /// the header). Split parts (`.dds.1`, `.dds.a`, …) are
+    /// payload and are not size-checked.
+    TruncatedDds,
 }
 
 impl FindingKind {
@@ -174,7 +191,8 @@ impl FindingKind {
             | Self::InvalidModId
             | Self::DigitModId
             | Self::BroadSupportsVersion
-            | Self::MissingLangKey => Severity::Warning,
+            | Self::MissingLangKey
+            | Self::TruncatedDds => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
     }
@@ -197,6 +215,7 @@ impl FindingKind {
             Self::UnreadablePak => "unreadable-pak",
             Self::MissingLangKey => "missing-lang-key",
             Self::UnusedLangKey => "unused-lang-key",
+            Self::TruncatedDds => "truncated-dds",
         }
     }
 
@@ -235,6 +254,10 @@ impl FindingKind {
             Self::UnusedLangKey => {
                 "localisation key(s) defined here are not referenced by the mod's table XML \
                  (may override base-game text or be used from Lua/dialog; otherwise dead strings)"
+            }
+            Self::TruncatedDds => {
+                "main .dds is shorter than a DDS header (128 bytes); it cannot load as a texture \
+                 (split parts .dds.1/.dds.a are payload and are not checked)"
             }
         }
     }
@@ -294,6 +317,22 @@ pub struct FrameworkDependency {
     pub evidence: Vec<String>,
 }
 
+impl FrameworkDependency {
+    /// One-line toast summary (callers add their subject:
+    /// "Depends on …", "Merged mod depends on …"). The one
+    /// home for this wording; the full report line with both
+    /// links is in [`ValidationReport::to_text`].
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!(
+            "{} (KCD2Tools): {} — install it separately: {}",
+            self.framework.name(),
+            self.evidence.join(", "),
+            self.framework.nexus_url(),
+        )
+    }
+}
+
 /// Classify one shipped path (loose mod-relative or pak
 /// inner, `/` separators) as framework-authored content:
 ///
@@ -316,19 +355,25 @@ pub fn detect_framework_path(rel: &str) -> Option<Framework> {
     {
         return Some(Framework::Sound);
     }
-    // No lowercase copy: this runs over every shipped path
-    // in the mod (loose + pak central directory).
+    // Extension first: this runs over every shipped path in
+    // the mod (loose + pak central directory), and only
+    // `.adb`/`.xml` can be Animation patches — the stem scans
+    // below must not run for textures/scripts/audio.
+    let is_adb = ends_with_ignore_case(file, ".adb");
+    if !is_adb && !ends_with_ignore_case(file, ".xml") {
+        return None;
+    }
+    // No lowercase copy (see above).
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     let patch_suffix = stem
         .rsplit_once("__")
         .is_some_and(|(base, suffix)| !base.is_empty() && !suffix.is_empty());
     if patch_suffix
-        && (ends_with_ignore_case(file, ".adb")
-            || (ends_with_ignore_case(file, ".xml")
-                && (stem
-                    .get(.."clipswaps__".len())
-                    .is_some_and(|p| p.eq_ignore_ascii_case("clipswaps__"))
-                    || crate::util::contains_ignore_case(stem, "_controllerdefs__"))))
+        && (is_adb
+            || stem
+                .get(.."clipswaps__".len())
+                .is_some_and(|p| p.eq_ignore_ascii_case("clipswaps__"))
+            || crate::util::contains_ignore_case(stem, "_controllerdefs__"))
     {
         return Some(Framework::Animation);
     }
@@ -916,7 +961,9 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }
         report.loose_files += 1;
         let size = std::fs::metadata(file).map_or(0, |m| m.len());
-        if let Some(kind) = classify_table_entry(inner, size) {
+        if let Some(kind) =
+            classify_table_entry(inner, size).or_else(|| classify_texture_entry(inner, size))
+        {
             collector.push(kind, rel.clone(), Origin::Loose, String::new());
         }
         if is_table_xml(inner) {
@@ -991,7 +1038,9 @@ fn check_pak(
                 .or_default()
                 .insert(format!("{pak_rel}:{inner}"));
         }
-        if let Some(kind) = classify_table_entry(inner, *size) {
+        if let Some(kind) =
+            classify_table_entry(inner, *size).or_else(|| classify_texture_entry(inner, *size))
+        {
             collector.push(
                 kind,
                 inner.clone(),
@@ -1506,6 +1555,42 @@ mod tests {
         assert!(report.frameworks.is_empty());
         let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
         assert_eq!(json["frameworks"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn validate_flags_truncated_main_dds_only() {
+        // Loose + packed main .dds under a header: warning.
+        // Split parts and a header-sized main: silent (parts
+        // are payload; a parts-only mip override is legal).
+        assert_eq!(
+            classify_texture_entry("Libs/UI/x.dds", 127),
+            Some(FindingKind::TruncatedDds)
+        );
+        assert_eq!(classify_texture_entry("Libs/UI/x.DDS", 128), None);
+        assert_eq!(classify_texture_entry("Libs/UI/x.dds.1", 4), None);
+        assert_eq!(classify_texture_entry("Libs/UI/x.dds.a", 4), None);
+
+        let dir = temp("validate-truncated-dds").join("texmod");
+        manifest(&dir, "texmod");
+        write(&dir.join("Data/Libs/UI/loose.dds"), b"DDS ");
+        write(&dir.join("Data/Libs/UI/part.dds.1"), b"mip!");
+        write_pak(
+            &dir.join("Data/texmod.pak"),
+            &[
+                ("Libs/UI/packed.dds".to_owned(), vec![0u8; 64]),
+                ("Libs/UI/whole.dds".to_owned(), vec![0u8; 128]),
+            ],
+        )
+        .unwrap();
+        let report = validate_mod_folder(&dir).unwrap();
+        let truncated: Vec<&str> = report
+            .findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::TruncatedDds)
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(truncated, ["Data/Libs/UI/loose.dds", "Libs/UI/packed.dds"]);
+        assert!(!report.has_errors(), "warning only: {:?}", report.findings);
     }
 
     #[test]

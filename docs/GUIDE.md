@@ -847,7 +847,8 @@ Settings also has the **Check for updates on startup** toggle (inert while
 ### Validate a mod
 
 **Check mod folder** (Mod Editor) runs the checker on the mod's
-folder on disk and shows every finding with its exact entry;
+folder on disk (on a worker thread, so a large mod does not freeze
+the UI) and shows every finding with its exact entry;
 importing a mod folder summarises error/warning counts and any
 framework dependency in a toast first. Nothing is rewritten — there
 is no silent fix.
@@ -862,7 +863,7 @@ that does not parse and unreadable `Data/*.pak` files (errors), and as
 warnings a non-empty `.tbl` (export does not pack loose binary
 tables), a vanilla-named table XML that overrides the whole vanilla
 table instead of patching it (`__<mod>` suffix), dummy rows with an
-empty `id`, a manifest modid outside the id rule (kept verbatim), and a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked.
+empty `id`, a manifest modid outside the id rule (kept verbatim), a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked — and a main `.dds` shorter than a DDS header (128 bytes, so it cannot load as a texture; split parts `.dds.1`/`.dds.a` are payload and are not size-checked, and a parts-only mip override is not flagged).
 Localisation keys are checked too: keys referenced from table XML
 (`UIName`/`UIDesc`/`UIInfo` and similar, plus `StringName`) that the
 mod's own localisation does not define are a warning per referencing
@@ -1018,7 +1019,7 @@ tried by hand; the logic underneath is tested.
 | Summed buff parameters of a loadout | Tested (logic) |
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
 | Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |
-| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id rows, table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries) + import summary toast | Tested (fixture folders/paks per class); GUI not screenshot-verified |
+| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id rows, table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding), truncated main `.dds` (<128 B header; split parts not flagged) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries, worker thread) + import summary toast | Tested (fixture folders/paks per class); GUI not screenshot-verified |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
 | `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |

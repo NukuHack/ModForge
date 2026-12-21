@@ -173,6 +173,42 @@ fn benches(c: &mut Criterion) {
         });
     });
 
+    // Validate runs framework detection over every shipped
+    // path (loose + pak central directory); most entries are
+    // textures/scripts that must exit on the extension gate.
+    let shipped: Vec<String> = (0..50_000)
+        .map(|i| match i % 5 {
+            0 => format!("Libs/UI/Textures/Icons/icon_{i}.dds"),
+            1 => format!("Scripts/Mods/mod_{i}/main.lua"),
+            2 => format!("Libs/Tables/rpg/table_{i}.xml"),
+            3 => format!("Libs/Animations/human__mod_{i}.adb"),
+            _ => format!("Sounds/voice_{i}.ogg"),
+        })
+        .collect();
+    c.bench_function("detect_framework_50k_paths", |b| {
+        b.iter(|| {
+            shipped
+                .iter()
+                .filter(|p| modforge_core::validate::detect_framework_path(black_box(p)).is_some())
+                .count()
+        });
+    });
+
+    // Browser goto suffix scan over the file index.
+    c.bench_function("path_suffix_scan_50k", |b| {
+        b.iter(|| {
+            shipped
+                .iter()
+                .filter(|p| {
+                    modforge_core::util::ends_with_path_suffix_ignore_case(
+                        black_box(p),
+                        "tables/rpg/table_49997.xml",
+                    )
+                })
+                .count()
+        });
+    });
+
     c.bench_function("parse_table_10k_rows", |b| {
         b.iter(|| {
             let mut sink = Vec::new();

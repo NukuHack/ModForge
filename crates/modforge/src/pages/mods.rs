@@ -94,11 +94,7 @@ impl App {
             }
             for &(i, editable) in &mods {
                 let m = &self.forge().mods[i];
-                let (name, version, id) = (
-                    if m.name.is_empty() { &m.id } else { &m.name },
-                    &m.mod_version,
-                    &m.id,
-                );
+                let (name, version, id) = (m.title(), &m.mod_version, &m.id);
                 let author = if m.author.is_empty() {
                     unknown.as_str()
                 } else {
@@ -112,7 +108,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let name_resp = ui
                             .vertical(|ui| {
-                                ui.label(egui::RichText::new(name.as_str()).strong().size(16.0));
+                                ui.label(egui::RichText::new(name).strong().size(16.0));
                                 muted_small(ui, format!("v{version} • {author}"));
                             })
                             .response
@@ -197,12 +193,7 @@ impl App {
                     ));
                 }
                 for dep in &report.frameworks {
-                    self.warn(format!(
-                        "Depends on {} (KCD2Tools): {} — install it separately: {}",
-                        dep.framework.name(),
-                        dep.evidence.join(", "),
-                        dep.framework.nexus_url(),
-                    ));
+                    self.warn(format!("Depends on {}", dep.summary()));
                 }
             }
             if self.forge().mods.iter().any(|x| x.id == m.id) {
@@ -504,18 +495,20 @@ impl App {
             .clone()
             .filter(|f| f.is_dir())
             .unwrap_or_else(|| m.folder_in(&forge.user_config.game_dir));
-        let title = format!(
-            "Mod check — {}",
-            if m.name.is_empty() { &m.id } else { &m.name }
-        );
-        let body = match modforge_core::validate::validate_mod_folder(&folder) {
-            Ok(report) => report.to_text(),
-            Err(e) => format!(
-                "Could not check {}: {e}\nExport the mod first, or import it from its folder.",
-                folder.display()
-            ),
-        };
-        self.modal = Some(Modal::Message { title, body });
+        let title = format!("Mod check — {}", m.title());
+        // Worker thread: the checker walks loose files, reads
+        // pak central directories and decompresses table XML —
+        // on the click it froze the frame for a large mod.
+        self.spawn_job("ui_loading", move |tx| {
+            let body = match modforge_core::validate::validate_mod_folder(&folder) {
+                Ok(report) => report.to_text(),
+                Err(e) => format!(
+                    "Could not check {}: {e}\nExport the mod first, or import it from its folder.",
+                    folder.display()
+                ),
+            };
+            let _ = tx.send(JobMsg::ModCheckDone(title, body));
+        });
     }
 
     /// Full form validation, duplicate id included: save and
@@ -1018,12 +1011,7 @@ impl App {
                             "Post-merge check: {errors} error(s), {warnings} warning(s), {infos} info — Mod Editor → Check mod folder shows the exact entries"
                         ));
                         for dep in &report.frameworks {
-                            merge_check.push(format!(
-                                "Merged mod depends on {} (KCD2Tools): {} — install it separately: {}",
-                                dep.framework.name(),
-                                dep.evidence.join(", "),
-                                dep.framework.nexus_url(),
-                            ));
+                            merge_check.push(format!("Merged mod depends on {}", dep.summary()));
                         }
                     }
                     Err(e) => merge_check.push(format!(
