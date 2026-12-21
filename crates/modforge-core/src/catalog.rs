@@ -395,44 +395,30 @@ pub enum Severity {
 
 /// Which validation check produced an issue (was a magic string
 /// compared/printed verbatim; the set is closed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
 pub enum Check {
+    #[name = "Game data"]
     GameData,
+    #[name = "Item type"]
     ItemType,
+    #[name = "GUID"]
     Guid,
+    #[name = "Name"]
     Name,
+    #[name = "Override"]
     Override,
+    #[name = "Attribute"]
     Attribute,
+    #[name = "Required"]
     Required,
+    #[name = "Value"]
     Value,
+    #[name = "Balance"]
     Balance,
+    #[name = "Duplicate"]
     Duplicate,
+    #[name = "Manifest"]
     Manifest,
-}
-
-impl Check {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Check::GameData => "Game data",
-            Check::ItemType => "Item type",
-            Check::Guid => "GUID",
-            Check::Name => "Name",
-            Check::Override => "Override",
-            Check::Attribute => "Attribute",
-            Check::Required => "Required",
-            Check::Value => "Value",
-            Check::Balance => "Balance",
-            Check::Duplicate => "Duplicate",
-            Check::Manifest => "Manifest",
-        }
-    }
-}
-
-impl std::fmt::Display for Check {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

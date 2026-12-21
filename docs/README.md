@@ -185,6 +185,12 @@ Manual equivalent:
   clusters / magic strings / empty-string sentinels), plain references and
   lifetimes over `Rc`/`Arc` where ownership allows, no clones that don't
   earn their keep — base-game scale means per-frame/per-row allocations matter.
+- Enum↔string names come from
+  [const_enum](https://github.com/NukuHack/const_enum) (`VariantName`
+  derive: `name()`/`NAMES`/`ALL`), nukuhack's own proc-macro, pinned by
+  git rev because the name is taken on crates.io; hand-written
+  enum→string matches are not re-added. Data-carrying variants and
+  formatted messages stay manual.
 - Port functionality, don't port bugs. Small feature changes are fine;
   removing functionality is not.
 - New logic comes with a test; keep the GUI thin, testable part in

@@ -30,7 +30,7 @@ impl App {
         // Sidebar labels cap at 22 chars, single line: a long
         // localized title truncates with the full text on hover
         // instead of wrapping the tab onto two lines.
-        let full = self.tr(page.title_key()).into_owned();
+        let full = self.tr(page.name()).into_owned();
         let label: String = if full.chars().count() > 22 {
             let mut short: String = full.chars().take(21).collect();
             short.push('…');

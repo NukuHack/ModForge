@@ -11,20 +11,11 @@ use std::path::{Path, PathBuf};
 
 pub use crate::steam::KCD2_APP_ID_STR as KCD2_WORKSHOP_ID;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, const_enum::VariantName)]
+#[name_case = "PascalCase"]
 pub enum Source {
     Local,
     Workshop,
-}
-
-impl Source {
-    #[must_use]
-    pub const fn label(&self) -> &'static str {
-        match self {
-            Source::Local => "Local",
-            Source::Workshop => "Workshop",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +28,7 @@ pub struct ModRef {
 impl ModRef {
     #[must_use]
     pub fn label(&self) -> String {
-        format!("[{}] {}", self.source.label(), self.name)
+        format!("[{}] {}", self.source.name(), self.name)
     }
 }
 

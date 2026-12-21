@@ -51,9 +51,9 @@ impl App {
                 ui,
                 "loadout_slot",
                 &self.t("ui_loadouts"),
-                self.loadout_slot.label(),
+                self.loadout_slot.name(),
                 &mut self.loadout_slot,
-                LoadoutSlot::ALL.map(|slot| (slot, slot.label())),
+                LoadoutSlot::ALL.map(|slot| (slot, slot.name())),
             );
             if ui.button(self.t("ui_loadout_save")).clicked() {
                 let path = self.forge().config_dir.join("loadouts.properties");
@@ -251,7 +251,7 @@ impl App {
         }
         match write_mod_order(&mods_dir(&game_dir), &ids) {
             Ok(_) => {
-                self.success_key("ui_loadout_applied", &[slot.label()]);
+                self.success_key("ui_loadout_applied", &[slot.name()]);
             }
             Err(e) => {
                 self.error_key("ui_loadout_apply_failed", &[&e.to_string()]);

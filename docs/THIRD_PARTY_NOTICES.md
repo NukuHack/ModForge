@@ -85,6 +85,7 @@ ModForge is written in Rust and bundles the following crates. Each is used under
 | color | 0.3.3 | Apache-2.0 OR MIT |
 | combine | 4.6.10 | MIT |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT |
+| const_enum | 0.1.0 (git, pinned rev) | MIT |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT |
 | constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | core-foundation | 0.9.4 | MIT OR Apache-2.0 |

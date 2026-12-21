@@ -860,3 +860,108 @@ fn dds_header_fuzz_corpus_never_panics() {
         check(&mutated);
     }
 }
+
+#[test]
+fn const_enum_names_are_byte_identical() {
+    // Snapshot of every converted enum's strings vs the
+    // hand-written converters they replaced.
+    assert_eq!(Severity::NAMES, ["error", "warning", "info"]);
+    assert_eq!(
+        FindingKind::NAMES,
+        [
+            "empty-vanilla-tbl",
+            "empty-patch-tbl",
+            "binary-tbl",
+            "vanilla-table-override",
+            "dummy-empty-id-row",
+            "malformed-table-xml",
+            "missing-manifest",
+            "malformed-manifest",
+            "invalid-mod-id",
+            "digit-mod-id",
+            "broad-supports-version",
+            "unreadable-pak",
+            "missing-lang-key",
+            "unused-lang-key",
+            "truncated-dds",
+            "invalid-dds-header",
+            "incomplete-dds-set",
+        ]
+    );
+    assert_eq!(Framework::NAMES, ["sound-framework", "animation-framework"]);
+    assert_eq!(Framework::Sound.label(), "Sound Framework");
+    assert_eq!(
+        crate::catalog::Check::NAMES,
+        [
+            "Game data",
+            "Item type",
+            "GUID",
+            "Name",
+            "Override",
+            "Attribute",
+            "Required",
+            "Value",
+            "Balance",
+            "Duplicate",
+            "Manifest",
+        ]
+    );
+    assert_eq!(
+        crate::services::ScanKind::NAMES,
+        [
+            "adb", "mtl", "bspace", "cdf", "game-xml", "prefab", "skald", "commands", "xml", "ent",
+            "json", "lua", "cfg", "text",
+        ]
+    );
+    assert_eq!(
+        crate::services::AuditCategory::NAMES,
+        [
+            "parse-failed",
+            "xml-unknown-rows",
+            "adb-novel",
+            "mtl-novel",
+            "format-novel",
+            "json-unused",
+            "xml-unused",
+        ]
+    );
+    assert_eq!(
+        crate::mod_merge::ConflictKind::NAMES,
+        [
+            "Config",
+            "Text",
+            "Icon",
+            "Item attribute",
+            "Item",
+            "Duplicate id",
+            "File",
+            "Animation DB",
+            "XML",
+            "Lua",
+        ]
+    );
+    assert_eq!(
+        crate::mod_merge::AdbChange::NAMES,
+        ["= vanilla", "changed", "added", "removed", "no vanilla"]
+    );
+    assert_eq!(
+        crate::mod_merge::LooseStrategy::NAMES,
+        [
+            "Manual pick",
+            "Whatever (last wins)",
+            "Keep all (rename)",
+            "Sum by (combine text)",
+        ]
+    );
+    assert_eq!(
+        crate::mods::LoadoutSlot::NAMES,
+        [
+            "Savefile 1",
+            "Savefile 2",
+            "Savefile 3",
+            "Savefile 4",
+            "Savefile 5",
+        ]
+    );
+    assert_eq!(crate::conflicts::Source::NAMES, ["Local", "Workshop"]);
+}

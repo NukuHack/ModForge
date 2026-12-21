@@ -14,23 +14,37 @@ pub const DANGER: egui::Color32 = egui::Color32::from_rgb(0xf3, 0x8b, 0xa8);
 pub const SUCCESS: egui::Color32 = egui::Color32::from_rgb(0xa6, 0xe3, 0xa1);
 pub const WARNING: egui::Color32 = egui::Color32::from_rgb(0xf9, 0xe2, 0xaf);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
 pub enum Page {
+    #[name = "ui_home"]
     Home,
+    #[name = "ui_mods"]
     Mods,
+    #[name = "ui_mod_edit"]
     ModEdit,
+    #[name = "ui_item_edit"]
     ItemEdit,
     /// STORM editor page (a real editor, not a Browser kind;
     /// Browser Storm is the browse list that opens it).
+    #[name = "ui_storm"]
     Storm,
+    #[name = "ui_localization_edit"]
     LangEdit,
+    #[name = "ui_archive_title"]
     Archive,
+    #[name = "ui_kcd_title"]
     KcdConverter,
+    #[name = "ui_loadouts"]
     Loadouts,
+    #[name = "ui_conflicts"]
     Conflicts,
+    #[name = "ui_skin"]
     Skin,
+    #[name = "ui_merge"]
     Merge,
+    #[name = "ui_config"]
     Config,
+    #[name = "ui_settings"]
     Settings,
     /// Unified browser over the files/items/storm/
     /// localization/textures/audio/materials/adb/scripts
@@ -38,58 +52,14 @@ pub enum Page {
     /// variants were deleted in Browser rework Phase 5:
     /// kinds are reached via `navigate_browser(kind)` /
     /// `goto`, never via a Page redirect.
+    #[name = "ui_browser"]
     Browser,
-}
-
-impl Page {
-    /// Every page, in declaration order (smoke tests render each).
-    #[cfg(test)]
-    pub const ALL: [Page; 15] = [
-        Page::Home,
-        Page::Mods,
-        Page::ModEdit,
-        Page::ItemEdit,
-        Page::Storm,
-        Page::LangEdit,
-        Page::Archive,
-        Page::KcdConverter,
-        Page::Loadouts,
-        Page::Conflicts,
-        Page::Skin,
-        Page::Merge,
-        Page::Config,
-        Page::Settings,
-        Page::Browser,
-    ];
-
-    pub const fn title_key(self) -> &'static str {
-        // in enum declaration order
-        // Kind title keys (ui_items/ui_files/…) live in the
-        // BrowserKind spec table, not here.
-        [
-            "ui_home",
-            "ui_mods",
-            "ui_mod_edit",
-            "ui_item_edit",
-            "ui_storm",
-            "ui_localization_edit",
-            "ui_archive_title",
-            "ui_kcd_title",
-            "ui_loadouts",
-            "ui_conflicts",
-            "ui_skin",
-            "ui_merge",
-            "ui_config",
-            "ui_settings",
-            "ui_browser",
-        ][self as usize]
-    }
 }
 
 /// What the unified Browser page is browsing. Each kind has
 /// one list and one detail pane (typed section + collapsible
 /// raw file section); there is no view mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, const_enum::VariantName)]
 pub enum BrowserKind {
     #[default]
     Files,
@@ -104,18 +74,6 @@ pub enum BrowserKind {
 }
 
 impl BrowserKind {
-    pub const ALL: [BrowserKind; 9] = [
-        BrowserKind::Files,
-        BrowserKind::Items,
-        BrowserKind::Storm,
-        BrowserKind::Localization,
-        BrowserKind::Textures,
-        BrowserKind::Audio,
-        BrowserKind::Materials,
-        BrowserKind::Adb,
-        BrowserKind::Scripts,
-    ];
-
     /// This kind's row in the spec table.
     pub const fn spec(self) -> &'static KindSpec {
         &KIND_SPECS[self as usize]
@@ -481,6 +439,7 @@ impl LoadState {
 /// stays as match arms in one place each. Every kind takes
 /// base game or a mod; `custom_source` kinds (file-backed)
 /// also open a folder/pak/file directly.
+#[derive(Debug)]
 pub struct KindSpec {
     pub title_key: &'static str,
     /// One-line scaffold note.
@@ -1006,54 +965,35 @@ pub enum IncompleteLoadGate {
 /// old `has_unsaved` vs `recovery_dirty` disagreement, where
 /// materials/files/textures/adb/mod-form/settings/unexported
 /// blocked quit but were absent from the panic dump).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
 pub enum DirtySource {
+    #[name = "unexported mods"]
     Unexported,
+    #[name = "item editor"]
     ItemEditor,
+    #[name = "localization editor"]
     LangEditor,
+    #[name = "STORM editor"]
     StormEditor,
+    #[name = "Lua script"]
     Scripts,
+    #[name = "materials"]
     Materials,
+    #[name = "files"]
     Files,
+    #[name = "textures"]
     Textures,
+    #[name = "adb"]
     Adb,
+    #[name = "config"]
     Config,
+    #[name = "mod form"]
     ModForm,
+    #[name = "settings"]
     Settings,
 }
 
 impl DirtySource {
-    pub const ALL: [DirtySource; 12] = [
-        DirtySource::Unexported,
-        DirtySource::ItemEditor,
-        DirtySource::LangEditor,
-        DirtySource::StormEditor,
-        DirtySource::Scripts,
-        DirtySource::Materials,
-        DirtySource::Files,
-        DirtySource::Textures,
-        DirtySource::Adb,
-        DirtySource::Config,
-        DirtySource::ModForm,
-        DirtySource::Settings,
-    ];
-    /// Stable label for the recovery dump / tests.
-    pub const fn label(self) -> &'static str {
-        match self {
-            DirtySource::Unexported => "unexported mods",
-            DirtySource::ItemEditor => "item editor",
-            DirtySource::LangEditor => "localization editor",
-            DirtySource::StormEditor => "STORM editor",
-            DirtySource::Scripts => "Lua script",
-            DirtySource::Materials => "materials",
-            DirtySource::Files => "files",
-            DirtySource::Textures => "textures",
-            DirtySource::Adb => "adb",
-            DirtySource::Config => "config",
-            DirtySource::ModForm => "mod form",
-            DirtySource::Settings => "settings",
-        }
-    }
     /// The three modal editors `navigate_back` discards.
     pub const fn is_editor(self) -> bool {
         matches!(

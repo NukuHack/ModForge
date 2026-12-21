@@ -19,11 +19,14 @@ use std::path::{Path, PathBuf};
 
 /// What a parsed entry turned out to be (was a magic `&'static str`
 /// kind string). Ordered for the report's `BTreeMap`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, const_enum::VariantName)]
+#[name_case = "kebab-case"]
 pub enum ScanKind {
     Adb,
     Mtl,
+    #[name = "bspace"]
     BlendSpace,
+    #[name = "cdf"]
     CharacterDefinition,
     GameXml,
     Prefab,
@@ -35,34 +38,6 @@ pub enum ScanKind {
     Lua,
     Cfg,
     Text,
-}
-
-impl ScanKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            ScanKind::Adb => "adb",
-            ScanKind::Mtl => "mtl",
-            ScanKind::BlendSpace => "bspace",
-            ScanKind::CharacterDefinition => "cdf",
-            ScanKind::GameXml => "game-xml",
-            ScanKind::Skald => "skald",
-            ScanKind::Prefab => "prefab",
-            ScanKind::Commands => "commands",
-            ScanKind::Xml => "xml",
-            ScanKind::Ent => "ent",
-            ScanKind::Json => "json",
-            ScanKind::Lua => "lua",
-            ScanKind::Cfg => "cfg",
-            ScanKind::Text => "text",
-        }
-    }
-}
-
-impl std::fmt::Display for ScanKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
 }
 
 /// Why a scan entry did not parse (was a magic reason string the
@@ -557,7 +532,7 @@ pub fn scan_snapshot_json(reports: &[PakScanReport], totals: &PakScanTotals) -> 
             let by_kind: serde_json::Map<String, serde_json::Value> = report
                 .by_kind
                 .iter()
-                .map(|(kind, count)| (kind.as_str().to_owned(), serde_json::json!(count)))
+                .map(|(kind, count)| (kind.name().to_owned(), serde_json::json!(count)))
                 .collect();
             let failures: Vec<serde_json::Value> = report
                 .failed
@@ -657,7 +632,8 @@ pub fn scan_snapshot_new_failures(snapshot_json: &str, reports: &[PakScanReport]
 // paths each, so a full-game run stays readable and shareable.
 
 /// What kind of accepted-but-unused (or novel) data a finding is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, const_enum::VariantName)]
+#[name_case = "kebab-case"]
 pub enum AuditCategory {
     // Declaration order is report order: actionable first,
     // the xml-unused bulk last.
@@ -668,21 +644,6 @@ pub enum AuditCategory {
     FormatNovel,
     JsonUnused,
     XmlUnused,
-}
-
-impl AuditCategory {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            AuditCategory::XmlUnused => "xml-unused",
-            AuditCategory::XmlUnknownRows => "xml-unknown-rows",
-            AuditCategory::JsonUnused => "json-unused",
-            AuditCategory::AdbNovel => "adb-novel",
-            AuditCategory::MtlNovel => "mtl-novel",
-            AuditCategory::FormatNovel => "format-novel",
-            AuditCategory::ParseFailed => "parse-failed",
-        }
-    }
 }
 
 /// One shape signature seen in the audit, with example locations
@@ -1266,7 +1227,7 @@ pub fn audit_report_text(report: &AuditReport) -> String {
     for finding in &report.findings {
         if current != Some(finding.category) {
             current = Some(finding.category);
-            let _ = writeln!(out, "\n[{}]", finding.category.as_str());
+            let _ = writeln!(out, "\n[{}]", finding.category.name());
         }
         let _ = writeln!(out, "  {} × {}", finding.count, finding.signature);
         for example in &finding.examples {
@@ -1284,7 +1245,7 @@ pub fn audit_report_json(report: &AuditReport) -> String {
         .iter()
         .map(|finding| {
             serde_json::json!({
-                "category": finding.category.as_str(),
+                "category": finding.category.name(),
                 "signature": finding.signature,
                 "count": finding.count,
                 "examples": finding.examples,

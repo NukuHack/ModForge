@@ -216,25 +216,15 @@ pub fn dds_header_problems(bytes: &[u8], total_size: u64) -> Option<String> {
     (!problems.is_empty()).then(|| problems.join("; "))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, const_enum::VariantName)]
 pub enum Severity {
     Error,
     Warning,
     Info,
 }
 
-impl Severity {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Error => "error",
-            Self::Warning => "warning",
-            Self::Info => "info",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, const_enum::VariantName)]
+#[name_case = "kebab-case"]
 pub enum FindingKind {
     /// 0-byte vanilla-named `.tbl`: startup crash risk.
     EmptyVanillaTbl,
@@ -313,30 +303,6 @@ impl FindingKind {
         }
     }
 
-    /// Stable machine-readable name (`--json` consumers).
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::EmptyVanillaTbl => "empty-vanilla-tbl",
-            Self::EmptyPatchTbl => "empty-patch-tbl",
-            Self::BinaryTbl => "binary-tbl",
-            Self::VanillaTableOverride => "vanilla-table-override",
-            Self::DummyEmptyIdRow => "dummy-empty-id-row",
-            Self::MalformedTableXml => "malformed-table-xml",
-            Self::MissingManifest => "missing-manifest",
-            Self::MalformedManifest => "malformed-manifest",
-            Self::InvalidModId => "invalid-mod-id",
-            Self::DigitModId => "digit-mod-id",
-            Self::BroadSupportsVersion => "broad-supports-version",
-            Self::UnreadablePak => "unreadable-pak",
-            Self::MissingLangKey => "missing-lang-key",
-            Self::UnusedLangKey => "unused-lang-key",
-            Self::TruncatedDds => "truncated-dds",
-            Self::InvalidDdsHeader => "invalid-dds-header",
-            Self::IncompleteDdsSet => "incomplete-dds-set",
-        }
-    }
-
     const fn message(self) -> &'static str {
         match self {
             Self::EmptyVanillaTbl => {
@@ -394,23 +360,17 @@ impl FindingKind {
 /// documented upstream and still moving; ROADMAP tracks
 /// them) — ModForge links out, it does not implement either
 /// runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, const_enum::VariantName)]
 pub enum Framework {
+    #[name = "sound-framework"]
     Sound,
+    #[name = "animation-framework"]
     Animation,
 }
 
 impl Framework {
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sound => "sound-framework",
-            Self::Animation => "animation-framework",
-        }
-    }
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Sound => "Sound Framework",
             Self::Animation => "Animation Framework",
@@ -452,7 +412,7 @@ impl FrameworkDependency {
     pub fn summary(&self) -> String {
         format!(
             "{} (KCD2Tools): {} — install it separately: {}",
-            self.framework.name(),
+            self.framework.label(),
             self.evidence.join(", "),
             self.framework.nexus_url(),
         )
@@ -625,8 +585,8 @@ impl ValidationReport {
             let _ = writeln!(
                 out,
                 "{} [{}] {} — {}",
-                f.severity().as_str(),
-                f.kind.as_str(),
+                f.severity().name(),
+                f.kind.name(),
                 f.location(),
                 f.message()
             );
@@ -635,8 +595,8 @@ impl ValidationReport {
             let _ = writeln!(
                 out,
                 "dependency [{}] {} — authored against it ({}); install it separately: {} · {}",
-                dep.framework.as_str(),
                 dep.framework.name(),
+                dep.framework.label(),
                 dep.evidence.join(", "),
                 dep.framework.github_url(),
                 dep.framework.nexus_url(),
@@ -660,8 +620,8 @@ impl ValidationReport {
             .iter()
             .map(|f| {
                 serde_json::json!({
-                    "severity": f.severity().as_str(),
-                    "kind": f.kind.as_str(),
+                    "severity": f.severity().name(),
+                    "kind": f.kind.name(),
                     "path": f.path,
                     "origin": f.origin.as_str(),
                     "message": f.message(),
@@ -683,8 +643,8 @@ impl ValidationReport {
             "infos": infos,
             "findings": findings,
             "frameworks": self.frameworks.iter().map(|dep| serde_json::json!({
-                "kind": dep.framework.as_str(),
-                "name": dep.framework.name(),
+                "kind": dep.framework.name(),
+                "name": dep.framework.label(),
                 "evidence": dep.evidence,
                 "github": dep.framework.github_url(),
                 "nexus": dep.framework.nexus_url(),

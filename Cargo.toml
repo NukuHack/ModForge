@@ -14,6 +14,9 @@ repository = "https://github.com/NukuHack/ModForge"
 # default-features off here so the GUI crate's own
 # `update-check` feature (default on) is the single switch.
 modforge-core = { path = "crates/modforge-core", default-features = false }
+# nukuhack's own enum<->string derive (name taken on crates.io, so a
+# pinned git rev; deny.toml allow-git names exactly this repo).
+const_enum = { git = "https://github.com/NukuHack/const_enum", rev = "d34ab08ebfc341ea6ddeb525846ca5d50376a73d" }
 
 # Debug builds are what actually gets run day to day; unoptimized
 # core parsing made startup take a minute. Optimize the hot crates

@@ -468,36 +468,18 @@ pub fn is_user_mod(author: &str, user: &str) -> bool {
 
 /// The five save-file loadout slots. An enum, not a string key into a
 /// map: unknown slots are unrepresentable and no call can fail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
 pub enum LoadoutSlot {
+    #[name = "Savefile 1"]
     Save1,
+    #[name = "Savefile 2"]
     Save2,
+    #[name = "Savefile 3"]
     Save3,
+    #[name = "Savefile 4"]
     Save4,
+    #[name = "Savefile 5"]
     Save5,
-}
-
-impl LoadoutSlot {
-    pub const ALL: [LoadoutSlot; 5] = [
-        LoadoutSlot::Save1,
-        LoadoutSlot::Save2,
-        LoadoutSlot::Save3,
-        LoadoutSlot::Save4,
-        LoadoutSlot::Save5,
-    ];
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        [
-            "Savefile 1",
-            "Savefile 2",
-            "Savefile 3",
-            "Savefile 4",
-            "Savefile 5",
-        ][self as usize]
-    }
-    const fn index(self) -> usize {
-        self as usize
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -548,7 +530,7 @@ impl Loadouts {
         let mut out = Loadouts::new();
         let props = Properties::load(path);
         for slot in LoadoutSlot::ALL {
-            if let Some(value) = props.get(slot.label()) {
+            if let Some(value) = props.get(slot.name()) {
                 for id in value.lines() {
                     out.add(slot, id.trim());
                 }
@@ -559,7 +541,7 @@ impl Loadouts {
     pub fn save(&self, path: &Path) -> Result<()> {
         let mut props = Properties::default();
         for slot in LoadoutSlot::ALL {
-            props.set(slot.label(), self.get(slot).join("\n"));
+            props.set(slot.name(), self.get(slot).join("\n"));
         }
         props.save(path, "ModForge loadouts")
     }

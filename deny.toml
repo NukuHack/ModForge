@@ -58,4 +58,6 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# nukuhack's own const_enum derive; name taken on crates.io.
+allow-git = ["https://github.com/NukuHack/const_enum"]
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -634,7 +634,7 @@ impl App {
         self.source_page = self.page;
         self.page = page;
         self.record_nav();
-        let title = self.t(page.title_key());
+        let title = self.t(page.name());
         self.info_key("ui_navigate_page", &[&title]);
     }
 
@@ -1440,7 +1440,7 @@ impl App {
             "dirty sources: {}",
             dirty
                 .iter()
-                .map(DirtySource::label)
+                .map(|source| source.name())
                 .collect::<Vec<_>>()
                 .join(", ")
         );
@@ -1537,7 +1537,7 @@ impl App {
             ),
         ] {
             if dirty.contains(source) {
-                let _ = writeln!(out, "== {} ==", source.label());
+                let _ = writeln!(out, "== {} ==", source.name());
                 if entries.is_empty() {
                     // Flag set without a dirty entry (defensive:
                     // refresh_dirty normally keeps them in sync).
@@ -1563,7 +1563,7 @@ impl App {
                 let _ = writeln!(
                     out,
                     "== {} ({entry}) ==\n{}\n",
-                    source.label(),
+                    source.name(),
                     fingerprint
                         .strip_prefix("detail:\0")
                         .unwrap_or(&fingerprint)

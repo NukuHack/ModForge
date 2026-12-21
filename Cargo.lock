@@ -829,6 +829,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "const_enum"
+version = "0.1.0"
+source = "git+https://github.com/NukuHack/const_enum?rev=d34ab08ebfc341ea6ddeb525846ca5d50376a73d#d34ab08ebfc341ea6ddeb525846ca5d50376a73d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "constant_time_eq"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2124,6 +2134,7 @@ dependencies = [
 name = "modforge"
 version = "0.7.1"
 dependencies = [
+ "const_enum",
  "eframe",
  "egui",
  "egui_kittest",
@@ -2140,6 +2151,7 @@ dependencies = [
 name = "modforge-core"
 version = "0.7.1"
 dependencies = [
+ "const_enum",
  "criterion",
  "flate2",
  "fs4",

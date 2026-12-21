@@ -39,36 +39,28 @@ pub enum ConflictKey {
     Lua(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
 pub enum ConflictKind {
+    #[name = "Config"]
     Config,
+    #[name = "Text"]
     Localization,
+    #[name = "Icon"]
     Icon,
+    #[name = "Item attribute"]
     ItemAttribute,
+    #[name = "Item"]
     ItemBody,
+    #[name = "Duplicate id"]
     DuplicateId,
+    #[name = "File"]
     File,
+    #[name = "Animation DB"]
     Adb,
+    #[name = "XML"]
     Xml,
+    #[name = "Lua"]
     Lua,
-}
-
-impl ConflictKind {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            ConflictKind::Config => "Config",
-            ConflictKind::Localization => "Text",
-            ConflictKind::Icon => "Icon",
-            ConflictKind::ItemAttribute => "Item attribute",
-            ConflictKind::ItemBody => "Item",
-            ConflictKind::DuplicateId => "Duplicate id",
-            ConflictKind::File => "File",
-            ConflictKind::Adb => "Animation DB",
-            ConflictKind::Xml => "XML",
-            ConflictKind::Lua => "Lua",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -111,28 +103,20 @@ impl Conflict {
 /// How one mod's `.adb` entry compares to the vanilla
 /// (base-game) entry with the same key, for the side-by-side
 /// 3-way merge view. `Unknown` when no vanilla file was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
 pub enum AdbChange {
+    #[name = "= vanilla"]
     Unchanged,
+    #[name = "changed"]
     Changed,
     /// Not in vanilla, present in this mod.
+    #[name = "added"]
     Added,
     /// In vanilla, absent (or attribute removed) in this mod.
+    #[name = "removed"]
     Removed,
+    #[name = "no vanilla"]
     Unknown,
-}
-
-impl AdbChange {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            AdbChange::Unchanged => "= vanilla",
-            AdbChange::Changed => "changed",
-            AdbChange::Added => "added",
-            AdbChange::Removed => "removed",
-            AdbChange::Unknown => "no vanilla",
-        }
-    }
 }
 
 /// One mod's side of an [`AdbEntryDiff`].
@@ -266,34 +250,26 @@ pub enum Choice {
 /// existing behaviour: a conflict the user picks per file, never
 /// a silent drop. The others apply to every loose collision
 /// unless a per-file [`Choice`] overrides them.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
 pub enum LooseStrategy {
     #[default]
+    #[name = "Manual pick"]
     Manual,
     /// Last mod in merge order wins (load-order intuition:
     /// later overrides earlier), the rest are overwritten.
+    #[name = "Whatever (last wins)"]
     Whatever,
     /// Keep every version, renamed `name__<modid>.ext`.
     /// Renamed game files no longer load under the original
     /// path — good for licences/docs, not for game data.
+    #[name = "Keep all (rename)"]
     KeepAll,
     /// One combined file at the original path: header plus a
     /// section per mod. Text files only; binary falls back to
     /// [`LooseStrategy::KeepAll`] with a warning. Documentation
     /// value; the game will not parse the combined form.
+    #[name = "Sum by (combine text)"]
     SumBy,
-}
-
-impl LooseStrategy {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            LooseStrategy::Manual => "Manual pick",
-            LooseStrategy::Whatever => "Whatever (last wins)",
-            LooseStrategy::KeepAll => "Keep all (rename)",
-            LooseStrategy::SumBy => "Sum by (combine text)",
-        }
-    }
 }
 
 /// One loose file to write into the merged folder.
@@ -2408,7 +2384,7 @@ pub fn build_with<S: std::hash::BuildHasher>(
         let _ = writeln!(
             provenance,
             "Loose-file strategy: {} (per-file picks override).",
-            loose.label()
+            loose.name()
         );
         for note in &r.loose_notes {
             let _ = writeln!(provenance, "  {note}");

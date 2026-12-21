@@ -21,21 +21,11 @@ pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 /// How much of the newest log survives a cut-back.
 pub const KEEP_LOG_BYTES: u64 = 512 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
 pub enum LogLevel {
     Info,
     Warn,
     Error,
-}
-
-impl LogLevel {
-    const fn as_str(self) -> &'static str {
-        match self {
-            LogLevel::Info => "info",
-            LogLevel::Warn => "warn",
-            LogLevel::Error => "error",
-        }
-    }
 }
 
 /// Handle to the log file. Cheap to construct; each append opens,
@@ -113,7 +103,7 @@ impl LogFile {
         else {
             return;
         };
-        let mut line = format!("{} [{}] ", crate::util::datetime_string(), level.as_str());
+        let mut line = format!("{} [{}] ", crate::util::datetime_string(), level.name());
         let message = scrub_paths(message, &crate::paths::home_dir());
         for (i, part) in message.lines().enumerate() {
             if i > 0 {

@@ -712,7 +712,7 @@ mod smoke_tests {
             assert_eq!(app.editors_dirty(), source.is_editor(), "{source:?}");
             let dump = app.recovery_snapshot_text();
             assert!(
-                dump.contains(source.label()),
+                dump.contains(source.name()),
                 "recovery dump names {source:?}: {dump}"
             );
             // Discard clearing touches editors only.

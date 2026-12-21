@@ -105,7 +105,7 @@ fn adb_entry_height(
             let mi = column.mod_index;
             let label = labels.get(mi).map_or("?", String::as_str);
             let side = entry.sides.iter().find(|side| side.mod_index == mi);
-            let badge = side.map_or("", |side| side.change.label());
+            let badge = side.map_or("", |side| side.change.name());
             let header_lines = adb_wrapped_lines_chars(
                 label.chars().count() + 1 + badge.chars().count(),
                 inner,
@@ -154,7 +154,7 @@ fn conflict_hunk_height(
     editor_open: bool,
 ) -> f32 {
     let inner = (width - 36.0).max(120.0);
-    let header_chars = c.kind().label().chars().count()
+    let header_chars = c.kind().name().chars().count()
         + 1
         + c.title.chars().count()
         + 1
@@ -1043,7 +1043,7 @@ impl App {
                 (LooseStrategy::SumBy, "Combine text files into one with a section per mod (documentation; binary falls back to keep-all)"),
             ] {
                 if ui
-                    .radio(self.merge.loose_strategy == strategy, strategy.label())
+                    .radio(self.merge.loose_strategy == strategy, strategy.name())
                     .on_hover_text(hint)
                     .clicked()
                     && self.merge.loose_strategy != strategy
@@ -2114,7 +2114,7 @@ impl App {
                         AdbChange::Removed => CFG_RED,
                         AdbChange::Unknown => WARNING,
                     };
-                    cfg_badge(ui, side.change.label(), color);
+                    cfg_badge(ui, side.change.name(), color);
                 }
                 None => cfg_badge(ui, "absent", WARNING),
             }
@@ -2194,7 +2194,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             cfg_badge(
                 ui,
-                c.kind().label(),
+                c.kind().name(),
                 if matches!(c.kind(), ConflictKind::Config) {
                     ACCENT
                 } else {
@@ -2252,7 +2252,7 @@ impl App {
                     LooseStrategy::SumBy,
                 ] {
                     if ui
-                        .radio(current == Some(&Choice::Loose(strategy)), strategy.label())
+                        .radio(current == Some(&Choice::Loose(strategy)), strategy.name())
                         .clicked()
                     {
                         self.set_mod_choice(c.key.clone(), Choice::Loose(strategy));
