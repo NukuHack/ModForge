@@ -180,7 +180,7 @@ pub fn scrub_paths(message: &str, home: &Path) -> String {
     let home_str = home.to_string_lossy();
     let home_str = home_str.trim_end_matches(['/', '\\']);
     if home_str.len() > 1 {
-        out = out.replace(home_str, "~");
+        out = replace_home(&out, home_str);
         let flipped: String = home_str
             .chars()
             .map(|c| match c {
@@ -190,7 +190,7 @@ pub fn scrub_paths(message: &str, home: &Path) -> String {
             })
             .collect();
         if flipped != home_str {
-            out = out.replace(&flipped, "~");
+            out = replace_home(&out, &flipped);
         }
     }
     for marker in ["/home/", "/Users/", "\\Users\\", "/Users\\", "\\Users/"] {
@@ -199,35 +199,68 @@ pub fn scrub_paths(message: &str, home: &Path) -> String {
     out
 }
 
-/// Replace the path component after each `marker` occurrence with
-/// `<user>`, when a separator follows it (so `/home` alone and
-/// prose like "home/away" are untouched).
+/// Replace `home` with `~` only at a path boundary: the old
+/// plain `replace` turned `/home/alice2/...` into `~/2/...`
+/// when home was `/home/alice` — mangling the path and
+/// still leaking that another account exists there.
+fn replace_home(text: &str, home: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(home) {
+        let after = &rest[pos + home.len()..];
+        let boundary = after
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-')));
+        out.push_str(&rest[..pos]);
+        if boundary {
+            out.push('~');
+        } else {
+            out.push_str(home);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// First ASCII-case-insensitive occurrence of `marker`
+/// (Windows paths arrive as `c:\\users\\...` as often as
+/// `C:\\Users\\...`; the marker list is all-ASCII, so a
+/// byte match is always on char boundaries).
+fn find_ignore_ascii_case(text: &str, marker: &str) -> Option<usize> {
+    text.as_bytes()
+        .windows(marker.len())
+        .position(|w| w.eq_ignore_ascii_case(marker.as_bytes()))
+}
+
+/// Replace the path component after each `marker` occurrence
+/// with `<user>`: the component ends at the next separator,
+/// a prose delimiter, or end of text (so a trailing
+/// `/home/bob` scrubs too, not only `/home/bob/...`).
+/// Components containing spaces/quotes are prose, not paths.
 fn scrub_user_component(text: &str, marker: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(pos) = rest.find(marker) {
+    while let Some(pos) = find_ignore_ascii_case(rest, marker) {
         let (before, after) = rest.split_at(pos + marker.len());
         out.push_str(before);
-        let end = after.find(['/', '\\']);
-        match end {
-            Some(end)
-                if end > 0
-                    && !after[..end].contains([' ', '"', '\'', ':', ';', ',', ')', '\n'])
-                    && !after[..end].eq_ignore_ascii_case("<user>") =>
-            {
-                out.push_str("<user>");
-                rest = &after[end..];
-            }
-            _ => {
-                // No user component here; emit one char and rescan.
-                let mut chars = after.chars();
-                if let Some(c) = chars.next() {
-                    out.push(c);
-                    rest = chars.as_str();
-                } else {
-                    rest = after;
-                    break;
-                }
+        let end = after
+            .find(['/', '\\', ' ', '"', '\'', ':', ';', ',', ')', '\n'])
+            .unwrap_or(after.len());
+        let component = &after[..end];
+        if !component.is_empty() && !component.eq_ignore_ascii_case("<user>") {
+            out.push_str("<user>");
+            rest = &after[end..];
+        } else {
+            // No user component here; emit one char and rescan.
+            let mut chars = after.chars();
+            if let Some(c) = chars.next() {
+                out.push(c);
+                rest = chars.as_str();
+            } else {
+                rest = after;
+                break;
             }
         }
     }
@@ -341,6 +374,27 @@ mod tests {
         assert_eq!(
             scrub_paths("already /home/<user>/x", home),
             "already /home/<user>/x"
+        );
+        // Home is a prefix of another account: boundary
+        // check keeps the path intact for the marker scrub
+        // instead of mangling it to ~/2/...
+        assert_eq!(
+            scrub_paths("at /home/alice2/game", home),
+            "at /home/<user>/game"
+        );
+        // Lowercase Windows paths and a trailing user
+        // component with no separator after it.
+        assert_eq!(
+            scrub_paths(r"at c:\users\dave\game", home),
+            r"at c:\users\<user>\game"
+        );
+        assert_eq!(
+            scrub_paths("home is /home/bob", home),
+            "home is /home/<user>"
+        );
+        assert_eq!(
+            scrub_paths("in /Users/carol (mac)", home),
+            "in /Users/<user> (mac)"
         );
     }
 

@@ -26,7 +26,7 @@ pub fn is_kcd2_process_name(name: &str) -> bool {
         .next()
         .unwrap_or(name)
         .trim()
-        .trim_matches('"');
+        .trim_matches(['"', '\'']);
     // A glued-args token (`"KingdomCome.exe" -devmode` as one
     // cmdline entry): cut at the first `.exe` that is followed by
     // a space or quote. Mixed-case extensions (`.Exe`) count.
@@ -154,6 +154,7 @@ mod tests {
             "KingdomCome.Exe",
             "KingdomCome.eXe",
             "\"KingdomCome.exe\" -devmode",
+            "'KingdomCome.exe' -devmode",
             "Z:\\home\\u\\KingdomCome.exe",
         ] {
             assert!(is_kcd2_process_name(yes), "{yes}");

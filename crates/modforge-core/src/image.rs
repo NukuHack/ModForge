@@ -55,7 +55,14 @@ impl FormatProfile {
     }
     #[must_use]
     pub const fn target_name(&self) -> &'static str {
-        match self.target() {
+        Self::target_label(self.target())
+    }
+    /// Label for an actual encode target (the import path
+    /// can fall back to RGBA8 for tiny textures, and the
+    /// summary must name what was written, not the profile).
+    #[must_use]
+    pub const fn target_label(target: Target) -> &'static str {
+        match target {
             Target::Bc1 => "BC1",
             Target::Bc3 => "BC3",
             Target::Bc5 => "BC5",
@@ -67,10 +74,16 @@ impl FormatProfile {
     /// Suffix detection by filename suffix, first table match wins.
     #[must_use]
     pub fn detect(file_name: &str) -> FormatProfile {
-        let stem = crate::util::stem_of(file_name).to_lowercase();
+        // Suffixes are ASCII: compare case-insensitively in
+        // place instead of lowercasing a copy of the stem.
+        let stem = crate::util::stem_of(file_name);
         Self::TABLE
             .iter()
-            .find(|row| row.4.iter().any(|suffix| stem.ends_with(suffix)))
+            .find(|row| {
+                row.4
+                    .iter()
+                    .any(|suffix| crate::util::ends_with_ignore_case(stem, suffix))
+            })
             .map_or(FormatProfile::Unknown, |row| row.0)
     }
 }
@@ -156,7 +169,10 @@ impl TextureImportResult {
             self.profile.profile().display_name(),
             match self.profile {
                 ProfileSelection::AutoDetected(_) => "auto",
-                ProfileSelection::Manual(_) | ProfileSelection::Undetected => "manual",
+                ProfileSelection::Manual(_) => "manual",
+                // Distinct from a manual Unknown pick, as
+                // ProfileSelection documents.
+                ProfileSelection::Undetected => "auto, undetected",
             }
         );
         if let TextureImportOutcome::Converted { dds, output_format } = &self.outcome {
@@ -252,7 +268,7 @@ pub fn import_texture(
         Ok(dds) => {
             result.outcome = TextureImportOutcome::Converted {
                 dds,
-                output_format: profile.target_name(),
+                output_format: FormatProfile::target_label(target),
             };
         }
         Err(e) => {
@@ -442,6 +458,28 @@ mod tests {
         assert_eq!(
             FormatProfile::detect("rock_ddna.png"),
             FormatProfile::Normal
+        );
+        // Undetected is not "manual"; a tiny texture's
+        // RGBA8 fallback is named as written.
+        let plain = import_texture("whatever.png", &png, None);
+        assert!(
+            plain.summary().contains("[auto, undetected]"),
+            "{}",
+            plain.summary()
+        );
+        let tiny_img = image::RgbaImage::from_pixel(2, 8, image::Rgba([0, 255, 0, 255]));
+        let mut tiny_png = Vec::new();
+        tiny_img
+            .write_to(
+                &mut std::io::Cursor::new(&mut tiny_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let tiny = import_texture("rock_dif.png", &tiny_png, None);
+        assert!(
+            tiny.summary().contains("Output: RGBA8"),
+            "{}",
+            tiny.summary()
         );
         let bad = import_texture("rock_dif.png", b"garbage", None);
         assert!(matches!(bad.outcome, TextureImportOutcome::Failed { .. }));

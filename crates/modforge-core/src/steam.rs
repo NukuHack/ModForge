@@ -21,6 +21,9 @@ fn quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 pub fn parse_library_paths(vdf: &str) -> Vec<PathBuf> {
     vdf.lines()
         .filter_map(|line| quoted_value(line, "\"path\""))
+        // An empty path would probe `steamapps/` relative
+        // to the working directory — a bogus detection.
+        .filter(|raw| !raw.is_empty())
         // vdf escapes backslashes on Windows
         .map(|raw| PathBuf::from(raw.replace("\\\\", "\\")))
         .collect()
@@ -31,7 +34,12 @@ pub fn parse_library_paths(vdf: &str) -> Vec<PathBuf> {
 pub fn parse_install_dir(acf: &str) -> Option<String> {
     acf.lines()
         .filter_map(|line| quoted_value(line, "\"installdir\""))
-        .find(|dir| !dir.is_empty() && !dir.contains(['/', '\\']) && *dir != "..")
+        // One plain folder name only: "." would resolve to
+        // `steamapps/common` itself, a drive-relative
+        // `C:evil` escapes the common folder on Windows.
+        .find(|dir| {
+            !dir.is_empty() && !dir.contains(['/', '\\', ':']) && !matches!(*dir, "." | "..")
+        })
         .map(str::to_owned)
 }
 
@@ -71,7 +79,15 @@ pub fn detect_game_dir() -> Option<PathBuf> {
             libraries.extend(parse_library_paths(&text));
         }
     }
-    let libraries = crate::util::sorted_unique(libraries);
+    // Dedupe preserving discovery order: libraryfolders
+    // order is Steam's priority, and sorting alphabetically
+    // could pick a secondary library's install over the
+    // primary one when both have the game.
+    let mut seen = crate::util::FastSet::default();
+    let libraries: Vec<PathBuf> = libraries
+        .into_iter()
+        .filter(|lib| seen.insert(lib.clone()))
+        .collect();
     for lib in libraries {
         let acf = lib
             .join("steamapps")
@@ -106,5 +122,8 @@ mod tests {
             Some("KingdomComeDeliverance2")
         );
         assert_eq!(parse_install_dir("\"installdir\" \"../evil\""), None);
+        assert_eq!(parse_install_dir("\"installdir\" \".\""), None);
+        assert_eq!(parse_install_dir("\"installdir\" \"C:evil\""), None);
+        assert!(parse_library_paths("\"path\" \"\"").is_empty());
     }
 }
