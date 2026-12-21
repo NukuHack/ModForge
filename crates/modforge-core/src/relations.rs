@@ -52,7 +52,18 @@ fn referenced_ids(item: &ModItem) -> Vec<&str> {
     // every other table's row 12): treating them as references made
     // one recipe "directly related" to 1266 rows.
     out.retain(|id| !id.chars().all(|c| c.is_ascii_digit()));
-    out
+    // Same target named by two attributes (perk_id plus a
+    // preset attr, a token repeated in a list): one
+    // reference, not two — duplicates inflated the index's
+    // referrer lists and every neighbours() walk. Refs per
+    // row are a handful, so the linear dedupe is free.
+    let mut deduped: Vec<&str> = Vec::with_capacity(out.len());
+    for id in out {
+        if !deduped.contains(&id) {
+            deduped.push(id);
+        }
+    }
+    deduped
 }
 
 /// Owned referenced ids of `item` (see `referenced_ids`),
@@ -229,20 +240,33 @@ impl RelationIndex {
         (self.ids.len() - 1) as u32
     }
 
-    fn index_one(&mut self, pos: usize, item: &ModItem) {
-        let own = self.intern_id(&item.id);
+    /// One row into the index: the shared core of
+    /// `index_one` (borrowed pool) and `build_from_rows`
+    /// (pre-extracted owned rows), which hand-copied it.
+    fn add_row<'a>(
+        &mut self,
+        pos: usize,
+        class: &'static str,
+        id: &str,
+        targets: impl IntoIterator<Item = &'a str>,
+    ) {
+        let own = self.intern_id(id);
         self.own_ids.push(own);
         self.by_id.entry(own).or_default().push(pos);
-        self.classes.push(item.entry.class);
-        // A row's own single id attribute is not a reference to
-        // itself; composite-key parts are references to other rows.
-        let mut targets = referenced_ids(item);
-        targets.retain(|id| item.entry.id_key.contains('+') || *id != item.id);
+        self.classes.push(class);
         let refs: Vec<u32> = targets.into_iter().map(|id| self.intern_id(id)).collect();
         for &target in &refs {
             self.referrers.entry(target).or_default().push(pos);
         }
         self.refs.push(refs);
+    }
+
+    fn index_one(&mut self, pos: usize, item: &ModItem) {
+        // A row's own single id attribute is not a reference to
+        // itself; composite-key parts are references to other rows.
+        let mut targets = referenced_ids(item);
+        targets.retain(|id| item.entry.id_key.contains('+') || *id != item.id);
+        self.add_row(pos, item.entry.class, &item.id, targets);
     }
 
     /// Build from pre-extracted owned rows `(class, id, refs)`:
@@ -253,15 +277,7 @@ impl RelationIndex {
     pub fn build_from_rows(rows: Vec<(&'static str, String, Vec<String>)>) -> RelationIndex {
         let mut index = RelationIndex::with_capacity(rows.len());
         for (pos, (class, id, refs)) in rows.into_iter().enumerate() {
-            let own = index.intern_id(&id);
-            index.own_ids.push(own);
-            index.by_id.entry(own).or_default().push(pos);
-            index.classes.push(class);
-            let refs: Vec<u32> = refs.iter().map(|r| index.intern_id(r)).collect();
-            for &target in &refs {
-                index.referrers.entry(target).or_default().push(pos);
-            }
-            index.refs.push(refs);
+            index.add_row(pos, class, &id, refs.iter().map(String::as_str));
         }
         index
     }
@@ -631,6 +647,22 @@ mod tests {
                 from_rows.bundle_positions(pos)
             );
         }
+    }
+
+    #[test]
+    fn duplicate_reference_targets_count_once() {
+        // Same target via two ref attributes and a repeated
+        // list token: one owned reference, order kept.
+        let it = item(
+            "PerkBuff",
+            &format!("{PERK}+{BUFF}"),
+            &[
+                ("perk_id", PERK),
+                ("buff_id", &format!("{BUFF},{BUFF}")),
+                ("parent_id", PERK),
+            ],
+        );
+        assert_eq!(referenced_ids_owned(&it), [PERK, BUFF]);
     }
 
     #[test]
