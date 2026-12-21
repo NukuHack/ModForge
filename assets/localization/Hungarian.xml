@@ -361,11 +361,6 @@
 		<Cell>Válaszd ki az importálandó mod mappáját</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>Az importálás sikertelen, a mod nem lehet null</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>A mod már létezik: {0}</Cell>

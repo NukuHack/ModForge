@@ -46,17 +46,23 @@ pub fn parse_manifest(bytes: &[u8]) -> Option<ModData> {
     Some(mod_data)
 }
 
-#[must_use]
-pub fn render_manifest(mod_data: &ModData) -> String {
-    let mut info = XmlNode::new("info");
-    for (tag, value) in [
+/// The manifest's plain text fields, one table for render,
+/// patch and equality (was three copies of the field list).
+const fn manifest_fields(mod_data: &ModData) -> [(&'static str, &String); 6] {
+    [
         ("name", &mod_data.name),
         ("description", &mod_data.description),
         ("author", &mod_data.author),
         ("version", &mod_data.mod_version),
         ("created_on", &mod_data.created_on),
         ("modid", &mod_data.id),
-    ] {
+    ]
+}
+
+#[must_use]
+pub fn render_manifest(mod_data: &ModData) -> String {
+    let mut info = XmlNode::new("info");
+    for (tag, value) in manifest_fields(mod_data) {
         let mut el = XmlNode::new(tag);
         el.text.clone_from(value);
         info.children.push(el);
@@ -88,12 +94,7 @@ pub fn render_manifest(mod_data: &ModData) -> String {
 }
 
 fn manifest_fields_equal(a: &ModData, b: &ModData) -> bool {
-    a.id == b.id
-        && a.name == b.name
-        && a.description == b.description
-        && a.author == b.author
-        && a.mod_version == b.mod_version
-        && a.created_on == b.created_on
+    manifest_fields(a) == manifest_fields(b)
         && a.modifies_level == b.modifies_level
         && a.supports_game_versions == b.supports_game_versions
 }
@@ -145,14 +146,7 @@ fn patch_manifest(root: &mut XmlNode, mod_data: &ModData) {
         root.children.insert(0, XmlNode::new("info"));
         0
     };
-    for (tag, value) in [
-        ("name", &mod_data.name),
-        ("description", &mod_data.description),
-        ("author", &mod_data.author),
-        ("version", &mod_data.mod_version),
-        ("created_on", &mod_data.created_on),
-        ("modid", &mod_data.id),
-    ] {
+    for (tag, value) in manifest_fields(mod_data) {
         patch_field(root, info_index, tag, value);
     }
     patch_field(
@@ -304,88 +298,86 @@ fn create_from_path(mod_path: &Path) -> ModData {
 /// survive an invalid modid (only the id falls back, so
 /// save/export/delete stay inside Mods/).
 #[must_use]
-pub fn load_mod_manifest(mod_path: &Path) -> Option<ModData> {
-    let mut mod_data = load_mod_manifest_inner(mod_path);
-    mod_data.source_folder = Some(mod_path.to_path_buf());
-    Some(mod_data)
-}
-
-fn load_mod_manifest_inner(mod_path: &Path) -> ModData {
+pub fn load_mod_manifest(mod_path: &Path) -> ModData {
     let manifest = existing_child_ci(mod_path, "mod.manifest");
-    if !manifest.exists() {
-        return create_from_path(mod_path);
-    }
     let fallback = |warning: String| {
         let mut mod_data = create_from_path(mod_path);
         mod_data.load_warnings.push(warning);
         mod_data
     };
-    let bytes = match std::fs::read(&manifest) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            return fallback(format!(
+    let mut mod_data = if manifest.exists() {
+        match std::fs::read(&manifest) {
+            Err(e) => fallback(format!(
                 "could not read manifest {}: {e} — showing folder-name defaults; fix the file before saving/exporting",
                 manifest.display()
-            ));
+            )),
+            Ok(bytes) => match parse_manifest(&bytes) {
+                None => {
+                    let empty = bytes.iter().all(u8::is_ascii_whitespace);
+                    fallback(if empty {
+                        format!(
+                            "manifest {} is empty — showing folder-name defaults",
+                            manifest.display()
+                        )
+                    } else {
+                        format!(
+                            "manifest {} does not parse as XML — showing folder-name defaults; fix the file, save/export refuse to overwrite it",
+                            manifest.display()
+                        )
+                    })
+                }
+                Some(mut mod_data) => {
+                // Folder name != modid is common and resolved by manifest
+                // everywhere; warn only when a sibling folder named
+                // exactly the modid also exists, which is the ambiguous
+                // setup that used to make export/delete hit that folder.
+                if crate::mods::mod_id_valid(&mod_data.id)
+                    && mod_path
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy() != mod_data.id)
+                    && mod_path
+                        .parent()
+                        .is_some_and(|parent| parent.join(&mod_data.id).is_dir())
+                {
+                    mod_data.load_warnings.push(format!(
+                        "mod folder {} declares modid {:?} but a folder named {:?} also exists — ModForge resolves by manifest to {}; rename one folder to remove the ambiguity",
+                        mod_path.display(),
+                        mod_data.id,
+                        mod_data.id,
+                        mod_path.display()
+                    ));
+                }
+                if !crate::mods::mod_id_valid(&mod_data.id) {
+                    let folder_id = create_from_path(mod_path).id;
+                    mod_data.load_warnings.push(format!(
+                        "manifest {} has a blank/invalid modid {:?} — using folder name {folder_id:?} as the mod id; fix the manifest before saving/exporting",
+                        manifest.display(),
+                        mod_data.id
+                    ));
+                    mod_data.id = folder_id;
+                    if mod_data.name.is_empty() {
+                        mod_data.name.clone_from(&mod_data.id);
+                    }
+                }
+                    mod_data
+                }
+            },
         }
+    } else {
+        create_from_path(mod_path)
     };
-    let Some(mut mod_data) = parse_manifest(&bytes) else {
-        let empty = bytes.iter().all(u8::is_ascii_whitespace);
-        return fallback(if empty {
-            format!(
-                "manifest {} is empty — showing folder-name defaults",
-                manifest.display()
-            )
-        } else {
-            format!(
-                "manifest {} does not parse as XML — showing folder-name defaults; fix the file, save/export refuse to overwrite it",
-                manifest.display()
-            )
-        });
-    };
-    // Folder name != modid is common and resolved by manifest
-    // everywhere; warn only when a sibling folder named
-    // exactly the modid also exists, which is the ambiguous
-    // setup that used to make export/delete hit that folder.
-    if crate::mods::mod_id_valid(&mod_data.id)
-        && mod_path
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy() != mod_data.id)
-        && mod_path
-            .parent()
-            .is_some_and(|parent| parent.join(&mod_data.id).is_dir())
-    {
-        mod_data.load_warnings.push(format!(
-            "mod folder {} declares modid {:?} but a folder named {:?} also exists — ModForge resolves by manifest to {}; rename one folder to remove the ambiguity",
-            mod_path.display(),
-            mod_data.id,
-            mod_data.id,
-            mod_path.display()
-        ));
-    }
-    if !crate::mods::mod_id_valid(&mod_data.id) {
-        let folder_id = create_from_path(mod_path).id;
-        mod_data.load_warnings.push(format!(
-            "manifest {} has a blank/invalid modid {:?} — using folder name {folder_id:?} as the mod id; fix the manifest before saving/exporting",
-            manifest.display(),
-            mod_data.id
-        ));
-        mod_data.id = folder_id;
-        if mod_data.name.is_empty() {
-            mod_data.name.clone_from(&mod_data.id);
-        }
-    }
+    mod_data.source_folder = Some(mod_path.to_path_buf());
     mod_data
 }
 
 #[must_use]
-pub fn load_mod(mod_path: &Path) -> Option<ModData> {
+pub fn load_mod(mod_path: &Path) -> ModData {
     load_mod_with_icon_loading(mod_path, IconLoading::All)
 }
 
 #[must_use]
-pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Option<ModData> {
-    let mut mod_data = load_mod_manifest(mod_path)?;
+pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModData {
+    let mut mod_data = load_mod_manifest(mod_path);
     mod_data.config = load_mod_config(mod_path);
     mod_data.localizations = load_game_localizations(&mod_path.to_string_lossy());
     // Case-variant Data folders (a stupid mod shipping
@@ -428,5 +420,5 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> Opti
             .flat_map(|dir| load_mod_icons_mode(dir, loading))
             .collect(),
     );
-    Some(mod_data)
+    mod_data
 }

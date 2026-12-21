@@ -8,7 +8,6 @@ use super::{
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
-    MergeOptions,
 };
 
 fn mod_title(m: &ModData) -> String {
@@ -164,16 +163,16 @@ fn visible_range(offsets: &[f32], view_min: f32, view_max: f32) -> (usize, usize
 /// height, so an estimate error only shifts spacers.
 fn conflict_hunk_height(c: &mm::Conflict, labels: &[String], width: f32) -> f32 {
     let inner = (width - 36.0).max(120.0);
-    let header_chars = c.kind.label().chars().count()
+    let header_chars = c.kind().label().chars().count()
         + 1
         + c.title.chars().count()
         + 1
         + c.context.chars().count();
     let mut h = 16.0 + adb_wrapped_lines_chars(header_chars, inner, 7.5) as f32 * 22.0;
-    if c.kind == ConflictKind::DuplicateId {
+    if c.kind() == ConflictKind::DuplicateId {
         h += 44.0;
     }
-    if c.kind == ConflictKind::File {
+    if c.kind() == ConflictKind::File {
         h += 26.0;
     }
     for cand in &c.candidates {
@@ -600,13 +599,7 @@ impl App {
                 .iter()
                 .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
                 .collect();
-            mm::plan_with(
-                &sel,
-                &game_dir,
-                MergeOptions {
-                    loose: self.merge.loose_strategy,
-                },
-            )
+            mm::plan_with(&sel, &game_dir, self.merge.loose_strategy)
         };
         // Labels/counts/columns once here, not per frame.
         let labels: std::sync::Arc<[String]> = {
@@ -626,12 +619,12 @@ impl App {
             has_duplicate_id: plan
                 .conflicts
                 .iter()
-                .any(|c| c.kind == ConflictKind::DuplicateId),
+                .any(|c| c.kind() == ConflictKind::DuplicateId),
             other: plan
                 .conflicts
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.kind != ConflictKind::Adb)
+                .filter(|(_, c)| c.kind() != ConflictKind::Adb)
                 .map(|(i, _)| i)
                 .collect(),
             diffs: plan
@@ -681,9 +674,7 @@ impl App {
                     &sel,
                     &game_dir,
                     &self.merge.mod_choices,
-                    MergeOptions {
-                        loose: self.merge.loose_strategy,
-                    },
+                    self.merge.loose_strategy,
                     &meta,
                 )
             } else {
@@ -1167,7 +1158,7 @@ impl App {
                     || {
                         plan.conflicts
                             .iter()
-                            .any(|c| c.kind == ConflictKind::DuplicateId)
+                            .any(|c| c.kind() == ConflictKind::DuplicateId)
                     },
                     |cache| cache.has_duplicate_id,
                 ) && small_hover_button(
@@ -1176,7 +1167,7 @@ impl App {
                     "Keep every path's version; both load in game",
                 ) {
                     for c in &plan.conflicts {
-                        if c.kind == ConflictKind::DuplicateId {
+                        if c.kind() == ConflictKind::DuplicateId {
                             self.set_mod_choice(c.key.clone(), Choice::KeepBoth);
                         }
                     }
@@ -1202,7 +1193,7 @@ impl App {
                 None => plan
                     .conflicts
                     .iter()
-                    .filter(|c| c.kind != ConflictKind::Adb)
+                    .filter(|c| c.kind() != ConflictKind::Adb)
                     .collect(),
             };
             if !other.is_empty() {
@@ -1734,8 +1725,8 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 cfg_badge(
                     ui,
-                    c.kind.label(),
-                    if matches!(c.kind, ConflictKind::Config) {
+                    c.kind().label(),
+                    if matches!(c.kind(), ConflictKind::Config) {
                         ACCENT
                     } else {
                         MUTED
@@ -1754,7 +1745,7 @@ impl App {
                     cfg_badge(ui, "pick one", CFG_RED);
                 }
             });
-            if c.kind == ConflictKind::DuplicateId {
+            if c.kind() == ConflictKind::DuplicateId {
                 let selected = current == Some(Choice::KeepBoth);
                 if ui
                     .radio(selected, "Keep both paths (both load in game)")
@@ -1764,7 +1755,7 @@ impl App {
                 }
                 muted_small(ui, "…or keep only one mod's version:");
             }
-            if c.kind == ConflictKind::File {
+            if c.kind() == ConflictKind::File {
                 ui.horizontal_wrapped(|ui| {
                     muted_small(ui, "…or automated for this file:");
                     for strategy in [
@@ -2156,7 +2147,6 @@ mod tests {
         use modforge_core::mod_merge::{Candidate, Conflict};
         let mk = |n: usize, value: &str| Conflict {
             key: ConflictKey::File("Data/x.lua".into()),
-            kind: ConflictKind::File,
             title: "Data/x.lua".into(),
             context: "loose file".into(),
             candidates: (0..n)

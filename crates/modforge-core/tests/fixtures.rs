@@ -12,7 +12,9 @@
 use modforge_core::cfg::load_config_file;
 use modforge_core::image::{import_texture, FormatProfile};
 use modforge_core::localization::parse_table;
-use modforge_core::services::{index_icons_from_pak, load_items, read_items_from_xml};
+use modforge_core::services::{
+    index_icons_from_pak_mode, load_items, read_items_from_xml, IconLoading,
+};
 use modforge_core::storm::Storm;
 use modforge_core::user_config::UserConfig;
 use std::path::PathBuf;
@@ -98,7 +100,7 @@ fn legacy_userconfig_ignored_keys() {
 
 #[test]
 fn icon_pak_indexes_dds() {
-    let icons = index_icons_from_pak(&fixture("img/test.pak"));
+    let icons = index_icons_from_pak_mode(&fixture("img/test.pak"), IconLoading::All);
     // fixture pak may or may not contain Libs/UI/Textures entries; either
     // way indexing must not panic and paths must be pak-prefixed
     for icon in &icons {

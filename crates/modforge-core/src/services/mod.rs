@@ -21,12 +21,10 @@ pub use export::{
 };
 pub use forge::{Forge, GameData};
 pub use icons::{
-    icon_rgba_by_id, index_icons_from_pak, index_icons_from_pak_mode, load_mod_icons_mode,
-    IconLoading, FALLBACK_ICON_ID,
+    icon_rgba_by_id, index_icons_from_pak_mode, load_mod_icons_mode, IconLoading, FALLBACK_ICON_ID,
 };
 pub use items::{
-    deep_copy_item, load_items, load_items_counted, output_file, read_items_from_xml,
-    write_mod_items,
+    deep_copy_item, load_items, load_items_counted, read_items_from_xml, write_mod_items,
 };
 pub use manifest::{
     load_mod, load_mod_manifest, load_mod_with_icon_loading, manifest_lossy_warnings,
@@ -41,12 +39,14 @@ pub use scan::{
 #[cfg(test)]
 mod tests {
     use super::export::prune_stale_exported_paks;
+    use super::items::output_file_in;
     use super::*;
     use crate::language::Language;
     use crate::model::{Attribute, ItemEntry, ItemPath, ModData, ModItem};
     use crate::pak::read_entries;
     use crate::storm::Storm;
     use indexmap::IndexMap;
+    use std::path::Path;
     use std::path::PathBuf;
 
     fn my_mod() -> ModData {
@@ -310,7 +310,7 @@ mod tests {
         std::fs::create_dir_all(&mod_dir).unwrap();
         let original = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- hand written -->\n<kcd_mod custom=\"kept\">\n  <info>\n    <name>Old</name>\n    <modid>my_mod</modid>\n    <future_field answer=\"42\">keep me</future_field>\n    <version>1.0</version>\n  </info>\n  <supports><version>1.0</version><future_support>x</future_support></supports>\n  <extra_section a=\"1\">text</extra_section>\n</kcd_mod>\n";
         std::fs::write(mod_dir.join("Mod.manifest"), original).unwrap();
-        let mut m = load_mod_manifest(&mod_dir).unwrap();
+        let mut m = load_mod_manifest(&mod_dir);
         assert_eq!(m.name, "Old");
         // Unedited save: byte-identical (comments too), and
         // the existing file casing is kept.
@@ -348,7 +348,7 @@ mod tests {
         ] {
             assert!(text.contains(kept), "{kept} in {text}");
         }
-        let back = load_mod_manifest(&mod_dir).unwrap();
+        let back = load_mod_manifest(&mod_dir);
         assert_eq!(back.name, "New");
         assert_eq!(back.supports_game_versions, ["1.1", "1.2"]);
         // Unparseable manifest is refused, not overwritten.
@@ -367,12 +367,12 @@ mod tests {
         let mod_dir = game.join("Mods/my_mod");
         std::fs::create_dir_all(&mod_dir).unwrap();
         // Missing manifest: plain folder mod, no warning.
-        let m = load_mod_manifest(&mod_dir).unwrap();
+        let m = load_mod_manifest(&mod_dir);
         assert_eq!(m.id, "my_mod");
         assert!(m.load_warnings.is_empty(), "{:?}", m.load_warnings);
         // Unparseable: folder-name defaults, but surfaced.
         std::fs::write(mod_dir.join("mod.manifest"), "not xml at all").unwrap();
-        let m = load_mod_manifest(&mod_dir).unwrap();
+        let m = load_mod_manifest(&mod_dir);
         assert_eq!(m.id, "my_mod");
         assert_eq!(m.load_warnings.len(), 1, "{:?}", m.load_warnings);
         assert!(
@@ -383,7 +383,7 @@ mod tests {
         );
         // Empty: same, named as empty.
         std::fs::write(mod_dir.join("mod.manifest"), "  \n").unwrap();
-        let m = load_mod_manifest(&mod_dir).unwrap();
+        let m = load_mod_manifest(&mod_dir);
         assert!(
             m.load_warnings[0].contains("is empty"),
             "{:?}",
@@ -396,7 +396,7 @@ mod tests {
             "<kcd_mod><info><name>Kept Name</name><modid>../evil</modid><version>2.0</version></info></kcd_mod>",
         )
         .unwrap();
-        let m = load_mod_manifest(&mod_dir).unwrap();
+        let m = load_mod_manifest(&mod_dir);
         assert_eq!(m.id, "my_mod");
         assert_eq!(m.name, "Kept Name");
         assert_eq!(m.mod_version, "2.0");
@@ -410,8 +410,8 @@ mod tests {
 
     #[test]
     fn output_paths() {
-        let p = output_file(
-            "/game",
+        let p = output_file_in(
+            Path::new("/game/Mods/my_mod"),
             &ItemPath::parse("Weapons.pak:libs/tables/item.xml"),
             "my_mod",
         );
@@ -420,19 +420,27 @@ mod tests {
             "{}",
             p.display()
         );
-        let p = output_file("/game", &ItemPath::parse(""), "my_mod");
+        let p = output_file_in(
+            Path::new("/game/Mods/my_mod"),
+            &ItemPath::parse(""),
+            "my_mod",
+        );
         assert!(p.ends_with("_stage/my_mod/apple.txt"), "{}", p.display());
     }
 
     #[test]
     fn output_file_cannot_escape_stage() {
-        let p = output_file(
-            "/game",
+        let p = output_file_in(
+            Path::new("/game/Mods/my_mod"),
             &ItemPath::parse("x.pak:Libs/UI/Textures/../../../../pwn.dds"),
             "my_mod",
         );
         assert!(p.ends_with("_stage/my_mod/apple.txt"), "{}", p.display());
-        let p = output_file("/game", &ItemPath::parse("x.pak:/etc/passwd"), "my_mod");
+        let p = output_file_in(
+            Path::new("/game/Mods/my_mod"),
+            &ItemPath::parse("x.pak:/etc/passwd"),
+            "my_mod",
+        );
         assert!(p.to_string_lossy().contains("_stage"), "{}", p.display());
     }
 
@@ -474,7 +482,7 @@ mod tests {
         let loc_pak = game.join("Mods/my_mod/Localization/English_xml.pak");
         assert!(loc_pak.exists());
         // reload the mod from disk
-        let loaded = load_mod(&game.join("Mods/my_mod")).unwrap();
+        let loaded = load_mod(&game.join("Mods/my_mod"));
         assert_eq!(loaded.items.len(), 1);
         assert_eq!(
             loaded.localizations[&Language::ENGLISH]["xx_my_apple"],
@@ -780,7 +788,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let m = load_mod(&mod_dir).unwrap();
+        let m = load_mod(&mod_dir);
         assert_eq!(
             m.items.len(),
             1,
@@ -883,7 +891,7 @@ mod tests {
             found
         };
         for _ in 0..2 {
-            let m = load_mod(&mod_dir).unwrap();
+            let m = load_mod(&mod_dir);
             assert!(m.items.is_empty(), "profile/Lua are not items");
             // GUI export sequence: manifest write, then export.
             write_manifest(game.to_str().unwrap(), &m).unwrap();
@@ -993,7 +1001,7 @@ mod tests {
         let data_before = std::fs::read(mod_dir.join("Data/zfast_forward_r3.pak")).unwrap();
         let loc_before = std::fs::read(mod_dir.join("Localization/English_xml.pak")).unwrap();
 
-        let mut m = load_mod(&mod_dir).unwrap();
+        let mut m = load_mod(&mod_dir);
         m.id = "zfast_forward".into();
         // Export preview must already point at the real folder.
         let plan = export_plan(&m, game.to_str().unwrap(), &config);
@@ -1074,7 +1082,7 @@ mod tests {
         std::fs::write(mod_dir.join("Data/Scripts/loose.lua"), "print('loose')").unwrap();
         std::fs::write(mod_dir.join("Localization/notes.txt"), "translator").unwrap();
 
-        let m = load_mod(&mod_dir).unwrap();
+        let m = load_mod(&mod_dir);
         assert_eq!(m.items.len(), 1);
         let dest = dir.join("elsewhere/my_mod_copy");
         let plan = export_as_plan(&m, game.to_str().unwrap(), &config, &dest).unwrap();
@@ -1172,7 +1180,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let m = load_mod(&mod_dir).unwrap();
+        let m = load_mod(&mod_dir);
         let outcome = export_mod_as(
             &m,
             game.to_str().unwrap(),
@@ -1252,7 +1260,7 @@ mod tests {
         .unwrap();
         let source_pak_before = std::fs::read(source.join("Data/zfast_forward_r3.pak")).unwrap();
 
-        let m = load_mod(&source).unwrap();
+        let m = load_mod(&source);
         assert!(m.items.is_empty());
         let plan = export_plan(&m, game.to_str().unwrap(), &config);
         let dest = game.join("Mods/zfast_forward_r3");
@@ -1343,7 +1351,7 @@ mod tests {
         .unwrap();
         let source_pak_before = std::fs::read(mod_dir.join("Data/zfast_forward_r3.pak")).unwrap();
 
-        let m = load_mod(&mod_dir).unwrap();
+        let m = load_mod(&mod_dir);
         assert_eq!(m.items.len(), 1);
         let dest = dir.join("elsewhere/zfast_forward_r3");
         export_mod_as(
@@ -1437,7 +1445,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let m = load_mod(&mod_dir).unwrap();
+        let m = load_mod(&mod_dir);
         assert_eq!(m.localizations[&Language::ENGLISH].len(), 1);
         assert_eq!(m.localizations[&Language::ENGLISH]["xx_dup"], "items");
         export_mod(&m, game.to_str().unwrap(), &config).unwrap();
@@ -1518,7 +1526,7 @@ mod tests {
         std::fs::write(mod_dir.join("Localization/Dialog/loose.ogg"), b"LOOSE").unwrap();
         let loc_bytes_before = std::fs::read(mod_dir.join("Localization/English_xml.pak")).unwrap();
 
-        let mut m = load_mod(&mod_dir).unwrap();
+        let mut m = load_mod(&mod_dir);
         assert_eq!(m.items.len(), 1, "{:?}", m.items.len());
         assert_eq!(m.icons().len(), 1);
         export_mod(&m, game.to_str().unwrap(), &config).unwrap();

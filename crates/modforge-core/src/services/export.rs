@@ -8,13 +8,15 @@ use crate::pak::{delete_recursively, is_plain_dir, read_entries, safe_join, writ
 use crate::paths::{
     canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner, is_stage_rel,
 };
-use crate::util::{os_string, same_path};
+use crate::util::{hash_file, os_string, same_path};
 use crate::validate::is_patch_table_name;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::icons::write_mod_icons;
-use super::items::{export_stem, read_items_from_xml, table_output_file, write_mod_items};
+use super::items::{
+    export_stem, read_items_from_xml, sanitize_stem, table_output_file, write_mod_items,
+};
 
 // ── Export ────────────────────────────────────────────────────────────────
 
@@ -291,25 +293,6 @@ fn dedupe_entries(entries: PakEntries, dest: &Path) -> Result<PakEntries> {
 // source claimed with different content — is an error before
 // any pak is written, never a silent overwrite.
 
-/// `(len, fnv1a)` of a file, streamed: loose/voiceover sources
-/// can be gigabytes and must not be read whole just to compare.
-fn hash_file(path: &Path) -> Result<(u64, u64)> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path)?;
-    let mut hash = crate::util::fnv1a(&[]);
-    let mut len = 0u64;
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        len += n as u64;
-        hash = crate::util::fnv1a_update(hash, &buf[..n]);
-    }
-    Ok((len, hash))
-}
-
 /// `(inner path, source label, content identity)` for one
 /// destination pak, checked for differing duplicates.
 type EntryClaims = Vec<(String, String, (u64, u64))>;
@@ -386,14 +369,6 @@ fn check_staged_stem_collisions(stems: &[String]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Stem as it lands on disk (`output_file` sanitizes the same
-/// way): destination pak and staging folder share this name.
-fn sanitize_stem(stem: &str) -> String {
-    stem.chars()
-        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
-        .collect()
 }
 
 /// Cross-phase destination/entry collision check, run after

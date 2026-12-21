@@ -31,11 +31,6 @@ impl IconLoading {
 }
 
 #[must_use]
-pub fn index_icons_from_pak(pak_path: &Path) -> Vec<Icon> {
-    index_icons_from_pak_mode(pak_path, IconLoading::All)
-}
-
-#[must_use]
 pub fn index_icons_from_pak_mode(pak_path: &Path, loading: IconLoading) -> Vec<Icon> {
     let pak_name = os_string(pak_path.file_name());
     // Skipped icons just don't render; the item load

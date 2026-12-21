@@ -361,11 +361,6 @@
 		<Cell>Wybierz folder moda do importu</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>Import nieudany, mod nie może być null</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>Mod już istnieje: {0}</Cell>

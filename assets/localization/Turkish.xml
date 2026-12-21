@@ -361,11 +361,6 @@
 		<Cell>İçe aktarılacak mod klasörünü seçin</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>İçe aktarma başarısız: mod boş (null) olamaz</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>Mod zaten mevcut: {0}</Cell>

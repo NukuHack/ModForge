@@ -361,11 +361,6 @@
 		<Cell>Виберіть теку моду для імпорту</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>Імпорт не вдався: мод не задано (null)</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>Мод вже існує: {0}</Cell>

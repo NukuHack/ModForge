@@ -770,18 +770,17 @@ pub fn export_stem(item_path: &ItemPath, mod_id: &str) -> String {
     }
 }
 
-/// Staging path for an item/icon path: `_stage/<pakStem>/<dir>/<file>`.
-#[must_use]
-pub fn output_file(game_dir: &str, item_path: &ItemPath, mod_id: &str) -> PathBuf {
-    output_file_in(
-        &crate::paths::mod_folder(game_dir, mod_id),
-        item_path,
-        mod_id,
-    )
+/// Stem as it lands on disk: destination pak and staging
+/// folder share this name, so both sanitize the same way.
+pub(super) fn sanitize_stem(stem: &str) -> String {
+    stem.chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect()
 }
 
-/// [`output_file`] under a known mod folder (the loaded
-/// source folder, which an edited modid must not orphan).
+/// Staging path for an item/icon path under a known mod
+/// folder (the loaded source folder, which an edited modid
+/// must not orphan): `_stage/<pakStem>/<dir>/<file>`.
 #[must_use]
 pub fn output_file_in(folder: &Path, item_path: &ItemPath, mod_id: &str) -> PathBuf {
     let pak_stem = export_stem(item_path, mod_id);
@@ -795,10 +794,7 @@ pub fn output_file_in(folder: &Path, item_path: &ItemPath, mod_id: &str) -> Path
         file_name
     };
     // entry names come from pak files: never let them escape _stage
-    let safe_stem: String = pak_stem
-        .chars()
-        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
-        .collect();
+    let safe_stem = sanitize_stem(&pak_stem);
     let stage = existing_child_ci(folder, "Data")
         .join("_stage")
         .join(safe_stem);

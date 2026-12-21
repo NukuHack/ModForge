@@ -501,7 +501,7 @@ fn list_mods_cli(json: bool) -> std::process::ExitCode {
     dirs.sort();
     let mods: Vec<_> = dirs
         .iter()
-        .filter_map(|d| modforge_core::services::load_mod_manifest(d))
+        .map(|d| modforge_core::services::load_mod_manifest(d))
         .collect();
     // Corrupt-manifest warnings go to stderr so --json
     // stdout stays machine-readable.

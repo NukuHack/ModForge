@@ -568,17 +568,8 @@ pub struct ValidationReport {
 }
 
 impl ValidationReport {
-    #[must_use]
-    pub fn count(&self, severity: Severity) -> usize {
-        self.findings
-            .iter()
-            .filter(|f| f.severity() == severity)
-            .count()
-    }
-
     /// `(errors, warnings, infos)` in one pass — the text,
-    /// JSON and GUI summaries all want the triple, and three
-    /// `count` scans over a large report are pure waste.
+    /// JSON and GUI summaries all want the triple.
     #[must_use]
     pub fn counts(&self) -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
@@ -594,7 +585,9 @@ impl ValidationReport {
 
     #[must_use]
     pub fn has_errors(&self) -> bool {
-        self.count(Severity::Error) > 0
+        self.findings
+            .iter()
+            .any(|f| f.severity() == Severity::Error)
     }
 
     #[must_use]
@@ -1472,7 +1465,7 @@ mod tests {
                 "{supports}: {:?}",
                 report.findings
             );
-            assert_eq!(report.count(Severity::Error), 0, "{supports}");
+            assert!(!report.has_errors(), "{supports}");
             let _ = std::fs::remove_dir_all(dir.parent().unwrap());
         }
     }
@@ -1489,7 +1482,7 @@ mod tests {
                 "{id}: {:?}",
                 report.findings
             );
-            assert_eq!(report.count(Severity::Error), 0, "{id}");
+            assert!(!report.has_errors(), "{id}");
             let _ = std::fs::remove_dir_all(dir.parent().unwrap());
         }
     }

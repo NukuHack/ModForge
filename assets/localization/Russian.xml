@@ -361,11 +361,6 @@
 		<Cell>Выберите папку мода для импорта</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>Импорт не удался: мод не задан (null)</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>Мод уже существует: {0}</Cell>

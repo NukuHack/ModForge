@@ -281,37 +281,34 @@ impl App {
         else {
             return;
         };
-        if let Some(m) = load_mod(&folder) {
-            for warning in &m.load_warnings {
-                self.warn(warning.clone());
+        let m = load_mod(&folder);
+        for warning in &m.load_warnings {
+            self.warn(warning.clone());
+        }
+        // PTF/framework check on the imported folder: exact
+        // entries stay one click away (Mod Editor → Check
+        // mod folder); the import itself only summarises,
+        // and nothing is rewritten.
+        if let Ok(report) = modforge_core::validate::validate_mod_folder(&folder) {
+            let (errors, warnings, _) = report.counts();
+            if errors + warnings > 0 {
+                self.warn(format!(
+                    "Mod check: {errors} error(s), {warnings} warning(s) in the imported folder — Mod Editor → Check mod folder shows the exact entries"
+                ));
             }
-            // PTF/framework check on the imported folder: exact
-            // entries stay one click away (Mod Editor → Check
-            // mod folder); the import itself only summarises,
-            // and nothing is rewritten.
-            if let Ok(report) = modforge_core::validate::validate_mod_folder(&folder) {
-                let (errors, warnings, _) = report.counts();
-                if errors + warnings > 0 {
-                    self.warn(format!(
-                        "Mod check: {errors} error(s), {warnings} warning(s) in the imported folder — Mod Editor → Check mod folder shows the exact entries"
-                    ));
-                }
-                for dep in &report.frameworks {
-                    self.warn(format!("Depends on {}", dep.summary()));
-                }
+            for dep in &report.frameworks {
+                self.warn(format!("Depends on {}", dep.summary()));
             }
-            if self.forge().mods.iter().any(|x| x.id == m.id) {
-                self.warn_key("ui_mod_already_exists", &[&m.id]);
-            } else {
-                let msg = self.tf("ui_mod_imported", &[&m.name]);
-                let forge = self.forge_mut();
-                forge.mods.push(m);
-                let idx = forge.mods.len() - 1;
-                self.mark_unexported(idx);
-                self.success(msg);
-            }
+        }
+        if self.forge().mods.iter().any(|x| x.id == m.id) {
+            self.warn_key("ui_mod_already_exists", &[&m.id]);
         } else {
-            self.warn_key("ui_import_failed_mod_null", &[]);
+            let msg = self.tf("ui_mod_imported", &[&m.name]);
+            let forge = self.forge_mut();
+            forge.mods.push(m);
+            let idx = forge.mods.len() - 1;
+            self.mark_unexported(idx);
+            self.success(msg);
         }
     }
 

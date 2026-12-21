@@ -361,11 +361,6 @@
 		<Cell>Sélectionnez le dossier du mod à importer</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>Échec de l'import, le mod ne peut pas être nul</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>Le mod existe déjà : {0}</Cell>

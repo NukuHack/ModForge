@@ -361,11 +361,6 @@
 		<Cell>選擇要匯入的模組資料夾</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>匯入失敗，模組不能為 null</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>模組已存在：{0}</Cell>

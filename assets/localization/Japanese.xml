@@ -361,11 +361,6 @@
 		<Cell>インポートするMODフォルダを選択</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>インポートに失敗しました。MODはnullにできません。</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>MODはすでに存在します: {0}</Cell>

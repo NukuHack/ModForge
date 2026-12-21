@@ -361,11 +361,6 @@
 		<Cell>Selecciona la carpeta del mod a importar</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>Error de importación: el mod no puede ser nulo</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>El mod ya existe: {0}</Cell>

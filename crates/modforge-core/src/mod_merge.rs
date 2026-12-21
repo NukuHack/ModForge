@@ -72,12 +72,29 @@ pub struct Candidate {
 #[derive(Debug, Clone)]
 pub struct Conflict {
     pub key: ConflictKey,
-    pub kind: ConflictKind,
     pub title: String,
     pub context: String,
     pub candidates: Vec<Candidate>,
     /// a custom value may be typed instead of picking a candidate
     pub editable: bool,
+}
+
+impl Conflict {
+    /// Derived from the key (was a stored field that could
+    /// disagree with it).
+    #[must_use]
+    pub const fn kind(&self) -> ConflictKind {
+        match &self.key {
+            ConflictKey::Config(_) => ConflictKind::Config,
+            ConflictKey::Loc(..) => ConflictKind::Localization,
+            ConflictKey::Icon(_) => ConflictKind::Icon,
+            ConflictKey::ItemAttr(..) => ConflictKind::ItemAttribute,
+            ConflictKey::ItemBody(_) => ConflictKind::ItemBody,
+            ConflictKey::DuplicateId(_) => ConflictKind::DuplicateId,
+            ConflictKey::File(_) => ConflictKind::File,
+            ConflictKey::Adb(_) => ConflictKind::Adb,
+        }
+    }
 }
 
 /// How one mod's `.adb` entry compares to the vanilla
@@ -255,46 +272,41 @@ impl LooseStrategy {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct MergeOptions {
-    pub loose: LooseStrategy,
-}
-
-/// One loose file to write into the merged folder: copied from
-/// `source`, or generated `content` (sum-by combined files).
+/// One loose file to write into the merged folder.
 #[derive(Debug, Clone)]
 pub struct LooseCopy {
-    pub source: Option<PathBuf>,
-    /// entry inside a source `.pak` (pak path, inner path),
-    /// extracted at apply time instead of copied loose
-    pub pak_entry: Option<(PathBuf, String)>,
     pub dest: PathBuf,
-    pub content: Option<Vec<u8>>,
+    pub kind: LooseCopyKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum LooseCopyKind {
+    /// Copied from a loose source file.
+    File(PathBuf),
+    /// Entry inside a source `.pak` (pak path, inner path),
+    /// extracted at apply time instead of copied loose.
+    PakEntry(PathBuf, String),
+    /// Generated content (sum-by combined files).
+    Generated(Vec<u8>),
 }
 
 impl LooseCopy {
     const fn copy(source: PathBuf, dest: PathBuf) -> Self {
         Self {
-            source: Some(source),
-            pak_entry: None,
             dest,
-            content: None,
+            kind: LooseCopyKind::File(source),
         }
     }
     const fn pak(pak: PathBuf, inner: String, dest: PathBuf) -> Self {
         Self {
-            source: None,
-            pak_entry: Some((pak, inner)),
             dest,
-            content: None,
+            kind: LooseCopyKind::PakEntry(pak, inner),
         }
     }
     const fn generated(dest: PathBuf, content: Vec<u8>) -> Self {
         Self {
-            source: None,
-            pak_entry: None,
             dest,
-            content: Some(content),
+            kind: LooseCopyKind::Generated(content),
         }
     }
 }
@@ -333,24 +345,12 @@ impl FileSrc {
     /// unreadable files of one size grouped as "identical"
     /// and one was silently dropped from the merge.
     fn content_hash(&self) -> Option<u64> {
-        use std::io::Read as _;
         match &self.kind {
+            // util::hash_file is (len, hash); pak hash_entry
+            // below is (hash, size) — mind the order.
             FileSrcKind::Loose(p) => {
-                let mut f = std::fs::File::open(p).ok()?;
-                let mut hash = crate::util::fnv1a(&[]);
-                let mut total = 0u64;
-                let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
-                loop {
-                    match f.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            total += n as u64;
-                            hash = crate::util::fnv1a_update(hash, &buf[..n]);
-                        }
-                        Err(_) => return None,
-                    }
-                }
-                (total == self.size).then_some(hash)
+                let (len, hash) = crate::util::hash_file(p).ok()?;
+                (len == self.size).then_some(hash)
             }
             FileSrcKind::Pak(p, inner) => match crate::pak::hash_entry(p, inner) {
                 Ok(Some((hash, size))) if size == self.size => Some(hash),
@@ -392,8 +392,6 @@ pub struct ModMergePlan {
     pub adb_diffs: Vec<AdbFileDiff>,
     pub warnings: Vec<String>,
     pub stats: MergeStats,
-    /// mods with nothing loaded (probably not loaded yet)
-    pub empty_mods: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -447,14 +445,9 @@ fn mod_label(m: &ModData) -> String {
 
 /// Resolve a text-like field. Identical values pass; differing ones need a
 /// choice, otherwise a conflict is recorded and the first value stands in.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one call per field kind; bundling hides the conflict data"
-)]
 fn pick_text<S: std::hash::BuildHasher>(
     r: &mut Run,
     key: ConflictKey,
-    kind: ConflictKind,
     title: &str,
     context: &str,
     vals: &[(usize, String)],
@@ -478,7 +471,6 @@ fn pick_text<S: std::hash::BuildHasher>(
     }
     r.conflicts.push(Conflict {
         key,
-        kind,
         title: title.to_owned(),
         context: context.to_owned(),
         candidates: dedupe_candidates(
@@ -648,7 +640,7 @@ fn run<S: std::hash::BuildHasher>(
     mods: &[&ModData],
     game_dir: &str,
     choices: &HashMap<ConflictKey, Choice, S>,
-    options: MergeOptions,
+    loose: LooseStrategy,
     out: &mut ModData,
 ) -> (Run, Vec<LooseCopy>) {
     let mut r = Run::default();
@@ -675,7 +667,6 @@ fn run<S: std::hash::BuildHasher>(
         let v = pick_text(
             &mut r,
             ConflictKey::Config(lk.clone()),
-            ConflictKind::Config,
             display,
             "mod.cfg",
             vals,
@@ -709,7 +700,6 @@ fn run<S: std::hash::BuildHasher>(
         let v = pick_text(
             &mut r,
             ConflictKey::Loc(key.0.clone(), key.1.clone()),
-            ConflictKind::Localization,
             &key.1,
             &key.0,
             vals,
@@ -764,7 +754,6 @@ fn run<S: std::hash::BuildHasher>(
                 _ => {
                     r.conflicts.push(Conflict {
                         key,
-                        kind: ConflictKind::Icon,
                         title: path.to_string(),
                         context: "icon".into(),
                         candidates: dedupe_candidates(
@@ -885,7 +874,6 @@ fn run<S: std::hash::BuildHasher>(
             } else {
                 r.conflicts.push(Conflict {
                     key: ckey,
-                    kind: ConflictKind::ItemBody,
                     title: key.1.to_owned(),
                     context: format!(
                         "{} · {} · id shared by several rows; pick one mod's set",
@@ -921,7 +909,6 @@ fn run<S: std::hash::BuildHasher>(
             } else {
                 r.conflicts.push(Conflict {
                     key: ckey,
-                    kind: ConflictKind::ItemBody,
                     title: key.1.to_owned(),
                     context: format!("{} · {}", key.0, key.2),
                     candidates: dedupe_candidates(
@@ -1001,7 +988,6 @@ fn run<S: std::hash::BuildHasher>(
             } else {
                 r.conflicts.push(Conflict {
                     key: ckey,
-                    kind: ConflictKind::ItemAttribute,
                     title: format!("{} · {name}", key.1),
                     context: format!("{} · {}", key.0, key.2),
                     candidates: dedupe_candidates(
@@ -1098,7 +1084,6 @@ fn run<S: std::hash::BuildHasher>(
                 }
                 r.conflicts.push(Conflict {
                     key: ckey,
-                    kind: ConflictKind::DuplicateId,
                     title: id.to_owned(),
                     context: format!(
                         "{class} · same id under {} paths; keep both or one mod's",
@@ -1437,7 +1422,7 @@ fn run<S: std::hash::BuildHasher>(
             let ckey = ConflictKey::File(unit_key.clone());
             let strategy = match choices.get(&ckey) {
                 Some(Choice::Loose(s)) => *s,
-                _ => options.loose,
+                _ => loose,
             };
             if let Some(Choice::Mod(want)) = choices.get(&ckey)
                 && let Some((_, parts)) = variants.iter().find(|(m, _)| m == want)
@@ -1532,7 +1517,6 @@ fn run<S: std::hash::BuildHasher>(
                 LooseStrategy::Manual => {
                     r.conflicts.push(Conflict {
                         key: ckey,
-                        kind: ConflictKind::File,
                         title: dest_s,
                         context: if is_dds_set {
                             "split-DDS texture (whole set)".into()
@@ -1877,7 +1861,6 @@ impl<S: std::hash::BuildHasher> AdbMerge<'_, S> {
         self.entries.push(record(AdbEntryStatus::Conflict));
         self.conflicts.push(Conflict {
             key,
-            kind: ConflictKind::Adb,
             title: title.to_owned(),
             context: format!("{} (smart .adb merge)", self.dest_s),
             candidates: mods
@@ -2797,11 +2780,11 @@ fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
 /// Analyze: what merges silently, what conflicts, what looks odd.
 #[must_use]
 pub fn plan(mods: &[&ModData], game_dir: &str) -> ModMergePlan {
-    plan_with(mods, game_dir, MergeOptions::default())
+    plan_with(mods, game_dir, LooseStrategy::default())
 }
 
 #[must_use]
-pub fn plan_with(mods: &[&ModData], game_dir: &str, options: MergeOptions) -> ModMergePlan {
+pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> ModMergePlan {
     let meta = MergeMeta {
         id: "merged".into(),
         name: "merged".into(),
@@ -2810,23 +2793,17 @@ pub fn plan_with(mods: &[&ModData], game_dir: &str, options: MergeOptions) -> Mo
         created: String::new(),
     };
     let mut out = base_output(mods, &meta);
-    let (r, _) = run(mods, game_dir, &HashMap::new(), options, &mut out);
+    let (r, _) = run(mods, game_dir, &HashMap::new(), loose, &mut out);
     let mut warnings = r.warnings;
-    let empty_mods: Vec<usize> = mods
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| {
-            m.items.is_empty()
-                && m.config.is_empty()
-                && m.localizations.is_empty()
-                && m.icons().is_empty()
-        })
-        .map(|(i, _)| i)
-        .collect();
-    for i in &empty_mods {
+    for m in mods.iter().filter(|m| {
+        m.items.is_empty()
+            && m.config.is_empty()
+            && m.localizations.is_empty()
+            && m.icons().is_empty()
+    }) {
         warnings.push(format!(
             "'{}' has no loaded content (nothing to merge from it).",
-            mod_label(mods[*i])
+            mod_label(m)
         ));
     }
     {
@@ -2857,7 +2834,6 @@ pub fn plan_with(mods: &[&ModData], game_dir: &str, options: MergeOptions) -> Mo
         adb_diffs: r.adb_diffs,
         warnings,
         stats: r.stats,
-        empty_mods,
     }
 }
 
@@ -2868,21 +2844,21 @@ pub fn build<S: std::hash::BuildHasher>(
     choices: &HashMap<ConflictKey, Choice, S>,
     meta: &MergeMeta,
 ) -> Result<MergeOutput, String> {
-    build_with(mods, game_dir, choices, MergeOptions::default(), meta)
+    build_with(mods, game_dir, choices, LooseStrategy::default(), meta)
 }
 
 pub fn build_with<S: std::hash::BuildHasher>(
     mods: &[&ModData],
     game_dir: &str,
     choices: &HashMap<ConflictKey, Choice, S>,
-    options: MergeOptions,
+    loose: LooseStrategy,
     meta: &MergeMeta,
 ) -> Result<MergeOutput, String> {
     if mods.len() < 2 {
         return Err("Select at least two mods to merge.".into());
     }
     let mut out = base_output(mods, meta);
-    let (r, copies) = run(mods, game_dir, choices, options, &mut out);
+    let (r, copies) = run(mods, game_dir, choices, loose, &mut out);
     if let Some(e) = r.errors.first() {
         return Err(e.clone());
     }
@@ -2922,12 +2898,12 @@ pub fn build_with<S: std::hash::BuildHasher>(
             r.stats.duplicate_ids
         );
     }
-    if options.loose != LooseStrategy::Manual || !r.loose_notes.is_empty() {
+    if loose != LooseStrategy::Manual || !r.loose_notes.is_empty() {
         use std::fmt::Write as _;
         let _ = writeln!(
             provenance,
             "Loose-file strategy: {} (per-file picks override).",
-            options.loose.label()
+            loose.label()
         );
         for note in &r.loose_notes {
             let _ = writeln!(provenance, "  {note}");
@@ -2959,11 +2935,12 @@ pub fn apply_copies(
         {
             return Err(format!("unsafe merge destination: {}", rel.display()));
         }
-        if let Some(src) = &copy.source {
-            std::fs::metadata(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
-        }
-        if let Some((pak, _)) = &copy.pak_entry {
-            std::fs::metadata(pak).map_err(|e| format!("cannot read {}: {e}", pak.display()))?;
+        match &copy.kind {
+            LooseCopyKind::File(src) | LooseCopyKind::PakEntry(src, _) => {
+                std::fs::metadata(src)
+                    .map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+            }
+            LooseCopyKind::Generated(_) => {}
         }
     }
     let mut done: Vec<PathBuf> = Vec::new();
@@ -2975,22 +2952,19 @@ pub fn apply_copies(
                     .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
             }
             let tmp = dest.with_extension("merge-tmp");
-            match (&copy.source, &copy.pak_entry, &copy.content) {
-                (_, _, Some(content)) => std::fs::write(&tmp, content)
+            match &copy.kind {
+                LooseCopyKind::Generated(content) => std::fs::write(&tmp, content)
                     .map_err(|e| format!("cannot write {}: {e}", dest.display()))?,
-                (Some(src), _, None) => {
+                LooseCopyKind::File(src) => {
                     std::fs::copy(src, &tmp)
                         .map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
                 }
-                (None, Some((pak, inner)), None) => {
+                LooseCopyKind::PakEntry(pak, inner) => {
                     let data = crate::pak::read_entry(pak, inner)
                         .map_err(|e| format!("cannot read {}:{inner}: {e}", pak.display()))?
                         .ok_or_else(|| format!("missing pak entry {}:{inner}", pak.display()))?;
                     std::fs::write(&tmp, &data)
                         .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
-                }
-                (None, None, None) => {
-                    return Err(format!("empty merge copy: {}", dest.display()));
                 }
             }
             std::fs::rename(&tmp, &dest)

@@ -76,7 +76,7 @@ fn duplicate_uuid_different_paths_keep_both_or_one() {
     let p = plan(&mods, "");
     assert_eq!(p.stats.duplicate_ids, 1);
     assert_eq!(p.conflicts.len(), 1);
-    assert_eq!(p.conflicts[0].kind, ConflictKind::DuplicateId);
+    assert_eq!(p.conflicts[0].kind(), ConflictKind::DuplicateId);
     build(&mods, "", &HashMap::new(), &meta()).unwrap_err();
     let mut ch = HashMap::new();
     ch.insert(p.conflicts[0].key.clone(), Choice::KeepBoth);
@@ -208,7 +208,7 @@ fn merged_mod_round_trips_through_export_and_reload() {
     paks.sort();
     assert_eq!(paks, ["Tables.pak", "data.pak", "merged.pak"]);
     assert!(!folder.join("Data/Libs").exists(), "loose DDS packed away");
-    let loaded = crate::services::load_mod(&folder).unwrap();
+    let loaded = crate::services::load_mod(&folder);
     assert_eq!(
         loaded.items.len(),
         2,
@@ -244,10 +244,9 @@ fn loose_strategies_whatever_keep_all_sum_by() {
         ],
     );
     let mods = [&a, &b, &c];
-    let opts = |loose| MergeOptions { loose };
 
     // whatever: last distinct version (b) wins, no conflict
-    let p = plan_with(&mods, &game, opts(LooseStrategy::Whatever));
+    let p = plan_with(&mods, &game, LooseStrategy::Whatever);
     assert!(
         p.conflicts.is_empty(),
         "{:?}",
@@ -257,7 +256,7 @@ fn loose_strategies_whatever_keep_all_sum_by() {
         &mods,
         &game,
         &HashMap::new(),
-        opts(LooseStrategy::Whatever),
+        LooseStrategy::Whatever,
         &meta(),
     )
     .unwrap();
@@ -279,7 +278,7 @@ fn loose_strategies_whatever_keep_all_sum_by() {
         &mods,
         &game,
         &HashMap::new(),
-        opts(LooseStrategy::KeepAll),
+        LooseStrategy::KeepAll,
         &meta(),
     )
     .unwrap();
@@ -305,20 +304,16 @@ fn loose_strategies_whatever_keep_all_sum_by() {
     assert!(out.provenance.contains("keep-all:"), "{}", out.provenance);
 
     // sum-by: combined text with lua comment header + sections, identical once
-    let out = build_with(
-        &mods,
-        &game,
-        &HashMap::new(),
-        opts(LooseStrategy::SumBy),
-        &meta(),
-    )
-    .unwrap();
+    let out = build_with(&mods, &game, &HashMap::new(), LooseStrategy::SumBy, &meta()).unwrap();
     let combined = out
         .copies
         .iter()
         .find(|c| c.dest.ends_with("Scripts/x.lua"))
         .unwrap();
-    let text = String::from_utf8(combined.content.clone().unwrap()).unwrap();
+    let LooseCopyKind::Generated(content) = &combined.kind else {
+        panic!("sum-by copy is generated");
+    };
+    let text = String::from_utf8(content.clone()).unwrap();
     assert!(
         text.starts_with("-- Merged by ModForge: Data/Scripts/x.lua"),
         "{text}"
@@ -337,7 +332,7 @@ fn loose_strategies_whatever_keep_all_sum_by() {
     let file_conflicts: Vec<_> = p
         .conflicts
         .iter()
-        .filter(|c| c.kind == ConflictKind::File)
+        .filter(|c| c.kind() == ConflictKind::File)
         .collect();
     assert_eq!(file_conflicts.len(), 2);
     let mut ch = HashMap::new();
@@ -361,9 +356,7 @@ fn sum_by_binary_falls_back_to_keep_all() {
         ],
     );
     let mods = [&a, &b];
-    let opts = MergeOptions {
-        loose: LooseStrategy::SumBy,
-    };
+    let opts = LooseStrategy::SumBy;
     let p = plan_with(&mods, &game, opts);
     assert!(p.conflicts.is_empty());
     assert!(
@@ -423,7 +416,7 @@ fn pak_entries_merge_like_loose_files() {
         "{:?}",
         p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
     );
-    assert_eq!(p.conflicts[0].kind, ConflictKind::File);
+    assert_eq!(p.conflicts[0].kind(), ConflictKind::File);
     assert!(
         p.warnings
             .iter()
@@ -475,9 +468,7 @@ fn pak_entries_merge_like_loose_files() {
     );
 
     // strategy applies to pak collisions too
-    let opts = MergeOptions {
-        loose: LooseStrategy::KeepAll,
-    };
+    let opts = LooseStrategy::KeepAll;
     let out = build_with(&mods, &game, &HashMap::new(), opts, &meta()).unwrap();
     let dests: Vec<String> = out
         .copies
@@ -566,9 +557,7 @@ fn split_dds_merges_as_one_texture() {
     );
     assert_eq!(out.stats.textures, 2);
     // keep-all: parts renamed together
-    let opts = MergeOptions {
-        loose: LooseStrategy::KeepAll,
-    };
+    let opts = LooseStrategy::KeepAll;
     let out = build_with(&mods, &game, &HashMap::new(), opts, &meta()).unwrap();
     let mut dests: Vec<String> = out
         .copies
@@ -589,9 +578,7 @@ fn split_dds_merges_as_one_texture() {
         "{dests:?}"
     );
     // sum-by falls back to keep-all for the set
-    let opts = MergeOptions {
-        loose: LooseStrategy::SumBy,
-    };
+    let opts = LooseStrategy::SumBy;
     let p = plan_with(&mods, &game, opts);
     assert!(p.conflicts.is_empty());
     assert!(
@@ -705,7 +692,7 @@ fn smart_adb_merge_keyed_union_and_conflicts() {
         "only GUID {{1}} differs: {:?}",
         p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
     );
-    assert_eq!(p.conflicts[0].kind, ConflictKind::Adb);
+    assert_eq!(p.conflicts[0].kind(), ConflictKind::Adb);
     assert!(
         p.conflicts[0].candidates[0].value.contains("door_a")
             && p.conflicts[0].candidates[1].value.contains("door_b"),
@@ -771,7 +758,7 @@ fn smart_adb_unparseable_falls_back_to_file_conflict() {
     let mods = [&a, &b];
     let p = plan(&mods, &game);
     assert_eq!(p.conflicts.len(), 1);
-    assert_eq!(p.conflicts[0].kind, ConflictKind::File);
+    assert_eq!(p.conflicts[0].kind(), ConflictKind::File);
     assert!(
         p.warnings.iter().any(|w| w.contains("whole file")),
         "{:?}",
@@ -1152,7 +1139,7 @@ fn non_unique_id_differing_sets_pick_whole_set_once() {
         p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
     );
     let c = &p.conflicts[0];
-    assert_eq!(c.kind, ConflictKind::ItemBody);
+    assert_eq!(c.kind(), ConflictKind::ItemBody);
     assert_eq!(c.candidates.len(), 2, "one candidate per mod, not per row");
     assert_eq!(c.candidates[0].value, "3 row(s) with this id");
     assert_eq!(c.candidates[1].value, "2 row(s) with this id");

@@ -361,11 +361,6 @@
 		<Cell>Vyberte složku modu k importu</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>Import selhal, mod nemůže být null</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>Mod již existuje: {0}</Cell>

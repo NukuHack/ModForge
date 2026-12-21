@@ -74,14 +74,6 @@ impl Forge {
         }
     }
 
-    pub fn reload(&mut self) {
-        // Best-effort flush before reload; Settings save is the
-        // user-visible path and reports its own errors.
-        let _ = self.save_user_config();
-        self.load_game_data();
-        self.scan_mods();
-    }
-
     pub fn load_game_data(&mut self) {
         if self.user_config.game_dir.trim().is_empty() {
             return;
@@ -160,12 +152,10 @@ impl Forge {
             .collect();
         let mut mods: Vec<ModData> = Vec::new();
         for dir in dirs {
-            let Some(mod_data) = load_mod_with_icon_loading(
+            let mod_data = load_mod_with_icon_loading(
                 &dir,
                 IconLoading::from_bool(user_config.load_all_icons),
-            ) else {
-                continue;
-            };
+            );
             // Duplicate modid: the first folder wins (export
             // would write both into one folder), but never
             // silently — the skipped folder is named.

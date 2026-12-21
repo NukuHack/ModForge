@@ -361,11 +361,6 @@
 		<Cell>选择要导入的模组文件夹</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>导入失败，模组不能为 null</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>模组已存在：{0}</Cell>

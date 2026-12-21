@@ -361,11 +361,6 @@
 		<Cell>가져올 모드 폴더 선택</Cell>
 	</Row>
 	<Row>
-		<Cell>ui_import_failed_mod_null</Cell>
-		<Cell/>
-		<Cell>가져오기 실패, 모드는 null일 수 없습니다</Cell>
-	</Row>
-	<Row>
 		<Cell>ui_mod_already_exists</Cell>
 		<Cell/>
 		<Cell>모드가 이미 존재합니다: {0}</Cell>
