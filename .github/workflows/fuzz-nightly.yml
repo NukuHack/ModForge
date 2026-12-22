@@ -88,9 +88,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Pin the host triple: cargo-fuzz defaults --target to the
+          # triple it was itself built for, and install-action ships
+          # the static musl binary on Linux, so without this it tries
+          # to build ASan targets for x86_64-unknown-linux-musl and
+          # dies instantly ("sanitizer is incompatible with
+          # statically linked libc").
+          HOST="$(rustc +nightly -vV | sed -n 's/^host: //p')"
           for target in pak_reader archive_install xml_table cfg_parse; do
             echo "== $target =="
-            cargo +nightly fuzz run "$target" -- -max_total_time=120 -timeout=10
+            cargo +nightly fuzz run --target "$HOST" "$target" -- -max_total_time=120 -timeout=10
           done
       - name: upload crash artifacts
         if: failure()
