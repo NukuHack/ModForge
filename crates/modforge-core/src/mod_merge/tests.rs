@@ -107,6 +107,89 @@ fn duplicate_uuid_different_paths_keep_both_or_one() {
 }
 
 #[test]
+fn provenance_dumps_conflicts_duplicates_loose_and_warnings() {
+    let dir = crate::util::temp_dir("merge-provenance");
+    let game = dir.to_string_lossy().into_owned();
+    for (id, rel, body) in [
+        ("a", "Data/Scripts/x.lua", "aaa"),
+        ("b", "Data/Scripts/x.lua", "bbb"),
+        ("a", "Data/Scripts/only_a.lua", "-- a"),
+        ("a", "Data/Scripts/shared.lua", "same"),
+        ("b", "Data/Scripts/shared.lua", "same"),
+        ("a", "Data/Libs/Tables/rpg/perk2perk_exclusivity.tbl", ""),
+    ] {
+        let path = dir.join(format!("Mods/{id}/{rel}"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    crate::pak::write_pak(
+        &dir.join("Mods/a/Data/data.pak"),
+        &[("Scripts/from_pak.lua".into(), b"print('a')".to_vec())],
+    )
+    .unwrap();
+    let mut a = perk_mod("a", "Tables.pak:Libs/Tables/rpg/perk.xml", "one");
+    let mut b = perk_mod("b", "Other.pak:Libs/Tables/rpg/perk.xml", "two");
+    a.config.insert("x".into(), "3".into());
+    b.config.insert("x".into(), "4".into());
+    for (m, text) in [(&mut a, "Apple"), (&mut b, "Pear")] {
+        let mut lang = indexmap::IndexMap::new();
+        lang.insert("test_key_x".to_owned(), text.to_owned());
+        m.localizations.insert(Language::ENGLISH, lang);
+    }
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    let mut ch = HashMap::new();
+    for c in &p.conflicts {
+        ch.insert(
+            c.key.clone(),
+            match c.kind() {
+                ConflictKind::Config => Choice::Custom("5".into()),
+                ConflictKind::DuplicateId => Choice::KeepBoth,
+                _ => Choice::Mod(1),
+            },
+        );
+    }
+    let out = build(&mods, &game, &ch, &meta()).unwrap();
+    let prov = &out.provenance;
+    for expected in [
+        "1. a (a) version 1.0 — 1 items, 1 config, 1 text, 0 icons loaded",
+        "Result: 2 items, 1 config, 1 text, 0 icons, 4 loose files, \
+         1 identical duplicates, 1 duplicate ids.",
+        "Loose-file strategy: Manual pick (per-file picks override).",
+        "Conflicts resolved (3):",
+        "[Config] x (mod.cfg): #1 a = \"3\"; #2 b = \"4\" -> custom value \"5\"",
+        "[Text] test_key_x",
+        "#1 a = \"Apple\"; #2 b = \"Pear\" -> took #2 b",
+        "[File] Data/Scripts/x.lua (loose file): #1 a = 3 bytes; \
+         #2 b = 3 bytes -> took #2 b",
+        "Duplicate ids (1):",
+        "Perk 'eee4fd1d-461d-4915-997c-1d6d4ba67f5f': \
+         #1 a @ Tables.pak:Libs/Tables/rpg/perk.xml; \
+         #2 b @ Other.pak:Libs/Tables/rpg/perk.xml \
+         -> kept all 2 paths (all versions load in game)",
+        "Loose files copied (4):",
+        "Data/Scripts/x.lua <- #2 b: Mods/b/Data/Scripts/x.lua (3 bytes)",
+        "Data/Scripts/only_a.lua <- #1 a: Mods/a/Data/Scripts/only_a.lua (4 bytes)",
+        "Data/Scripts/from_pak.lua <- #1 a: \
+         Mods/a/Data/data.pak:Scripts/from_pak.lua (10 bytes)",
+        "Identical loose files deduped (1):",
+        "Data/Scripts/shared.lua: identical in #1 a, #2 b; copied once (from #1 a)",
+        "Loose-file collisions and generated files (0):",
+        "Detailed merges (0 files):",
+        "Warnings (2):",
+        "crashes game startup, so it is dropped from the merge",
+        "kept under 2 paths; both versions will load in game",
+    ] {
+        assert!(prov.contains(expected), "missing {expected:?} in:\n{prov}");
+    }
+    assert!(
+        !prov.contains(&game),
+        "no local game path leaks into provenance:\n{prov}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn loose_collision_lang_collision_and_tbl_warning() {
     let dir = crate::util::temp_dir("merge-loose");
     let game = dir.to_string_lossy().into_owned();
@@ -280,7 +363,10 @@ fn loose_strategies_whatever_keep_all_sum_by() {
         "-- b\nprint(2)\n"
     );
     assert!(
-        out.provenance.contains("whatever: Data/Scripts/x.lua <- b"),
+        out.provenance.contains(
+            "whatever: Data/Scripts/x.lua <- b (last in merge order; \
+             1 version(s) overwritten: #1 a, #3 c)"
+        ),
         "{}",
         out.provenance
     );
@@ -313,7 +399,14 @@ fn loose_strategies_whatever_keep_all_sum_by() {
         !dests.iter().any(|d| d.contains("__c")),
         "identical deduped, no c copy: {dests:?}"
     );
-    assert!(out.provenance.contains("keep-all:"), "{}", out.provenance);
+    assert!(
+        out.provenance.contains(
+            "keep-all: Data/Scripts/x.lua (a; identical: #3 c) \
+             -> Data/Scripts/x__a__2.lua"
+        ),
+        "{}",
+        out.provenance
+    );
 
     // sum-by: combined text with lua comment header + sections, identical once
     let out = build_with(&mods, &game, &HashMap::new(), LooseStrategy::SumBy, &meta()).unwrap();
@@ -721,6 +814,22 @@ fn smart_adb_merge_keyed_union_and_conflicts() {
         "{}",
         out.provenance
     );
+    // Detailed section: the picked entry with both sides,
+    // and the generated file's origin in the copy list.
+    for expected in [
+        "Detailed merges (1 file):",
+        "Data/Animations/db.adb (.adb smart merge; no vanilla copy;",
+        "picked #2 b:",
+        "door_a",
+        "door_b",
+        "Data/Animations/db.adb <- generated: smart .adb merge of #1 a, #2 b",
+    ] {
+        assert!(
+            out.provenance.contains(expected),
+            "missing {expected:?} in:\n{}",
+            out.provenance
+        );
+    }
     let folder = dir.join("Mods/merged");
     std::fs::create_dir_all(&folder).unwrap();
     apply_copies(&folder, &out.copies, &out.provenance).unwrap();

@@ -759,7 +759,8 @@ licences/docs, renamed game files won't load under the original path),
 and *sum-by* (text files combined into one with a header and a section
 per mod, binary falls back to keep-all — documentation form, the game
 won't parse it). Identical files dedupe under every strategy, and the
-provenance file records the strategy and original→merged mapping.
+provenance file records the strategy and original→merged mapping
+(overwritten/renamed/combined versions named per file).
 Any XML shipped by several mods merges in detail the same
 way (not only known table shapes): elements keyed by
 guid/id/name attributes (positional otherwise), attributes
@@ -791,10 +792,22 @@ description keep the defaults (config user name, `1.0`, an auto
 only what every source claims. The merged mod
 is a normal mod folder (manifest, patch tables, localization, loose files,
 plus a `merge-provenance.txt` the game ignores): it reopens in the editor,
-edits and exports like any mod, duplicate-id rows included. What is lost is
-only per-source provenance inside the data itself (which mod each row came
-from — the provenance file lists the sources) and whatever a conflict pick
-dropped. Original mods stay untouched; a failed file copy aborts the export
+edits and exports like any mod, duplicate-id rows included. The provenance
+file is the detailed merge result: sources in selection order with their
+loaded item/config/text/icon counts, result totals, every resolved
+conflict with its candidates and the pick/custom value that won, every
+duplicate-id group (who ships it at which path, kept all / took one /
+identical dedupe), every loose file copied or generated with its source
+(`Mods/<folder>/…`, or `<pak>:<inner path>` for pak entries; generated
+files name the smart/detailed/sum-by/manual merge behind them), identical
+loose files deduped and from whom they were copied, loose-file collision
+handling, the detailed `.adb`/XML/Lua entries (picked vs auto-took, real
+deletions listed, absences counted), and every warning, skipped/dropped
+entries included. Empty sections say `none`, so a missing section never
+means "not checked". What is lost is only per-source provenance inside
+the data itself for non-conflicting rows (which mod each such row came
+from — the provenance file lists the sources and their counts, not every
+row) and whatever a conflict pick dropped, which the conflict list names. Original mods stay untouched; a failed file copy aborts the export
 and rolls back instead of shipping a half-merged mod. The merge
 export then runs the mod checker over the merged folder it wrote
 and summarises it in the export toasts (error/warning/info counts,

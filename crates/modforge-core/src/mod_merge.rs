@@ -85,18 +85,22 @@ impl Conflict {
     /// disagree with it).
     #[must_use]
     pub const fn kind(&self) -> ConflictKind {
-        match &self.key {
-            ConflictKey::Config(_) => ConflictKind::Config,
-            ConflictKey::Loc(..) => ConflictKind::Localization,
-            ConflictKey::Icon(_) => ConflictKind::Icon,
-            ConflictKey::ItemAttr(..) => ConflictKind::ItemAttribute,
-            ConflictKey::ItemBody(_) => ConflictKind::ItemBody,
-            ConflictKey::DuplicateId(_) => ConflictKind::DuplicateId,
-            ConflictKey::File(_) => ConflictKind::File,
-            ConflictKey::Adb(_) => ConflictKind::Adb,
-            ConflictKey::Xml(_) => ConflictKind::Xml,
-            ConflictKey::Lua(_) => ConflictKind::Lua,
-        }
+        key_kind(&self.key)
+    }
+}
+
+const fn key_kind(key: &ConflictKey) -> ConflictKind {
+    match key {
+        ConflictKey::Config(_) => ConflictKind::Config,
+        ConflictKey::Loc(..) => ConflictKind::Localization,
+        ConflictKey::Icon(_) => ConflictKind::Icon,
+        ConflictKey::ItemAttr(..) => ConflictKind::ItemAttribute,
+        ConflictKey::ItemBody(_) => ConflictKind::ItemBody,
+        ConflictKey::DuplicateId(_) => ConflictKind::DuplicateId,
+        ConflictKey::File(_) => ConflictKind::File,
+        ConflictKey::Adb(_) => ConflictKind::Adb,
+        ConflictKey::Xml(_) => ConflictKind::Xml,
+        ConflictKey::Lua(_) => ConflictKind::Lua,
     }
 }
 
@@ -434,6 +438,18 @@ struct Run {
     stats: MergeStats,
     /// loose-file strategy mapping lines for the provenance file
     loose_notes: Vec<String>,
+    /// resolved-conflict lines for the provenance file, in
+    /// resolution order (detailed .adb/XML/Lua entries and
+    /// duplicate ids have their own sections there)
+    resolved: Vec<String>,
+    /// duplicate-id group lines for the provenance file
+    duplicate_notes: Vec<String>,
+    /// every loose file copied/generated, dest + source,
+    /// for the provenance file
+    loose_copies: Vec<String>,
+    /// loose units several mods shipped identically (copied
+    /// once), for the provenance file
+    identical_loose: Vec<String>,
 }
 
 fn item_key(class: &str, id: &str, path: &ItemPath) -> String {
@@ -454,9 +470,80 @@ fn mod_label(m: &ModData) -> String {
     }
 }
 
+/// Provenance reference to a source mod: `#<selection order>
+/// <modid>`, matching the numbered selection list at the top
+/// of `merge-provenance.txt` (the number also tells two
+/// selections of the same mod apart).
+fn mod_ref(mods: &[&ModData], i: usize) -> String {
+    match mods.get(i) {
+        Some(m) if !m.id.trim().is_empty() => format!("#{} {}", i + 1, m.id),
+        Some(m) => format!("#{} {}", i + 1, mod_label(m)),
+        None => format!("#{}", i + 1),
+    }
+}
+
+/// One-line form of a value for the provenance dump: newlines
+/// escaped, very long values cut with their full length noted
+/// (a localization paragraph must not bury the audit trail;
+/// the full text stays in the source and merged mods).
+fn shown(value: &str) -> String {
+    const MAX: usize = 500;
+    let count = value.chars().count();
+    if count > MAX {
+        let cut: String = value.chars().take(MAX).collect();
+        format!("{cut:?}… ({count} chars)")
+    } else {
+        format!("{value:?}")
+    }
+}
+
+/// [`shown`] without the surrounding quotes, for summaries
+/// that are descriptions rather than literal values.
+fn shown_plain(value: &str) -> String {
+    shown(value)
+        .trim_start_matches('"')
+        .trim_end_matches('"')
+        .to_owned()
+}
+
+/// One resolved-conflict provenance line: kind, title,
+/// context, every candidate, and what won. `quote` for
+/// literal values ([`shown`]); plain for descriptions
+/// like `3 bytes`.
+fn resolved_line(
+    mods: &[&ModData],
+    kind: ConflictKind,
+    title: &str,
+    context: &str,
+    candidates: &[Candidate],
+    quote: bool,
+    outcome: &str,
+) -> String {
+    let cands: Vec<String> = candidates
+        .iter()
+        .map(|c| {
+            format!(
+                "{} = {}",
+                mod_ref(mods, c.mod_index),
+                if quote {
+                    shown(&c.value)
+                } else {
+                    c.value.clone()
+                }
+            )
+        })
+        .collect();
+    format!(
+        "[{}] {title} ({context}): {} -> {outcome}",
+        kind.name(),
+        cands.join("; ")
+    )
+}
+
 /// Resolve a text-like field. Identical values pass; differing ones need a
 /// choice, otherwise a conflict is recorded and the first value stands in.
 fn pick_text<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
     r: &mut Run,
     key: ConflictKey,
     title: &str,
@@ -471,10 +558,38 @@ fn pick_text<S: std::hash::BuildHasher>(
         }
         return first;
     }
+    let candidates = dedupe_candidates(
+        vals.iter()
+            .map(|(m, v)| Candidate {
+                mod_index: *m,
+                value: v.clone(),
+            })
+            .collect(),
+    );
     match choices.get(&key) {
-        Some(Choice::Custom(s)) => return s.clone(),
+        Some(Choice::Custom(s)) => {
+            r.resolved.push(resolved_line(
+                mods,
+                key_kind(&key),
+                title,
+                context,
+                &candidates,
+                true,
+                &format!("custom value {}", shown(s)),
+            ));
+            return s.clone();
+        }
         Some(Choice::Mod(i)) => {
             if let Some((_, v)) = vals.iter().find(|(m, _)| m == i) {
+                r.resolved.push(resolved_line(
+                    mods,
+                    key_kind(&key),
+                    title,
+                    context,
+                    &candidates,
+                    true,
+                    &format!("took {}", mod_ref(mods, *i)),
+                ));
                 return v.clone();
             }
         }
@@ -484,14 +599,7 @@ fn pick_text<S: std::hash::BuildHasher>(
         key,
         title: title.to_owned(),
         context: context.to_owned(),
-        candidates: dedupe_candidates(
-            vals.iter()
-                .map(|(m, v)| Candidate {
-                    mod_index: *m,
-                    value: v.clone(),
-                })
-                .collect(),
-        ),
+        candidates,
         editable: true,
     });
     first
@@ -698,6 +806,7 @@ fn merge_config<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, o
             continue;
         };
         let v = pick_text(
+            ctx.mods,
             r,
             ConflictKey::Config(lk.clone()),
             display,
@@ -737,6 +846,7 @@ fn merge_localization<S: std::hash::BuildHasher>(
             continue;
         };
         let v = pick_text(
+            ctx.mods,
             r,
             ConflictKey::Loc(key.0.clone(), key.1.clone()),
             &key.1,
@@ -783,6 +893,18 @@ fn merge_icons<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, ou
             first
         } else {
             let key = ConflictKey::Icon(path.to_string());
+            let candidates = dedupe_candidates(
+                refs.iter()
+                    .map(|(m, i)| Candidate {
+                        mod_index: *m,
+                        value: format!(
+                            "{} bytes · #{:08x}",
+                            ctx.mods[*m].icons()[*i].data.len(),
+                            fingerprint(&ctx.mods[*m].icons()[*i].data) & 0xffff_ffff
+                        ),
+                    })
+                    .collect(),
+            );
             match ctx.choices.get(&key) {
                 Some(Choice::Mod(want)) if refs.iter().any(|(m, _)| m == want) => {
                     let (m, i) = refs
@@ -790,6 +912,15 @@ fn merge_icons<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, ou
                         .find(|(m, _)| m == want)
                         .copied()
                         .unwrap_or((fm, fi));
+                    r.resolved.push(resolved_line(
+                        ctx.mods,
+                        ConflictKind::Icon,
+                        &path.to_string(),
+                        "icon",
+                        &candidates,
+                        false,
+                        &format!("took {}", mod_ref(ctx.mods, *want)),
+                    ));
                     &ctx.mods[m].icons()[i]
                 }
                 _ => {
@@ -797,18 +928,7 @@ fn merge_icons<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, ou
                         key,
                         title: path.to_string(),
                         context: "icon".into(),
-                        candidates: dedupe_candidates(
-                            refs.iter()
-                                .map(|(m, i)| Candidate {
-                                    mod_index: *m,
-                                    value: format!(
-                                        "{} bytes · #{:08x}",
-                                        ctx.mods[*m].icons()[*i].data.len(),
-                                        fingerprint(&ctx.mods[*m].icons()[*i].data) & 0xffff_ffff
-                                    ),
-                                })
-                                .collect(),
-                        ),
+                        candidates,
                         editable: false,
                     });
                     first
@@ -969,23 +1089,34 @@ fn pick_item_set<S: std::hash::BuildHasher>(
         Some(Choice::Mod(want)) => per_mod.iter().find(|(m, _)| m == want),
         _ => None,
     };
+    let context = format!(
+        "{} · {} · id shared by several rows; pick one mod's set",
+        key.0, key.2
+    );
+    let candidates: Vec<Candidate> = per_mod
+        .iter()
+        .map(|(m, rows)| Candidate {
+            mod_index: *m,
+            value: format!("{} row(s) with this id", rows.len()),
+        })
+        .collect();
     if let Some((m, rows)) = picked {
+        r.resolved.push(resolved_line(
+            mods,
+            ConflictKind::ItemBody,
+            key.1,
+            &context,
+            &candidates,
+            false,
+            &format!("took {}'s set", mod_ref(mods, *m)),
+        ));
         push_item_rows(mods, out, &mut r.stats, *m, rows);
     } else {
         r.conflicts.push(Conflict {
             key: ckey,
             title: key.1.to_owned(),
-            context: format!(
-                "{} · {} · id shared by several rows; pick one mod's set",
-                key.0, key.2
-            ),
-            candidates: per_mod
-                .iter()
-                .map(|(m, rows)| Candidate {
-                    mod_index: *m,
-                    value: format!("{} row(s) with this id", rows.len()),
-                })
-                .collect(),
+            context,
+            candidates,
             editable: false,
         });
         let (m, rows) = &per_mod[0];
@@ -1009,27 +1140,38 @@ fn pick_whole_item<S: std::hash::BuildHasher>(
         Some(Choice::Mod(want)) => refs.iter().find(|(m, _)| m == want).copied(),
         _ => None,
     };
+    let context = format!("{} · {}", key.0, key.2);
+    let candidates = dedupe_candidates(
+        refs.iter()
+            .map(|(m, i)| Candidate {
+                mod_index: *m,
+                value: match &mods[*m].items[*i].body {
+                    ItemBody::Attributes(a) => {
+                        format!("{} attributes", a.len())
+                    }
+                    ItemBody::Storm(_) => "STORM definition".into(),
+                },
+            })
+            .collect(),
+    );
     r.stats.items += 1;
     if let Some((m, i)) = picked {
+        r.resolved.push(resolved_line(
+            mods,
+            ConflictKind::ItemBody,
+            key.1,
+            &context,
+            &candidates,
+            false,
+            &format!("took {}", mod_ref(mods, m)),
+        ));
         out.items.push(mods[m].items[i].clone());
     } else {
         r.conflicts.push(Conflict {
             key: ckey,
             title: key.1.to_owned(),
-            context: format!("{} · {}", key.0, key.2),
-            candidates: dedupe_candidates(
-                refs.iter()
-                    .map(|(m, i)| Candidate {
-                        mod_index: *m,
-                        value: match &mods[*m].items[*i].body {
-                            ItemBody::Attributes(a) => {
-                                format!("{} attributes", a.len())
-                            }
-                            ItemBody::Storm(_) => "STORM definition".into(),
-                        },
-                    })
-                    .collect(),
-            ),
+            context,
+            candidates,
             editable: false,
         });
         out.items.push(first.clone());
@@ -1076,46 +1218,63 @@ fn merge_item_attributes<S: std::hash::BuildHasher>(
         }
         let ckey = ConflictKey::ItemAttr(ikey.to_owned(), name.to_owned());
         let editable = matches!(fa.value, AttrValue::Double(_) | AttrValue::Str(_));
-        let resolved = match choices.get(&ckey) {
-            Some(Choice::Mod(want)) => have
-                .iter()
-                .find(|(m, _)| m == want)
-                .map(|(_, a)| (*a).clone()),
-            Some(Choice::Custom(text)) if editable => match &fa.value {
-                AttrValue::Double(_) => {
-                    if let Ok(n) = text.trim().parse::<f64>() {
-                        Some(Attribute {
-                            name,
-                            value: AttrValue::Double(n),
-                        })
-                    } else {
-                        r.errors
-                            .push(format!("'{text}' is not a number ({} / {name})", key.1));
-                        None
+        let (resolved, outcome) = match choices.get(&ckey) {
+            Some(Choice::Mod(want)) => (
+                have.iter()
+                    .find(|(m, _)| m == want)
+                    .map(|(_, a)| (*a).clone()),
+                Some(format!("took {}", mod_ref(mods, *want))),
+            ),
+            Some(Choice::Custom(text)) if editable => {
+                let attr = match &fa.value {
+                    AttrValue::Double(_) => {
+                        if let Ok(n) = text.trim().parse::<f64>() {
+                            Some(Attribute {
+                                name,
+                                value: AttrValue::Double(n),
+                            })
+                        } else {
+                            r.errors
+                                .push(format!("'{text}' is not a number ({} / {name})", key.1));
+                            None
+                        }
                     }
-                }
-                _ => Some(Attribute {
-                    name,
-                    value: AttrValue::Str(text.clone()),
-                }),
-            },
-            _ => None,
+                    _ => Some(Attribute {
+                        name,
+                        value: AttrValue::Str(text.clone()),
+                    }),
+                };
+                (attr, Some(format!("custom value {}", shown(text))))
+            }
+            _ => (None, None),
         };
+        let candidates = dedupe_candidates(
+            have.iter()
+                .map(|(m, a)| Candidate {
+                    mod_index: *m,
+                    value: a.display_value(),
+                })
+                .collect(),
+        );
         if let Some(a) = resolved {
+            if let Some(outcome) = outcome {
+                r.resolved.push(resolved_line(
+                    mods,
+                    ConflictKind::ItemAttribute,
+                    &format!("{} · {name}", key.1),
+                    &format!("{} · {}", key.0, key.2),
+                    &candidates,
+                    true,
+                    &outcome,
+                ));
+            }
             merged.push(a);
         } else {
             r.conflicts.push(Conflict {
                 key: ckey,
                 title: format!("{} · {name}", key.1),
                 context: format!("{} · {}", key.0, key.2),
-                candidates: dedupe_candidates(
-                    have.iter()
-                        .map(|(m, a)| Candidate {
-                            mod_index: *m,
-                            value: a.display_value(),
-                        })
-                        .collect(),
-                ),
+                candidates,
                 editable,
             });
             merged.push(fa.clone());
@@ -1169,16 +1328,33 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
             continue;
         }
         r.stats.duplicate_ids += 1;
+        // Provenance: who ships this id where, deduped.
+        let mut shipped: Vec<String> = Vec::new();
+        for (m, path) in list {
+            let line = format!("{} @ {path}", mod_ref(ctx.mods, *m));
+            if !shipped.contains(&line) {
+                shipped.push(line);
+            }
+        }
+        let shipped = shipped.join("; ");
         let first_body = &out.items[idxs[0]].body;
         if idxs.iter().all(|i| &out.items[*i].body == first_body) {
             // identical under several paths: one copy is enough
             r.stats.identical += 1;
+            r.duplicate_notes.push(format!(
+                "{class} '{id}': {shipped} -> identical bodies, deduped to one copy (kept {})",
+                out.items[idxs[0]].path
+            ));
             drop.extend(idxs[1..].iter().copied());
             continue;
         }
         let ckey = ConflictKey::DuplicateId(format!("{class}|{id}"));
         match ctx.choices.get(&ckey) {
             Some(Choice::KeepBoth) => {
+                r.duplicate_notes.push(format!(
+                    "{class} '{id}': {shipped} -> kept all {} paths (all versions load in game)",
+                    idxs.len()
+                ));
                 r.warnings.push(format!(
                     "{class} '{id}' kept under {} paths; both versions will load in game.",
                     idxs.len()
@@ -1190,6 +1366,20 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
                     .filter(|(m, _)| m == want)
                     .map(|(_, p)| *p)
                     .collect();
+                let dropped: Vec<String> = idxs
+                    .iter()
+                    .filter(|i| !keep_paths.contains(&out.items[**i].path))
+                    .map(|i| out.items[*i].path.to_string())
+                    .collect();
+                r.duplicate_notes.push(format!(
+                    "{class} '{id}': {shipped} -> took {} only{}",
+                    mod_ref(ctx.mods, *want),
+                    if dropped.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; dropped {}", dropped.join(", "))
+                    }
+                ));
                 drop.extend(
                     idxs.iter()
                         .filter(|i| !keep_paths.contains(&out.items[**i].path))
@@ -1209,6 +1399,9 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
                         });
                     }
                 }
+                r.duplicate_notes.push(format!(
+                    "{class} '{id}': {shipped} -> unresolved (keep all or one mod's)"
+                ));
                 r.conflicts.push(Conflict {
                     key: ckey,
                     title: id.to_owned(),
@@ -1553,9 +1746,34 @@ fn variant_signature(parts: &[(String, FileSrc)]) -> VariantSig {
     sig
 }
 
+/// Where a loose copy came from, for the provenance dump:
+/// `#<n> <modid>: Mods/<folder>/…` (relative to the game
+/// folder, so no local paths leak), pak entries as
+/// `<pak path>:<inner path>`.
+fn source_desc(mods: &[&ModData], game_dir: &str, src: &FileSrc) -> String {
+    let rel = |p: &std::path::Path| crate::util::slash_path(p.strip_prefix(game_dir).unwrap_or(p));
+    match &src.kind {
+        FileSrcKind::Loose(p) => format!(
+            "{}: {} ({} bytes)",
+            mod_ref(mods, src.mod_index),
+            rel(p),
+            src.size
+        ),
+        FileSrcKind::Pak(p, inner) => format!(
+            "{}: {}:{inner} ({} bytes)",
+            mod_ref(mods, src.mod_index),
+            rel(p),
+            src.size
+        ),
+    }
+}
+
 /// Emit one variant's parts as copies (renamed under
-/// `rename_base` for keep-all, part suffixes following the base).
+/// `rename_base` for keep-all, part suffixes following the base),
+/// recording each copy's source for the provenance dump.
 fn emit_parts(
+    mods: &[&ModData],
+    game_dir: &str,
     r: &mut Run,
     copies: &mut Vec<LooseCopy>,
     parts: &[(String, FileSrc)],
@@ -1570,9 +1788,56 @@ fn emit_parts(
             }
             None => src.dest.clone(),
         };
+        r.loose_copies.push(format!(
+            "{} <- {}",
+            crate::util::slash_path(&dest),
+            source_desc(mods, game_dir, src)
+        ));
         count_file(&mut r.stats, &dest);
         copies.push(src.to_copy(dest));
     }
+}
+
+/// Emit a generated loose file (smart/detailed merge, sum-by,
+/// manual text), recording its origin for the provenance dump.
+fn emit_generated(
+    r: &mut Run,
+    copies: &mut Vec<LooseCopy>,
+    dest: &std::path::Path,
+    content: Vec<u8>,
+    origin: &str,
+) {
+    r.loose_copies.push(format!(
+        "{} <- generated: {origin} ({} bytes)",
+        crate::util::slash_path(dest),
+        content.len()
+    ));
+    count_file(&mut r.stats, dest);
+    copies.push(LooseCopy::generated(dest.to_path_buf(), content));
+}
+
+/// Candidate list of a colliding loose unit for the
+/// provenance dump: every mod shipping each distinct
+/// variant (identical variants grouped), with its size.
+fn file_candidates(mods: &[&ModData], groups: &VariantGroups<'_>) -> String {
+    groups
+        .iter()
+        .map(|g| {
+            let who: Vec<String> = g.1.iter().map(|(m, _)| mod_ref(mods, *m)).collect();
+            format!("{} = {}", who.join(", "), variant_label(&g.1[0].1))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Every mod shipping a colliding loose unit, identical
+/// variants included, for generated-file origins.
+fn group_mods(mods: &[&ModData], groups: &VariantGroups<'_>) -> String {
+    groups
+        .iter()
+        .flat_map(|g| g.1.iter().map(|(m, _)| mod_ref(mods, *m)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Candidate label for a loose-file variant ("3 parts · N bytes").
@@ -1712,7 +1977,18 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         if let Some(Choice::Mod(want)) = self.choices.get(&ckey)
             && let Some((_, parts)) = unit.variants.iter().find(|(m, _)| m == want)
         {
-            emit_parts(r, copies, parts, None);
+            r.resolved.push(format!(
+                "[File] {} ({}): {} -> took {}",
+                unit.dest_s,
+                if unit.is_dds_set {
+                    "split-DDS texture (whole set)"
+                } else {
+                    "loose file"
+                },
+                file_candidates(self.mods, &unit.groups),
+                mod_ref(self.mods, *want)
+            ));
+            emit_parts(self.mods, self.game_dir, r, copies, parts, None);
             return;
         }
         // Manual merged-result text (the merge editor):
@@ -1734,11 +2010,24 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 }
             }
             r.loose_notes.push(format!("manual merged text: {dest_s}"));
-            count_file(&mut r.stats, &unit.base_dest);
-            copies.push(LooseCopy::generated(
-                unit.base_dest.clone(),
-                text.clone().into_bytes(),
+            r.resolved.push(format!(
+                "[File] {dest_s} ({}): {} -> manual merged text ({} bytes, {} lines)",
+                if unit.is_dds_set {
+                    "split-DDS texture (whole set)"
+                } else {
+                    "loose file"
+                },
+                file_candidates(self.mods, &unit.groups),
+                text.len(),
+                text.lines().count()
             ));
+            emit_generated(
+                r,
+                copies,
+                &unit.base_dest,
+                text.clone().into_bytes(),
+                "manual merged text",
+            );
             return;
         }
         if self.try_smart_adb_merge(r, copies, &unit, strategy) {
@@ -1761,6 +2050,16 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         let dest_s = &unit.dest_s;
         if unit.variants.len() > 1 {
             r.stats.identical += 1;
+            let who: Vec<String> = unit
+                .variants
+                .iter()
+                .map(|(m, _)| mod_ref(self.mods, *m))
+                .collect();
+            r.identical_loose.push(format!(
+                "{dest_s}: identical in {}; copied once (from {})",
+                who.join(", "),
+                mod_ref(self.mods, unit.variants[0].0)
+            ));
         }
         // A lone/identical .adb that equals vanilla
         // changes nothing in game: say so instead of
@@ -1792,7 +2091,14 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 });
             }
         }
-        emit_parts(r, copies, unit.first_parts(), None);
+        emit_parts(
+            self.mods,
+            self.game_dir,
+            r,
+            copies,
+            unit.first_parts(),
+            None,
+        );
     }
 
     /// Smart .adb merge: same database from several
@@ -1895,11 +2201,16 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             .collect::<Vec<_>>()
             .join(", "),
     ));
-        count_file(&mut r.stats, &unit.base_dest);
-        copies.push(LooseCopy::generated(
-            unit.base_dest.clone(),
+        emit_generated(
+            r,
+            copies,
+            &unit.base_dest,
             merged.serialize().into_bytes(),
-        ));
+            &format!(
+                "smart .adb merge of {}",
+                group_mods(self.mods, &unit.groups)
+            ),
+        );
         true
     }
 
@@ -2002,8 +2313,17 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         } else {
             r.lua_diffs.push(merged.diff);
         }
-        count_file(&mut r.stats, &unit.base_dest);
-        copies.push(LooseCopy::generated(unit.base_dest.clone(), merged.merged));
+        emit_generated(
+            r,
+            copies,
+            &unit.base_dest,
+            merged.merged,
+            &format!(
+                "detailed {} merge of {}",
+                if is_xml { "XML" } else { "Lua" },
+                group_mods(self.mods, &unit.groups)
+            ),
+        );
         true
     }
 
@@ -2021,6 +2341,23 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         let dest_s = &unit.dest_s;
         let groups = &unit.groups;
         let is_dds_set = unit.is_dds_set;
+        // A per-file strategy pick resolved a shown conflict;
+        // the global strategy's collisions are in the loose
+        // notes instead (no conflict was ever presented).
+        if strategy != LooseStrategy::Manual
+            && matches!(self.choices.get(&ckey), Some(Choice::Loose(s)) if *s == strategy)
+        {
+            r.resolved.push(format!(
+                "[File] {dest_s} ({}): {} -> per-file strategy: {}",
+                if is_dds_set {
+                    "split-DDS texture (whole set)"
+                } else {
+                    "loose file"
+                },
+                file_candidates(self.mods, groups),
+                strategy.name()
+            ));
+        }
         match strategy {
             LooseStrategy::Manual => {
                 r.conflicts.push(Conflict {
@@ -2040,17 +2377,29 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                         .collect(),
                     editable: false,
                 });
-                emit_parts(r, copies, unit.first_parts(), None);
+                emit_parts(
+                    self.mods,
+                    self.game_dir,
+                    r,
+                    copies,
+                    unit.first_parts(),
+                    None,
+                );
             }
             LooseStrategy::Whatever => {
                 let winner = &groups.last().expect("groups non-empty").1[0];
                 self.n_whatever += 1;
+                let overwritten: Vec<String> = groups[..groups.len() - 1]
+                    .iter()
+                    .flat_map(|g| g.1.iter().map(|(m, _)| mod_ref(self.mods, *m)))
+                    .collect();
                 r.loose_notes.push(format!(
-                    "whatever: {dest_s} <- {} (last in merge order; {} version(s) overwritten)",
+                    "whatever: {dest_s} <- {} (last in merge order; {} version(s) overwritten: {})",
                     self.mods[winner.0].id,
-                    groups.len() - 1
+                    groups.len() - 1,
+                    overwritten.join(", ")
                 ));
-                emit_parts(r, copies, &winner.1, None);
+                emit_parts(self.mods, self.game_dir, r, copies, &winner.1, None);
             }
             LooseStrategy::KeepAll | LooseStrategy::SumBy => {
                 if strategy != LooseStrategy::SumBy || !self.try_sum_by(r, copies, unit) {
@@ -2108,11 +2457,16 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
-            count_file(&mut r.stats, &unit.base_dest);
-            copies.push(LooseCopy::generated(
-                unit.base_dest.clone(),
+            emit_generated(
+                r,
+                copies,
+                &unit.base_dest,
                 sum_by_content(&unit.base_dest, &parts),
-            ));
+                &format!(
+                    "sum-by combination of {}",
+                    group_mods(self.mods, &unit.groups)
+                ),
+            );
             true
         } else {
             false
@@ -2136,8 +2490,20 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 );
             }
             r.loose_notes.push(format!(
-                "keep-all: {dest_s} ({}) -> {}{}",
+                "keep-all: {dest_s} ({}{}) -> {}{}",
                 self.mods[*mi].id,
+                if g.1.len() > 1 {
+                    format!(
+                        "; identical: {}",
+                        g.1[1..]
+                            .iter()
+                            .map(|(m, _)| mod_ref(self.mods, *m))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                } else {
+                    String::new()
+                },
                 crate::util::slash_path(&base),
                 if parts.len() > 1 {
                     format!(" (+{} parts)", parts.len() - 1)
@@ -2145,7 +2511,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                     String::new()
                 }
             ));
-            emit_parts(r, copies, parts, Some(&base));
+            emit_parts(self.mods, self.game_dir, r, copies, parts, Some(&base));
         }
     }
 
@@ -2254,25 +2620,11 @@ fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
     out
 }
 
-/// Analyze: what merges silently, what conflicts, what looks odd.
-#[must_use]
-pub fn plan(mods: &[&ModData], game_dir: &str) -> ModMergePlan {
-    plan_with(mods, game_dir, LooseStrategy::default())
-}
-
-#[must_use]
-pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> ModMergePlan {
-    let meta = MergeMeta {
-        id: "merged".into(),
-        name: "merged".into(),
-        description: String::new(),
-        author: String::new(),
-        version: "1.0".into(),
-        created: String::new(),
-    };
-    let mut out = base_output(mods, &meta);
-    let (r, _) = run(mods, game_dir, &HashMap::new(), loose, &mut out);
-    let mut warnings = r.warnings;
+/// Warnings about the source selection itself (empty mod,
+/// self-merge, differing supported versions, level flag):
+/// shown in the plan and recorded in the provenance dump.
+fn source_warnings(mods: &[&ModData]) -> Vec<String> {
+    let mut warnings = Vec::new();
     for m in mods.iter().filter(|m| {
         m.items.is_empty()
             && m.config.is_empty()
@@ -2307,6 +2659,257 @@ pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> Mod
             ));
         }
     }
+    warnings
+}
+
+/// One provenance section: title with count, `- none` when
+/// empty so the reader knows it was checked, else the lines.
+fn provenance_section(out: &mut String, title: &str, lines: &[String]) {
+    use std::fmt::Write as _;
+    let _ = writeln!(out, "\n{title} ({}):", lines.len());
+    if lines.is_empty() {
+        let _ = writeln!(out, "  - none");
+    }
+    for line in lines {
+        let _ = writeln!(out, "  - {line}");
+    }
+}
+
+/// The detailed merge result written to
+/// `merge-provenance.txt`: sources with their loaded counts,
+/// result totals, every resolved conflict with its
+/// candidates and pick, every duplicate-id group and its
+/// outcome, every loose file copied/generated with its
+/// source, identical loose files deduped, loose-file
+/// collision handling, the detailed .adb/XML/Lua entries
+/// (picked vs auto-took, real deletions listed, absences
+/// counted), and every warning (skipped/dropped entries
+/// included). Non-conflicting item/config/text/icon rows
+/// are counted, not listed — their origin is the selection
+/// list above, and listing thousands would bury the
+/// decisions this file exists to audit.
+fn provenance<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
+    meta: &MergeMeta,
+    loose: LooseStrategy,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    out: &ModData,
+    r: &Run,
+) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!(
+        "Merged by ModForge on {} into '{}' ({}).\nSelection order (candidate/load order):\n",
+        meta.created, meta.name, meta.id
+    );
+    for (i, m) in mods.iter().enumerate() {
+        let _ = writeln!(
+            text,
+            "{}. {} ({}) version {} — {} items, {} config, {} text, {} icons loaded",
+            i + 1,
+            mod_label(m),
+            m.id,
+            m.mod_version,
+            m.items.len(),
+            m.config.len(),
+            m.localizations
+                .values()
+                .map(indexmap::IndexMap::len)
+                .sum::<usize>(),
+            m.icons().len()
+        );
+    }
+    let _ = writeln!(
+        text,
+        "Result: {} items, {} config, {} text, {} icons, {} loose files, {} identical duplicates, {} duplicate ids.",
+        r.stats.items,
+        r.stats.config,
+        r.stats.localization,
+        r.stats.icons,
+        r.stats.files,
+        r.stats.identical,
+        r.stats.duplicate_ids
+    );
+    if r.stats.auto_merged_items > 0 || r.stats.textures > 0 || r.stats.audio > 0 {
+        let _ = writeln!(
+            text,
+            "Of those: {} auto-merged items; loose files include {} textures, {} audio.",
+            r.stats.auto_merged_items, r.stats.textures, r.stats.audio
+        );
+    }
+    {
+        let mut parts: Vec<String> = Vec::new();
+        if !meta.version.trim().is_empty() {
+            parts.push(format!("version {}", meta.version));
+        }
+        if !meta.author.trim().is_empty() {
+            parts.push(format!("author {}", meta.author));
+        }
+        if !out.supports_game_versions.is_empty() {
+            parts.push(format!(
+                "supports game versions: {}",
+                out.supports_game_versions.join(", ")
+            ));
+        }
+        if out.modifies_level {
+            parts.push("modifies a level".into());
+        }
+        if !parts.is_empty() {
+            let _ = writeln!(text, "Merged mod: {}.", parts.join("; "));
+        }
+    }
+    let _ = writeln!(
+        text,
+        "Loose-file strategy: {} (per-file picks override).",
+        loose.name()
+    );
+    let _ = writeln!(
+        text,
+        "Original mods were not modified. This file is ignored by the game."
+    );
+
+    provenance_section(&mut text, "Conflicts resolved", &r.resolved);
+    provenance_section(&mut text, "Duplicate ids", &r.duplicate_notes);
+    provenance_section(&mut text, "Loose files copied", &r.loose_copies);
+    provenance_section(
+        &mut text,
+        "Identical loose files deduped",
+        &r.identical_loose,
+    );
+    provenance_section(
+        &mut text,
+        "Loose-file collisions and generated files",
+        &r.loose_notes,
+    );
+
+    // Detailed .adb/XML/Lua merges: every differing entry,
+    // picked vs auto-took; agreed entries counted, real
+    // deletions listed, absences counted (listing ~1k
+    // older-base absences would bury the decisions).
+    let diffs: Vec<(&str, &AdbFileDiff)> = r
+        .adb_diffs
+        .iter()
+        .map(|d| (".adb smart merge", d))
+        .chain(r.xml_diffs.iter().map(|d| ("XML detailed merge", d)))
+        .chain(r.lua_diffs.iter().map(|d| ("Lua detailed merge", d)))
+        .collect();
+    let _ = writeln!(
+        text,
+        "\nDetailed merges ({} file{}):",
+        diffs.len(),
+        if diffs.len() == 1 { "" } else { "s" }
+    );
+    if diffs.is_empty() {
+        let _ = writeln!(text, "  - none");
+    }
+    for (kind, diff) in diffs {
+        let absences = diff
+            .deletions
+            .iter()
+            .filter(|d| matches!(d.kind, AdbDeletionKind::Absent { .. }))
+            .count();
+        let _ = writeln!(
+            text,
+            "  - {} ({kind}; {}; {} agreed entries not listed{}{})",
+            diff.dest,
+            if diff.vanilla_found {
+                "vanilla copy found"
+            } else {
+                "no vanilla copy"
+            },
+            diff.agreed,
+            if diff.identical_to_vanilla {
+                "; merged result identical to vanilla"
+            } else {
+                ""
+            },
+            if absences > 0 {
+                format!("; {absences} absence(s) counted, not listed")
+            } else {
+                String::new()
+            }
+        );
+        for entry in &diff.entries {
+            let outcome = match choices.get(&entry.key) {
+                Some(Choice::Mod(want)) => format!("picked {}", mod_ref(mods, *want)),
+                _ => match entry.status {
+                    AdbEntryStatus::AutoTaken(winner) => {
+                        format!("auto-took {}", mod_ref(mods, winner))
+                    }
+                    AdbEntryStatus::Conflict => "unresolved".into(),
+                },
+            };
+            let sides: Vec<String> = entry
+                .sides
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{}: {} ({})",
+                        mod_ref(mods, s.mod_index),
+                        shown_plain(&s.summary),
+                        s.change.name()
+                    )
+                })
+                .collect();
+            let _ = writeln!(
+                text,
+                "      - {outcome}: {} — {}{}",
+                entry.title,
+                sides.join("; "),
+                match &entry.vanilla {
+                    Some(v) => format!("; vanilla: {}", shown_plain(v)),
+                    None if diff.vanilla_found => "; vanilla: absent".into(),
+                    None => String::new(),
+                }
+            );
+        }
+        for deletion in &diff.deletions {
+            if let AdbDeletionKind::AttributeRemoved { vanilla_value } = &deletion.kind {
+                let _ = writeln!(
+                    text,
+                    "      - deleted: {} — attribute removed by {} (vanilla value {}); merged result {}",
+                    deletion.title,
+                    mod_ref(mods, deletion.mod_index),
+                    shown(vanilla_value),
+                    if deletion.merged_deleted {
+                        "deletes it"
+                    } else {
+                        "keeps it"
+                    }
+                );
+            }
+        }
+    }
+
+    let mut warnings: Vec<String> = Vec::new();
+    for warning in r.warnings.iter().chain(source_warnings(mods).iter()) {
+        if !warnings.contains(warning) {
+            warnings.push(warning.clone());
+        }
+    }
+    provenance_section(&mut text, "Warnings", &warnings);
+    text
+}
+
+/// Analyze: what merges silently, what conflicts, what looks odd.
+#[must_use]
+pub fn plan(mods: &[&ModData], game_dir: &str) -> ModMergePlan {
+    plan_with(mods, game_dir, LooseStrategy::default())
+}
+
+#[must_use]
+pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> ModMergePlan {
+    let meta = MergeMeta {
+        id: "merged".into(),
+        name: "merged".into(),
+        description: String::new(),
+        author: String::new(),
+        version: "1.0".into(),
+        created: String::new(),
+    };
+    let mut out = base_output(mods, &meta);
+    let (r, _) = run(mods, game_dir, &HashMap::new(), loose, &mut out);
+    let mut warnings = r.warnings;
+    warnings.extend(source_warnings(mods));
     ModMergePlan {
         conflicts: r.conflicts,
         adb_diffs: r.adb_diffs,
@@ -2349,47 +2952,7 @@ pub fn build_with<S: std::hash::BuildHasher>(
             r.conflicts.len()
         ));
     }
-    let mut provenance = format!(
-        "Merged by ModForge on {} into '{}' ({}).\nSelection order (candidate/load order):\n",
-        meta.created, meta.name, meta.id
-    );
-    for (i, m) in mods.iter().enumerate() {
-        use std::fmt::Write as _;
-        let _ = writeln!(
-            provenance,
-            "{}. {} ({}) version {}",
-            i + 1,
-            mod_label(m),
-            m.id,
-            m.mod_version
-        );
-    }
-    {
-        use std::fmt::Write as _;
-        let _ = write!(
-            provenance,
-        "Result: {} items, {} config, {} text, {} icons, {} loose files, {} identical duplicates, {} duplicate ids.\n\
-         Original mods were not modified. This file is ignored by the game.\n",
-        r.stats.items,
-        r.stats.config,
-        r.stats.localization,
-        r.stats.icons,
-        r.stats.files,
-        r.stats.identical,
-            r.stats.duplicate_ids
-        );
-    }
-    if loose != LooseStrategy::Manual || !r.loose_notes.is_empty() {
-        use std::fmt::Write as _;
-        let _ = writeln!(
-            provenance,
-            "Loose-file strategy: {} (per-file picks override).",
-            loose.name()
-        );
-        for note in &r.loose_notes {
-            let _ = writeln!(provenance, "  {note}");
-        }
-    }
+    let provenance = provenance(mods, meta, loose, choices, &out, &r);
     Ok(MergeOutput {
         data: out,
         copies,
