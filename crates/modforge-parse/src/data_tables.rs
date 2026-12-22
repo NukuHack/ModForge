@@ -241,6 +241,94 @@ impl ItemEntry {
     }
 }
 
+impl ItemEntry {
+    #[must_use]
+    pub fn all() -> &'static [ItemEntry] {
+        ENTRIES
+    }
+    #[must_use]
+    pub fn by_class(class: &str) -> Option<&'static ItemEntry> {
+        static MAP: std::sync::OnceLock<crate::util::FastMap<&'static str, &'static ItemEntry>> =
+            std::sync::OnceLock::new();
+        MAP.get_or_init(|| {
+            let mut map = crate::util::FastMap::default();
+            for e in ENTRIES {
+                map.entry(e.class).or_insert(e);
+            }
+            map
+        })
+        .get(class)
+        .copied()
+    }
+    #[must_use]
+    pub fn by_xml_obj_name(name: &str) -> Option<&'static ItemEntry> {
+        static MAP: std::sync::OnceLock<crate::util::FastMap<&'static str, &'static ItemEntry>> =
+            std::sync::OnceLock::new();
+        MAP.get_or_init(|| {
+            let mut map = crate::util::FastMap::default();
+            for e in ENTRIES {
+                map.entry(e.xml_obj_name).or_insert(e);
+            }
+            map
+        })
+        .get(name)
+        .copied()
+    }
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        display_name(self.class)
+    }
+    #[must_use]
+    pub const fn version(&self) -> &'static str {
+        self.table_version
+    }
+    /// Id attribute names: one, or several for composite-key join
+    /// tables (`id_key` is `"a+b"` there).
+    pub fn id_keys(&self) -> impl Iterator<Item = &'static str> + use<> {
+        self.id_key.split('+')
+    }
+    /// This row's identity: the id attribute value, or composite
+    /// values joined with `+` for join tables.
+    #[must_use]
+    pub fn id_of(&self, element: &crate::xml::XmlNode) -> String {
+        self.id_keys()
+            .map(|k| element.attr(k).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+    /// File-handler types keep their whole document (storm, weapon classes).
+    #[must_use]
+    pub fn is_file_handler(&self) -> bool {
+        self.xml_obj_name == self.parent_name
+    }
+    /// The STORM document kind (was `entry.class == "Storm"` magic
+    /// string comparisons at every use site).
+    #[must_use]
+    pub fn is_storm(&self) -> bool {
+        self.class == "Storm"
+    }
+}
+
+#[must_use]
+pub fn display_name(class: &str) -> String {
+    let mut out = String::with_capacity(class.len() + 4);
+    let mut prev: Option<char> = None;
+    let mut chars = class.chars().peekable();
+    while let Some(cur) = chars.next() {
+        if let Some(prev) = prev {
+            let next_lower = chars.peek().is_some_and(|c| c.is_lowercase());
+            if (prev.is_lowercase() && cur.is_uppercase())
+                || (prev.is_uppercase() && cur.is_uppercase() && next_lower)
+            {
+                out.push(' ');
+            }
+        }
+        out.push(cur);
+        prev = Some(cur);
+    }
+    out
+}
+
 /// The registry of known game tables.
 mod entries;
 pub use entries::ENTRIES;

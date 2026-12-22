@@ -1,0 +1,53 @@
+[package]
+name = "modforge-parse"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ModForge format layer: KCD2 file formats, containers and text parsing/writing"
+
+[features]
+# Test helpers (util::temp_dir) for downstream crates' tests;
+# never enabled in shipped builds.
+test-util = []
+
+[dependencies]
+const_enum.workspace = true
+rusty_dds = { version = "0.11.6", default-features = false, features = ["decode", "encode"] }
+tiff = { version = "0.9", default-features = false }
+serde_json = "1"
+indexmap = "2"
+# FxHash for short-key pools (interning, dedup, relations): SipHash
+# costs most exactly there. MIT OR Apache-2.0, no deps.
+rustc-hash = "2"
+quick-xml = "0.42"
+# deflate via flate2+zlib-rs (pure Rust, faster inflate than miniz_oxide);
+# zip 9's plain "deflate" already routes here, named explicitly so a
+# future zip default change cannot silently switch backends.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Extraction is manual (guarded reader, never unpack()); the
+# default xattr support is dead weight.
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# Extraction only: aes256 keeps encrypted-archive support,
+# bzip2/ppmd are decompression codecs; compress (the writer,
+# test-only below) and util are dropped from the shipped tree.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["aes256", "bzip2", "ppmd"] }
+unrar = "0.5"
+# png/jpeg/tga/bmp/webp: icon import; tiff: texture importer input.
+# (gif deliberately off: nothing in the UI accepts GIF.)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "tiff", "bmp", "webp"] }
+uuid = { version = "1", features = ["v4"] }
+# NFC for archive collision keys (APFS is normalization-insensitive).
+unicode-normalization = "0.1"
+# Free-space precheck before extraction/export (std has no query).
+fs4 = "1"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# Test fixtures write .7z archives; production only reads them.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }

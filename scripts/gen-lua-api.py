@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the Lua API table in crates/modforge-core/src/lua_api.rs.
+"""Generate the Lua API table in crates/modforge-parse/src/lua_api.rs.
 
 Input is a TSV with a header row. Recognised columns:
 
@@ -124,7 +124,7 @@ def main() -> None:
     parser.add_argument(
         "--file",
         type=Path,
-        default=Path(__file__).parent.parent / "crates/modforge-core/src/lua_api.rs",
+        default=Path(__file__).parent.parent / "crates/modforge-parse/src/lua_api.rs",
     )
     args = parser.parse_args()
 

@@ -755,7 +755,7 @@ pub fn lossy_warnings(bytes: &[u8]) -> Vec<String> {
 
 /// Unknown subtrees keep structure/attrs/text; whitespace-only
 /// text is indentation, dropping it makes round-trip an identity.
-pub(crate) fn clean_node(node: &XmlNode) -> XmlNode {
+pub fn clean_node(node: &XmlNode) -> XmlNode {
     XmlNode {
         tag: node.tag.clone(),
         attrs: node.attrs.clone(),

@@ -13,7 +13,7 @@ absent from the shipped data (money_change, statistic, ...).
 Usage:
     python3 scripts/gen-table-entries.py Tables.pak > entries.rs
     # then replace the BEGIN/END GENERATED block in
-    # crates/modforge-core/src/data_tables/entries.rs
+    # crates/modforge-parse/src/data_tables/entries.rs
 """
 
 import collections

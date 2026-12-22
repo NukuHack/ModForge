@@ -74,10 +74,13 @@ the network surface: [Security and privacy](#security-and-privacy).
 ### Project layout
 
 ```
-crates/modforge-core/   everything except the GUI: data model, XML/PAK services,
-                        archive install, loadouts, item schema check, conflicts,
-                        trash, backups, update check, textures (split-DDS/TIFF),
-                        Lua, skin/hiding groups, cfg, audio data
+crates/modforge-parse/  format layer: XML/cfg/.adb/.mtl/STORM and other typed
+                        parsers, pak/archive containers, textures
+                        (split-DDS/TIFF), Lua, skin/hiding groups
+crates/modforge-core/   domain/app logic over modforge-parse (re-exported, so
+                        `modforge_core::xml` etc. still work): data model,
+                        services, merge, loadouts, item schema check,
+                        conflicts, trash, backups, update check, audio data
 crates/modforge/        egui GUI (pages + editors) + `tex` CLI
 docs/                   all documentation (index: docs/README.md)
 assets/localization/    UI translations (plain XML)
@@ -167,7 +170,7 @@ Manual equivalent:
 
    Expected: only the two vanilla-malformed CommandExecutor files.
 3. Widen the known-shape registries (`.adb`/`.mtl`/game-XML/Skald in
-   `crates/modforge-core/src/formats.rs`, `adb.rs`, `material.rs`) from
+   `crates/modforge-parse/src/formats.rs`, `adb.rs`, `material.rs`) from
    any new findings, rerun the audit until clean, and add tests.
 
 ### Code style
@@ -194,8 +197,9 @@ Manual equivalent:
 - Port functionality, don't port bugs. Small feature changes are fine;
   removing functionality is not.
 - New logic comes with a test; keep the GUI thin, testable part in
-  `modforge-core`. Parser/writer changes want round-trip tests
-  (parse → write → parse).
+  `modforge-core`, format/container/text code in `modforge-parse`
+  (it must not learn app state: no services/merge/UI). Parser/writer
+  changes want round-trip tests (parse → write → parse).
 - User-facing documentation says what a feature does, why, and a small
   technical note on how, in [GUIDE.md](GUIDE.md) in the same batch.
   Credit sources in the README itself where code or data came from somewhere.
@@ -210,12 +214,18 @@ reproducing mod or the relevant excerpt is enough.
 
 ## Architecture
 
-ModForge is a Cargo workspace of two crates:
+ModForge is a Cargo workspace of three crates:
 
-- **`modforge-core`** — everything testable without a window: data model,
-  PAK/XML parsing and writing, archive install, mod services (load, export,
-  conflicts, loadouts), localisation, Lua/entities, STORM, cfg, textures,
-  skin/hiding groups, update check, logging and crash recovery.
+- **`modforge-parse`** — the format layer: PAK/XML parsing and writing,
+  archive containers, typed format parsers (.adb/.mtl/STORM/cfg/…),
+  localisation text, Lua/entities, textures, skin/hiding groups, and
+  the foundational helpers they share. It knows bytes and files, not
+  app state, so UI work rarely rebuilds it.
+- **`modforge-core`** — everything else testable without a window: data
+  model, mod services (load, export, conflicts, loadouts), merge,
+  validation, update check and crash recovery. It re-exports
+  `modforge-parse`'s modules, so `modforge_core::xml`/`::pak`/`::adb`
+  paths keep working.
 - **`modforge`** — the egui GUI (pages + editors) and the headless
   command-line modes (`tex`, `--scan-paks`, `--validate`, `--list-mods`,
   `--conflicts`, `--export-plan`, `--settings`/`--set`) of the same binary.

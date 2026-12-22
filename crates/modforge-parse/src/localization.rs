@@ -43,7 +43,7 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
 /// shared with the row-anchor containing-file search, which
 /// must agree with the merge or it shows the wrong file.
 #[must_use]
-pub(crate) fn table_file_rank(name: &str) -> u8 {
+pub fn table_file_rank(name: &str) -> u8 {
     let file = name.rsplit('/').next().unwrap_or(name);
     if file
         .get(..6)

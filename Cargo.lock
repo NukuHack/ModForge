@@ -2153,13 +2153,27 @@ version = "0.7.1"
 dependencies = [
  "const_enum",
  "criterion",
+ "image",
+ "indexmap",
+ "modforge-parse",
+ "quick-xml 0.42.0",
+ "rustls",
+ "serde_json",
+ "ureq",
+ "zip",
+]
+
+[[package]]
+name = "modforge-parse"
+version = "0.7.1"
+dependencies = [
+ "const_enum",
  "flate2",
  "fs4",
  "image",
  "indexmap",
  "quick-xml 0.42.0",
  "rustc-hash 2.1.4",
- "rustls",
  "rusty_dds",
  "serde_json",
  "sevenz-rust2",
@@ -2167,7 +2181,6 @@ dependencies = [
  "tiff 0.9.1",
  "unicode-normalization",
  "unrar",
- "ureq",
  "uuid",
  "zip",
 ]

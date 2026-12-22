@@ -75,8 +75,7 @@ fn prefab_and_commands_round_trip() {
 
 #[test]
 fn anim_json_shapes() {
-    let parse =
-        |bytes: &[u8]| AnimJson::from_value(&crate::services::parse_json_lenient(bytes).ok()?);
+    let parse = |bytes: &[u8]| AnimJson::from_value(&parse_json_lenient(bytes).ok()?);
     let json = parse(
         br#"{"entries": [{"path": "a.dba", "condition": {"and": {"conditions": [{"inFolder": {"path": "a/"}}, {"nameContains": {"substring": "x"}}]}},},],}"#,
     )

@@ -169,53 +169,6 @@ fn decode_text(data: &[u8]) -> Option<String> {
     crate::xml::decode_bytes(data).filter(|t| !t.contains('\0'))
 }
 
-/// Game JSON allows trailing commas (all three Animations/*.json
-/// use them); strip commas directly before `]`/`}` outside strings,
-/// then parse strictly.
-pub fn parse_json_lenient(data: &[u8]) -> Result<serde_json::Value, serde_json::Error> {
-    match serde_json::from_slice(data) {
-        Ok(value) => Ok(value),
-        Err(first) => {
-            let Some(text) = decode_text(data) else {
-                return Err(first);
-            };
-            let mut cleaned = String::with_capacity(text.len());
-            let mut chars = text.chars();
-            let mut in_string = false;
-            let mut escaped = false;
-            while let Some(c) = chars.next() {
-                if in_string {
-                    cleaned.push(c);
-                    if escaped {
-                        escaped = false;
-                    } else if c == '\\' {
-                        escaped = true;
-                    } else if c == '"' {
-                        in_string = false;
-                    }
-                    continue;
-                }
-                match c {
-                    '"' => {
-                        in_string = true;
-                        cleaned.push(c);
-                    }
-                    ',' => {
-                        // look ahead past whitespace for ] or }
-                        let mut lookahead = chars.clone();
-                        let next = lookahead.find(|c| !c.is_whitespace());
-                        if !matches!(next, Some(']' | '}')) {
-                            cleaned.push(c);
-                        }
-                    }
-                    _ => cleaned.push(c),
-                }
-            }
-            serde_json::from_str(&cleaned)
-        }
-    }
-}
-
 /// Try to parse one entry. Ok((kind, items extracted)) or Err(reason).
 fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFailureReason> {
     let raw_ext = crate::util::extension_of(name).unwrap_or("");
@@ -290,7 +243,7 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                 items.len(),
             ))
         }
-        "json" => parse_json_lenient(data)
+        "json" => crate::formats::parse_json_lenient(data)
             .map(|value| {
                 let entries = crate::formats::AnimJson::from_value(&value)
                     .map_or(0, |json| json.entries.len());
@@ -345,7 +298,7 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                     .ok_or(ScanFailureReason::XmlParseFailed);
             }
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                return parse_json_lenient(data)
+                return crate::formats::parse_json_lenient(data)
                     .map(|_| (ScanKind::Json, 0))
                     .map_err(|e| ScanFailureReason::Message(format!("JSON parse failed: {e}")));
             }
@@ -904,7 +857,7 @@ fn novel_outcome(shapes: Vec<String>) -> AuditOutcome {
 }
 
 fn audit_json(data: &[u8]) -> AuditOutcome {
-    match parse_json_lenient(data) {
+    match crate::formats::parse_json_lenient(data) {
         Ok(value) => match crate::formats::AnimJson::from_value(&value) {
             Some(json) => novel_outcome(json.novel_shapes()),
             None => AuditOutcome::Findings(vec![(

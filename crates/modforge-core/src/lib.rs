@@ -9,55 +9,45 @@
         reason = "tests may panic"
     )
 )]
-//! `ModForge` core library: everything except the GUI.
+//! `ModForge` core library: domain and app logic over the format
+//! layer.
 //!
 //! A desktop toolkit for Kingdom Come: Deliverance II modders — edit game
 //! data and localisation, build mods into `.pak` files, manage load order,
-//! find mod conflicts, convert textures. Pure Rust, no OS-specific code
-//! outside [`paths::config_dir`], so the same crate builds and runs on
+//! find mod conflicts, convert textures. File formats, containers and
+//! text parsing live in `modforge-parse` and are re-exported here, so
+//! `modforge_core::xml`, `::pak`, `::adb`, … keep working; this crate
+//! owns the data model, services (load/export), merge, validation,
+//! conflicts, loadouts and the other app logic. Presentation lives in
+//! the GUI crate. Pure Rust, no OS-specific code outside
+//! [`paths::config_dir`], so the same crate builds and runs on
 //! Linux/Windows/macOS, x64 and ARM64.
 
-pub mod adb;
-pub mod archive;
 pub mod audio;
-pub mod catalog;
-pub mod cfg;
 pub mod cli;
 pub mod conflicts;
-pub mod data_tables;
-pub mod entities;
-pub mod error;
 pub mod export_presets;
-pub mod files;
-pub mod formats;
 pub mod game_process;
-pub mod image;
-pub mod language;
-pub mod localization;
-pub mod log;
-pub mod lua;
-pub mod lua_api;
-pub mod material;
 pub mod mod_merge;
 pub mod model;
 pub mod mods;
-pub mod pak;
 pub mod paths;
-pub mod props;
 pub mod ptf_fix;
 pub mod recovery;
 pub mod relations;
 pub mod row_anchor;
 pub mod services;
-pub mod skin;
 pub mod steam;
-pub mod storm;
-pub mod tex;
 pub mod update;
 pub mod user_config;
-pub mod util;
 pub mod validate;
-pub mod xml;
+
+// Format layer facade: every modforge-parse module under its
+// historical core path.
+pub use modforge_parse::{
+    adb, archive, catalog, cfg, data_tables, entities, error, files, formats, image, language,
+    localization, log, lua, lua_api, material, pak, props, skin, storm, tex, util, xml,
+};
 
 pub use error::{Error, Result};
 pub use language::Language;

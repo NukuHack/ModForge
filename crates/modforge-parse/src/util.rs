@@ -471,7 +471,7 @@ pub fn lowercase_cow(s: &str) -> std::borrow::Cow<'_, str> {
 /// and compared with `eq_ignore_ascii_case`, so Unicode
 /// folding would change which keys merge.
 #[must_use]
-pub(crate) fn ascii_lowercase_cow(s: &str) -> std::borrow::Cow<'_, str> {
+pub fn ascii_lowercase_cow(s: &str) -> std::borrow::Cow<'_, str> {
     if s.bytes().any(|b| b.is_ascii_uppercase()) {
         std::borrow::Cow::Owned(s.to_ascii_lowercase())
     } else {
@@ -1057,13 +1057,13 @@ pub fn ensure_disk_space(path: &Path, needed: u64, what: &str) -> Result<()> {
 
 /// Unique temp dir for one test (pid + counter, so parallel tests
 /// and repeated calls never collide), created empty.
-#[cfg(test)]
-pub(crate) fn temp_dir(name: &str) -> std::path::PathBuf {
+#[cfg(any(test, feature = "test-util"))]
+pub fn temp_dir(name: &str) -> std::path::PathBuf {
     static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("modforge-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).expect("temp dir for tests is creatable");
     dir
 }
 

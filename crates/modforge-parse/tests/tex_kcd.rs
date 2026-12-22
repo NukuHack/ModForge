@@ -6,8 +6,8 @@
     clippy::arithmetic_side_effects,
     reason = "tests may panic"
 )]
-use modforge_core::tex::codec::{decode_dds, encode_dds, Target};
-use modforge_core::tex::convert::{convert, Options};
+use modforge_parse::tex::codec::{decode_dds, encode_dds, Target};
+use modforge_parse::tex::convert::{convert, Options};
 use rusty_dds::Dds;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -114,7 +114,7 @@ fn split_bc7_roundtrip_matches_direct_decode() {
         &base,
         &Options {
             save_raw_dds: true,
-            output: modforge_core::tex::convert::Output::Dir(dir.join("out")),
+            output: modforge_parse::tex::convert::Output::Dir(dir.join("out")),
             ..Default::default()
         },
     )
@@ -166,7 +166,7 @@ fn alpha_companion_merge_and_separate() {
     convert(
         &base,
         &Options {
-            output: modforge_core::tex::convert::Output::Dir(dir.join("m")),
+            output: modforge_parse::tex::convert::Output::Dir(dir.join("m")),
             ..Default::default()
         },
     )
@@ -179,7 +179,7 @@ fn alpha_companion_merge_and_separate() {
         &base,
         &Options {
             separate_gloss: true,
-            output: modforge_core::tex::convert::Output::Dir(dir.join("s")),
+            output: modforge_parse::tex::convert::Output::Dir(dir.join("s")),
             ..Default::default()
         },
     )
@@ -262,7 +262,7 @@ fn garbage_and_bad_args_do_not_panic() {
 
 #[test]
 fn batch_mirrors_folders_and_reports_each_failure() {
-    use modforge_core::tex::convert::batch;
+    use modforge_parse::tex::convert::batch;
     let dir = tmp("batch");
     let rgba = gradient(32, 32, |x, y| [(x * 8) as u8, (y * 8) as u8, 9, 255]);
     let full = encode_dds(&rgba, 32, 32, Target::Bc7, true).unwrap();
@@ -291,7 +291,7 @@ fn batch_mirrors_folders_and_reports_each_failure() {
 
 #[test]
 fn export_png_and_import_round_trip() {
-    use modforge_core::tex::convert::{import, import_batch, ImageFormat};
+    use modforge_parse::tex::convert::{import, import_batch, ImageFormat};
     let dir = tmp("import");
     // a diffuse PNG with a gloss alpha channel imports to a split set
     let rgba = gradient(128, 128, |x, y| {
@@ -303,7 +303,7 @@ fn export_png_and_import_round_trip() {
     let written = import(
         &dir.join("in/rock_dif.png"),
         &Options {
-            output: modforge_core::tex::convert::Output::Dir(dir.join("out")),
+            output: modforge_parse::tex::convert::Output::Dir(dir.join("out")),
             ..Default::default()
         },
     )
@@ -317,7 +317,7 @@ fn export_png_and_import_round_trip() {
         &dir.join("out/rock_dif.dds"),
         &Options {
             format: ImageFormat::Png,
-            output: modforge_core::tex::convert::Output::Dir(dir.join("back")),
+            output: modforge_parse::tex::convert::Output::Dir(dir.join("back")),
             ..Default::default()
         },
     )
@@ -344,7 +344,7 @@ fn export_png_and_import_round_trip() {
 
 #[test]
 fn import_normal_float_tiff_unpacks_to_bc5() {
-    use modforge_core::tex::convert::import;
+    use modforge_parse::tex::convert::import;
     let dir = tmp("import_nrm");
     // flat normal exported form: pack(0)=0.5^2.2 for x=y=0, pack(1)=1 for z
     let pack0 = 0.5f32.powf(2.2);
@@ -359,12 +359,12 @@ fn import_normal_float_tiff_unpacks_to_bc5() {
         .unwrap();
     drop(enc);
     import(&path, &Options::default()).unwrap();
-    let tex = modforge_core::tex::kcd::load(&dir.join("rock_ddna.dds")).unwrap();
+    let tex = modforge_parse::tex::kcd::load(&dir.join("rock_ddna.dds")).unwrap();
     assert_eq!(
         tex.color.get_dxgi_format(),
         Some(rusty_dds::DxgiFormat::BC5_UNorm)
     );
-    let decoded = modforge_core::tex::codec::decode_dds_obj(&tex.color).unwrap();
+    let decoded = modforge_parse::tex::codec::decode_dds_obj(&tex.color).unwrap();
     assert!((i32::from(decoded.pixels[0]) - 128).abs() <= 2, "x ~ 0");
     assert!((i32::from(decoded.pixels[1]) - 128).abs() <= 2, "y ~ 0");
 }
@@ -389,8 +389,8 @@ fn assemble_parts_from_memory_matches_direct_decode() {
         }
     }
     assert!(!chunks.is_empty(), "split fixture has mip parts");
-    let dds = modforge_core::tex::kcd::assemble_parts(main, false, &chunks).unwrap();
-    let decoded = modforge_core::tex::codec::decode_dds_obj(&dds).unwrap();
+    let dds = modforge_parse::tex::kcd::assemble_parts(main, false, &chunks).unwrap();
+    let decoded = modforge_parse::tex::codec::decode_dds_obj(&dds).unwrap();
     assert_eq!((decoded.width, decoded.height), (64, 64));
     assert_eq!(decoded.pixels, expected.pixels);
 }

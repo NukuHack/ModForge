@@ -7,6 +7,53 @@
 
 use crate::xml::{clean_node, has_declaration, XmlNode};
 
+/// Game JSON allows trailing commas (all three Animations/*.json
+/// use them); strip commas directly before `]`/`}` outside strings,
+/// then parse strictly.
+pub fn parse_json_lenient(data: &[u8]) -> Result<serde_json::Value, serde_json::Error> {
+    match serde_json::from_slice(data) {
+        Ok(value) => Ok(value),
+        Err(first) => {
+            let Some(text) = crate::xml::decode_bytes(data).filter(|t| !t.contains('\0')) else {
+                return Err(first);
+            };
+            let mut cleaned = String::with_capacity(text.len());
+            let mut chars = text.chars();
+            let mut in_string = false;
+            let mut escaped = false;
+            while let Some(c) = chars.next() {
+                if in_string {
+                    cleaned.push(c);
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        in_string = false;
+                    }
+                    continue;
+                }
+                match c {
+                    '"' => {
+                        in_string = true;
+                        cleaned.push(c);
+                    }
+                    ',' => {
+                        // look ahead past whitespace for ] or }
+                        let mut lookahead = chars.clone();
+                        let next = lookahead.find(|c| !c.is_whitespace());
+                        if !matches!(next, Some(']' | '}')) {
+                            cleaned.push(c);
+                        }
+                    }
+                    _ => cleaned.push(c),
+                }
+            }
+            serde_json::from_str(&cleaned)
+        }
+    }
+}
+
 /// One element with verbatim attributes and preserved children:
 /// a cleaned [`XmlNode`] (whitespace-only text trimmed on parse).
 pub type Element = XmlNode;

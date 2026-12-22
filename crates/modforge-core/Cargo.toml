@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ModForge core: KCD2 mod data, PAK/XML handling, archive install, conflicts, loadouts"
+description = "ModForge core: KCD2 mod domain and app logic (services, merge, validation, loadouts) over modforge-parse"
 
 [features]
 default = ["update-check"]
@@ -16,46 +16,27 @@ default = ["update-check"]
 update-check = ["dep:ureq", "dep:rustls"]
 
 [dependencies]
+modforge-parse.workspace = true
 const_enum.workspace = true
-rusty_dds = { version = "0.11.6", default-features = false, features = ["decode", "encode"] }
-tiff = { version = "0.9", default-features = false }
 serde_json = "1"
 indexmap = "2"
-# FxHash for short-key pools (interning, dedup, relations): SipHash
-# costs most exactly there. MIT OR Apache-2.0, no deps.
-rustc-hash = "2"
+# Streaming base-game table parse in services; the tree parser
+# lives in modforge-parse::xml.
 quick-xml = "0.42"
-# deflate via flate2+zlib-rs (pure Rust, faster inflate than miniz_oxide);
-# zip 9's plain "deflate" already routes here, named explicitly so a
-# future zip default change cannot silently switch backends.
+# Validate inspects zip-like mod archives directly; extraction
+# itself is modforge-parse::archive.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-# Extraction is manual (guarded reader, never unpack()); the
-# default xattr support is dead weight.
-tar = { version = "0.4", default-features = false }
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-# Extraction only: aes256 keeps encrypted-archive support,
-# bzip2/ppmd are decompression codecs; compress (the writer,
-# test-only below) and util are dropped from the shipped tree.
-sevenz-rust2 = { version = "0.28", default-features = false, features = ["aes256", "bzip2", "ppmd"] }
-unrar = "0.5"
 # ring provider instead of aws-lc: builds on all six CI platforms without cmake/nasm
 ureq = { version = "3", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
-# png/jpeg/tga/bmp/webp: icon import; tiff: texture importer input.
-# (gif deliberately off: nothing in the UI accepts GIF.)
+# Icon decode in the CLI; texture conversion is modforge-parse::tex.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "tiff", "bmp", "webp"] }
-uuid = { version = "1", features = ["v4"] }
-# NFC for archive collision keys (APFS is normalization-insensitive).
-unicode-normalization = "0.1"
-# Free-space precheck before extraction/export (std has no query).
-fs4 = "1"
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-# Test fixtures write .7z archives; production only reads them.
-sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
+modforge-parse = { path = "../modforge-parse", features = ["test-util"] }
 criterion = { version = "0.8", default-features = false }
 
 [[bench]]
