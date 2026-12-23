@@ -55,6 +55,13 @@ fn value_starting_with_dashes_survives_rerender() {
     let doc = CfgDocument::parse("key=val;--note\n");
     let rendered = doc.to_string();
     assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
+    // Fuzz-nightly 2026-12-23 (seed 51308128619185248): a
+    // `\r` before a leading quote hid the quote boundary,
+    // so the `;` inside the quotes split differently on
+    // each render. `\r` is whitespace in split_comment.
+    let doc = CfgDocument::parse("a=\r'x ; c' d;e\n");
+    let rendered = doc.to_string();
+    assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
 }
 
 #[test]

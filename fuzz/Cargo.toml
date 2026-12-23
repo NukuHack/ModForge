@@ -4,6 +4,9 @@ version = "0.0.0"
 publish = false
 edition = "2021"
 
+[package.metadata]
+cargo-fuzz = true
+
 # Standalone crate: cargo-fuzz needs nightly + libfuzzer, which
 # must never leak into the workspace build or MSRV check.
 [workspace]

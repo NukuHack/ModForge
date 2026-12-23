@@ -43,7 +43,7 @@ fn split_comment(
     // value when the caller says a leading marker is content.
     let value_start = bytes
         .iter()
-        .position(|b| !matches!(b, b' ' | b'\t'))
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\r'))
         .unwrap_or(bytes.len());
     let mut quote: Option<u8> = None;
     let mut i = 0;
@@ -56,8 +56,11 @@ fn split_comment(
                     // Open only a paired quote at a word boundary:
                     // `don't` (letter before) and `'tis` (no closing
                     // quote later) stay literal.
-                    let boundary =
-                        i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'=' | b'(' | b'[' | b',');
+                    let boundary = i == 0
+                        || matches!(
+                            bytes[i - 1],
+                            b' ' | b'\t' | b'\r' | b'=' | b'(' | b'[' | b','
+                        );
                     if boundary && bytes[i + 1..].contains(&bytes[i]) {
                         quote = Some(bytes[i]);
                     }
@@ -70,7 +73,7 @@ fn split_comment(
                 if quote.is_none()
                     && bytes.get(i + 1) == Some(&bytes[i])
                     && ((i == value_start && leading_marker_is_comment)
-                        || (i > value_start && matches!(bytes[i - 1], b' ' | b'\t'))) =>
+                        || (i > value_start && matches!(bytes[i - 1], b' ' | b'\t' | b'\r'))) =>
             {
                 let marker = if bytes[i] == b'/' {
                     CommentMarker::Slashes
