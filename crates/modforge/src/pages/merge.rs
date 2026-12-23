@@ -500,6 +500,16 @@ fn move_merge_selection(sel: &mut [String], id: &str, delta: isize) -> bool {
     true
 }
 
+/// ↑/↓ enablement for one merge row: `None` hides the
+/// buttons. `pos` is the pre-click snapshot, so unticking
+/// the only selected mod arrives as `(Some(0), false, 0)` —
+/// gating on the live `on` (and comparing `pos + 1`, never
+/// `sel_len - 1`) keeps that frame from underflowing.
+fn merge_reorder_buttons(pos: Option<usize>, on: bool, sel_len: usize) -> Option<(bool, bool)> {
+    let pos = pos.filter(|_| on)?;
+    Some((pos > 0, pos + 1 < sel_len))
+}
+
 /// A–Z preset: order the selection by mod title (then id,
 /// so equal titles stay deterministic). Ids with no row
 /// (vanished mods) sort last by id instead of dropping.
@@ -643,17 +653,17 @@ fn merge_mod_row_list(
                     {
                         toggle_merge_selection(mod_sel, row.id, on);
                     }
-                    if let Some(pos) = pos {
-                        let last = mod_sel.len() - 1;
+                    if let Some((can_up, can_down)) = merge_reorder_buttons(pos, on, mod_sel.len())
+                    {
                         if ui
-                            .add_enabled(pos > 0, egui::Button::new("↑").small())
+                            .add_enabled(can_up, egui::Button::new("↑").small())
                             .on_hover_text("Earlier in merge order")
                             .clicked()
                         {
                             reorder = Some((row.id.to_owned(), -1));
                         }
                         if ui
-                            .add_enabled(pos < last, egui::Button::new("↓").small())
+                            .add_enabled(can_down, egui::Button::new("↓").small())
                             .on_hover_text("Later in merge order (wins under whatever)")
                             .clicked()
                         {

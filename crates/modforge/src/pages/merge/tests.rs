@@ -187,6 +187,22 @@ fn adb_wrap_breaks_only_long_words() {
 }
 
 #[test]
+fn merge_reorder_buttons_survive_unticking_the_last_mod() {
+    // Regression: unticking the only selected mod emptied
+    // the selection while `pos` still held the pre-click
+    // snapshot, and `sel_len - 1` underflowed (panic).
+    assert_eq!(merge_reorder_buttons(Some(0), false, 0), None);
+    assert_eq!(merge_reorder_buttons(None, true, 1), None, "just ticked");
+    assert_eq!(
+        merge_reorder_buttons(Some(0), true, 1),
+        Some((false, false))
+    );
+    assert_eq!(merge_reorder_buttons(Some(0), true, 3), Some((false, true)));
+    assert_eq!(merge_reorder_buttons(Some(1), true, 3), Some((true, true)));
+    assert_eq!(merge_reorder_buttons(Some(2), true, 3), Some((true, false)));
+}
+
+#[test]
 fn merge_selection_order_is_explicit() {
     let mut sel: Vec<String> = Vec::new();
     toggle_merge_selection(&mut sel, "b", true);
