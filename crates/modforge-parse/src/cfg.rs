@@ -425,6 +425,11 @@ pub fn load_mod_config(mod_path: &Path) -> Config {
 /// left byte-for-byte alone. Non-UTF8 existing content is an
 /// error, never a silent overwrite. Empty config clears the
 /// settings (leaving the old file would keep them active).
+/// A mod that never had a `mod.cfg` does not gain one for an
+/// empty config, and a newly created one carries only its
+/// settings — the generated header is written only when an
+/// existing file's settings are cleared to nothing, so the
+/// file stays as a marker instead of vanishing.
 pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> Result<()> {
     if mod_id.trim().is_empty() {
         return Err(Error::msg("cannot save mod.cfg without a mod id"));
@@ -473,10 +478,13 @@ pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> Result<()> 
     let mut doc = CfgDocument::parse(existing.as_deref().unwrap_or(""));
     doc.sync_settings(config);
     let rendered = doc.to_string();
+    // Header-only output is only reachable with an existing
+    // file (empty config + no file returned above, and a
+    // non-empty config renders its settings): its settings
+    // were cleared and nothing else remains. A new file
+    // gets its settings alone, never the header.
     let out = if rendered.trim().is_empty() {
         HEADER.to_owned()
-    } else if existing.is_none() {
-        format!("{HEADER}{rendered}")
     } else {
         rendered
     };

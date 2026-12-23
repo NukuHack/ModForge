@@ -458,6 +458,47 @@ mod smoke_tests {
     }
 
     #[test]
+    fn manifest_save_without_cfg_creates_no_cfg() {
+        // Saving the manifest of a mod that never had a
+        // mod.cfg must not invent a header-only one: the
+        // save syncs the (empty) config too, and that sync
+        // is a no-op without a file or settings.
+        let mut app = test_app();
+        let dir =
+            std::env::temp_dir().join(format!("modforge-manifest-no-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(&mod_dir).expect("mod dir");
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod><info><name>My</name><modid>my_mod</modid><version>1.0</version></info></kcd_mod>",
+        )
+        .expect("manifest");
+        let forge = app.forge.as_mut().expect("forge");
+        forge.user_config.game_dir = game.to_string_lossy().into_owned();
+        let mut m = ModData::new("my_mod", "My", "", "", "1.0", "");
+        m.source_folder = Some(mod_dir.clone());
+        forge.mods = vec![m];
+        app.edit_mod = Some(0);
+        app.mod_form = crate::pages::ModForm::from_mod(&app.forge.as_ref().expect("forge").mods[0]);
+        app.mod_form.name = "Renamed".to_owned();
+        assert!(app.save_mod(0), "manifest save succeeds");
+        let manifest = std::fs::read_to_string(mod_dir.join("mod.manifest")).expect("manifest");
+        assert!(manifest.contains("Renamed"), "{manifest}");
+        let cfg_created = std::fs::read_dir(&mod_dir)
+            .expect("mod dir")
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("mod.cfg")
+            });
+        assert!(!cfg_created, "manifest save invented a mod.cfg");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn discard_confirm_clears_dirty_only_after_success() {
         let mut app = test_app();
         // Same-target script re-open prompts instead of

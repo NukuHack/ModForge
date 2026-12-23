@@ -71,7 +71,9 @@ exactly that id — that ambiguous setup warns on scan. Editing a loaded
 mod's id likewise keeps its original folder (the folder is the identity,
 the id is manifest metadata): save/export update that folder in place
 instead of creating a fresh one and orphaning its paks/loose files, and
-an empty config invents no header-only `mod.cfg`.
+an empty config invents no `mod.cfg`, and a newly created one carries only
+its settings, never the generated header (that header is written only when
+an existing `mod.cfg` is cleared to nothing).
 Delete moves the folder to `Trash/` in the config dir; export first copies the
 previous `.pak` files to `Backups/` (newest 5 kept) so a bad export is undoable.
 
