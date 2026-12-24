@@ -890,6 +890,23 @@ pub struct Icon {
     pub path: ItemPath,
 }
 
+/// How much of a mod is in memory. The mods scan loads
+/// `Metadata` only (manifest + config + content
+/// inventory); the parsed item/localization/icon pools
+/// load on demand (`ensure_content_loaded`) when a page
+/// or operation actually needs them. New, merged and
+/// base-game mods are `Full`: their in-memory pools are
+/// authoritative, so that is the default. Anything that
+/// reads or mutates the pools must ensure `Full` first —
+/// an empty `Metadata` pool is "not loaded", never
+/// "the mod has none".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModLoadLevel {
+    Metadata,
+    #[default]
+    Full,
+}
+
 #[derive(Debug, Default)]
 pub struct ModData {
     pub items: Vec<ModItem>,
@@ -932,6 +949,14 @@ pub struct ModData {
     /// folder. Only set on the clone handed to export, never
     /// on the loaded mod itself.
     pub target_folder: Option<std::path::PathBuf>,
+    /// Metadata vs full pool load (see [`ModLoadLevel`]).
+    pub load_level: ModLoadLevel,
+    /// All-kinds file inventory of the mod folder (scripts,
+    /// adb, textures, …), filled by both load levels from
+    /// loose files + pak central directories. This is what
+    /// makes a Lua/.adb-only mod visibly non-empty before
+    /// its pools load.
+    pub content: crate::inventory::ModContentCounts,
 }
 
 impl Clone for ModData {
@@ -960,6 +985,8 @@ impl Clone for ModData {
             skipped_pak_entries: self.skipped_pak_entries,
             source_folder: self.source_folder.clone(),
             target_folder: self.target_folder.clone(),
+            load_level: self.load_level,
+            content: self.content,
         }
     }
 }
@@ -1047,6 +1074,27 @@ impl ModData {
         } else {
             &self.name
         }
+    }
+    /// Pools not loaded yet (metadata scan only).
+    #[must_use]
+    pub const fn is_metadata(&self) -> bool {
+        matches!(self.load_level, ModLoadLevel::Metadata)
+    }
+    /// Any parsed pool content in memory (items, config,
+    /// localization text, icons).
+    #[must_use]
+    pub fn has_loaded_content(&self) -> bool {
+        !self.items.is_empty()
+            || !self.config.is_empty()
+            || self.localizations.values().any(|m| !m.is_empty())
+            || !self.icons.is_empty()
+    }
+    /// Any content at all: parsed pools or inventoried
+    /// files. A script/adb-only mod is content even with
+    /// empty pools — merge must never call it empty.
+    #[must_use]
+    pub fn has_any_content(&self) -> bool {
+        self.has_loaded_content() || !self.content.is_empty()
     }
     /// On-disk folder for save/export: the folder the mod
     /// was loaded from while it still exists (an edited
@@ -1150,6 +1198,11 @@ impl ModData {
     pub fn push_icon(&mut self, icon: Icon) {
         self.icons.push(icon);
         self.icon_index.take();
+    }
+    /// Drain the icon pool (ensure-content transplant).
+    pub(crate) fn take_icons(&mut self) -> Vec<Icon> {
+        self.icon_index.take();
+        std::mem::take(&mut self.icons)
     }
     pub fn retain_icons(&mut self, keep: impl FnMut(&Icon) -> bool) {
         self.icons.retain(keep);

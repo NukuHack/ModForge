@@ -28,8 +28,8 @@ pub use items::{
     read_items_from_xml, write_mod_items, ItemTextError, ItemTextParse,
 };
 pub use manifest::{
-    load_mod, load_mod_manifest, load_mod_with_icon_loading, manifest_lossy_warnings,
-    parse_manifest, render_manifest, write_manifest,
+    load_mod, load_mod_manifest, load_mod_metadata, load_mod_with_icon_loading,
+    manifest_lossy_warnings, parse_manifest, render_manifest, write_manifest,
 };
 pub use scan::{
     audit_all_paks, audit_report_json, audit_report_text, scan_all_paks, scan_snapshot_json,

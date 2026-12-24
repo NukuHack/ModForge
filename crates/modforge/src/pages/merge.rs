@@ -470,6 +470,11 @@ struct ModRow<'a> {
     config: usize,
     text: usize,
     icons: usize,
+    /// All-kinds file inventory (scripts/adb/textures/…):
+    /// a Lua/.adb-only mod shows its content here even
+    /// with empty parsed pools.
+    content: modforge_core::inventory::ModContentCounts,
+    metadata: bool,
 }
 
 /// Tick/untick one mod in the ordered merge selection:
@@ -570,6 +575,8 @@ fn merge_mod_rows(mods: &[ModData]) -> Vec<ModRow<'_>> {
             config: m.config.len(),
             text: m.localizations.values().map(indexmap::IndexMap::len).sum(),
             icons: m.icons().len(),
+            content: m.content,
+            metadata: m.is_metadata(),
         })
         .collect()
 }
@@ -680,6 +687,17 @@ fn merge_mod_row_list(
                         if n > 0 {
                             cfg_badge(ui, &format!("{n} {label}"), MUTED);
                         }
+                    }
+                    // Inventory kinds the pools don't show:
+                    // scripts/adb/materials/entities/
+                    // textures/audio/xml/other files.
+                    for (n, label) in row.content.nonzero() {
+                        if !matches!(label, "table files" | "localization files" | "icons") {
+                            cfg_badge(ui, &format!("{n} {label}"), MUTED);
+                        }
+                    }
+                    if row.metadata {
+                        cfg_badge(ui, "not loaded", MUTED);
                     }
                     if small_hover_button(ui, "Edit", "Open this mod in the editor") {
                         open_mod = Some(row.index);
@@ -809,19 +827,73 @@ impl App {
         self.merge.plan_cache = None;
     }
 
+    /// Analyze on a worker: selected metadata-only mods
+    /// full-load there (clones carry in-memory edits,
+    /// preserved over disk), the plan computes there, and
+    /// the loaded mods swap back in so badges/plan/run
+    /// all see the same pools. The UI stays usable.
     fn merge_mods_analyze(&mut self) {
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
         let ids = self.selected_mod_ids();
-        let plan = {
+        let mut sel: Vec<ModData> = {
             let forge = self.forge();
-            let sel: Vec<&ModData> = ids
-                .iter()
-                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
-                .collect();
-            mm::plan_with(&sel, &game_dir, self.merge.loose_strategy)
+            ids.iter()
+                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id).cloned())
+                .collect()
         };
+        if sel.len() != ids.len() {
+            self.warn("A selected mod is no longer loaded. Pick mods again.".to_owned());
+            return;
+        }
+        let strategy = self.merge.loose_strategy;
+        let icon_loading = self.icon_loading();
+        for m in &sel {
+            if m.is_metadata() {
+                self.mod_content_loading.insert(m.id.clone());
+            }
+        }
+        let loading_ids: Vec<String> = sel
+            .iter()
+            .filter(|m| m.is_metadata())
+            .map(|m| m.id.clone())
+            .collect();
+        let spawned = self.spawn_job("ui_loading", move |tx| {
+            for m in &mut sel {
+                m.ensure_content_loaded(icon_loading);
+            }
+            let refs: Vec<&ModData> = sel.iter().collect();
+            let plan = mm::plan_with(&refs, &game_dir, strategy);
+            let _ = tx.send(JobMsg::ModMergePlan {
+                loaded: sel,
+                ids,
+                plan: Box::new(plan),
+            });
+        });
+        if !spawned {
+            for id in loading_ids {
+                self.mod_content_loading.remove(&id);
+            }
+        }
+    }
+
+    pub(crate) fn on_mod_merge_plan(
+        &mut self,
+        loaded: Vec<ModData>,
+        ids: Vec<String>,
+        plan: mm::ModMergePlan,
+    ) {
+        self.apply_mod_content_loaded(loaded);
+        // Selection moved on while analyzing: the plan is
+        // for a selection that no longer exists.
+        if self.selected_mod_ids() != ids {
+            return;
+        }
+        self.apply_merge_plan(ids, plan);
+    }
+
+    fn apply_merge_plan(&mut self, ids: Vec<String>, plan: mm::ModMergePlan) {
         // Labels/counts/columns once here, not per frame.
         let labels: std::sync::Arc<[String]> = {
             let forge = self.forge();
@@ -1202,6 +1274,16 @@ impl App {
             cfg_badge(ui, &format!("{} text", st.localization), MUTED);
             cfg_badge(ui, &format!("{} icons", st.icons), MUTED);
             cfg_badge(ui, &format!("{} files", st.files), MUTED);
+            for (n, label) in [
+                (st.scripts, "scripts"),
+                (st.adb, "adb"),
+                (st.materials, "materials"),
+                (st.entities, "entities"),
+            ] {
+                if n > 0 {
+                    cfg_badge(ui, &format!("{n} {label}"), MUTED);
+                }
+            }
             if st.textures > 0 {
                 cfg_badge(ui, &format!("{} textures", st.textures), MUTED);
             }

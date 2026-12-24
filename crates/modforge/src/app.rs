@@ -85,6 +85,11 @@ pub struct App {
     /// settings save rescanning mods and reloading for icons):
     /// runs when busy clears instead of being dropped.
     pub pending_reload_all: bool,
+    /// Mod ids whose pools are full-loading on a worker
+    /// (metadata scan -> full). Browser pool kinds show
+    /// Loading for these; cleared when the load lands
+    /// or its job fails.
+    pub mod_content_loading: std::collections::HashSet<String>,
     /// Load lifecycle gates for game data / mods / language
     /// (source+generation tokens in job messages; unload or a
     /// newer load makes an in-flight result stale).
@@ -309,6 +314,7 @@ impl App {
             busy: None,
             pending_rescan_mods: false,
             pending_reload_all: false,
+            mod_content_loading: Default::default(),
             game_gate: Default::default(),
             mods_gate: Default::default(),
             lang_gate: Default::default(),
@@ -1043,17 +1049,26 @@ impl App {
                 self.scripts.load_gate.loading_source(),
             ),
             BrowserKind::Items | BrowserKind::Storm => {
-                // A selectable mod's items arrive with the mod
-                // scan; base-game items need the game-data load.
-                let loaded = if pointed.mod_index().is_some() {
-                    Some(pointed.clone())
-                } else if self.forge.as_ref().is_some_and(|f| f.game_data_loaded) {
-                    Some(PageSource::BaseGame)
-                } else {
-                    None
+                // The mod scan is metadata-only: a mod's
+                // items are loaded only once its pools were
+                // full-loaded on demand. Base-game items
+                // need the game-data load.
+                let loaded = match pointed.mod_index() {
+                    Some(i) => self
+                        .forge
+                        .as_ref()
+                        .and_then(|f| f.mods.get(i))
+                        .filter(|m| !m.is_metadata())
+                        .map(|_| pointed.clone()),
+                    None => self
+                        .forge
+                        .as_ref()
+                        .is_some_and(|f| f.game_data_loaded)
+                        .then_some(PageSource::BaseGame),
                 };
-                let loading = (self.game_gate.is_loading() && pointed.mod_index().is_none())
-                    .then(|| pointed.clone());
+                let loading = (self.mod_is_loading(pointed.mod_index())
+                    || (self.game_gate.is_loading() && pointed.mod_index().is_none()))
+                .then(|| pointed.clone());
                 LoadState::derive(pointed, loaded.as_ref(), loading.as_ref())
             }
             BrowserKind::Localization => {
@@ -1069,11 +1084,12 @@ impl App {
                         .contains_key(&choice)
                         .then(|| pointed.clone())
                 });
-                let loading = self
-                    .lang_gate
-                    .loading_source()
-                    .filter(|lang| **lang == choice)
-                    .map(|_| pointed.clone());
+                let loading = (self.mod_is_loading(pointed.mod_index())
+                    || self
+                        .lang_gate
+                        .loading_source()
+                        .is_some_and(|lang| *lang == choice))
+                .then(|| pointed.clone());
                 LoadState::derive(pointed, loaded.as_ref(), loading.as_ref())
             }
         }
@@ -1900,6 +1916,154 @@ impl App {
         })
     }
 
+    /// Is this mod index's pool load in flight?
+    pub fn mod_is_loading(&self, index: Option<usize>) -> bool {
+        index
+            .and_then(|i| self.forge.as_ref().and_then(|f| f.mods.get(i)))
+            .is_some_and(|m| self.mod_content_loading.contains(&m.id))
+    }
+
+    pub fn icon_loading(&self) -> modforge_core::services::IconLoading {
+        modforge_core::services::IconLoading::from_bool(
+            self.forge
+                .as_ref()
+                .is_some_and(|f| f.user_config.load_all_icons),
+        )
+    }
+
+    /// Full-load one metadata-only mod on a worker (the
+    /// deliberate Load / export / open-editor trigger);
+    /// `then` runs when it lands. The clone sent carries
+    /// in-memory manifest/config edits, which
+    /// `ensure_content_loaded` preserves over disk.
+    pub fn ensure_mod_loaded_async(
+        &mut self,
+        index: usize,
+        then: Option<PendingModAction>,
+    ) -> ModLoadStart {
+        let Some(m) = self.forge.as_ref().and_then(|f| f.mods.get(index)) else {
+            return ModLoadStart::Refused;
+        };
+        if !m.is_metadata() {
+            return ModLoadStart::AlreadyFull;
+        }
+        let mut m = m.clone();
+        let id = m.id.clone();
+        let icon_loading = self.icon_loading();
+        self.mod_content_loading.insert(id.clone());
+        let spawned = self.spawn_job("ui_loading", move |tx| {
+            m.ensure_content_loaded(icon_loading);
+            let _ = tx.send(JobMsg::ModContentLoaded {
+                loaded: vec![m],
+                then,
+            });
+        });
+        if spawned {
+            ModLoadStart::Started
+        } else {
+            self.mod_content_loading.remove(&id);
+            ModLoadStart::Refused
+        }
+    }
+
+    /// Synchronous full load for pool mutations at a
+    /// deliberate click (add-to-mod, editor save, raw-save
+    /// refresh): an async continuation for every mutation
+    /// shape would be disproportionate, and mutating a
+    /// metadata pool into an authoritative partial pool
+    /// is the loss this prevents. No-op when already full.
+    pub fn ensure_mod_loaded_sync(&mut self, index: usize) {
+        let icon_loading = self.icon_loading();
+        let loaded = self
+            .forge
+            .as_mut()
+            .and_then(|f| f.mods.get_mut(index))
+            .is_some_and(|m| {
+                let was_metadata = m.is_metadata();
+                m.ensure_content_loaded(icon_loading);
+                was_metadata
+            });
+        if loaded {
+            self.invalidate_pool_caches();
+        }
+    }
+
+    /// Caches keyed on pool contents (items, localization,
+    /// icons, relations) after a pool load/mutation swap.
+    pub fn invalidate_pool_caches(&mut self) {
+        self.items_generation = self.items_generation.wrapping_add(1);
+        self.icon_cache.clear();
+        self.filter_cache = None;
+        self.bundle_cache = None;
+        self.direct_bundle_cache = None;
+        self.relation_cache = None;
+        self.relation_pending = None;
+        self.detail_cache = None;
+        self.lang_cache = None;
+        self.lang_filtered = None;
+    }
+
+    /// Swap worker-full-loaded mods in by id. A slot that
+    /// is no longer metadata (loaded or mutated meanwhile)
+    /// keeps its in-memory version — the worker clone
+    /// must never clobber newer work.
+    pub fn apply_mod_content_loaded(&mut self, loaded: Vec<ModData>) {
+        let mut warnings = Vec::new();
+        if let Some(forge) = &mut self.forge {
+            for m in loaded {
+                self.mod_content_loading.remove(&m.id);
+                if let Some(slot) = forge.mods.iter_mut().find(|x| x.id == m.id)
+                    && slot.is_metadata()
+                {
+                    warnings.extend(
+                        m.load_warnings
+                            .iter()
+                            .filter(|w| !slot.load_warnings.contains(w))
+                            .cloned(),
+                    );
+                    *slot = m;
+                }
+            }
+        }
+        for warning in warnings {
+            self.warn(warning);
+        }
+        self.invalidate_pool_caches();
+    }
+
+    fn on_mod_content_loaded(&mut self, loaded: Vec<ModData>, then: Option<PendingModAction>) {
+        self.apply_mod_content_loaded(loaded);
+        match then {
+            Some(PendingModAction::Export(id)) => {
+                if let Some(index) = self.mod_index_by_id(&id) {
+                    // Form edits made while loading still
+                    // belong to this export.
+                    if self.edit_mod == Some(index) && self.mod_form_dirty() {
+                        self.apply_mod_form(index);
+                        self.mark_unexported(index);
+                    }
+                    self.export_preview(index);
+                }
+            }
+            Some(PendingModAction::ExportAs(id)) => {
+                if let Some(index) = self.mod_index_by_id(&id) {
+                    if self.edit_mod == Some(index) && self.mod_form_dirty() {
+                        self.apply_mod_form(index);
+                        self.mark_unexported(index);
+                    }
+                    self.export_as_preview(index);
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub fn mod_index_by_id(&self, id: &str) -> Option<usize> {
+        self.forge
+            .as_ref()
+            .and_then(|f| f.mods.iter().position(|m| m.id == id))
+    }
+
     // ── Unified navigation history ──────────────────────────────────────
     // Session-only log of every page/kind/item visited this
     // run. Cleared on app close and never persisted; entries
@@ -2098,6 +2262,12 @@ impl App {
                     } else {
                         self.modal = Some(Modal::ModCheck { title, body, fix });
                     }
+                }
+                JobMsg::ModContentLoaded { loaded, then } => {
+                    self.on_mod_content_loaded(loaded, then);
+                }
+                JobMsg::ModMergePlan { loaded, ids, plan } => {
+                    self.on_mod_merge_plan(loaded, ids, *plan);
                 }
                 JobMsg::MergePlanDone(result) => self.on_merge_plan_done(result),
                 JobMsg::MergeDone(dest, result) => self.on_merge_done(&dest, result),
@@ -2847,6 +3017,9 @@ impl App {
                     .forge
                     .as_ref()
                     .and_then(|f| f.mods.iter().position(|m| m.id == mod_id));
+                if let Some(mod_index) = found {
+                    self.ensure_mod_loaded_sync(mod_index);
+                }
                 if let Some(mod_index) = found
                     && let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index))
                 {
@@ -2875,6 +3048,9 @@ impl App {
     fn on_job_failed(&mut self, ctx: &egui::Context, failure: &JobFailure) {
         if failure.clears_busy {
             self.busy = None;
+            // A panicked mod-content load must not strand
+            // its Loading state forever.
+            self.mod_content_loading.clear();
         }
         if failure.restore_forge && self.forge.is_none() {
             // Boot/reload died with the only Forge:
@@ -3160,6 +3336,8 @@ impl App {
 
 impl App {
     pub fn add_bundle_to_mod(&mut self, items: &[ModItem], mod_index: usize, ids: BundleIds) {
+        // Never mutate a metadata pool into a partial one.
+        self.ensure_mod_loaded_sync(mod_index);
         let Some(forge) = &self.forge else { return };
         let Some(target) = forge.mods.get(mod_index) else {
             self.warn_key("ui_select_mod_first", &[]);
@@ -3197,6 +3375,7 @@ impl App {
     }
 
     pub fn add_item_to_mod(&mut self, item: &ModItem, mod_index: usize) {
+        self.ensure_mod_loaded_sync(mod_index);
         let Some(forge) = &mut self.forge else { return };
         let Some(target) = forge.mods.get(mod_index) else {
             self.warn_key("ui_select_mod_first", &[]);

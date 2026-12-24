@@ -183,7 +183,7 @@ impl App {
                         ("", std::borrow::Cow::Borrowed(&auto_label), None,
                          |c| &mut c.auto_load_game_data, LoadNow::GameData),
                         ("", std::borrow::Cow::Borrowed("Load mods at startup"),
-                         Some("Scan the Mods folder when ModForge starts. Off starts with no mods loaded; Load now / Refresh all still scan."),
+                         Some("Scan the Mods folder when ModForge starts (manifest, config and file inventory only; items/localization load on demand). Off starts with no mods loaded; Load now / Refresh all still scan."),
                          |c| &mut c.load_mods, LoadNow::Mods),
                         ("Browser kinds:", std::borrow::Cow::Borrowed(&textures_label),
                          Some("Index game Data textures when ModForge starts, so the Browser Textures kind is ready (its own index, independent of Files). Works even when Load game data at startup is off."),
@@ -766,6 +766,7 @@ impl App {
         }
         let diff = modforge_core::services::diff_table_rows(&modified, &forge.game.items);
         let count = diff.len();
+        self.ensure_mod_loaded_sync(index);
         let forge = self.forge_mut();
         if let Some(m) = forge.mods.get_mut(index) {
             m.add_items(diff);

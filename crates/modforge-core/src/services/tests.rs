@@ -2143,3 +2143,88 @@ fn item_xml_text_errors_and_warnings() {
         parsed.warnings
     );
 }
+
+#[test]
+fn metadata_load_inventory_and_ensure_preserves_edits() {
+    let (dir, game, config, mut m) = full_export_fixture("metadata-load");
+    m.config.insert("x".to_owned(), "1".to_owned());
+    write_manifest(game.to_str().unwrap(), &m).unwrap();
+    export_mod_full(
+        &mut m,
+        game.to_str().unwrap(),
+        &config,
+        ExportOptions::default(),
+        None,
+    )
+    .unwrap();
+    let mod_dir = game.join("Mods/my_mod");
+    std::fs::create_dir_all(mod_dir.join("Data/Animations/Mannequin/ADB")).unwrap();
+    std::fs::write(
+        mod_dir.join("Data/Animations/Mannequin/ADB/human.adb"),
+        "adb",
+    )
+    .unwrap();
+
+    // Metadata: manifest + config + inventory, no pools.
+    let mut meta = load_mod_metadata(&mod_dir);
+    assert!(meta.is_metadata());
+    assert!(meta.items.is_empty());
+    assert!(meta.localizations.is_empty());
+    assert!(meta.icons().is_empty());
+    assert_eq!(meta.config.get("x").map(String::as_str), Some("1"));
+    assert!(meta.content.table_files >= 1, "{:?}", meta.content);
+    assert_eq!(meta.content.scripts, 1);
+    assert_eq!(meta.content.adb, 1);
+    assert!(meta.content.localization_files >= 1, "{:?}", meta.content);
+    assert!(meta.has_any_content());
+
+    // Exporting the metadata mod must not lose table/loc
+    // content (represented-drop regression): the export
+    // backstop full-loads first.
+    let plan = export_plan(&meta, game.to_str().unwrap(), &config);
+    assert!(!plan.writes.is_empty(), "plan from metadata pool");
+    export_mod(&meta, game.to_str().unwrap(), &config).unwrap();
+    let reloaded = load_mod(&mod_dir);
+    assert_eq!(reloaded.items.len(), 1);
+    assert_eq!(
+        reloaded.localizations[&Language::ENGLISH]["xx_p1"],
+        "Perk One"
+    );
+
+    // Ensure preserves form/config edits and pool rows
+    // added before the load.
+    meta.name = "Edited Name".to_owned();
+    meta.config.insert("x".to_owned(), "2".to_owned());
+    meta.items.push(perk_item("p2", "Tables.pak"));
+    meta.ensure_content_loaded(IconLoading::All);
+    assert!(!meta.is_metadata());
+    assert_eq!(meta.name, "Edited Name");
+    assert_eq!(meta.config.get("x").map(String::as_str), Some("2"));
+    assert_eq!(meta.items.len(), 2, "disk row + in-memory row");
+    assert_eq!(meta.localizations[&Language::ENGLISH]["xx_p1"], "Perk One");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scan_mods_snapshot_is_metadata_only() {
+    let (dir, game, config, mut m) = full_export_fixture("metadata-scan");
+    write_manifest(game.to_str().unwrap(), &m).unwrap();
+    export_mod_full(
+        &mut m,
+        game.to_str().unwrap(),
+        &config,
+        ExportOptions::default(),
+        None,
+    )
+    .unwrap();
+    let user_config = crate::user_config::UserConfig {
+        game_dir: game.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let mods = Forge::scan_mods_snapshot(&user_config);
+    assert_eq!(mods.len(), 1);
+    assert!(mods[0].is_metadata());
+    assert!(mods[0].items.is_empty());
+    assert_eq!(mods[0].content.scripts, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -345,6 +345,7 @@ impl App {
         match action {
             ConfirmAction::DeleteMod(index) => self.delete_mod(index),
             ConfirmAction::DeleteItem { mod_index, item } => {
+                self.ensure_mod_loaded_sync(mod_index);
                 // Remove exactly one row: identity equality would
                 // retain-delete every duplicate. Marking unexported
                 // bumps the generation the filter caches key on.

@@ -331,9 +331,9 @@ impl App {
     }
 
     /// Load one kind from `source` (the deliberate Load
-    /// action). Returns false for kinds with no source load
-    /// of their own (Items/Storm/Localization ride game
-    /// data / language loading; callers handle those).
+    /// action). Pool kinds with a mod source full-load
+    /// that mod; with the base game they ride game data /
+    /// language loading (false: callers handle those).
     pub(super) fn load_kind(&mut self, kind: BrowserKind, source: &super::PageSource) -> bool {
         match kind {
             BrowserKind::Files => {
@@ -346,7 +346,14 @@ impl App {
             BrowserKind::Materials => self.load_materials_source(source),
             BrowserKind::Adb => self.load_adb_source(source),
             BrowserKind::Scripts => self.scripts_reload(),
-            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => return false,
+            BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization => {
+                match source.mod_index() {
+                    Some(index) => {
+                        self.ensure_mod_loaded_async(index, None);
+                    }
+                    None => return false,
+                }
+            }
         }
         true
     }
@@ -920,11 +927,28 @@ impl App {
             adb: Some(adb_token),
             audio: Some(audio_token),
             scripts: match (scripts_folder, scripts_token) {
-                (Some(folder), Some(token)) => Some((token, folder, mod_id, true)),
+                (Some(folder), Some(token)) => Some((token, folder, mod_id.clone(), true)),
                 _ => None,
             },
         };
+        // Pool kinds ride the mod's full load: a
+        // metadata-only mod loads in the same combined job.
+        let mut mod_to_load = mod_index
+            .and_then(|i| self.forge.as_ref().and_then(|f| f.mods.get(i)))
+            .filter(|m| m.is_metadata())
+            .cloned();
+        if let Some(m) = &mod_to_load {
+            self.mod_content_loading.insert(m.id.clone());
+        }
+        let icon_loading = self.icon_loading();
         let spawned = self.spawn_job("ui_loading", move |tx| {
+            if let Some(m) = &mut mod_to_load {
+                m.ensure_content_loaded(icon_loading);
+                let _ = tx.send(super::JobMsg::ModContentLoaded {
+                    loaded: vec![m.clone()],
+                    then: None,
+                });
+            }
             if let Some(token) = game_token {
                 let data = modforge_core::services::Forge::load_game_data_snapshot(&config);
                 let _ = tx.send(super::JobMsg::GameDataLoaded(token, Box::new(data), false));
@@ -932,6 +956,9 @@ impl App {
             collect.run(&tx);
         });
         if !spawned {
+            if !mod_id.is_empty() {
+                self.mod_content_loading.remove(&mod_id);
+            }
             // Tokens were cloned into the refused closure;
             // rebuild check tokens from the gates' current
             // state by refusing with the previous ones saved.
@@ -1009,43 +1036,25 @@ impl App {
 /// (for XML) location. `None` = the Files detail (preview +
 /// raw section) is its editor already.
 pub(super) fn editor_kind_for(inner: &str) -> Option<BrowserKind> {
-    // Alloc-free: this runs per frame in the Files detail
-    // (typed preview + Open-in-editor button); the old form
-    // replaced separators and lowercased the whole path twice
-    // a frame. `\` path variants match explicitly.
-    use modforge_core::util::contains_ignore_case;
-    if modforge_core::files::is_texture_file(inner) {
-        return Some(BrowserKind::Textures);
-    }
-    let ext = inner.rsplit('.').next().unwrap_or_default();
-    let ext_is = |want: &[&str]| want.iter().any(|w| ext.eq_ignore_ascii_case(w));
-    Some(if ext_is(&["lua", "ent"]) {
-        BrowserKind::Scripts
-    } else if ext_is(&["mtl"]) {
-        BrowserKind::Materials
-    } else if ext_is(&["adb"]) {
-        BrowserKind::Adb
-    } else if ext_is(&["ogg", "wav", "bank", "fsb", "mp3"]) {
-        BrowserKind::Audio
-    } else if ext_is(&["xml", "tbl"]) {
-        if contains_ignore_case(inner, "localization/")
-            || contains_ignore_case(inner, "localization\\")
-            || contains_ignore_case(inner, "/lang/")
-            || contains_ignore_case(inner, "\\lang\\")
-        {
-            BrowserKind::Localization
-        } else if contains_ignore_case(inner, "storm") {
-            BrowserKind::Storm
-        } else if contains_ignore_case(inner, "libs/tables/")
-            || contains_ignore_case(inner, "libs\\tables\\")
-        {
-            BrowserKind::Items
-        } else {
-            return None;
+    // Shared classification home (inventory); the two
+    // guards keep this jump's old shape: raster images
+    // that are not DDS/TIFF and .flac stay in Files.
+    use modforge_core::inventory::ContentKind as Kind;
+    match modforge_core::inventory::classify_content(inner) {
+        Kind::Texture | Kind::Icon if modforge_core::files::is_texture_file(inner) => {
+            Some(BrowserKind::Textures)
         }
-    } else {
-        return None;
-    })
+        Kind::Script | Kind::Entity => Some(BrowserKind::Scripts),
+        Kind::Material => Some(BrowserKind::Materials),
+        Kind::Adb => Some(BrowserKind::Adb),
+        Kind::Audio if !modforge_core::util::ends_with_ignore_case(inner, ".flac") => {
+            Some(BrowserKind::Audio)
+        }
+        Kind::Localization => Some(BrowserKind::Localization),
+        Kind::Storm => Some(BrowserKind::Storm),
+        Kind::TableXml => Some(BrowserKind::Items),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

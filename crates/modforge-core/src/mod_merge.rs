@@ -381,6 +381,14 @@ pub struct MergeStats {
     pub textures: usize,
     /// subset of `files`: audio (.ogg/.wav/.bank/…)
     pub audio: usize,
+    /// subset of `files`: Lua scripts
+    pub scripts: usize,
+    /// subset of `files`: .adb animation databases
+    pub adb: usize,
+    /// subset of `files`: .mtl materials
+    pub materials: usize,
+    /// subset of `files`: .ent entities
+    pub entities: usize,
     /// entries present in several mods with identical content
     pub identical: usize,
     /// items present in several mods that merged without a conflict
@@ -450,6 +458,18 @@ struct Run {
     /// loose units several mods shipped identically (copied
     /// once), for the provenance file
     identical_loose: Vec<String>,
+    /// loose files each source contributed to the output
+    /// (identical dedupes credit every shipping mod), by
+    /// selection index: provenance + the empty-mod warning
+    /// derive from this, never from pool counts alone
+    loose_contributed: Vec<usize>,
+}
+
+/// Credit `n` contributed loose files to source `mi`.
+fn credit(r: &mut Run, mi: usize, n: usize) {
+    if let Some(slot) = r.loose_contributed.get_mut(mi) {
+        *slot += n;
+    }
 }
 
 fn item_key(class: &str, id: &str, path: &ItemPath) -> String {
@@ -738,20 +758,20 @@ fn dds_base(dest: &std::path::Path) -> PathBuf {
 
 fn count_file(stats: &mut MergeStats, dest: &std::path::Path) {
     stats.files += 1;
-    let name = dest
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().to_ascii_lowercase());
-    if dds_part_suffix(dest).is_some()
-        || [".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tif", ".tiff"]
-            .iter()
-            .any(|e| name.ends_with(e))
-    {
-        stats.textures += 1;
-    } else if [".ogg", ".wav", ".bank", ".mp3", ".flac"]
-        .iter()
-        .any(|e| name.ends_with(e))
-    {
-        stats.audio += 1;
+    // One classification home (inventory): a script/adb/
+    // material/entity in the result is counted as itself,
+    // not as an anonymous loose file. Split-DDS parts
+    // count individually here (files shipped), unlike the
+    // inventory's one-unit-per-set.
+    use crate::inventory::ContentKind as Kind;
+    match crate::inventory::classify_content(&crate::util::slash_path(dest)) {
+        Kind::Texture | Kind::Icon => stats.textures += 1,
+        Kind::Audio => stats.audio += 1,
+        Kind::Script => stats.scripts += 1,
+        Kind::Adb => stats.adb += 1,
+        Kind::Material => stats.materials += 1,
+        Kind::Entity => stats.entities += 1,
+        _ => {}
     }
 }
 
@@ -774,7 +794,10 @@ fn run<S: std::hash::BuildHasher>(
     loose: LooseStrategy,
     out: &mut ModData,
 ) -> (Run, Vec<LooseCopy>) {
-    let mut r = Run::default();
+    let mut r = Run {
+        loose_contributed: vec![0; mods.len()],
+        ..Run::default()
+    };
     let ctx = MergeCtx { mods, choices };
     merge_config(&ctx, &mut r, out);
     merge_localization(&ctx, &mut r, out);
@@ -1575,22 +1598,29 @@ fn classify_loose_candidates(
             continue;
         }
         let file_name = low.rsplit('/').next().unwrap_or(&low);
-        // generated localization tables: merged text regenerates them
-        if top == "Localization"
+        // Generated localization tables: merged text
+        // regenerates them — but only when the text pool
+        // actually loaded. A metadata-only mod represents
+        // nothing (plan/build ensure full loads first; this
+        // gate is the defense in depth).
+        if !m.is_metadata()
+            && top == "Localization"
             && (file_name.starts_with("text__") || file_name.contains("_xml__"))
             && crate::util::ends_with_ignore_case(&low, ".xml")
         {
             continue;
         }
-        if is_pak {
-            // already represented in ModData: table/storm XML
+        if is_pak && !m.is_metadata() {
+            // Already represented in ModData: table/storm XML
             // parsed into items, localization text into text,
             // loaded icons into icons — merging those again as
             // loose files would duplicate them on export.
-            let represented = (top == "Data"
-                && (low.starts_with("libs/tables/") || low.starts_with("libs/storm/"))
-                && crate::util::ends_with_ignore_case(&low, ".xml"))
-                || (top == "Localization" && crate::util::ends_with_ignore_case(&low, ".xml"))
+            let dest = if top.is_empty() {
+                rel_s.clone()
+            } else {
+                format!("{top}/{rel_s}")
+            };
+            let represented = crate::inventory::is_pool_represented(&dest)
                 || (top == "Data"
                     && low.starts_with("libs/ui/textures")
                     && crate::util::ends_with_ignore_case(&low, ".dds")
@@ -1794,6 +1824,7 @@ fn emit_parts(
             source_desc(mods, game_dir, src)
         ));
         count_file(&mut r.stats, &dest);
+        credit(r, src.mod_index, 1);
         copies.push(src.to_copy(dest));
     }
 }
@@ -1806,7 +1837,11 @@ fn emit_generated(
     dest: &std::path::Path,
     content: Vec<u8>,
     origin: &str,
+    contributors: &[usize],
 ) {
+    for &mi in contributors {
+        credit(r, mi, 1);
+    }
     r.loose_copies.push(format!(
         "{} <- generated: {origin} ({} bytes)",
         crate::util::slash_path(dest),
@@ -1838,6 +1873,15 @@ fn group_mods(mods: &[&ModData], groups: &VariantGroups<'_>) -> String {
         .flat_map(|g| g.1.iter().map(|(m, _)| mod_ref(mods, *m)))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Every mod shipping a colliding unit (identical
+/// variants included), as selection indices.
+fn group_mod_indices(groups: &VariantGroups<'_>) -> Vec<usize> {
+    groups
+        .iter()
+        .flat_map(|g| g.1.iter().map(|(m, _)| *m))
+        .collect()
 }
 
 /// Candidate label for a loose-file variant ("3 parts · N bytes").
@@ -2027,6 +2071,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 &unit.base_dest,
                 text.clone().into_bytes(),
                 "manual merged text",
+                &group_mod_indices(&unit.groups),
             );
             return;
         }
@@ -2090,6 +2135,11 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                     preview: None,
                 });
             }
+        }
+        // Identical dedupe: every shipping mod contributed
+        // this unit, not just the one copied from.
+        for (mi, parts) in &unit.variants[1..] {
+            credit(r, *mi, parts.len());
         }
         emit_parts(
             self.mods,
@@ -2201,6 +2251,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             .collect::<Vec<_>>()
             .join(", "),
     ));
+        let contributors: Vec<usize> = dbs.iter().map(|(mi, _)| *mi).collect();
         emit_generated(
             r,
             copies,
@@ -2210,6 +2261,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 "smart .adb merge of {}",
                 group_mods(self.mods, &unit.groups)
             ),
+            &contributors,
         );
         true
     }
@@ -2313,6 +2365,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         } else {
             r.lua_diffs.push(merged.diff);
         }
+        let contributors: Vec<usize> = variants.iter().map(|(mi, _)| *mi).collect();
         emit_generated(
             r,
             copies,
@@ -2323,6 +2376,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 if is_xml { "XML" } else { "Lua" },
                 group_mods(self.mods, &unit.groups)
             ),
+            &contributors,
         );
         true
     }
@@ -2466,6 +2520,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                     "sum-by combination of {}",
                     group_mods(self.mods, &unit.groups)
                 ),
+                &group_mod_indices(&unit.groups),
             );
             true
         } else {
@@ -2511,6 +2566,9 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                     String::new()
                 }
             ));
+            for (other, other_parts) in &g.1[1..] {
+                credit(r, *other, other_parts.len());
+            }
             emit_parts(self.mods, self.game_dir, r, copies, parts, Some(&base));
         }
     }
@@ -2623,18 +2681,19 @@ fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
 /// Warnings about the source selection itself (empty mod,
 /// self-merge, differing supported versions, level flag):
 /// shown in the plan and recorded in the provenance dump.
-fn source_warnings(mods: &[&ModData]) -> Vec<String> {
+fn source_warnings(mods: &[&ModData], loose_contributed: &[usize]) -> Vec<String> {
     let mut warnings = Vec::new();
-    for m in mods.iter().filter(|m| {
-        m.items.is_empty()
-            && m.config.is_empty()
-            && m.localizations.is_empty()
-            && m.icons().is_empty()
-    }) {
-        warnings.push(format!(
-            "'{}' has no loaded content (nothing to merge from it).",
-            mod_label(m)
-        ));
+    // Empty means empty: no parsed pools, no inventoried
+    // files, and nothing contributed loose. A Lua/.adb-only
+    // mod used to warn "nothing to merge" on the same page
+    // that listed its copied files.
+    for (i, m) in mods.iter().enumerate() {
+        if !m.has_any_content() && loose_contributed.get(i).copied().unwrap_or(0) == 0 {
+            warnings.push(format!(
+                "'{}' has no content (nothing to merge from it).",
+                mod_label(m)
+            ));
+        }
     }
     {
         let mut seen: HashSet<&str> = HashSet::new();
@@ -2704,7 +2763,8 @@ fn provenance<S: std::hash::BuildHasher>(
     for (i, m) in mods.iter().enumerate() {
         let _ = writeln!(
             text,
-            "{}. {} ({}) version {} — {} items, {} config, {} text, {} icons loaded",
+            "{}. {} ({}) version {} — {} items, {} config, {} text, {} icons loaded; \
+             inventory: {}; contributed {} loose file{}",
             i + 1,
             mod_label(m),
             m.id,
@@ -2715,7 +2775,14 @@ fn provenance<S: std::hash::BuildHasher>(
                 .values()
                 .map(indexmap::IndexMap::len)
                 .sum::<usize>(),
-            m.icons().len()
+            m.icons().len(),
+            m.content.summary(),
+            r.loose_contributed.get(i).copied().unwrap_or(0),
+            if r.loose_contributed.get(i).copied().unwrap_or(0) == 1 {
+                ""
+            } else {
+                "s"
+            }
         );
     }
     let _ = writeln!(
@@ -2729,12 +2796,31 @@ fn provenance<S: std::hash::BuildHasher>(
         r.stats.identical,
         r.stats.duplicate_ids
     );
-    if r.stats.auto_merged_items > 0 || r.stats.textures > 0 || r.stats.audio > 0 {
-        let _ = writeln!(
-            text,
-            "Of those: {} auto-merged items; loose files include {} textures, {} audio.",
-            r.stats.auto_merged_items, r.stats.textures, r.stats.audio
-        );
+    {
+        let subsets: Vec<String> = [
+            (r.stats.scripts, "scripts"),
+            (r.stats.adb, "adb"),
+            (r.stats.materials, "materials"),
+            (r.stats.entities, "entities"),
+            (r.stats.textures, "textures"),
+            (r.stats.audio, "audio"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, label)| format!("{n} {label}"))
+        .collect();
+        if r.stats.auto_merged_items > 0 || !subsets.is_empty() {
+            let _ = writeln!(
+                text,
+                "Of those: {} auto-merged items; loose files include {}.",
+                r.stats.auto_merged_items,
+                if subsets.is_empty() {
+                    "no scripts/adb/materials/entities/textures/audio".to_owned()
+                } else {
+                    subsets.join(", ")
+                }
+            );
+        }
     }
     {
         let mut parts: Vec<String> = Vec::new();
@@ -2881,13 +2967,51 @@ fn provenance<S: std::hash::BuildHasher>(
     }
 
     let mut warnings: Vec<String> = Vec::new();
-    for warning in r.warnings.iter().chain(source_warnings(mods).iter()) {
+    for warning in r
+        .warnings
+        .iter()
+        .chain(source_warnings(mods, &r.loose_contributed).iter())
+    {
         if !warnings.contains(warning) {
             warnings.push(warning.clone());
         }
     }
     provenance_section(&mut text, "Warnings", &warnings);
     text
+}
+
+/// Full-load metadata-only sources (on clones; the
+/// caller's mods are untouched) and refresh every
+/// source's inventory from its folder, so counts,
+/// conflicts and provenance never derive from an
+/// unloaded pool or a stale inventory. The GUI loads
+/// selected mods itself so its badges match; this is
+/// the backstop for every other caller.
+fn ensured_sources(mods: &[&ModData], game_dir: &str) -> Vec<ModData> {
+    mods.iter()
+        .map(|m| {
+            let mut full = (*m).clone();
+            full.ensure_content_loaded(crate::services::IconLoading::All);
+            let folder = full
+                .source_folder
+                .clone()
+                .filter(|f| f.is_dir())
+                .or_else(|| {
+                    let resolved = mod_folder(game_dir, &full.id);
+                    resolved.is_dir().then_some(resolved)
+                });
+            if let Some(folder) = folder {
+                let inventory = crate::inventory::collect_mod_inventory(&folder);
+                full.content = inventory.counts;
+                for warning in inventory.warnings {
+                    if !full.load_warnings.contains(&warning) {
+                        full.load_warnings.push(warning);
+                    }
+                }
+            }
+            full
+        })
+        .collect()
 }
 
 /// Analyze: what merges silently, what conflicts, what looks odd.
@@ -2906,10 +3030,12 @@ pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> Mod
         version: "1.0".into(),
         created: String::new(),
     };
-    let mut out = base_output(mods, &meta);
-    let (r, _) = run(mods, game_dir, &HashMap::new(), loose, &mut out);
-    let mut warnings = r.warnings;
-    warnings.extend(source_warnings(mods));
+    let ensured = ensured_sources(mods, game_dir);
+    let mods: Vec<&ModData> = ensured.iter().collect();
+    let mut out = base_output(&mods, &meta);
+    let (r, _) = run(&mods, game_dir, &HashMap::new(), loose, &mut out);
+    let mut warnings = r.warnings.clone();
+    warnings.extend(source_warnings(&mods, &r.loose_contributed));
     ModMergePlan {
         conflicts: r.conflicts,
         adb_diffs: r.adb_diffs,
@@ -2941,8 +3067,10 @@ pub fn build_with<S: std::hash::BuildHasher>(
     if mods.len() < 2 {
         return Err("Select at least two mods to merge.".into());
     }
-    let mut out = base_output(mods, meta);
-    let (r, copies) = run(mods, game_dir, choices, loose, &mut out);
+    let ensured = ensured_sources(mods, game_dir);
+    let mods: Vec<&ModData> = ensured.iter().collect();
+    let mut out = base_output(&mods, meta);
+    let (r, copies) = run(&mods, game_dir, choices, loose, &mut out);
     if let Some(e) = r.errors.first() {
         return Err(e.clone());
     }
@@ -2952,7 +3080,15 @@ pub fn build_with<S: std::hash::BuildHasher>(
             r.conflicts.len()
         ));
     }
-    let provenance = provenance(mods, meta, loose, choices, &out, &r);
+    // The merged mod's inventory: what it ships, so its
+    // badges/provenance are truthful before any rescan.
+    for copy in &copies {
+        out.content.add(crate::inventory::classify_content(
+            &crate::util::slash_path(&copy.dest),
+        ));
+    }
+    out.content.icons = out.icons().len();
+    let provenance = provenance(&mods, meta, loose, choices, &out, &r);
     Ok(MergeOutput {
         data: out,
         copies,

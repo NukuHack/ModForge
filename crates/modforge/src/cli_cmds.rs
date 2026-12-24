@@ -229,27 +229,68 @@ pub fn scan_paks(scan: &modforge_core::cli::ScanArgs) -> std::process::ExitCode 
     std::process::ExitCode::SUCCESS
 }
 
-/// `--settings`: print current settings and the keys `--set` takes.
+/// Resolve a modid to its folder by manifest scan,
+/// refusing a duplicate modid instead of guessing which
+/// folder wins. Shared by --export and --export-plan.
+fn resolve_mod_folder(
+    game_dir: &str,
+    mod_id: &str,
+) -> Result<std::path::PathBuf, std::process::ExitCode> {
+    let mods_folder = modforge_core::paths::mods_dir(game_dir);
+    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&mods_folder)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.sort();
+    let matches: Vec<std::path::PathBuf> = dirs
+        .iter()
+        .filter(|d| modforge_core::services::load_mod_manifest(d).id == mod_id)
+        .cloned()
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => {
+            eprintln!(
+                "mod not found: {mod_id} ({} mod folders scanned)",
+                dirs.len()
+            );
+            Err(std::process::ExitCode::FAILURE)
+        }
+        many => Err(runtime_error(&format!(
+            "modid {mod_id} is declared by {} folders ({}); rename one modid before exporting",
+            many.len(),
+            many.iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
 /// `--export-plan <mod-id>`: dry-run export — print the pak
 /// files an export would write and prune, writing nothing.
-/// Uses the configured game dir and scans mods only (no game
-/// data load), so it stays fast enough for scripts/CI.
+/// Only the target mod is full-loaded (like --export);
+/// no game data load, so it stays fast for scripts/CI.
 pub fn export_plan_cli(mod_id: &str) -> std::process::ExitCode {
     let config_dir = modforge_core::paths::config_dir();
-    let mut forge = modforge_core::services::Forge::new(config_dir.clone());
-    if forge.user_config.game_dir.trim().is_empty() {
+    let (_, config) = load_config();
+    if config.game_dir.trim().is_empty() {
         eprintln!("no game dir configured (see --settings)");
         return std::process::ExitCode::FAILURE;
     }
-    forge.scan_mods();
-    let Some(m) = forge.mods.iter().find(|m| m.id == mod_id) else {
-        eprintln!(
-            "mod not found: {mod_id} ({} mods scanned)",
-            forge.mods.len()
-        );
-        return std::process::ExitCode::FAILURE;
+    let folder = match resolve_mod_folder(&config.game_dir, mod_id) {
+        Ok(folder) => folder,
+        Err(code) => return code,
     };
-    let plan = modforge_core::services::export_plan(m, &forge.user_config.game_dir, &config_dir);
+    let m = modforge_core::services::load_mod_with_icon_loading(
+        &folder,
+        modforge_core::services::IconLoading::from_bool(config.load_all_icons),
+    );
+    let m = &m;
+    let plan = modforge_core::services::export_plan(m, &config.game_dir, &config_dir);
     println!("Export plan for {} (dry-run, nothing written):", m.id);
     if m.skipped_pak_entries > 0 {
         println!(
@@ -295,39 +336,9 @@ pub fn export_cli(
             "KCD2 is running; exporting can fail on locked files — close the game or pass --allow-game-running",
         );
     }
-    let mods_folder = modforge_core::paths::mods_dir(&config.game_dir);
-    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&mods_folder)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.is_dir())
-                .collect()
-        })
-        .unwrap_or_default();
-    dirs.sort();
-    let matches: Vec<std::path::PathBuf> = dirs
-        .iter()
-        .filter(|d| modforge_core::services::load_mod_manifest(d).id == mod_id)
-        .cloned()
-        .collect();
-    let folder = match matches.as_slice() {
-        [only] => only.clone(),
-        [] => {
-            eprintln!(
-                "mod not found: {mod_id} ({} mod folders scanned)",
-                dirs.len()
-            );
-            return std::process::ExitCode::FAILURE;
-        }
-        many => {
-            return runtime_error(&format!(
-                "modid {mod_id} is declared by {} folders ({}); rename one modid before exporting",
-                many.len(),
-                many.iter()
-                    .map(|d| d.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
+    let folder = match resolve_mod_folder(&config.game_dir, mod_id) {
+        Ok(folder) => folder,
+        Err(code) => return code,
     };
     let mut m = modforge_core::services::load_mod_with_icon_loading(
         &folder,
@@ -611,7 +622,8 @@ fn configured_game_dir() -> Result<(std::path::PathBuf, String), std::process::E
 }
 
 /// `--list-mods [--json]`: mods in the configured game dir,
-/// manifest fields only (no item load), sorted by folder.
+/// metadata only (manifest, config, content inventory; no
+/// item load), sorted by folder.
 pub fn list_mods_cli(json: bool) -> std::process::ExitCode {
     let (_, game_dir) = match configured_game_dir() {
         Ok(v) => v,
@@ -628,7 +640,7 @@ pub fn list_mods_cli(json: bool) -> std::process::ExitCode {
     dirs.sort();
     let mods: Vec<_> = dirs
         .iter()
-        .map(|d| modforge_core::services::load_mod_manifest(d))
+        .map(|d| modforge_core::services::load_mod_metadata(d))
         .collect();
     // Corrupt-manifest warnings go to stderr so --json
     // stdout stays machine-readable.
@@ -643,6 +655,20 @@ pub fn list_mods_cli(json: bool) -> std::process::ExitCode {
                     "id": m.id, "name": m.name, "author": m.author,
                     "version": m.mod_version,
                     "supports": m.supports_game_versions,
+                    "content": {
+                        "table_files": m.content.table_files,
+                        "storm_files": m.content.storm_files,
+                        "localization_files": m.content.localization_files,
+                        "scripts": m.content.scripts,
+                        "entities": m.content.entities,
+                        "adb": m.content.adb,
+                        "materials": m.content.materials,
+                        "textures": m.content.textures,
+                        "icons": m.content.icons,
+                        "audio": m.content.audio,
+                        "xml_files": m.content.xml_files,
+                        "other_files": m.content.other_files,
+                    },
                 })
             })
             .collect();
@@ -651,7 +677,14 @@ pub fn list_mods_cli(json: bool) -> std::process::ExitCode {
         println!("No mods in {}", mods_folder.display());
     } else {
         for m in &mods {
-            println!("{}  {}  {}  by {}", m.id, m.name, m.mod_version, m.author);
+            println!(
+                "{}  {}  {}  by {}  [{}]",
+                m.id,
+                m.name,
+                m.mod_version,
+                m.author,
+                m.content.summary()
+            );
         }
         println!("{} mod(s)", mods.len());
     }

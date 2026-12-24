@@ -1,7 +1,7 @@
 use crate::cfg::load_mod_config;
 use crate::error::{Error, Result};
 use crate::localization::load_game_localizations;
-use crate::model::ModData;
+use crate::model::{ModData, ModLoadLevel};
 use crate::paths::{child_dirs_ci, existing_child_ci};
 use crate::util::random_string;
 use crate::xml::{parse, XmlNode};
@@ -367,6 +367,38 @@ pub fn load_mod_manifest(mod_path: &Path) -> ModData {
         create_from_path(mod_path)
     };
     mod_data.source_folder = Some(mod_path.to_path_buf());
+    // Manifest only: pools are not loaded. Callers that
+    // need them go through `load_mod_metadata` /
+    // `load_mod` / `ensure_content_loaded`.
+    mod_data.load_level = ModLoadLevel::Metadata;
+    mod_data
+}
+
+/// Fill the all-kinds content inventory from the folder
+/// (loose files + pak central directories, no
+/// decompression). Unreadable paks warn and count as
+/// skipped: an inventory that silently missed a pak
+/// would call a non-empty mod empty.
+fn fill_inventory(mod_data: &mut ModData, mod_path: &Path) {
+    let inventory = crate::inventory::collect_mod_inventory(mod_path);
+    mod_data.content = inventory.counts;
+    mod_data.skipped_pak_entries = mod_data.skipped_pak_entries.max(inventory.unreadable_paks);
+    for warning in inventory.warnings {
+        if !mod_data.load_warnings.contains(&warning) {
+            mod_data.load_warnings.push(warning);
+        }
+    }
+}
+
+/// Metadata load: manifest + config + content inventory,
+/// NO item/localization/icon pools. This is what the
+/// mods scan loads for every installed mod; pools load
+/// on demand via [`ModData::ensure_content_loaded`].
+#[must_use]
+pub fn load_mod_metadata(mod_path: &Path) -> ModData {
+    let mut mod_data = load_mod_manifest(mod_path);
+    mod_data.config = load_mod_config(mod_path);
+    fill_inventory(&mut mod_data, mod_path);
     mod_data
 }
 
@@ -420,5 +452,70 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
             .flat_map(|dir| load_mod_icons_mode(dir, loading))
             .collect(),
     );
+    fill_inventory(&mut mod_data, mod_path);
+    mod_data.load_level = ModLoadLevel::Full;
     mod_data
+}
+
+impl ModData {
+    /// Load the parsed pools if this is a metadata-only
+    /// mod, preserving in-memory manifest fields and
+    /// config (form edits) plus any pool rows already
+    /// added in memory. A mod with no source folder is
+    /// in-memory authoritative: marking it `Full` is the
+    /// whole job. Every pool reader/mutator (export,
+    /// merge, Browser kinds, add-to-mod) goes through
+    /// here so an unloaded pool can never pass for an
+    /// empty one.
+    pub fn ensure_content_loaded(&mut self, loading: IconLoading) {
+        if !self.is_metadata() {
+            return;
+        }
+        let Some(source) = self.source_folder.clone() else {
+            self.load_level = ModLoadLevel::Full;
+            return;
+        };
+        let mut full = load_mod_with_icon_loading(&source, loading);
+        // In-memory identity/config win over disk: the
+        // form may hold unsaved edits. An empty config
+        // means "never loaded" (manifest-only load), not
+        // "cleared" — the pool config is not editable in
+        // the GUI, so disk wins then.
+        full.id.clone_from(&self.id);
+        full.name.clone_from(&self.name);
+        full.description.clone_from(&self.description);
+        full.author.clone_from(&self.author);
+        full.mod_version.clone_from(&self.mod_version);
+        full.created_on.clone_from(&self.created_on);
+        full.modifies_level = self.modifies_level;
+        full.supports_game_versions
+            .clone_from(&self.supports_game_versions);
+        if !self.config.is_empty() {
+            full.config.clone_from(&self.config);
+        }
+        full.source_folder.clone_from(&self.source_folder);
+        full.target_folder.clone_from(&self.target_folder);
+        // Pool rows added before the load (defense in
+        // depth: GUI mutators ensure first, core callers
+        // might not) survive on top of the disk pools.
+        for item in std::mem::take(&mut self.items) {
+            full.add_item(item);
+        }
+        for (lang, entries) in std::mem::take(&mut self.localizations) {
+            full.add_local(lang, entries);
+        }
+        let icons = self.take_icons();
+        for icon in icons {
+            if !full.icons().iter().any(|i| i.path == icon.path) {
+                full.push_icon(icon);
+            }
+        }
+        for warning in std::mem::take(&mut self.load_warnings) {
+            if !full.load_warnings.contains(&warning) {
+                full.load_warnings.insert(0, warning);
+            }
+        }
+        full.skipped_pak_entries = full.skipped_pak_entries.max(self.skipped_pak_entries);
+        *self = full;
+    }
 }

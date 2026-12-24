@@ -174,7 +174,29 @@ impl App {
             .loadout_sums_cache
             .as_ref()
             .map_or(&[], |(_, _, sums)| sums.as_slice());
+        // Metadata-only active mods contribute nothing yet:
+        // say so instead of silently summing as zero. The
+        // cache key bumps when a mod full-loads, so the
+        // sums catch up on their own.
+        let unloaded = active
+            .iter()
+            .filter(|id| {
+                self.forge()
+                    .mods
+                    .iter()
+                    .find(|m| &m.id == *id)
+                    .is_some_and(ModData::is_metadata)
+            })
+            .count();
         card(ui, &buffs_title, |ui| {
+            if unloaded > 0 {
+                muted_label(
+                    ui,
+                    format!(
+                        "{unloaded} active mod(s) not loaded yet — sums cover loaded mods only (open a mod or merge-analyze to load it)"
+                    ),
+                );
+            }
             if sums.is_empty() {
                 muted_label(ui, "—");
             }

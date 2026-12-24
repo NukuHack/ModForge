@@ -45,11 +45,11 @@ pub mod validate;
 // Format layer facade: every modforge-parse module under its
 // historical core path.
 pub use modforge_parse::{
-    adb, archive, catalog, cfg, data_tables, entities, error, files, formats, image, language,
-    localization, log, lua, lua_api, material, pak, props, skin, storm, tex, util, xml,
+    adb, archive, catalog, cfg, data_tables, entities, error, files, formats, image, inventory,
+    language, localization, log, lua, lua_api, material, pak, props, skin, storm, tex, util, xml,
 };
 
 pub use error::{Error, Result};
 pub use language::Language;
-pub use model::{Attribute, ItemEntry, ModData, ModItem};
+pub use model::{Attribute, ItemEntry, ModData, ModItem, ModLoadLevel};
 pub use services::Forge;

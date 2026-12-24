@@ -1,0 +1,433 @@
+//! Mod content inventory: what kinds of files a mod folder
+//! ships, counted from loose files and pak central
+//! directories only (no decompression). This is the one
+//! classification home the metadata mod scan, merge
+//! provenance/badges and the Browser editor jump derive
+//! from, so a Lua/.adb-only mod is visibly non-empty even
+//! though its parsed item/text/icon pools are empty.
+//!
+//! Destinations are mod-relative slash paths: `Data/...`,
+//! `Localization/...`, or a root file (`mod.xml`). The same
+//! destination shipped loose and in a pak (or in two paks)
+//! counts once — the game resolves one file there — and a
+//! split-DDS set counts as one texture/icon unit.
+
+use crate::files::{is_texture_file, split_dds_base_ref};
+use crate::paths::{child_dirs_ci, is_stage_inner};
+use crate::util::{contains_ignore_case, ends_with_ignore_case};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// What one shipped file is, by destination shape. Table
+/// XML and localization XML are the kinds the parsed pools
+/// represent; everything else is carried as files and was
+/// previously invisible to load/merge accounting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentKind {
+    /// `Libs/Tables/**/*.xml` — item/table rows.
+    TableXml,
+    /// STORM documents (path mentions storm).
+    Storm,
+    /// Localization tables (under `Localization/` or a
+    /// `lang/` folder).
+    Localization,
+    /// Lua script.
+    Script,
+    /// `.ent` entity definition.
+    Entity,
+    /// `.adb` Mannequin animation database.
+    Adb,
+    /// `.mtl` material.
+    Material,
+    /// Texture (split-DDS set = one unit).
+    Texture,
+    /// UI texture under `Libs/UI/Textures` (the icon pool).
+    Icon,
+    /// Audio (ogg/wav/bank/fsb/mp3/flac).
+    Audio,
+    /// XML that is none of table/storm/localization
+    /// (root `mod.xml`, UI, profiles, …).
+    Xml,
+    /// Anything else (txt, cfg, unknown binary, …).
+    Other,
+}
+
+impl ContentKind {
+    /// Badge/provenance label for a count of this kind.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            ContentKind::TableXml => "table files",
+            ContentKind::Storm => "storm files",
+            ContentKind::Localization => "localization files",
+            ContentKind::Script => "scripts",
+            ContentKind::Entity => "entities",
+            ContentKind::Adb => "adb",
+            ContentKind::Material => "materials",
+            ContentKind::Texture => "textures",
+            ContentKind::Icon => "icons",
+            ContentKind::Audio => "audio",
+            ContentKind::Xml => "xml files",
+            ContentKind::Other => "other files",
+        }
+    }
+}
+
+/// Per-kind file counts for one mod. `Copy`: it rides on
+/// `ModData` and into merge rows without allocation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModContentCounts {
+    pub table_files: usize,
+    pub storm_files: usize,
+    pub localization_files: usize,
+    pub scripts: usize,
+    pub entities: usize,
+    pub adb: usize,
+    pub materials: usize,
+    pub textures: usize,
+    pub icons: usize,
+    pub audio: usize,
+    pub xml_files: usize,
+    pub other_files: usize,
+}
+
+impl ModContentCounts {
+    pub const fn add(&mut self, kind: ContentKind) {
+        let slot = match kind {
+            ContentKind::TableXml => &mut self.table_files,
+            ContentKind::Storm => &mut self.storm_files,
+            ContentKind::Localization => &mut self.localization_files,
+            ContentKind::Script => &mut self.scripts,
+            ContentKind::Entity => &mut self.entities,
+            ContentKind::Adb => &mut self.adb,
+            ContentKind::Material => &mut self.materials,
+            ContentKind::Texture => &mut self.textures,
+            ContentKind::Icon => &mut self.icons,
+            ContentKind::Audio => &mut self.audio,
+            ContentKind::Xml => &mut self.xml_files,
+            ContentKind::Other => &mut self.other_files,
+        };
+        *slot += 1;
+    }
+
+    #[must_use]
+    pub const fn total(&self) -> usize {
+        self.table_files
+            + self.storm_files
+            + self.localization_files
+            + self.scripts
+            + self.entities
+            + self.adb
+            + self.materials
+            + self.textures
+            + self.icons
+            + self.audio
+            + self.xml_files
+            + self.other_files
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+
+    /// Nonzero kinds as `(count, label)` in a stable order,
+    /// for badges and provenance lines.
+    #[must_use]
+    pub fn nonzero(&self) -> Vec<(usize, &'static str)> {
+        [
+            (self.table_files, ContentKind::TableXml),
+            (self.storm_files, ContentKind::Storm),
+            (self.localization_files, ContentKind::Localization),
+            (self.scripts, ContentKind::Script),
+            (self.entities, ContentKind::Entity),
+            (self.adb, ContentKind::Adb),
+            (self.materials, ContentKind::Material),
+            (self.textures, ContentKind::Texture),
+            (self.icons, ContentKind::Icon),
+            (self.audio, ContentKind::Audio),
+            (self.xml_files, ContentKind::Xml),
+            (self.other_files, ContentKind::Other),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, kind)| (n, kind.label()))
+        .collect()
+    }
+
+    /// `"2 scripts, 4 adb"`; `"no files"` when empty.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let parts: Vec<String> = self
+            .nonzero()
+            .into_iter()
+            .map(|(n, label)| format!("{n} {label}"))
+            .collect();
+        if parts.is_empty() {
+            "no files".to_owned()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
+/// The inventory of one mod folder: counts plus every pak
+/// that could not be read (its entries are not counted —
+/// never silently: the caller surfaces `warnings`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModInventory {
+    pub counts: ModContentCounts,
+    pub unreadable_paks: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Strip a leading `Data/` (any casing/separator) so inner
+/// rules see the same shape for a destination and for a
+/// bare pak inner path.
+fn inner_of(dest: &str) -> &str {
+    let bytes = dest.as_bytes();
+    if bytes.len() > 5
+        && bytes[..4].eq_ignore_ascii_case(b"data")
+        && matches!(bytes[4], b'/' | b'\\')
+    {
+        &dest[5..]
+    } else {
+        dest
+    }
+}
+
+fn starts_with_path_ci(path: &str, prefix: &str) -> bool {
+    path.len() >= prefix.len()
+        && path.as_bytes()[..prefix.len()]
+            .iter()
+            .zip(prefix.as_bytes())
+            .all(|(&a, &b)| {
+                let a = if a == b'\\' { b'/' } else { a };
+                a.eq_ignore_ascii_case(&b)
+            })
+}
+
+/// Classify one mod-relative destination (`Data/...`,
+/// `Localization/...`, root file) or a bare inner path.
+/// Alloc-free: the Browser editor jump runs this per click
+/// over paths, merge over every emitted file.
+#[must_use]
+pub fn classify_content(dest: &str) -> ContentKind {
+    let inner = inner_of(dest);
+    let ext_is = |ext: &str| ends_with_ignore_case(inner, ext);
+    if ext_is(".ogg")
+        || ext_is(".wav")
+        || ext_is(".bank")
+        || ext_is(".fsb")
+        || ext_is(".mp3")
+        || ext_is(".flac")
+    {
+        return ContentKind::Audio;
+    }
+    if ext_is(".lua") {
+        return ContentKind::Script;
+    }
+    if ext_is(".ent") {
+        return ContentKind::Entity;
+    }
+    if ext_is(".adb") {
+        return ContentKind::Adb;
+    }
+    if ext_is(".mtl") {
+        return ContentKind::Material;
+    }
+    if is_texture_file(inner)
+        || ext_is(".png")
+        || ext_is(".jpg")
+        || ext_is(".jpeg")
+        || ext_is(".tga")
+        || ext_is(".bmp")
+    {
+        return if starts_with_path_ci(inner, "libs/ui/textures") {
+            ContentKind::Icon
+        } else {
+            ContentKind::Texture
+        };
+    }
+    if ext_is(".xml") || ext_is(".tbl") {
+        if starts_with_path_ci(dest, "localization/")
+            || starts_with_path_ci(dest, "localization\\")
+            || contains_ignore_case(inner, "localization/")
+            || contains_ignore_case(inner, "localization\\")
+            || contains_ignore_case(inner, "/lang/")
+            || contains_ignore_case(inner, "\\lang\\")
+        {
+            return ContentKind::Localization;
+        }
+        if contains_ignore_case(inner, "storm") {
+            return ContentKind::Storm;
+        }
+        if starts_with_path_ci(inner, "libs/tables/") || starts_with_path_ci(inner, "libs/tables\\")
+        {
+            return ContentKind::TableXml;
+        }
+        return ContentKind::Xml;
+    }
+    ContentKind::Other
+}
+
+/// Whether a pak entry is represented by the parsed pools
+/// (table/STORM rows, localization text), so merge/export
+/// must not also carry it as a loose file. Only true when
+/// the owning mod is fully loaded — the caller gates on
+/// that; with an empty pool nothing is represented.
+/// `dest` is the mod-relative destination.
+#[must_use]
+pub fn is_pool_represented(dest: &str) -> bool {
+    // Exactly the shapes the pool loaders read: table/
+    // STORM XML under Data/Libs/{Tables,Storm}, and
+    // localization XML under the Localization top. A
+    // storm-named XML elsewhere, or localization XML
+    // inside a Data pak, is not in any pool and must
+    // carry as a file.
+    if !ends_with_ignore_case(dest, ".xml") {
+        return false;
+    }
+    starts_with_path_ci(dest, "localization/")
+        || starts_with_path_ci(dest, "data/libs/tables/")
+        || starts_with_path_ci(dest, "data/libs/storm/")
+}
+
+/// Root files that are mod bookkeeping, not content.
+const fn is_bookkeeping_root(name: &str) -> bool {
+    name.eq_ignore_ascii_case("mod.manifest")
+        || name.eq_ignore_ascii_case("mod.cfg")
+        || name.eq_ignore_ascii_case("merge-provenance.txt")
+}
+
+/// Dedupe key for one destination: case-insensitive, and a
+/// split-DDS set collapses to its base so the set is one
+/// texture/icon unit however many parts ship.
+fn unit_key(dest: &str) -> String {
+    let base = split_dds_base_ref(dest).unwrap_or(dest);
+    base.replace('\\', "/").to_lowercase()
+}
+
+struct Collector {
+    /// unit key -> kind; loose wins over pak for the same
+    /// destination (kind can differ only by casing games,
+    /// but the loose file is what the game reads first).
+    units: BTreeMap<String, (ContentKind, bool)>,
+    unreadable_paks: usize,
+    warnings: Vec<String>,
+}
+
+impl Collector {
+    fn add(&mut self, dest: &str, loose: bool) {
+        let key = unit_key(dest);
+        match self.units.get_mut(&key) {
+            Some((kind, was_loose)) => {
+                if loose && !*was_loose {
+                    *kind = classify_content(dest);
+                    *was_loose = true;
+                }
+            }
+            None => {
+                self.units.insert(key, (classify_content(dest), loose));
+            }
+        }
+    }
+
+    fn add_pak(&mut self, pak: &Path, top: &str) {
+        match crate::pak::entry_index(pak) {
+            Ok(entries) => {
+                for (name, _size) in entries {
+                    let inner = name.replace('\\', "/");
+                    if top == "Data" && is_stage_inner(&inner) {
+                        continue;
+                    }
+                    self.add(&format!("{top}/{inner}"), false);
+                }
+            }
+            Err(e) => {
+                self.unreadable_paks += 1;
+                self.warnings.push(format!(
+                    "pak {} could not be read ({e}); its entries are not counted \
+                     in the content inventory",
+                    pak.display()
+                ));
+            }
+        }
+    }
+
+    fn add_loose_tree(&mut self, dir: &Path, top: &str) {
+        let mut files = Vec::new();
+        crate::pak::collect_files(dir, &mut files);
+        files.sort();
+        for file in files {
+            let Ok(rel) = file.strip_prefix(dir) else {
+                continue;
+            };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            if top == "Data" && is_stage_inner(&rel) {
+                continue;
+            }
+            if ends_with_ignore_case(&rel, ".pak") {
+                self.add_pak(&file, top);
+            } else {
+                self.add(&format!("{top}/{rel}"), true);
+            }
+        }
+    }
+}
+
+/// Inventory a mod folder, mirroring merge discovery:
+/// `Data/` and `Localization/` trees (loose recursive +
+/// pak entries), root loose files (top level only) and
+/// root paks (counted as Data). Case-variant `data/` /
+/// `localization/` dirs merge. `mod.manifest`, `mod.cfg`
+/// and `merge-provenance.txt` are bookkeeping, not
+/// content; `Data/_stage` is export staging, excluded.
+#[must_use]
+pub fn collect_mod_inventory(mod_path: &Path) -> ModInventory {
+    let mut collector = Collector {
+        units: BTreeMap::new(),
+        unreadable_paks: 0,
+        warnings: Vec::new(),
+    };
+    for dir in child_dirs_ci(mod_path, "Data") {
+        collector.add_loose_tree(&dir, "Data");
+    }
+    for dir in child_dirs_ci(mod_path, "Localization") {
+        collector.add_loose_tree(&dir, "Localization");
+    }
+    // Root: top-level loose files + root paks as Data.
+    let mut root_files: Vec<PathBuf> = std::fs::read_dir(mod_path)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_file())
+                .collect()
+        })
+        .unwrap_or_default();
+    root_files.sort();
+    for file in root_files {
+        let Some(name) = file.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if is_bookkeeping_root(&name) {
+            continue;
+        }
+        if ends_with_ignore_case(&name, ".pak") {
+            collector.add_pak(&file, "Data");
+        } else {
+            collector.add(&name, true);
+        }
+    }
+    let mut counts = ModContentCounts::default();
+    for (kind, _loose) in collector.units.values() {
+        counts.add(*kind);
+    }
+    ModInventory {
+        counts,
+        unreadable_paks: collector.unreadable_paks,
+        warnings: collector.warnings,
+    }
+}
+
+#[cfg(test)]
+mod tests;

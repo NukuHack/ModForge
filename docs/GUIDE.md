@@ -77,6 +77,21 @@ an existing `mod.cfg` is cleared to nothing).
 Delete moves the folder to `Trash/` in the config dir; export first copies the
 previous `.pak` files to `Backups/` (newest 5 kept) so a bad export is undoable.
 
+Loading is two-level. **Load mods** (startup scan, Load now, Refresh all)
+loads metadata only per mod: manifest, `mod.cfg` config, and an all-kinds
+content inventory counted from loose files and pak central directories
+(table/storm/localization files, scripts, entities, `.adb`, materials,
+textures — a split-DDS set counts once — icons, audio, other XML/files;
+the same destination loose and packed counts once). Each card shows that
+inventory, so a Lua/`.adb`-only mod is visibly non-empty. The parsed
+item/localization/icon pools load on demand, in the background, when you
+open the mod editor, point Browser Items/Storm/Localization at the mod
+and click Load (or jump there with Open in … editor), export/export-as,
+or analyze a merge including it; adding rows/text to a mod loads it
+first too. Nothing that reads the pools ever sees an unloaded pool as an
+empty one: export and merge full-load metadata mods themselves as a
+backstop, preserving unsaved form/config edits.
+
 ### Mod edit (opened from Mods)
 
 One mod's metadata (name, id, author, version, supported game versions — with an
@@ -796,7 +811,9 @@ is a normal mod folder (manifest, patch tables, localization, loose files,
 plus a `merge-provenance.txt` the game ignores): it reopens in the editor,
 edits and exports like any mod, duplicate-id rows included. The provenance
 file is the detailed merge result: sources in selection order with their
-loaded item/config/text/icon counts, result totals, every resolved
+loaded item/config/text/icon counts, their all-kinds inventory and how
+many loose files each contributed, result totals (loose files broken
+down into scripts/adb/materials/entities/textures/audio), every resolved
 conflict with its candidates and the pick/custom value that won, every
 duplicate-id group (who ships it at which path, kept all / took one /
 identical dedupe), every loose file copied or generated with its source
@@ -917,7 +934,9 @@ source/language selector never loads anything by itself. **Load mods at startup*
 (on by default) scans the Mods folder; off, the Mods page says "no mods
 loaded" (not "no mods found") with a **Load mods** button in the list area.
 Likewise the Browser Items kind shows **Load items** in its list area while base-game
-data is not loaded; a selected mod's items arrive with the mod scan. Every
+data is not loaded or while the selected mod is still metadata-only
+(the mod scan loads manifest/config/inventory only; pools load on
+demand — see Mods). Every
 Load button and Load now (game data, mods, localization, scripts, entities,
 materials, files, adb, audio) runs in the background: the window stays usable
 with only the sidebar spinner showing, and results swap in when ready. Item icons load with
@@ -998,6 +1017,7 @@ ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursiv
                                          # --hide-skipped --grep TEXT --ext EXT --skip-ext EXT
                                          # --limit N (see --scan-paks --help)
 ModForge --export-plan <mod-id>          # dry-run: what exporting would write/prune
+                                         # (full-loads only that mod)
 ModForge --export <mod-id> [--json]      # silent pack: exactly the GUI Export
                                          # (manifest/mod.cfg/paks/version bump);
                                          # refuses while the game runs or the
@@ -1014,6 +1034,7 @@ ModForge --save-export-preset <name> <mod-id> [--allow-incomplete-load]
 ModForge --list-export-presets [--json]  # saved presets, sorted
 ModForge --delete-export-preset <name>
 ModForge --list-mods [--json]            # mods in the configured game dir
+                                         # (metadata + content inventory)
 ModForge --conflicts [--json]            # files shipped by >1 mod (exit 1 if any)
 ModForge --validate <mod-folder> [--json]  # manifest + PTF/table checks (exit 1 on errors)
 ModForge --fix-ptf <mod-folder> [--apply] [--json]

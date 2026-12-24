@@ -152,7 +152,11 @@ fn provenance_dumps_conflicts_duplicates_loose_and_warnings() {
     let out = build(&mods, &game, &ch, &meta()).unwrap();
     let prov = &out.provenance;
     for expected in [
-        "1. a (a) version 1.0 — 1 items, 1 config, 1 text, 0 icons loaded",
+        "1. a (a) version 1.0 — 1 items, 1 config, 1 text, 0 icons loaded; \
+         inventory: 1 table files, 4 scripts; contributed 3 loose files",
+        "2. b (b) version 1.0 — 1 items, 1 config, 1 text, 0 icons loaded; \
+         inventory: 2 scripts; contributed 2 loose files",
+        "Of those: 0 auto-merged items; loose files include 4 scripts.",
         "Result: 2 items, 1 config, 1 text, 0 icons, 4 loose files, \
          1 identical duplicates, 1 duplicate ids.",
         "Loose-file strategy: Manual pick (per-file picks override).",
@@ -1682,4 +1686,89 @@ fn detailed_lua_merge_insertion_and_crlf() {
     );
     assert!(!p.lua_diffs[0].identical_to_vanilla);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lua_and_adb_only_metadata_mods_merge_without_false_warning() {
+    // The reported shape: Fast Ladders (Lua + root mod.xml)
+    // and Adb Merged (four .adb), both metadata-loaded with
+    // empty parsed pools. No "nothing to merge" warning,
+    // provenance counts scripts/adb and contributions.
+    let dir = crate::util::temp_dir("merge-reported");
+    let game = dir.to_string_lossy().into_owned();
+    let ladders = dir.join("Mods/fast_ladders");
+    std::fs::create_dir_all(ladders.join("Data/Scripts/Entities/Others")).unwrap();
+    std::fs::write(
+        ladders.join("Data/Scripts/Entities/Others/Ladder.lua"),
+        "-- ladder",
+    )
+    .unwrap();
+    std::fs::write(ladders.join("mod.xml"), "<mod/>").unwrap();
+    std::fs::write(
+        ladders.join("mod.manifest"),
+        "<mod><modid>fast_ladders</modid><name>Fast Ladders</name><version>1.0</version></mod>",
+    )
+    .unwrap();
+    let adb = dir.join("Mods/adb_merged");
+    std::fs::create_dir_all(adb.join("Data/Animations/Mannequin/ADB")).unwrap();
+    for name in ["human", "woman", "horse", "dog"] {
+        std::fs::write(
+            adb.join(format!("Data/Animations/Mannequin/ADB/{name}.adb")),
+            "adb",
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        adb.join("mod.manifest"),
+        "<mod><modid>adb_merged</modid><name>Adb Merged</name><version>1.0</version></mod>",
+    )
+    .unwrap();
+    let a = crate::services::load_mod_metadata(&ladders);
+    let b = crate::services::load_mod_metadata(&adb);
+    assert!(a.is_metadata() && b.is_metadata());
+    assert!(a.items.is_empty() && b.items.is_empty());
+
+    let p = plan(&[&a, &b], &game);
+    assert!(
+        !p.warnings.iter().any(|w| w.contains("nothing to merge")),
+        "{:?}",
+        p.warnings
+    );
+    assert_eq!(p.stats.scripts, 1);
+    assert_eq!(p.stats.adb, 4);
+    assert_eq!(p.stats.files, 6);
+
+    let out = build(&[&a, &b], &game, &HashMap::new(), &meta()).unwrap();
+    assert_eq!(out.copies.len(), 6);
+    for expected in [
+        "inventory: 1 scripts, 1 xml files; contributed 2 loose files",
+        "inventory: 4 adb; contributed 4 loose files",
+        "loose files include 1 scripts, 4 adb",
+        "Data/Scripts/Entities/Others/Ladder.lua <- #1 fast_ladders",
+        "Data/Animations/Mannequin/ADB/human.adb <- #2 adb_merged",
+    ] {
+        assert!(
+            out.provenance.contains(expected),
+            "missing {expected:?} in:\n{}",
+            out.provenance
+        );
+    }
+    assert!(!out.provenance.contains("nothing to merge"));
+    assert_eq!(out.data.content.scripts, 1);
+    assert_eq!(out.data.content.adb, 4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn genuinely_empty_mod_still_warns() {
+    let a = cfg_mod("a", &[("x", "1")]);
+    let empty = ModData::new("empty", "Empty", "", "me", "1.0", "2026");
+    let p = plan(&[&a, &empty], "");
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("'Empty' has no content (nothing to merge from it)")),
+        "{:?}",
+        p.warnings
+    );
 }

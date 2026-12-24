@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::icons::{index_icons_from_pak_mode, IconLoading};
-use super::manifest::load_mod_with_icon_loading;
+use super::manifest::load_mod_metadata;
 
 // ── Forge state ───────────────────────────────────────────────────────────
 
@@ -140,7 +140,11 @@ impl Forge {
     }
 
     /// Scan the Mods folder without touching a `Forge` (worker
-    /// thread entry point; pair with `apply_mods`).
+    /// thread entry point; pair with `apply_mods`). Metadata
+    /// only — manifest, config and the all-kinds content
+    /// inventory; item/localization/icon pools load on
+    /// demand (`ModData::ensure_content_loaded`), so the
+    /// scan stays fast however many mods are installed.
     #[must_use]
     pub fn scan_mods_snapshot(user_config: &UserConfig) -> Vec<ModData> {
         let mods_folder = mods_dir(&user_config.game_dir);
@@ -152,10 +156,7 @@ impl Forge {
             .collect();
         let mut mods: Vec<ModData> = Vec::new();
         for dir in dirs {
-            let mod_data = load_mod_with_icon_loading(
-                &dir,
-                IconLoading::from_bool(user_config.load_all_icons),
-            );
+            let mod_data = load_mod_metadata(&dir);
             // Duplicate modid: the first folder wins (export
             // would write both into one folder), but never
             // silently — the skipped folder is named.

@@ -138,12 +138,15 @@ impl App {
         else {
             return;
         };
-        // A mod's items arrive with the mod scan (a selectable mod
-        // is by construction loaded); base-game items need the
-        // game-data load. Selector changes load nothing — the
-        // empty-state Load button below is the deliberate trigger,
-        // same as Materials/Files.
-        let source_loaded = self.item_source().is_some() || self.forge().game_data_loaded;
+        // The mod scan is metadata-only: a mod's items load
+        // on demand; base-game items need the game-data
+        // load. Selector changes load nothing — the
+        // empty-state Load button below is the deliberate
+        // trigger, same as Materials/Files.
+        let source_loaded = match self.item_source() {
+            Some(i) => self.forge().mods.get(i).is_some_and(|m| !m.is_metadata()),
+            None => self.forge().game_data_loaded,
+        };
         let noun = if self.item_kind() == BrowserKind::Storm {
             "storm items"
         } else {
@@ -280,7 +283,12 @@ impl App {
             self.open_item_editor(item, self.item_source());
         }
         if load_clicked {
-            self.load_base_items();
+            match self.item_source() {
+                Some(index) => {
+                    self.ensure_mod_loaded_async(index, None);
+                }
+                None => self.load_base_items(),
+            }
         }
     }
 

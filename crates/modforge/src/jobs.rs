@@ -105,6 +105,20 @@ pub enum JobMsg {
         crate::pages::LoadToken<crate::pages::PageSource>,
         Vec<modforge_core::entities::EntityDef>,
     ),
+    /// One or more metadata-only mods full-loaded on a
+    /// worker; swap into the forge by id, then run the
+    /// pending continuation (export preview) if any.
+    ModContentLoaded {
+        loaded: Vec<ModData>,
+        then: Option<crate::app::PendingModAction>,
+    },
+    /// Merge page: selected mods full-loaded and the mod
+    /// merge plan computed on a worker.
+    ModMergePlan {
+        loaded: Vec<ModData>,
+        ids: Vec<String>,
+        plan: Box<modforge_core::mod_merge::ModMergePlan>,
+    },
     /// Merge page: pak analysis (reads every source pak) done.
     MergePlanDone(Result<Box<MergePlan>, Error>),
     /// Merge page: merged pak written; dest for the success toast.

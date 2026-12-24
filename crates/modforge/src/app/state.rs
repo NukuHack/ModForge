@@ -844,6 +844,27 @@ pub enum PendingDiscard {
     OpenFile(usize, FilesTarget, BrowserKind, String, String),
 }
 
+/// What to do once a metadata-only mod's pools finish
+/// loading on a worker (export preview must never run
+/// from an unloaded pool). By mod id: indices can shift
+/// while the job runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingModAction {
+    Export(String),
+    ExportAs(String),
+}
+
+/// Outcome of asking for a mod's pools: already full
+/// (proceed now), loading on a worker (the continuation
+/// runs when it lands), or refused because another job
+/// is busy (the busy toast already showed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModLoadStart {
+    AlreadyFull,
+    Started,
+    Refused,
+}
+
 /// Window-close lifecycle: unsaved-changes guard, then confirmed close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseState {

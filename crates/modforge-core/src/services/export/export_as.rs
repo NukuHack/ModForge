@@ -3,8 +3,8 @@
 //! explicit imports below.
 
 use super::{
-    canonical_inner_path, existing_child_ci, export_mod_with_options, export_plan, hash_file,
-    is_plain_dir, is_stage_inner, is_stage_rel, loose_data_included, read_entries,
+    canonical_inner_path, ensured_clone, existing_child_ci, export_mod_with_options, export_plan,
+    hash_file, is_plain_dir, is_stage_inner, is_stage_rel, loose_data_included, read_entries,
     represented_loc_entry, source_folder, table_output_file, write_pak, Error, ExportOptions,
     ExportOutcome, ExportPlan, HashMap, HashSet, Language, ModData, PakEntries, Path, PathBuf,
     Result,
@@ -265,6 +265,8 @@ pub fn export_as_plan(
     config_dir: &Path,
     dest: &Path,
 ) -> Result<ExportPlan> {
+    let ensured = ensured_clone(mod_data);
+    let mod_data = &*ensured;
     let source = source_folder(mod_data, game_dir);
     validate_export_as_dest(mod_data, game_dir, &source, dest)?;
     let mut warnings = Vec::new();
@@ -585,6 +587,8 @@ pub fn export_mod_as(
     dest: &Path,
     options: ExportOptions,
 ) -> Result<ExportOutcome> {
+    let ensured = ensured_clone(mod_data);
+    let mod_data = &*ensured;
     let source = source_folder(mod_data, game_dir);
     validate_export_as_dest(mod_data, game_dir, &source, dest)?;
     let mut warnings = export_as_plan(mod_data, game_dir, config_dir, dest)?.warnings;

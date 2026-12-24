@@ -1161,8 +1161,25 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
     }
 }
 
+/// Backstop for every export entry point: a metadata-only
+/// mod's empty pools are "not loaded", and exporting from
+/// them would drop represented table/localization entries
+/// and prune their paks. Full-load a clone first; callers
+/// that already loaded pay nothing.
+fn ensured_clone(mod_data: &ModData) -> std::borrow::Cow<'_, ModData> {
+    if mod_data.is_metadata() {
+        let mut full = mod_data.clone();
+        full.ensure_content_loaded(super::icons::IconLoading::All);
+        std::borrow::Cow::Owned(full)
+    } else {
+        std::borrow::Cow::Borrowed(mod_data)
+    }
+}
+
 #[must_use]
 pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> ExportPlan {
+    let ensured = ensured_clone(mod_data);
+    let mod_data = &*ensured;
     let folder = mod_data.folder_in(game_dir);
     // Same discovery the real export consumes: the plan cannot
     // drift from export's stems/languages/folders/files.
@@ -1223,6 +1240,8 @@ pub fn export_mod_with_options(
     config_dir: &Path,
     options: ExportOptions,
 ) -> Result<ExportOutcome> {
+    let ensured = ensured_clone(mod_data);
+    let mod_data = &*ensured;
     if mod_data.skipped_pak_entries > 0 && !options.allow_incomplete_load {
         return Err(Error::msg(format!(
             "refusing to export {}: its load skipped {} unreadable pak entr{} (incomplete load) — exporting could prune the previously-good pak; fix the pak or confirm the export in the preview",
@@ -1374,6 +1393,9 @@ pub fn export_mod_full(
     options: ExportOptions,
     prefiles: Option<MergePrefiles<'_>>,
 ) -> Result<FullExportOutcome> {
+    // In place: the caller's mod becomes the full one, so
+    // its pools/badges are truthful after the export too.
+    mod_data.ensure_content_loaded(super::icons::IconLoading::All);
     let mut lossy_warnings = crate::services::write_manifest(game_dir, mod_data)
         .map_err(|e| Error::msg(format!("Export aborted, manifest not written: {e}")))?;
     let folder = mod_data.folder_in(game_dir);

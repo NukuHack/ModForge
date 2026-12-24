@@ -213,6 +213,13 @@ impl App {
                         let name_resp = ui
                             .vertical(|ui| {
                                 ui.label(egui::RichText::new(name).strong().size(16.0));
+                                // All-kinds inventory: a
+                                // script/adb-only mod is
+                                // visibly non-empty even
+                                // before its pools load.
+                                if !m.content.is_empty() {
+                                    muted_small(ui, m.content.summary());
+                                }
                                 muted_small(ui, format!("v{version} • {author}"));
                             })
                             .response
@@ -446,6 +453,9 @@ impl App {
                     .save(&forge.config_dir.join("recent-mods.properties"));
             }
             self.navigate(Page::ModEdit);
+            // Pools load on a worker; the form works
+            // meanwhile (manifest/config are already in).
+            self.ensure_mod_loaded_async(index, None);
         }
     }
 
@@ -706,7 +716,7 @@ impl App {
     /// Apply the (validated) form to the stored mod, moving
     /// the unexported flag across an id rename so it cannot
     /// strand under the old id.
-    pub(super) fn apply_mod_form(&mut self, index: usize) {
+    pub(crate) fn apply_mod_form(&mut self, index: usize) {
         let Some(old_id) = self
             .forge
             .as_ref()
@@ -834,6 +844,18 @@ impl App {
         // applied edits looking clean.
         self.apply_mod_form(index);
         self.mark_unexported(index);
+        // Preview/checks read the pools: a metadata-only
+        // mod full-loads first, preview continues on land.
+        let id = self.forge().mods[index].id.clone();
+        if self.ensure_mod_loaded_async(index, Some(crate::app::PendingModAction::Export(id)))
+            != crate::app::ModLoadStart::AlreadyFull
+        {
+            return;
+        }
+        self.export_preview(index);
+    }
+
+    pub(crate) fn export_preview(&mut self, index: usize) {
         let findings = {
             let Some(forge) = self.forge.as_ref() else {
                 return;
@@ -894,6 +916,16 @@ impl App {
         }
         self.apply_mod_form(index);
         self.mark_unexported(index);
+        let id = self.forge().mods[index].id.clone();
+        if self.ensure_mod_loaded_async(index, Some(crate::app::PendingModAction::ExportAs(id)))
+            != crate::app::ModLoadStart::AlreadyFull
+        {
+            return;
+        }
+        self.export_as_preview(index);
+    }
+
+    pub(crate) fn export_as_preview(&mut self, index: usize) {
         let Some(dest) = rfd::FileDialog::new()
             .set_title(self.t("ui_mod_export_as"))
             .pick_folder()

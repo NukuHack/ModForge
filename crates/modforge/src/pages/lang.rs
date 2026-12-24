@@ -73,6 +73,27 @@ impl App {
                         ) {
                             self.load_language_async();
                         }
+                    } else if self
+                        .lang_source()
+                        .and_then(|i| self.forge().mods.get(i))
+                        .is_some_and(modforge_core::ModData::is_metadata)
+                    {
+                        // Metadata-only mod: its text pool
+                        // loads on this deliberate click.
+                        let note = self.tf(
+                            "ui_no_localization_data",
+                            &[self.lang_choice().display_name()],
+                        );
+                        if self.busy.is_some() {
+                            loading_prompt(ui, &self.t("ui_loading"), &note);
+                        } else if load_prompt(
+                            ui,
+                            &format!("Load {}", self.lang_choice().display_name()),
+                            &note,
+                        ) && let Some(index) = self.lang_source()
+                        {
+                            self.ensure_mod_loaded_async(index, None);
+                        }
                     } else {
                         muted_label(
                             ui,

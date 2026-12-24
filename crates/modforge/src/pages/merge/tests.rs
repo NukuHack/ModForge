@@ -227,6 +227,8 @@ fn merge_selection_order_is_explicit() {
         config: 0,
         text: 0,
         icons: 0,
+        content: Default::default(),
+        metadata: false,
     };
     let rows = vec![row("b", "Beta"), row("a", "alpha")];
     sort_merge_selection(&mut sel, &rows);
@@ -258,4 +260,24 @@ fn conflict_label_matching_is_exact() {
         &[("combat_id", "combat_mod")]
     ));
     assert!(!conflict_label_is_selected("[Local] Other", &selected));
+}
+
+#[test]
+fn merge_rows_show_inventory_for_loose_only_mod() {
+    let mut m = ModData::new("adb_merged", "Adb Merged", "", "me", "1.0", "2026");
+    m.load_level = modforge_core::model::ModLoadLevel::Metadata;
+    m.content.adb = 4;
+    m.content.scripts = 1;
+    let mods = [m];
+    let rows = merge_mod_rows(&mods);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].items, 0);
+    assert_eq!(rows[0].content.adb, 4);
+    assert!(rows[0].metadata);
+    // Badge source: nonzero inventory kinds include adb.
+    assert!(rows[0]
+        .content
+        .nonzero()
+        .iter()
+        .any(|(n, label)| *n == 4 && *label == "adb"));
 }

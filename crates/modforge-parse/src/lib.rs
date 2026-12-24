@@ -36,6 +36,7 @@ pub mod error;
 pub mod files;
 pub mod formats;
 pub mod image;
+pub mod inventory;
 pub mod language;
 pub mod localization;
 pub mod log;

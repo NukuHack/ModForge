@@ -151,6 +151,39 @@ mod smoke_tests {
     }
 
     #[test]
+    fn metadata_mod_pool_kinds_are_not_loaded_until_full() {
+        let mut app = test_app();
+        let mut m = ModData::new("lua_mod", "Lua Mod", "", "me", "1.0", "2026");
+        m.load_level = modforge_core::model::ModLoadLevel::Metadata;
+        m.content.scripts = 2;
+        app.forge.as_mut().unwrap().mods.push(m);
+        app.forge.as_mut().unwrap().mods_loaded = true;
+        for kind in [
+            BrowserKind::Items,
+            BrowserKind::Storm,
+            BrowserKind::Localization,
+        ] {
+            app.browser.kinds[kind].list.pointed = PageSource::from_mod_index(Some(0));
+            assert_eq!(
+                app.kind_load_state(kind),
+                LoadState::NotLoaded,
+                "{kind:?} metadata mod must not read as loaded"
+            );
+        }
+        // In-flight full load reads as Loading.
+        app.mod_content_loading.insert("lua_mod".to_owned());
+        assert!(matches!(
+            app.kind_load_state(BrowserKind::Items),
+            LoadState::Loading { .. }
+        ));
+        app.mod_content_loading.clear();
+        // Full load lands: pool kinds read as loaded.
+        app.forge.as_mut().unwrap().mods[0].load_level = modforge_core::model::ModLoadLevel::Full;
+        assert!(app.kind_load_state(BrowserKind::Items).is_loaded());
+        assert!(app.kind_load_state(BrowserKind::Storm).is_loaded());
+    }
+
+    #[test]
     fn busy_clears_on_job_done_not_first_result() {
         // Combined jobs (startup auto-load) send several
         // results; busy must survive until JobDone so a second
