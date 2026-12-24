@@ -935,9 +935,124 @@ fn item_element(item: &ModItem) -> XmlNode {
     el
 }
 
-fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -> Result<()> {
+/// The `<old>` of a `storm__<old>.xml` file name, when the
+/// shape matches exactly (other storm file names — contexts
+/// files, `my__custom_storm.xml` — are not the patch shape
+/// the game loads by modid).
+pub fn storm_patch_suffix(file_name: &str) -> Option<&str> {
+    let stem = file_name
+        .get(..file_name.len().checked_sub(4)?)
+        .filter(|_| crate::util::ends_with_ignore_case(file_name, ".xml"))?;
+    let (base, suffix) = stem.split_once("__")?;
+    (base.eq_ignore_ascii_case("storm") && !suffix.is_empty()).then_some(suffix)
+}
+
+/// Old storm suffixes being renamed away for `mod_id`: every
+/// `storm__<old>.xml` item whose suffix is not the current
+/// modid. The game only loads `storm__<modid>.xml` (same
+/// `__<modid>` rule as patch tables/localization, game log
+/// 2026-12-24), so export renames that outer file only:
+/// the contexts source it points at, the `<source path>`
+/// reference and rule names inside stay exactly as
+/// authored (renaming inner files would only create edge
+/// cases).
+pub(super) fn storm_rename_olds<'a>(
+    items: impl Iterator<Item = &'a ModItem>,
+    mod_id: &str,
+) -> Vec<String> {
+    let mut olds: Vec<String> = Vec::new();
+    for item in items.filter(|item| item.entry.is_storm()) {
+        let file_name = item
+            .path
+            .inner()
+            .rsplit('/')
+            .next()
+            .unwrap_or_else(|| item.path.inner());
+        if let Some(old) = storm_patch_suffix(file_name)
+            && !old.eq_ignore_ascii_case(mod_id)
+            && !olds.iter().any(|o| o.eq_ignore_ascii_case(old))
+        {
+            olds.push(old.to_owned());
+        }
+    }
+    olds
+}
+
+/// Staging file name for a storm item under the rename:
+/// only `storm__<old>.xml` takes the modid; contexts files
+/// and every other storm file keep their origin name.
+fn storm_output_name(item: &ModItem, olds: &[String], mod_id: &str) -> String {
+    let inner = item.path.inner().replace('\\', "/");
+    let file_name = inner.rsplit('/').next().unwrap_or(&inner);
+    if storm_patch_suffix(file_name)
+        .is_some_and(|old| olds.iter().any(|o| o.eq_ignore_ascii_case(old)))
+    {
+        return format!("storm__{mod_id}.xml");
+    }
+    file_name.to_owned()
+}
+
+/// Merge storm documents that rename onto one staging file
+/// (a merged mod holding several `storm__<source>.xml`):
+/// sections union, exact duplicates kept once, so renaming
+/// cannot silently drop a source's tasks/rules.
+fn merge_storms(storms: &[Storm]) -> Storm {
+    let mut out = storms.first().cloned().unwrap_or_default();
+    for storm in &storms[1.min(storms.len())..] {
+        if out.category.is_none() {
+            out.category.clone_from(&storm.category);
+        }
+        for path in &storm.common_sources {
+            if !out.common_sources.contains(path) {
+                out.common_sources.push(path.clone());
+            }
+        }
+        for (dst, src) in [
+            (&mut out.custom_selectors, &storm.custom_selectors),
+            (&mut out.custom_operations, &storm.custom_operations),
+            (&mut out.tasks, &storm.tasks),
+        ] {
+            for node in src {
+                if !dst.contains(node) {
+                    dst.push(node.clone());
+                }
+            }
+        }
+        for rule in &storm.rules {
+            if !out.rules.contains(rule) {
+                out.rules.push(rule.clone());
+            }
+        }
+        for attr in &storm.extra.attrs {
+            if !out.extra.attrs.contains(attr) {
+                out.extra.attrs.push(attr.clone());
+            }
+        }
+        for (dst, src) in [
+            (&mut out.extra.sections, &storm.extra.sections),
+            (&mut out.extra.common, &storm.extra.common),
+            (&mut out.extra.tasks, &storm.extra.tasks),
+            (&mut out.extra.rules, &storm.extra.rules),
+        ] {
+            for node in src {
+                if !dst.contains(node) {
+                    dst.push(node.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn write_file_handler_item(
+    game_dir: &str,
+    mod_data: &ModData,
+    item: &ModItem,
+    storm: Option<&Storm>,
+    olds: &[String],
+) -> Result<()> {
     let entry = item.entry;
-    // keep origin filename
+    // keep origin filename (storm patch/contexts rename aside)
     let base = output_file_in(&mod_data.folder_in(game_dir), &item.path, &mod_data.id);
     let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
     let file_name = Path::new(item.path_without_prefix())
@@ -946,15 +1061,13 @@ fn write_file_handler_item(game_dir: &str, mod_data: &ModData, item: &ModItem) -
             || format!("{}.xml", entry.file_name),
             |n| n.to_string_lossy().into_owned(),
         );
-    // roadmap: STORM file names stay untouched (no __modid stripping)
     let out = if entry.is_storm() {
-        parent.join(&file_name)
+        parent.join(storm_output_name(item, olds, &mod_data.id))
     } else {
         parent.join(mod_xml_file(&file_name, &mod_data.id, XmlFileNaming::Base))
     };
     let body = if entry.is_storm() {
-        item.storm()
-            .map_or_else(|| Storm::default().serialize(), Storm::serialize)
+        storm.map_or_else(|| Storm::default().serialize(), Storm::serialize)
     } else {
         item_element(item).render(0)
     };
@@ -1102,9 +1215,31 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
     // duplicates are counted (see dup_pak_stem).
     let mut numbered: Vec<(&ModItem, PathBuf, usize)> = Vec::new();
     let mut max_n = 0usize;
+    // Storm patch files rename to storm__<modid>.xml;
+    // several sources
+    // renaming onto one file merge instead of overwriting.
+    let olds = storm_rename_olds(mod_data.items.iter(), &mod_data.id);
+    let mut storm_groups: IndexMap<PathBuf, (usize, Vec<Storm>)> = IndexMap::new();
+    let mut file_handlers: Vec<&ModItem> = Vec::new();
     for item in items {
         if item.entry.is_file_handler() {
-            write_file_handler_item(game_dir, mod_data, item)?;
+            if item.entry.is_storm() {
+                let base = output_file_in(&mod_data.folder_in(game_dir), &item.path, &mod_data.id);
+                let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
+                let out = parent.join(storm_output_name(item, &olds, &mod_data.id));
+                // Inner XMLs (contexts file, <source path>,
+                // rule names) stay exactly as authored:
+                // only the outer storm__<old> name renames.
+                let storm = item.storm().cloned().unwrap_or_default();
+                if let Some((_, storms)) = storm_groups.get_mut(&out) {
+                    storms.push(storm);
+                } else {
+                    storm_groups.insert(out, (file_handlers.len(), vec![storm]));
+                    file_handlers.push(item);
+                }
+            } else {
+                file_handlers.push(item);
+            }
         } else {
             let out = table_output_file(game_dir, mod_data, item);
             let n = seen
@@ -1114,6 +1249,13 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
             max_n = max_n.max(*n);
             numbered.push((item, out, *n));
         }
+    }
+    let merged: std::collections::HashMap<usize, Storm> = storm_groups
+        .into_values()
+        .map(|(index, storms)| (index, merge_storms(&storms)))
+        .collect();
+    for (index, item) in file_handlers.iter().enumerate() {
+        write_file_handler_item(game_dir, mod_data, item, merged.get(&index), &olds)?;
     }
     let mut dup_items: Vec<ModItem> = Vec::new();
     for (item, out, n) in numbered {

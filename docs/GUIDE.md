@@ -151,6 +151,15 @@ both sources. Written pak stems and known inner-path segments use canonical
 vanilla casing (`Tables.pak`, `Libs/Tables`, `Libs/UI/Textures/Icons`,
 `Scripts/Mods`, `Localization/<Language>/Dialog`); lookups stay
 case-insensitive and existing on-disk folder/file casing is kept.
+Renaming a modid renames its load-by-name files with it: a
+`storm__<old>.xml` whose suffix is not the current modid exports as
+`storm__<modid>.xml` (only the outer file — its `contexts/<old>.xml`
+source, the `<source path>` pointing at it and rule names inside stay
+exactly as authored), and a carried Data pak under the
+old identity (source folder name or old storm suffix) folds its
+entries into `<modid>.pak` instead of surviving as a second,
+old-named pak — in place, the old pak then prunes. Foreign stems
+(`data.pak`, dup paks, other mods' stems in a merge) are preserved.
 The mod form validates (name, version, id format, supported versions, and
 duplicate id against the other loaded mods) before anything is applied:
 Save writes manifest/`mod.cfg` from a candidate and only then updates the
@@ -1033,7 +1042,8 @@ table instead of patching it (`__<mod>` suffix), dummy rows with an
 empty `id`, more than one top-level `Data/*.pak` (the game loads them
 all, Steam Workshop allows a single Data pak — the finding points at
 Pak merge on the Merge page), a patch table whose `__<suffix>` is not the
-manifest modid and a localisation patch that is not `text*__<modid>.xml`
+manifest modid, a `storm__<suffix>.xml` whose suffix is not the modid
+(export renames the outer file), and a localisation patch that is not `text*__<modid>.xml`
 (single-underscore `text_<modid>.xml` and non-vanilla `text_*.xml` stems
 included; vanilla-named overrides like `text_ui_items.xml` pass) — the game
 only applies/loads the `__<modid>` shapes, verified in its log, so the rest

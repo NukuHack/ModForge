@@ -344,6 +344,11 @@ pub enum FindingKind {
     /// `<table>__<modid>` patches (game log, 2026-12-24),
     /// so this table silently never applies.
     PatchTableSuffixMismatch,
+    /// STORM patch `storm__<suffix>.xml` whose suffix is
+    /// not the manifest modid: the game only loads
+    /// `storm__<modid>` (same `__<modid>` rule), so its
+    /// tasks/contexts silently never run.
+    StormSuffixMismatch,
     /// Localisation file that looks like a patch but the
     /// game will not load it: `text*__<suffix>.xml` with
     /// suffix != modid, a single-underscore
@@ -384,6 +389,7 @@ impl FindingKind {
             | Self::InvalidDdsHeader
             | Self::IncompleteDdsSet
             | Self::PatchTableSuffixMismatch
+            | Self::StormSuffixMismatch
             | Self::LocalizationPatchMismatch
             | Self::ShadowedPakEntry
             | Self::InvalidCfgComment => Severity::Warning,
@@ -448,6 +454,11 @@ impl FindingKind {
                 "patch table suffix is not the manifest modid: the game only applies \
                  <table>__<modid>.xml patches, so this table never applies — rename \
                  the suffix to the modid (or fix the manifest modid)"
+            }
+            Self::StormSuffixMismatch => {
+                "storm patch suffix is not the manifest modid: the game only loads \
+                 storm__<modid>.xml, so this storm never runs — rename the suffix \
+                 to the modid (export does this automatically)"
             }
             Self::LocalizationPatchMismatch => {
                 "localisation patch will not load: the game only loads \
@@ -1448,6 +1459,22 @@ fn check_patch_table_suffix(
     {
         collector.push(
             FindingKind::PatchTableSuffixMismatch,
+            path.clone(),
+            origin.clone(),
+            format!("suffix is {suffix}, modid is {mod_id}"),
+        );
+    }
+    // STORM patch under Libs/Storm: same __<modid> rule.
+    let in_storm = inner
+        .get(.."libs/storm/".len())
+        .is_some_and(|p| p.eq_ignore_ascii_case("libs/storm/"));
+    let file = inner.rsplit('/').next().unwrap_or(inner);
+    if in_storm
+        && let (Some(suffix), Some(mod_id)) = (crate::services::storm_patch_suffix(file), mod_id)
+        && !suffix.eq_ignore_ascii_case(mod_id)
+    {
+        collector.push(
+            FindingKind::StormSuffixMismatch,
             path,
             origin,
             format!("suffix is {suffix}, modid is {mod_id}"),

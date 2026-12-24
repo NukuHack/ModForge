@@ -888,6 +888,7 @@ fn const_enum_names_are_byte_identical() {
             "multiple-data-paks",
             "incomplete-dds-set",
             "patch-table-suffix-mismatch",
+            "storm-suffix-mismatch",
             "localization-patch-mismatch",
             "shadowed-pak-entry",
             "invalid-cfg-comment",
@@ -1169,4 +1170,47 @@ fn invalid_cfg_comments_warn_once_per_file() {
         findings[0].detail
     );
     assert!(findings[0].detail.contains("'#'"), "{}", findings[0].detail);
+}
+
+#[test]
+fn storm_suffix_must_match_modid() {
+    // automatic_greetings renamed to auto_greeting: the
+    // storm__automatic_greetings.xml left behind never
+    // loads (same __<modid> rule as patch tables).
+    let dir = temp("validate-storm-suffix").join("automatic_greetings");
+    manifest(&dir, "auto_greeting");
+    write_pak(
+        &dir.join("Data/automatic_greetings.pak"),
+        &[
+            (
+                "libs/Storm/storm__automatic_greetings.xml".into(),
+                b"<storm/>".to_vec(),
+            ),
+            (
+                "libs/Storm/contexts/automatic_greetings.xml".into(),
+                b"<storm/>".to_vec(),
+            ),
+            (
+                "Libs/Storm/storm__auto_greeting.xml".into(),
+                b"<storm/>".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    // Loose shape too.
+    write(
+        &dir.join("Data/Libs/Storm/storm__other_mod.xml"),
+        b"<storm/>",
+    );
+    let report = validate_mod_folder(&dir).unwrap();
+    let mismatches: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::StormSuffixMismatch)
+        .collect();
+    assert_eq!(mismatches.len(), 2, "{:?}", report.findings);
+    assert!(
+        mismatches.iter().all(|f| f.severity() == Severity::Warning),
+        "{mismatches:?}"
+    );
 }
