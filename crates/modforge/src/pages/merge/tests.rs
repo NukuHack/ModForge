@@ -105,6 +105,7 @@ fn conflict_hunk_height_grows_with_candidates() {
             })
             .collect(),
         editable: false,
+        variants: Vec::new(),
     };
     let labels = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
     let one = conflict_hunk_height(&mk(1, "1 KB"), &labels, 900.0, false, false);

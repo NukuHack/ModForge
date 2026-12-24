@@ -78,6 +78,10 @@ pub struct Conflict {
     pub candidates: Vec<Candidate>,
     /// a custom value may be typed instead of picking a candidate
     pub editable: bool,
+    /// Duplicate-id conflicts: each candidate's row XML
+    /// (mod index, text), seeding the manual merged-result
+    /// editor. Empty for other kinds.
+    pub variants: Vec<(usize, String)>,
 }
 
 impl Conflict {
@@ -707,6 +711,7 @@ fn pick_text<S: std::hash::BuildHasher>(
         context: context.to_owned(),
         candidates,
         editable: true,
+        variants: Vec::new(),
     });
     first
 }
@@ -1056,6 +1061,7 @@ fn merge_icons<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, ou
                         context: "icon".into(),
                         candidates,
                         editable: false,
+                        variants: Vec::new(),
                     });
                     first
                 }
@@ -1244,6 +1250,7 @@ fn pick_item_set<S: std::hash::BuildHasher>(
             context,
             candidates,
             editable: false,
+            variants: Vec::new(),
         });
         let (m, rows) = &per_mod[0];
         push_item_rows(mods, out, &mut r.stats, *m, rows);
@@ -1299,6 +1306,7 @@ fn pick_whole_item<S: std::hash::BuildHasher>(
             context,
             candidates,
             editable: false,
+            variants: Vec::new(),
         });
         out.items.push(first.clone());
     }
@@ -1402,6 +1410,7 @@ fn merge_item_attributes<S: std::hash::BuildHasher>(
                 context: format!("{} · {}", key.0, key.2),
                 candidates,
                 editable,
+                variants: Vec::new(),
             });
             merged.push(fa.clone());
         }
@@ -1445,6 +1454,9 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
         .collect();
     dup_keys.sort_unstable();
     let mut drop: crate::util::FastSet<usize> = crate::util::FastSet::default();
+    // Manual rows apply after the loop: out_by_id borrows
+    // out.items' class/id strings for its whole lifetime.
+    let mut manual_rows: Vec<(usize, ModItem)> = Vec::new();
     for (class, id) in dup_keys {
         let list = &by_id[&(class, id)];
         let Some(idxs) = out_by_id.get(&(class, id)) else {
@@ -1512,34 +1524,37 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
                         .copied(),
                 );
             }
-            _ => {
-                let mut cands: Vec<Candidate> = Vec::new();
-                for (m, path) in list {
-                    if !cands
-                        .iter()
-                        .any(|c: &Candidate| c.mod_index == *m && c.value == path.to_string())
-                    {
-                        cands.push(Candidate {
-                            mod_index: *m,
-                            value: path.to_string(),
-                        });
+            Some(Choice::Custom(text)) => {
+                // Manual merged row: ships as the single
+                // resulting row, replacing every candidate.
+                let template = out.items[idxs[0]].clone();
+                match crate::services::item_from_xml_text(text, &template) {
+                    Ok(parsed) => {
+                        for warning in &parsed.warnings {
+                            r.warnings
+                                .push(format!("{class} '{id}' manual row: {warning}"));
+                        }
+                        manual_rows.push((idxs[0], parsed.item));
+                        r.duplicate_notes.push(format!(
+                            "{class} '{id}': {shipped} -> manual text (single merged row)"
+                        ));
+                        drop.extend(idxs[1..].iter().copied());
+                    }
+                    Err(e) => {
+                        r.warnings.push(format!(
+                            "{class} '{id}' manual row does not parse ({e}); conflict stays unresolved"
+                        ));
+                        push_duplicate_conflict(ctx, r, class, id, idxs.len(), list, &shipped);
                     }
                 }
-                r.duplicate_notes.push(format!(
-                    "{class} '{id}': {shipped} -> unresolved (keep all or one mod's)"
-                ));
-                r.conflicts.push(Conflict {
-                    key: ckey,
-                    title: id.to_owned(),
-                    context: format!(
-                        "{class} · same id under {} paths; keep both or one mod's",
-                        idxs.len()
-                    ),
-                    candidates: cands,
-                    editable: false,
-                });
+            }
+            _ => {
+                push_duplicate_conflict(ctx, r, class, id, idxs.len(), list, &shipped);
             }
         }
+    }
+    for (i, item) in manual_rows {
+        out.items[i] = item;
     }
     if !drop.is_empty() {
         r.stats.items -= drop.len();
@@ -1550,6 +1565,53 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
             keep
         });
     }
+}
+
+/// Unresolved duplicate-id conflict, with each candidate's
+/// row XML for the manual merged-result editor.
+fn push_duplicate_conflict<S: std::hash::BuildHasher>(
+    ctx: &MergeCtx<'_, S>,
+    r: &mut Run,
+    class: &str,
+    id: &str,
+    paths: usize,
+    list: &[(usize, ItemPath)],
+    shipped: &str,
+) {
+    let mut cands: Vec<Candidate> = Vec::new();
+    let mut variants: Vec<(usize, String)> = Vec::new();
+    for (m, path) in list {
+        if cands
+            .iter()
+            .any(|c: &Candidate| c.mod_index == *m && c.value == path.to_string())
+        {
+            continue;
+        }
+        cands.push(Candidate {
+            mod_index: *m,
+            value: path.to_string(),
+        });
+        if let Some(item) = ctx.mods.get(*m).and_then(|md| {
+            md.items
+                .iter()
+                .find(|i| i.entry.class == class && i.id == id && i.path == *path)
+        }) {
+            variants.push((*m, crate::services::item_to_xml_text(item)));
+        }
+    }
+    r.duplicate_notes.push(format!(
+        "{class} '{id}': {shipped} -> unresolved (keep all, one mod's, or manual text)"
+    ));
+    r.conflicts.push(Conflict {
+        key: ConflictKey::DuplicateId(format!("{class}|{id}")),
+        title: id.to_owned(),
+        context: format!(
+            "{class} · same id under {paths} paths; keep both, one mod's, or edit the merged row"
+        ),
+        candidates: cands,
+        editable: false,
+        variants,
+    });
 }
 
 /// (mod, top, rel, kind, size) loose-file candidate before
@@ -2632,6 +2694,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                         })
                         .collect(),
                     editable: false,
+                    variants: Vec::new(),
                 });
                 emit_parts(
                     self.mods,

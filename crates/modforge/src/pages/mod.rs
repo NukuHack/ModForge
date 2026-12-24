@@ -59,7 +59,7 @@ use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
     cfg_line_has_issue, cfg_line_matches, cfg_numeric_step, cfg_text_field, copy_button,
     dropped_files, filled_frame, fnv_hash, radio_pair, related_section, sized_button,
-    small_hover_button,
+    small_hover_button, special_hover_button,
 };
 
 #[derive(Default, Clone, PartialEq, Eq)]

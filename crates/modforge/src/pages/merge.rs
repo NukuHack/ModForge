@@ -3,8 +3,9 @@
 use super::{
     card, cfg_badge, cumulative_offsets, filled_frame, flattened_rows, generate_mod_id,
     muted_label, muted_small, page_header, pick_folder, primary_button, small_hover_button,
-    vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergePlanCache, MergePlanKind, ModData,
-    Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
+    special_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergePlanCache,
+    MergePlanKind, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR,
+    WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
@@ -167,7 +168,8 @@ fn conflict_hunk_height(
         h += 190.0;
     }
     if c.kind() == ConflictKind::DuplicateId {
-        h += 44.0;
+        // Keep-both radio + muted line + manual-editor button.
+        h += 68.0;
     }
     if c.kind() == ConflictKind::File {
         h += 52.0;
@@ -1213,7 +1215,10 @@ impl App {
                 (LooseStrategy::SumBy, "Combine text files into one with a section per mod (documentation; binary falls back to keep-all)"),
             ] {
                 if ui
-                    .radio(self.merge.loose_strategy == strategy, strategy.name())
+                    .radio(
+                        self.merge.loose_strategy == strategy,
+                        egui::RichText::new(strategy.name()).color(TEXT),
+                    )
                     .on_hover_text(hint)
                     .clicked()
                     && self.merge.loose_strategy != strategy
@@ -1564,7 +1569,7 @@ impl App {
                             .any(|c| c.kind() == ConflictKind::DuplicateId)
                     },
                     |cache| cache.has_duplicate_id,
-                ) && small_hover_button(
+                ) && special_hover_button(
                     ui,
                     "Keep both (all duplicate ids)",
                     "Keep every path's version; both load in game",
@@ -1575,7 +1580,7 @@ impl App {
                         }
                     }
                 }
-                if small_hover_button(ui, "Collapse all", "Collapse every file/conflict entry") {
+                if special_hover_button(ui, "Collapse all", "Collapse every file/conflict entry") {
                     for c in &plan.conflicts {
                         self.merge.collapsed.insert(format!("{:?}", c.key));
                     }
@@ -1589,11 +1594,11 @@ impl App {
                     }
                     self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
                 }
-                if small_hover_button(ui, "Expand all", "Expand every file/conflict entry") {
+                if special_hover_button(ui, "Expand all", "Expand every file/conflict entry") {
                     self.merge.collapsed.clear();
                     self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
                 }
-                if small_hover_button(ui, "Reset", "Forget all picks") {
+                if special_hover_button(ui, "Reset", "Forget all picks") {
                     self.clear_mod_choices();
                     self.merge.mod_custom.clear();
                 }
@@ -2448,6 +2453,12 @@ impl App {
                 self.merge_conflict_candidate_row(ui, c, cand, current.as_ref(), labels);
             }
             self.merge_conflict_custom_row(ui, c, current.as_ref());
+            if c.kind() == ConflictKind::DuplicateId {
+                // Manual merged row: seeded from a candidate,
+                // ships as the single resulting row.
+                let seed = c.variants.first().map(|(_, text)| text.as_str());
+                self.merge_manual_editor(ui, &c.key, "row.xml", seed, &c.variants, labels);
+            }
             if c.kind() == ConflictKind::File {
                 let variants: &[(usize, String)] = file_texts
                     .iter()
@@ -2523,7 +2534,10 @@ impl App {
                     LooseStrategy::SumBy,
                 ] {
                     if ui
-                        .radio(current == Some(&Choice::Loose(strategy)), strategy.name())
+                        .radio(
+                            current == Some(&Choice::Loose(strategy)),
+                            egui::RichText::new(strategy.name()).color(TEXT),
+                        )
                         .clicked()
                     {
                         self.set_mod_choice(c.key.clone(), Choice::Loose(strategy));

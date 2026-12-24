@@ -279,6 +279,7 @@ impl<S: std::hash::BuildHasher> AdbMerge<'_, S> {
                 })
                 .collect(),
             editable: false,
+            variants: Vec::new(),
         });
         first
     }

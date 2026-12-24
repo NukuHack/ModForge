@@ -107,6 +107,40 @@ fn duplicate_uuid_different_paths_keep_both_or_one() {
 }
 
 #[test]
+fn duplicate_id_manual_text_ships_single_row() {
+    let a = perk_mod("a", "Tables.pak:Libs/Tables/rpg/perk.xml", "one");
+    let b = perk_mod("b", "Other.pak:Libs/Tables/rpg/perk.xml", "two");
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    assert_eq!(p.conflicts.len(), 1);
+    // Editor seeds: one row XML per candidate.
+    assert_eq!(p.conflicts[0].variants.len(), 2);
+    assert!(p.conflicts[0].variants[0].1.contains("one"));
+    let mut ch = HashMap::new();
+    ch.insert(
+        p.conflicts[0].key.clone(),
+        Choice::Custom(
+            "<perk perk_id=\"eee4fd1d-461d-4915-997c-1d6d4ba67f5f\" Name=\"merged\"/>".into(),
+        ),
+    );
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(out.data.items.len(), 1, "manual text = single row");
+    assert!(out.data.items[0]
+        .attributes()
+        .iter()
+        .any(|a| a.display_value() == "merged"));
+    assert!(
+        out.provenance.contains("manual text (single merged row)"),
+        "{}",
+        out.provenance
+    );
+    // Broken manual text stays unresolved, never ships.
+    let mut ch = HashMap::new();
+    ch.insert(p.conflicts[0].key.clone(), Choice::Custom("<perk".into()));
+    build(&mods, "", &ch, &meta()).unwrap_err();
+}
+
+#[test]
 fn provenance_dumps_conflicts_duplicates_loose_and_warnings() {
     let dir = crate::util::temp_dir("merge-provenance");
     let game = dir.to_string_lossy().into_owned();

@@ -952,6 +952,15 @@ pub(in crate::pages) fn small_hover_button(
     ui.small_button(label).on_hover_text(hover).clicked()
 }
 
+/// Normal-size accent button for "special" actions sitting
+/// next to grey small buttons (merge bulk row): the small
+/// grey look read as disabled even though they were live.
+pub(in crate::pages) fn special_hover_button(ui: &mut egui::Ui, label: &str, hover: &str) -> bool {
+    ui.button(egui::RichText::new(label).strong().color(ACCENT))
+        .on_hover_text(hover)
+        .clicked()
+}
+
 pub(in crate::pages) fn copy_button(ui: &mut egui::Ui, label: &str, text: &str) -> bool {
     if ui.button(label).clicked() {
         ui.ctx().copy_text(text.to_owned());

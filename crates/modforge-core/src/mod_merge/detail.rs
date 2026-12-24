@@ -151,6 +151,7 @@ impl<S: std::hash::BuildHasher> Picker<'_, S> {
                         })
                         .collect(),
                     editable: false,
+                    variants: Vec::new(),
                 });
                 // First distinct change stands in until picked.
                 changed[0].1.clone()
