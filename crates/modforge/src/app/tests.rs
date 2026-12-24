@@ -488,7 +488,7 @@ mod smoke_tests {
         assert!(manifest.contains("Renamed"), "{manifest}");
         let cfg_created = std::fs::read_dir(&mod_dir)
             .expect("mod dir")
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .any(|e| {
                 e.file_name()
                     .to_string_lossy()
