@@ -62,6 +62,18 @@ fn value_starting_with_dashes_survives_rerender() {
     let doc = CfgDocument::parse("a=\r'x ; c' d;e\n");
     let rendered = doc.to_string();
     assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
+    // Fuzz-nightly 2026-12-24 (seed 51567077614029903):
+    // `x=a;--` rendered `x=a -- `, which re-parsed as an
+    // empty dashes comment and vanished. A bare marker
+    // after `;` is an empty comment, like `x=a;` itself.
+    for text in ["x=a;--\n", "x=a;//\n", "x=a; --\n"] {
+        let rendered = CfgDocument::parse(text).to_string();
+        assert_eq!(
+            CfgDocument::parse(&rendered).to_string(),
+            rendered,
+            "fixpoint {text:?}"
+        );
+    }
 }
 
 #[test]

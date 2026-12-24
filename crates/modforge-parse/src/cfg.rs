@@ -118,6 +118,10 @@ fn comment_text(line: &str) -> Option<String> {
             (true, _) => None,
             (_, CommentMarker::Slashes) => Some(format!("// {c}")),
             (_, CommentMarker::Dashes) => Some(format!("-- {c}")),
+            // `;--` alone is an empty comment: normalizing it
+            // to `-- ` would re-parse as an empty dashes
+            // comment and vanish on the next render.
+            (_, CommentMarker::Semicolon) if c == "--" || c == "//" => None,
             // `;--note` renders as `--note`, which re-parses as
             // a dashes comment (`-- note`); normalize now so
             // rendering is a fixpoint.
