@@ -90,9 +90,11 @@ for name, entries in sorted(languages.items()):
 used = collections.defaultdict(set)
 key_re = re.compile(r'"(ui_[A-Za-z0-9_]+)"')
 for rs in glob.glob(ROOT + "crates/**/*.rs", recursive=True):
-    if "/tests/" in rs or "/data_tables/" in rs or "/formats/" in rs or rs.endswith(("data_tables.rs", "formats.rs")):
+    if "/tests/" in rs or "/data_tables/" in rs or "/formats/" in rs or rs.endswith(("data_tables.rs", "formats.rs", "_tests.rs")):
         # data_tables/formats hold game table/element names
-        # (ui_local_maps, ui_group are game data, not UI keys)
+        # (ui_local_maps, ui_group are game data, not UI keys);
+        # *_tests.rs fixtures likewise use game ids
+        # (ui_inv_item_weapon_shield is an ItemUiSound id)
         continue
     with open(rs, encoding="utf-8") as f:
         for key in key_re.findall(f.read()):
