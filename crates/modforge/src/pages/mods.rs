@@ -157,11 +157,16 @@ impl App {
         // the search per mod) every frame was pure waste.
         let q = self.mod_search.trim();
         let user = &self.forge().user_config.user_name;
-        let mods: Vec<(usize, bool)> = self
-            .forge()
-            .mods
-            .iter()
-            .enumerate()
+        // Alphabetical by name (folder-name fallback) at
+        // the display layer too: mods pushed in memory
+        // (new/imported/merged) bypass the sorted scan.
+        let mut order: Vec<usize> = (0..self.forge().mods.len()).collect();
+        order.sort_by_cached_key(|&i| {
+            modforge_core::services::mod_name_sort_key(&self.forge().mods[i])
+        });
+        let mods: Vec<(usize, bool)> = order
+            .into_iter()
+            .map(|idx| (idx, &self.forge().mods[idx]))
             .filter(|(_, m)| {
                 q.is_empty()
                     || modforge_core::util::contains_ignore_case(&m.name, q)

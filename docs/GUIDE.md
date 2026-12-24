@@ -31,7 +31,9 @@ open the game folder. Nothing else — it is a landing pad, not a dashboard.
 
 ### Mods
 
-The list of everything in the mods folder: search, create, import, install from
+The list of everything in the mods folder, alphabetical by mod name
+(folder name when a mod has no name, case-insensitive; `--list-mods`
+uses the same order): search, create, import, install from
 archive (button or drag & drop `.zip/.7z/.rar/.tar/.tar.gz`), delete, restore from
 Trash, export. Each card has **Edit** (double-clicking the name works too)
 and **Copy ID** buttons. This is where a mod's life starts and ends.

@@ -659,7 +659,8 @@ fn configured_game_dir() -> Result<(std::path::PathBuf, String), std::process::E
 
 /// `--list-mods [--json]`: mods in the configured game dir,
 /// metadata only (manifest, config, content inventory; no
-/// item load), sorted by folder.
+/// item load), alphabetical by name (folder-name fallback),
+/// like the Mods page.
 pub fn list_mods_cli(json: bool) -> std::process::ExitCode {
     let (_, game_dir) = match configured_game_dir() {
         Ok(v) => v,
@@ -674,10 +675,11 @@ pub fn list_mods_cli(json: bool) -> std::process::ExitCode {
         })
         .unwrap_or_default();
     dirs.sort();
-    let mods: Vec<_> = dirs
+    let mut mods: Vec<_> = dirs
         .iter()
         .map(|d| modforge_core::services::load_mod_metadata(d))
         .collect();
+    modforge_core::services::sort_mods_by_name(&mut mods);
     // Corrupt-manifest warnings go to stderr so --json
     // stdout stays machine-readable.
     for warning in mods.iter().flat_map(|m| &m.load_warnings) {

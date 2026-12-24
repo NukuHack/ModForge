@@ -20,7 +20,7 @@ pub use export::{
     export_mod_with_options, export_plan, export_plan_with_options, ExportOptions, ExportOutcome,
     ExportPlan, FullExportOutcome, MergePrefiles,
 };
-pub use forge::{Forge, GameData};
+pub use forge::{mod_name_sort_key, sort_mods_by_name, Forge, GameData};
 pub use icons::{
     icon_rgba_by_id, index_icons_from_pak_mode, load_mod_icons_mode, IconLoading, FALLBACK_ICON_ID,
 };

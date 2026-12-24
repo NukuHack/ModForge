@@ -63,3 +63,33 @@ fn scan_duplicate_modid_warns_instead_of_silent_skip() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scan_orders_mods_by_name_with_folder_fallback() {
+    let dir = std::env::temp_dir().join(format!("modforge-forge-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Folder order (aaa, mmm, zzz) is deliberately not name
+    // order; the nameless mod sorts by its folder name.
+    for (folder, name, id) in [
+        ("aaa", "Zebra Mod", "zebra"),
+        ("mmm", "", "nameless"),
+        ("zzz", "apple mod", "apple"),
+        ("bbb", "Banana", "banana"),
+    ] {
+        let mod_dir = dir.join("Mods").join(folder);
+        std::fs::create_dir_all(&mod_dir).expect("mod dir");
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            format!("<kcd_mod><info><name>{name}</name><modid>{id}</modid></info></kcd_mod>"),
+        )
+        .expect("manifest");
+    }
+    let mut forge = Forge::new(dir.clone());
+    forge.user_config.game_dir = dir.to_string_lossy().into_owned();
+    forge.scan_mods();
+    let ids: Vec<&str> = forge.mods.iter().map(|m| m.id.as_str()).collect();
+    // apple (name) < Banana (name, case-insensitive) <
+    // mmm (folder fallback) < Zebra Mod (name).
+    assert_eq!(ids, ["apple", "banana", "nameless", "zebra"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

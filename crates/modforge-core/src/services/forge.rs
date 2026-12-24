@@ -13,6 +13,34 @@ use std::path::PathBuf;
 use super::icons::{index_icons_from_pak_mode, IconLoading};
 use super::manifest::load_mod_metadata;
 
+/// Alphabetical sort key for a mod list: manifest name,
+/// falling back to the folder name when the mod has no
+/// name (then the id, for in-memory mods with neither).
+/// Lowercased for case-insensitive order, matching the
+/// codebase's other list sorts.
+#[must_use]
+pub fn mod_name_sort_key(mod_data: &ModData) -> String {
+    let name = mod_data.name.trim();
+    if !name.is_empty() {
+        return name.to_lowercase();
+    }
+    mod_data
+        .source_folder
+        .as_ref()
+        .and_then(|folder| folder.file_name())
+        .map(|folder| folder.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| mod_data.id.to_lowercase())
+}
+
+/// Order a mod list alphabetically by name (folder-name
+/// fallback), stable so equal names keep scan order. The
+/// one ordering for the Mods page, merge page and
+/// `--list-mods`: applied to the scan snapshot, so every
+/// consumer sees the same list.
+pub fn sort_mods_by_name(mods: &mut [ModData]) {
+    mods.sort_by_cached_key(mod_name_sort_key);
+}
+
 // ── Forge state ───────────────────────────────────────────────────────────
 
 #[derive(Debug)]
@@ -170,11 +198,19 @@ impl Forge {
                 mods.push(mod_data);
             }
         }
+        // Alphabetical by name for every consumer (Mods
+        // page, merge page); duplicate-modid resolution
+        // above already ran in folder scan order, so the
+        // kept folder does not depend on names.
+        sort_mods_by_name(&mut mods);
         mods
     }
 
     /// Swap worker-scanned mods in.
-    pub fn apply_mods(&mut self, mods: Vec<ModData>) {
+    pub fn apply_mods(&mut self, mut mods: Vec<ModData>) {
+        // Rescans may append preserved in-memory mods after
+        // the sorted snapshot; the list stays alphabetical.
+        sort_mods_by_name(&mut mods);
         self.mods = mods;
         self.mods_loaded = true;
     }
