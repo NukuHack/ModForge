@@ -11,6 +11,7 @@
 //! `.fsb`/`.wem`/`.mp3`/`.flac` in vanilla.
 
 use crate::error::{Error, Result};
+use crate::language::Language;
 use std::path::{Path, PathBuf};
 
 /// One audio file found on disk or in a pak, for browsing,
@@ -85,6 +86,48 @@ impl CollectedAudio {
         is_playable_audio(&self.inner)
     }
 
+    /// Voice language of a localization row, derived from
+    /// where it was collected: the voiceover pak name
+    /// (`english.pak`, text-style `English_xml.pak`), a
+    /// `Localization/<Language>/...` inner or on-disk path
+    /// segment. `None` for non-localization rows and for
+    /// localization rows with no language marker (loose
+    /// `Localization/Dialog/x.ogg`).
+    #[must_use]
+    pub fn language(&self) -> Option<Language> {
+        if !self.localization {
+            return None;
+        }
+        // Pak stem first: it is the game's own naming.
+        let stem = self
+            .source
+            .strip_suffix(".pak")
+            .or_else(|| self.source.strip_suffix(".PAK"))
+            .unwrap_or(&self.source);
+        let stem = strip_suffix_ci(stem, "_xml").unwrap_or(stem);
+        if let Some(lang) = language_named(stem) {
+            return Some(lang);
+        }
+        if let Some(rest) = strip_prefix_ci(&self.inner, "Localization/")
+            && let Some(seg) = rest.split('/').next()
+            && let Some(lang) = language_named(seg)
+        {
+            return Some(lang);
+        }
+        // Pak/loose path: segment after a Localization folder
+        // (Localization/English/voice.pak, loose dialog trees).
+        let path = self.pak.as_deref().or(self.loose.as_deref())?;
+        let mut after_localization = false;
+        for component in path.components() {
+            let name = component.as_os_str().to_string_lossy();
+            if after_localization {
+                return language_named(&name);
+            }
+            after_localization = name.eq_ignore_ascii_case("Localization");
+        }
+        None
+    }
+
     /// The entry name as stored inside its pak: the
     /// `Localization/` prefix on voiceover rows is source
     /// truth, not part of the pak entry name.
@@ -131,6 +174,96 @@ fn strip_prefix_ci<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     (path.len() > prefix.len()
         && path.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()))
     .then(|| &path[prefix.len()..])
+}
+
+fn strip_suffix_ci<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
+    (path.len() > suffix.len()
+        && path.as_bytes()[path.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes()))
+    .then(|| &path[..path.len() - suffix.len()])
+}
+
+/// Language a pak stem / path segment names, by pak stem
+/// (`Chineses`), English name (`English`), or ISO code
+/// (`en`), case-insensitive.
+fn language_named(name: &str) -> Option<Language> {
+    Language::valid().find(|lang| {
+        lang.pak_stem().eq_ignore_ascii_case(name)
+            || lang.name().eq_ignore_ascii_case(name)
+            || lang.iso_code().eq_ignore_ascii_case(name)
+    })
+}
+
+/// Which rows the Audio list shows by origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioSourceFilter {
+    #[default]
+    All,
+    Localization,
+    NonLocalization,
+}
+
+impl AudioSourceFilter {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            AudioSourceFilter::All => "All",
+            AudioSourceFilter::Localization => "Only localization",
+            AudioSourceFilter::NonLocalization => "Only non-localization",
+        }
+    }
+}
+
+/// Audio list filter: search text composes with a voice
+/// language and an origin scope. The language filters
+/// localization rows only — non-localization rows have no
+/// language, so they follow the source picker alone:
+/// English + All shows English voiceover plus Data sounds,
+/// English + Only localization shows just the voiceover,
+/// English + Only non-localization shows just Data sounds.
+/// Localization rows with no derivable language show only
+/// under language All.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AudioFilter {
+    pub language: Option<Language>,
+    pub source: AudioSourceFilter,
+}
+
+impl AudioFilter {
+    #[must_use]
+    pub fn matches(&self, entry: &CollectedAudio, search: &str) -> bool {
+        let in_scope = match self.source {
+            AudioSourceFilter::All => true,
+            AudioSourceFilter::Localization => entry.localization,
+            AudioSourceFilter::NonLocalization => !entry.localization,
+        };
+        if !in_scope {
+            return false;
+        }
+        if entry.localization
+            && let Some(language) = self.language
+            && entry.language() != Some(language)
+        {
+            return false;
+        }
+        entry.matches_search(search)
+    }
+}
+
+/// Languages actually present in a collected list (for the
+/// picker: derived from the load, never a hardcoded list
+/// that can drift from the install), in table order.
+#[must_use]
+pub fn audio_languages(entries: &[CollectedAudio]) -> Vec<Language> {
+    let mut found: Vec<Language> = Vec::new();
+    for entry in entries {
+        if let Some(lang) = entry.language()
+            && !found.contains(&lang)
+        {
+            found.push(lang);
+        }
+    }
+    found.sort();
+    found
 }
 
 /// Playable audio (what rodio decodes here): the one
@@ -237,6 +370,15 @@ fn collect_audio_from_pak(root: &Path, pak: &Path, out: &mut Vec<CollectedAudio>
         .and_then(|rel| rel.components().next())
         .is_some_and(|first| {
             first
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("Localization")
+        })
+        // Single pak opened directly from a Localization
+        // folder (root is the pak itself): still voiceover,
+        // so its language derives and clones route right.
+        || pak.components().any(|component| {
+            component
                 .as_os_str()
                 .to_string_lossy()
                 .eq_ignore_ascii_case("Localization")

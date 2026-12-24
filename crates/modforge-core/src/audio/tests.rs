@@ -172,3 +172,149 @@ fn collect_game_covers_data_and_localization_not_mods() {
     assert_eq!(read_audio(nested).unwrap(), b"OggS-henry");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn row(inner: &str, source: &str, localization: bool) -> CollectedAudio {
+    CollectedAudio {
+        inner: inner.to_owned(),
+        source: source.to_owned(),
+        pak: None,
+        loose: None,
+        size: 1,
+        localization,
+    }
+}
+
+#[test]
+fn language_derives_from_pak_and_path() {
+    let english = Language::from_name("English").unwrap();
+    let czech = Language::from_name("Czech").unwrap();
+    let chinese = Language::from_name("Chinese (Simplified)").unwrap();
+    // Voiceover pak, text-style pak, loose language folder.
+    assert_eq!(
+        row("Localization/dialog/a.ogg", "english.pak", true).language(),
+        Some(english)
+    );
+    assert_eq!(
+        row("Localization/dialog/a.ogg", "Czech_xml.pak", true).language(),
+        Some(czech)
+    );
+    assert_eq!(
+        row("Localization/dialog/a.ogg", "Chineses.pak", true).language(),
+        Some(chinese)
+    );
+    assert_eq!(
+        row("Localization/German/Dialog/a.ogg", "", true).language(),
+        Some(Language::from_name("German").unwrap())
+    );
+    // No marker, and non-localization rows never claim one.
+    assert_eq!(
+        row("Localization/Dialog/a.ogg", "voice.pak", true).language(),
+        None
+    );
+    assert_eq!(
+        row("Localization/dialog/a.ogg", "english.pak", false).language(),
+        None
+    );
+    assert_eq!(
+        row("Sounds/click.ogg", "Sounds.pak", false).language(),
+        None
+    );
+}
+
+#[test]
+fn filter_composes_language_source_and_search() {
+    let english = Language::from_name("English").unwrap();
+    let rows = vec![
+        row("Localization/dialog/henry.ogg", "english.pak", true),
+        row("Localization/dialog/henry.ogg", "czech.pak", true),
+        row("Localization/dialog/loose.ogg", "voice.pak", true),
+        row("Sounds/click.ogg", "Sounds.pak", false),
+        row("Sounds/ui.bank", "Sounds.pak", false),
+    ];
+    let shown = |filter: AudioFilter, search: &str| {
+        rows.iter()
+            .filter(|entry| filter.matches(entry, search))
+            .map(|entry| entry.source.as_str())
+            .collect::<Vec<_>>()
+    };
+    // All + All: everything.
+    assert_eq!(shown(AudioFilter::default(), "").len(), 5);
+    // Source scope alone.
+    assert_eq!(
+        shown(
+            AudioFilter {
+                language: None,
+                source: AudioSourceFilter::Localization,
+            },
+            ""
+        )
+        .len(),
+        3
+    );
+    assert_eq!(
+        shown(
+            AudioFilter {
+                language: None,
+                source: AudioSourceFilter::NonLocalization,
+            },
+            ""
+        )
+        .len(),
+        2
+    );
+    // Language filters localization rows only: English + All
+    // keeps Data sounds, drops Czech + unmarked voiceover.
+    assert_eq!(
+        shown(
+            AudioFilter {
+                language: Some(english),
+                source: AudioSourceFilter::All,
+            },
+            ""
+        ),
+        ["english.pak", "Sounds.pak", "Sounds.pak"]
+    );
+    // English + only localization: just the voiceover.
+    assert_eq!(
+        shown(
+            AudioFilter {
+                language: Some(english),
+                source: AudioSourceFilter::Localization,
+            },
+            ""
+        ),
+        ["english.pak"]
+    );
+    // English + only non-localization: language is moot.
+    assert_eq!(
+        shown(
+            AudioFilter {
+                language: Some(english),
+                source: AudioSourceFilter::NonLocalization,
+            },
+            ""
+        )
+        .len(),
+        2
+    );
+    // Search composes on top of both pickers.
+    assert_eq!(
+        shown(
+            AudioFilter {
+                language: Some(english),
+                source: AudioSourceFilter::All,
+            },
+            "henry"
+        ),
+        ["english.pak"]
+    );
+    assert_eq!(shown(AudioFilter::default(), ".bank"), ["Sounds.pak"]);
+
+    // Picker languages derive from the load, table order,
+    // unmarked/non-localization rows contribute none.
+    assert_eq!(
+        audio_languages(&rows),
+        [Language::from_name("Czech").unwrap(), english]
+    );
+    assert!(audio_languages(&rows[3..]).is_empty());
+}

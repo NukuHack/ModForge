@@ -498,6 +498,9 @@ impl App {
                 self.audio.entries.clear();
                 self.clear_kind_selection(BrowserKind::Audio);
                 self.audio.loaded_source = None;
+                self.audio.languages.clear();
+                self.audio.language = None;
+                self.audio.source_filter = modforge_core::audio::AudioSourceFilter::All;
                 self.audio.filter_cache = None;
                 self.audio.source_label.clear();
                 self.audio.waveform = None;

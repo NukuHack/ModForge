@@ -8,12 +8,14 @@
 //! only; bytes read on play/clone.
 
 use super::{
-    detail_column_ui, ensure_filtered_parallel, kind_count, kind_status_line, list_column_ui,
-    list_selectable, list_width, mod_folder, muted_label, muted_small, pick_folder,
+    combo_value, detail_column_ui, ensure_filtered_parallel, kind_count, kind_status_line,
+    list_column_ui, list_selectable, list_width, mod_folder, muted_label, muted_small, pick_folder,
     truncated_label, vscroll_rows, App, BrowserKind, JobMsg, PageSource, PathBuf, PendingFileWrite,
     ACCENT, LOAD_NOTE, MUTED,
 };
-use modforge_core::audio::{collect_audio, collect_audio_game, read_audio, CollectedAudio};
+use modforge_core::audio::{
+    collect_audio, collect_audio_game, read_audio, AudioFilter, AudioSourceFilter, CollectedAudio,
+};
 use modforge_core::pak::Collected as _;
 
 impl App {
@@ -53,13 +55,45 @@ impl App {
             &super::KindToolbar {
                 selector_id: "audio_mod",
                 search_hint: "filter path",
-                search_width: 220.0,
+                search_width: 180.0,
                 search_id: "audio_search",
                 file_filter: ("Audio", &["pak", "ogg", "wav", "bank"]),
             },
             |app, ui| {
-                // Right of search, always allocated (disabled when
-                // idle) so the search field never moves.
+                // Voice-language picker, derived from the
+                // loaded rows (All when the source has no
+                // voiceover). Filters localization rows only;
+                // the Show picker scopes non-localization rows.
+                let languages = app.audio.languages.clone();
+                let selected = app.audio.language.map_or("All", |lang| lang.display_name());
+                combo_value(
+                    ui,
+                    "audio_language",
+                    "Language",
+                    selected,
+                    &mut app.audio.language,
+                    std::iter::once((None, "All")).chain(
+                        languages
+                            .iter()
+                            .map(|lang| (Some(*lang), lang.display_name())),
+                    ),
+                );
+                combo_value(
+                    ui,
+                    "audio_source_filter",
+                    "Show",
+                    app.audio.source_filter.label(),
+                    &mut app.audio.source_filter,
+                    [
+                        AudioSourceFilter::All,
+                        AudioSourceFilter::Localization,
+                        AudioSourceFilter::NonLocalization,
+                    ]
+                    .into_iter()
+                    .map(|filter| (filter, filter.label())),
+                );
+                // Right of the pickers, always allocated
+                // (disabled when idle) so nothing moves.
                 let playing = app.audio.sink.as_ref().is_some_and(|s| !s.empty());
                 if ui
                     .add_enabled(playing, egui::Button::new("■ Stop"))
@@ -73,11 +107,17 @@ impl App {
             let label = path.display().to_string();
             self.load_audio_from(path, label, false);
         }
+        let filter = AudioFilter {
+            language: self.audio.language,
+            source: self.audio.source_filter,
+        };
+        let search = self.browser.kinds[BrowserKind::Audio].list.search.clone();
+        let filter_key = (search.clone(), filter);
         ensure_filtered_parallel(
             &mut self.audio.filter_cache,
-            &self.browser.kinds[BrowserKind::Audio].list.search,
+            &filter_key,
             &self.audio.entries,
-            CollectedAudio::matches_search,
+            |entry| filter.matches(entry, &search),
         );
 
         let list_height = self.browser_list_height();

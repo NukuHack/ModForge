@@ -526,8 +526,18 @@ mod's folder (loose files and its paks, its `Localization/` voiceover
 included) — list + detail pane like Files; or open a folder / single pak /
 file. Picking a source does not load it: click **Load audio** where the list
 would be. Search matches inner path and source pak (so `.bank` filters to
-banks); the ~300k-row list is virtualized and search filtering is cached
-per search text and parallel past 20k rows. Voiceover rows carry their
+banks); the ~300k-row list is virtualized and filtering is cached per
+(search, language, scope) and parallel past 20k rows. Two pickers compose
+with search: **Language** (All plus the voice languages actually present
+in the load, derived from voiceover pak names / `Localization/<Language>/`
+paths — a source without voiceover offers only All) filters localization
+rows only, and **Show** scopes the list to All / Only localization / Only
+non-localization. Non-localization rows have no language, so they follow
+Show alone: English + All is English voiceover plus Data sounds, English +
+Only localization is just the voiceover, English + Only non-localization
+is just Data sounds. Localization rows with no derivable language show
+only under Language All. A chosen language the next load lacks resets to
+All; unloading resets both pickers. Voiceover rows carry their
 `Localization/` prefix. The detail pane is a player:
 play/pause (Space toggles the selected track when no field is
 focused), restart, stop, elapsed/total time and a waveform of peak

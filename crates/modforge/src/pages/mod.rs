@@ -333,6 +333,9 @@ pub fn take_pending_source(
     }
 }
 
+/// Audio filter cache: key + filtered row indices.
+pub type AudioFilterKey = ((String, modforge_core::audio::AudioFilter), IndexRows);
+
 #[derive(Default)]
 pub struct AudioState {
     /// Source entries loaded from; pointed/pending/search/
@@ -340,9 +343,20 @@ pub struct AudioState {
     pub loaded_source: Option<PageSource>,
     pub load_gate: LoadGate<PageSource>,
     pub entries: Vec<modforge_core::audio::CollectedAudio>,
-    /// Filtered row indices, keyed by search text; cleared when
-    /// the entry list is replaced.
-    pub filter_cache: Option<(String, IndexRows)>,
+    /// Voice-language picker (`None` = All): filters
+    /// localization rows only, non-localization rows follow
+    /// `source_filter`. Reset to All when a load has no such
+    /// language; kept across kind switches like search.
+    pub language: Option<Language>,
+    /// Languages present in the loaded entries, derived on
+    /// load for the picker (never a hardcoded list).
+    pub languages: Vec<Language>,
+    /// Origin scope picker: All / only localization / only
+    /// non-localization.
+    pub source_filter: modforge_core::audio::AudioSourceFilter,
+    /// Filtered row indices, keyed by (search, language,
+    /// source scope); cleared when the entry list is replaced.
+    pub filter_cache: Option<AudioFilterKey>,
     pub source_label: String,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,

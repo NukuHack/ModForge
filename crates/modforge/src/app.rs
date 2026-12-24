@@ -2884,6 +2884,17 @@ impl App {
             .selection
             .is_some();
         self.audio.entries = entries;
+        // Picker languages come from the load itself; a
+        // chosen language the new source lacks resets to All
+        // instead of filtering to a silent empty list.
+        self.audio.languages = modforge_core::audio::audio_languages(&self.audio.entries);
+        if self
+            .audio
+            .language
+            .is_some_and(|lang| !self.audio.languages.contains(&lang))
+        {
+            self.audio.language = None;
+        }
         let entries = &self.audio.entries;
         let kept = self.browser.kinds[BrowserKind::Audio]
             .list

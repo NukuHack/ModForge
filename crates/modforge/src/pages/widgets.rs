@@ -146,13 +146,13 @@ pub fn ensure_filtered<T>(
 /// pattern as the Files type filter). Small lists stay
 /// inline. Separate from the shared helper because the
 /// Materials/ADB entry docs are not `Sync`.
-pub fn ensure_filtered_parallel<T: Sync>(
-    cache: &mut Option<(String, super::IndexRows)>,
-    search: &str,
+pub fn ensure_filtered_parallel<K: PartialEq + Clone, T: Sync>(
+    cache: &mut Option<(K, super::IndexRows)>,
+    key: &K,
     entries: &[T],
-    matches: impl Fn(&T, &str) -> bool + Sync,
+    matches: impl Fn(&T) -> bool + Sync,
 ) {
-    if cache.as_ref().is_some_and(|(text, _)| text == search) {
+    if cache.as_ref().is_some_and(|(cached, _)| cached == key) {
         return;
     }
     const PARALLEL_MIN: usize = 20_000;
@@ -161,7 +161,7 @@ pub fn ensure_filtered_parallel<T: Sync>(
         entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches(e, search))
+            .filter(|(_, e)| matches(e))
             .map(|(i, _)| i)
             .collect()
     } else {
@@ -174,13 +174,13 @@ pub fn ensure_filtered_parallel<T: Sync>(
                 let start = chunk * CHUNK;
                 let end = (start + CHUNK).min(entries.len());
                 (start..end)
-                    .filter(|&i| matches(&entries[i], search))
+                    .filter(|&i| matches(&entries[i]))
                     .collect::<Vec<usize>>()
             },
         );
         results.into_iter().flatten().flatten().collect()
     };
-    *cache = Some((search.to_owned(), indices.into()));
+    *cache = Some((key.clone(), indices.into()));
 }
 
 /// Undo/Redo buttons + Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, shared
