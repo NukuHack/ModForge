@@ -389,13 +389,43 @@ fn write_pak_carrying(
     });
     let mut combined = merge_entries_later_wins(vec![held, disk]);
     combined.extend(entries);
-    write_pak(dest, &combined)?;
+    // Case-variant spelling of the destination name
+    // (`vietnamese_xml.pak` for `Vietnamese_xml.pak`): its
+    // entries are carried in `combined` already. Move it
+    // aside before writing — on a case-insensitive
+    // filesystem writing over it would keep the old
+    // spelling forever — and drop it once the canonical
+    // pak lands (restored if the write fails).
+    let mut moved_aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+    if let (Some(dest_dir), Some(dest_name)) = (dest.parent(), dest.file_name())
+        && let Ok(read) = std::fs::read_dir(dest_dir)
+    {
+        for entry in read.flatten() {
+            let name = entry.file_name();
+            if name != dest_name && name.eq_ignore_ascii_case(dest_name) {
+                let aside = dest_dir.join(format!("{}.casefix-tmp", name.to_string_lossy()));
+                if std::fs::rename(entry.path(), &aside).is_ok() {
+                    moved_aside.push((entry.path(), aside));
+                }
+            }
+        }
+    }
+    if let Err(e) = write_pak(dest, &combined) {
+        for (orig, aside) in &moved_aside {
+            let _ = std::fs::rename(aside, orig);
+        }
+        return Err(e);
+    }
+    for (_, aside) in &moved_aside {
+        let _ = std::fs::remove_file(aside);
+    }
     // Differently-cased existing pak: remove the old
     // spelling, unless it is the same file on a
     // case-insensitive filesystem (tables.pak ==
     // Tables.pak on macOS/Windows), where removing it
     // would delete the pak just written.
     if let Some(existing) = existing
+        && existing.exists()
         && !same_path(&existing, dest)
     {
         std::fs::remove_file(&existing)?;
