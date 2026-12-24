@@ -200,7 +200,11 @@ as a warning too, not an error).
 
 A mod list per save file (5 slots): enable/order mods, apply, see the summed buff
 parameters of the active set, get warned about mod ids the game would ignore and
-about conflicts inside the loadout.
+about conflicts inside the loadout. Keyboard: ↑/↓ move the highlight in the
+focused list (click a row to focus its list), → adds the highlighted available
+mod, ← removes the highlighted active mod, Shift+↑/↓ moves a mod within the
+loadout order (in the available list it just selects), Ctrl+S saves the slots
+(same as the Save button; Apply still writes `mod_order.txt`).
 
 *Why:* the game reads `Mods/mod_order.txt`; load order decides whose files win.
 Different saves often want different mod sets.

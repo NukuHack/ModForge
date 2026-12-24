@@ -2,15 +2,171 @@
 
 use super::{
     card, combo_value, invalid_mod_ids, list_column_ui, list_selectable, mods_dir, muted_label,
-    page_header, primary_button, section_label, vscroll, write_mod_order, App, LoadoutSlot,
-    ModData,
+    page_header, primary_button, section_label, stepped_pos, vscroll, write_mod_order, App,
+    LoadoutSlot, ModData,
 };
+
+/// Keyboard actions on the loadouts page (Ctrl+S is the
+/// global save shortcut, routed via `save_current_page`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoadoutKey {
+    /// Right arrow: add highlighted available mod.
+    Add,
+    /// Left arrow: remove highlighted active mod.
+    Remove,
+    Up,
+    Down,
+    ShiftUp,
+    ShiftDown,
+}
+
+/// What a key press asks the page to do to the loadout
+/// itself; selection/focus changes are applied in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LoadoutKeyOp {
+    None,
+    Add(String),
+    Remove(String),
+    Move(String, isize),
+}
+
+/// Selection + focused-list state the keys act on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct LoadoutSelection {
+    pub available_sel: Option<String>,
+    pub active_sel: Option<String>,
+    /// false = available (left), true = active (right).
+    pub focus_active: bool,
+}
+
+/// Neighbour to highlight after the row at `pos` leaves a
+/// list of `len` rows: the next row, else the previous.
+fn neighbour(ids: &[&str], pos: usize) -> Option<String> {
+    ids.get(pos + 1)
+        .or_else(|| pos.checked_sub(1).and_then(|p| ids.get(p)))
+        .map(|id| (*id).to_owned())
+}
+
+/// Pure key transition: given both lists' ids (available
+/// already excludes active, so add can never duplicate)
+/// and the selection state, apply `key` to the selection
+/// and return the loadout mutation to perform. Add/remove
+/// focus the destination list with the moved mod
+/// highlighted; the source list highlights its neighbour.
+/// Up/Down clamp at the ends; Shift+Up/Down reorders in
+/// the active list and acts as plain select in the
+/// available list (single-select model). Everything
+/// no-ops cleanly on empty lists / no highlight / wrong
+/// list for add/remove.
+pub(super) fn loadout_key_transition(
+    available: &[&str],
+    active: &[&str],
+    sel: &mut LoadoutSelection,
+    key: LoadoutKey,
+) -> LoadoutKeyOp {
+    match key {
+        LoadoutKey::Add => {
+            if sel.focus_active {
+                return LoadoutKeyOp::None;
+            }
+            let Some(id) = sel.available_sel.clone() else {
+                return LoadoutKeyOp::None;
+            };
+            let Some(pos) = available.iter().position(|x| *x == id) else {
+                return LoadoutKeyOp::None;
+            };
+            sel.available_sel = neighbour(available, pos);
+            sel.active_sel = Some(id.clone());
+            sel.focus_active = true;
+            LoadoutKeyOp::Add(id)
+        }
+        LoadoutKey::Remove => {
+            if !sel.focus_active {
+                return LoadoutKeyOp::None;
+            }
+            let Some(id) = sel.active_sel.clone() else {
+                return LoadoutKeyOp::None;
+            };
+            let Some(pos) = active.iter().position(|x| *x == id) else {
+                return LoadoutKeyOp::None;
+            };
+            sel.active_sel = neighbour(active, pos);
+            sel.available_sel = Some(id.clone());
+            sel.focus_active = false;
+            LoadoutKeyOp::Remove(id)
+        }
+        LoadoutKey::Up | LoadoutKey::Down | LoadoutKey::ShiftUp | LoadoutKey::ShiftDown => {
+            let down = matches!(key, LoadoutKey::Down | LoadoutKey::ShiftDown);
+            let shift = matches!(key, LoadoutKey::ShiftUp | LoadoutKey::ShiftDown);
+            if shift && sel.focus_active {
+                // Move the highlighted mod in loadout order;
+                // highlight follows it (selection unchanged).
+                let Some(id) = sel.active_sel.clone() else {
+                    return LoadoutKeyOp::None;
+                };
+                let Some(pos) = active.iter().position(|x| *x == id) else {
+                    return LoadoutKeyOp::None;
+                };
+                let at_end = if down {
+                    pos + 1 >= active.len()
+                } else {
+                    pos == 0
+                };
+                if at_end {
+                    return LoadoutKeyOp::None;
+                }
+                return LoadoutKeyOp::Move(id, if down { 1 } else { -1 });
+            }
+            // Plain Up/Down, and Shift+Up/Down on the left,
+            // move the highlight in the focused list.
+            let (ids, slot) = if sel.focus_active {
+                (active, &mut sel.active_sel)
+            } else {
+                (available, &mut sel.available_sel)
+            };
+            let pos = slot
+                .as_deref()
+                .and_then(|id| ids.iter().position(|x| *x == id));
+            if let Some(next) = stepped_pos(pos, ids.len(), down) {
+                *slot = Some(ids[next].to_owned());
+            }
+            LoadoutKeyOp::None
+        }
+    }
+}
+
+type LoadoutRows<'a> = (Vec<(&'a str, &'a str)>, Vec<(&'a str, &'a str)>);
+
+/// (available, active) display rows: available excludes
+/// active ids, active keeps loadout order.
+fn loadout_rows<'a>(forge_mods: &'a [ModData], active: &'a [String]) -> LoadoutRows<'a> {
+    let available = forge_mods
+        .iter()
+        .filter(|m| !active.contains(&m.id))
+        .map(|m| (m.id.as_str(), m.name.as_str()))
+        .collect();
+    let active_rows = active
+        .iter()
+        .map(|id| {
+            let name = forge_mods
+                .iter()
+                .find(|m| &m.id == id)
+                .map_or(id.as_str(), |m| m.name.as_str());
+            (id.as_str(), name)
+        })
+        .collect();
+    (available, active_rows)
+}
 
 impl App {
     // ── Loadouts ──────────────────────────────────────────────────────────
 
     /// One loadout column (available/active): heading + selectable
     /// rows; returns the double-clicked mod id, if any.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one list column's render inputs; bundling hides the borrow split"
+    )]
     pub(super) fn loadout_list(
         ui: &mut egui::Ui,
         title: String,
@@ -19,6 +175,9 @@ impl App {
         id_salt: &'static str,
         rows: &[(&str, &str)],
         selected: &mut Option<String>,
+        focus_active: &mut bool,
+        is_active_list: bool,
+        scroll_to_selected: bool,
     ) -> Option<String> {
         let mut double_clicked = None;
         list_column_ui(ui, width, |ui| {
@@ -28,8 +187,12 @@ impl App {
                     let is_selected = selected.as_deref() == Some(*id);
                     let resp =
                         list_selectable(ui, is_selected, &format!("{name} ({id})"), width - 16.0);
+                    if is_selected && scroll_to_selected {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
                     if resp.clicked() {
                         *selected = Some((*id).to_owned());
+                        *focus_active = is_active_list;
                     }
                     if resp.double_clicked() {
                         double_clicked = Some((*id).to_owned());
@@ -38,6 +201,51 @@ impl App {
             });
         });
         double_clicked
+    }
+
+    /// Save all loadout slots (Save button and Ctrl+S).
+    pub(crate) fn save_loadouts(&mut self) {
+        let path = self.forge().config_dir.join("loadouts.properties");
+        match self.loadouts.save(&path) {
+            Ok(()) => {
+                self.success_key("ui_loadout_saved", &[]);
+            }
+            Err(e) => {
+                self.error_key("ui_loadout_save_failed", &[&e.to_string()]);
+            }
+        }
+    }
+
+    /// Arrow keys for the loadouts page. Guarded like the
+    /// Browser list keyboard: no modal, and focus nowhere
+    /// (a focused combo/button keeps its arrow meaning;
+    /// the page has no text field to type in). Alt/Ctrl/
+    /// Cmd combos are left alone (Alt+Left/Right is
+    /// history navigation).
+    pub(super) fn loadout_key(&self, ui: &egui::Ui) -> Option<LoadoutKey> {
+        if self.modal.is_some() || ui.ctx().memory(egui::Memory::focused).is_some() {
+            return None;
+        }
+        ui.ctx().input_mut(|i| {
+            if i.modifiers.alt || i.modifiers.command || i.modifiers.ctrl {
+                return None;
+            }
+            if i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowDown) {
+                Some(LoadoutKey::ShiftDown)
+            } else if i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp) {
+                Some(LoadoutKey::ShiftUp)
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                Some(LoadoutKey::Down)
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                Some(LoadoutKey::Up)
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                Some(LoadoutKey::Add)
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                Some(LoadoutKey::Remove)
+            } else {
+                None
+            }
+        })
     }
 
     pub(super) fn loadouts_page(&mut self, ui: &mut egui::Ui) {
@@ -55,16 +263,12 @@ impl App {
                 &mut self.loadout_slot,
                 LoadoutSlot::ALL.map(|slot| (slot, slot.name())),
             );
-            if ui.button(self.t("ui_loadout_save")).clicked() {
-                let path = self.forge().config_dir.join("loadouts.properties");
-                match self.loadouts.save(&path) {
-                    Ok(()) => {
-                        self.success_key("ui_loadout_saved", &[]);
-                    }
-                    Err(e) => {
-                        self.error_key("ui_loadout_save_failed", &[&e.to_string()]);
-                    }
-                }
+            if ui
+                .button(self.t("ui_loadout_save"))
+                .on_hover_text("Ctrl+S")
+                .clicked()
+            {
+                self.save_loadouts();
             }
             if primary_button(ui, &self.t("ui_loadout_apply")).clicked() {
                 self.apply_loadout();
@@ -74,30 +278,52 @@ impl App {
                 self.loadouts.clear(slot);
             }
         });
+        muted_label(
+            ui,
+            "Keys: ↑/↓ select · → add · ← remove · Shift+↑/↓ move in loadout (left list: select) · Ctrl+S save",
+        );
         ui.add_space(10.0);
         let slot = self.loadout_slot;
-        let active: Vec<String> = self.loadouts.get(slot).to_vec();
+        let mut active: Vec<String> = self.loadouts.get(slot).to_vec();
         // Field borrow (not forge()) so the closure below can still
         // mutably borrow the loadout selection fields.
         let forge_mods: &[ModData] = match &self.forge {
             Some(forge) => &forge.mods,
             None => &[],
         };
-        let available: Vec<(&str, &str)> = forge_mods
-            .iter()
-            .filter(|m| !active.contains(&m.id))
-            .map(|m| (m.id.as_str(), m.name.as_str()))
-            .collect();
-        let active_rows: Vec<(&str, &str)> = active
-            .iter()
-            .map(|id| {
-                let name = forge_mods
-                    .iter()
-                    .find(|m| &m.id == id)
-                    .map_or(id.as_str(), |m| m.name.as_str());
-                (id.as_str(), name)
-            })
-            .collect();
+        let (mut available, mut active_rows) = loadout_rows(forge_mods, &active);
+        // Keyboard: arrows act on the focused list (see
+        // loadout_key_transition); scroll the highlight
+        // into view in that list this frame.
+        let mut scroll_focused = false;
+        if let Some(key) = self.loadout_key(ui) {
+            let avail_ids: Vec<&str> = available.iter().map(|(id, _)| *id).collect();
+            let active_ids: Vec<&str> = active_rows.iter().map(|(id, _)| *id).collect();
+            let mut sel = LoadoutSelection {
+                available_sel: self.loadout_available_sel.clone(),
+                active_sel: self.loadout_active_sel.clone(),
+                focus_active: self.loadout_focus_active,
+            };
+            let op = loadout_key_transition(&avail_ids, &active_ids, &mut sel, key);
+            self.loadout_available_sel = sel.available_sel;
+            self.loadout_active_sel = sel.active_sel;
+            self.loadout_focus_active = sel.focus_active;
+            scroll_focused = true;
+            match op {
+                LoadoutKeyOp::None => {}
+                LoadoutKeyOp::Add(id) => {
+                    self.loadouts.add(slot, &id);
+                }
+                LoadoutKeyOp::Remove(id) => {
+                    self.loadouts.remove(slot, &id);
+                }
+                LoadoutKeyOp::Move(id, delta) => {
+                    self.loadouts.move_by(slot, &id, delta);
+                }
+            }
+            active = self.loadouts.get(slot).to_vec();
+            (available, active_rows) = loadout_rows(forge_mods, &active);
+        }
         let lang = self.ui_language();
         let (avail_title, active_title) = (
             crate::app::tr_of(self.ui.as_ref(), lang, "ui_loadout_available").into_owned(),
@@ -116,6 +342,8 @@ impl App {
         let mut add_id: Option<String> = None;
         let mut remove_id: Option<String> = None;
         let mut move_delta = 0isize;
+        let scroll_avail = scroll_focused && !self.loadout_focus_active;
+        let scroll_active = scroll_focused && self.loadout_focus_active;
         ui.horizontal_top(|ui| {
             if let Some(id) = Self::loadout_list(
                 ui,
@@ -125,6 +353,9 @@ impl App {
                 "loadout_avail",
                 &available,
                 &mut self.loadout_available_sel,
+                &mut self.loadout_focus_active,
+                false,
+                scroll_avail,
             ) {
                 add_id = Some(id);
             }
@@ -151,15 +382,25 @@ impl App {
                 "loadout_active",
                 &active_rows,
                 &mut self.loadout_active_sel,
+                &mut self.loadout_focus_active,
+                true,
+                scroll_active,
             ) {
                 remove_id = Some(id);
             }
         });
-        if let Some(id) = add_id {
-            self.loadouts.add(slot, &id);
+        // Same focus/highlight landing as Right/Left arrow.
+        if let Some(id) = add_id
+            && self.loadouts.add(slot, &id)
+        {
+            self.loadout_active_sel = Some(id);
+            self.loadout_focus_active = true;
         }
-        if let Some(id) = remove_id {
-            self.loadouts.remove(slot, &id);
+        if let Some(id) = remove_id
+            && self.loadouts.remove(slot, &id)
+        {
+            self.loadout_available_sel = Some(id);
+            self.loadout_focus_active = false;
         }
         if move_delta != 0
             && let Some(id) = &self.loadout_active_sel
@@ -278,6 +519,113 @@ impl App {
             Err(e) => {
                 self.error_key("ui_loadout_apply_failed", &[&e.to_string()]);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{loadout_key_transition, LoadoutKey, LoadoutKeyOp, LoadoutSelection};
+
+    fn sel(avail: Option<&str>, active: Option<&str>, focus_active: bool) -> LoadoutSelection {
+        LoadoutSelection {
+            available_sel: avail.map(str::to_owned),
+            active_sel: active.map(str::to_owned),
+            focus_active,
+        }
+    }
+
+    #[test]
+    fn right_adds_and_focuses_active_left_removes_back() {
+        let avail = ["a", "b", "c"];
+        let active = ["x"];
+        let mut s = sel(Some("b"), None, false);
+        let op = loadout_key_transition(&avail, &active, &mut s, LoadoutKey::Add);
+        assert_eq!(op, LoadoutKeyOp::Add("b".into()));
+        // Moved mod highlighted on the right, neighbour on the left.
+        assert_eq!(s, sel(Some("c"), Some("b"), true));
+        // Right again in the active list is a no-op (no duplicates).
+        let op = loadout_key_transition(&["a", "c"], &["x", "b"], &mut s, LoadoutKey::Add);
+        assert_eq!(op, LoadoutKeyOp::None);
+        let op = loadout_key_transition(&["a", "c"], &["x", "b"], &mut s, LoadoutKey::Remove);
+        assert_eq!(op, LoadoutKeyOp::Remove("b".into()));
+        assert_eq!(s, sel(Some("b"), Some("x"), false));
+        // Left in the available list is a no-op.
+        let op = loadout_key_transition(&avail, &active, &mut s, LoadoutKey::Remove);
+        assert_eq!(op, LoadoutKeyOp::None);
+    }
+
+    #[test]
+    fn add_last_available_highlights_previous_neighbour() {
+        let mut s = sel(Some("c"), None, false);
+        let op = loadout_key_transition(&["a", "b", "c"], &[], &mut s, LoadoutKey::Add);
+        assert_eq!(op, LoadoutKeyOp::Add("c".into()));
+        assert_eq!(s, sel(Some("b"), Some("c"), true));
+    }
+
+    #[test]
+    fn up_down_clamp_and_start_from_ends() {
+        let avail = ["a", "b", "c"];
+        let mut s = sel(None, None, false);
+        loadout_key_transition(&avail, &[], &mut s, LoadoutKey::Down);
+        assert_eq!(s.available_sel.as_deref(), Some("a"));
+        loadout_key_transition(&avail, &[], &mut s, LoadoutKey::Up);
+        assert_eq!(s.available_sel.as_deref(), Some("a"));
+        let mut s = sel(None, None, false);
+        loadout_key_transition(&avail, &[], &mut s, LoadoutKey::Up);
+        assert_eq!(s.available_sel.as_deref(), Some("c"));
+        loadout_key_transition(&avail, &[], &mut s, LoadoutKey::Down);
+        assert_eq!(s.available_sel.as_deref(), Some("c"));
+        // Focused active list moves its own highlight only.
+        let mut s = sel(Some("a"), Some("x"), true);
+        loadout_key_transition(&avail, &["x", "y"], &mut s, LoadoutKey::Down);
+        assert_eq!(s, sel(Some("a"), Some("y"), true));
+    }
+
+    #[test]
+    fn shift_moves_in_active_selects_in_available() {
+        let active = ["x", "y", "z"];
+        let mut s = sel(None, Some("y"), true);
+        let op = loadout_key_transition(&[], &active, &mut s, LoadoutKey::ShiftDown);
+        assert_eq!(op, LoadoutKeyOp::Move("y".into(), 1));
+        assert_eq!(s.active_sel.as_deref(), Some("y"));
+        let op = loadout_key_transition(&[], &["x", "z", "y"], &mut s, LoadoutKey::ShiftDown);
+        assert_eq!(op, LoadoutKeyOp::None, "already last");
+        let mut s = sel(None, Some("x"), true);
+        let op = loadout_key_transition(&[], &active, &mut s, LoadoutKey::ShiftUp);
+        assert_eq!(op, LoadoutKeyOp::None, "already first");
+        // Left list: shift acts as select, no reorder op.
+        let mut s = sel(Some("a"), None, false);
+        let op = loadout_key_transition(&["a", "b"], &active, &mut s, LoadoutKey::ShiftDown);
+        assert_eq!(op, LoadoutKeyOp::None);
+        assert_eq!(s.available_sel.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn empty_and_unhighlighted_are_noops() {
+        for key in [
+            LoadoutKey::Add,
+            LoadoutKey::Remove,
+            LoadoutKey::Up,
+            LoadoutKey::Down,
+            LoadoutKey::ShiftUp,
+            LoadoutKey::ShiftDown,
+        ] {
+            let mut s = sel(None, None, false);
+            assert_eq!(
+                loadout_key_transition(&[], &[], &mut s, key),
+                LoadoutKeyOp::None
+            );
+            let mut s = sel(None, None, true);
+            assert_eq!(
+                loadout_key_transition(&[], &[], &mut s, key),
+                LoadoutKeyOp::None
+            );
+            // Highlight not in the list (stale) also no-ops for
+            // add/remove/move.
+            let mut s = sel(Some("gone"), Some("gone"), key == LoadoutKey::Remove);
+            let op = loadout_key_transition(&["a"], &["x"], &mut s, key);
+            assert_eq!(op, LoadoutKeyOp::None);
         }
     }
 }

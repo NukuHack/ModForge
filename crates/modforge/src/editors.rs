@@ -318,6 +318,7 @@ impl App {
             Page::LangEdit => self.save_lang_editor(),
             Page::Storm => self.save_storm_editor(),
             Page::Config => self.save_config(),
+            Page::Loadouts => self.save_loadouts(),
             // Browser: save by active kind. The typed editor
             // wins while it is dirty; with typed work clean,
             // Ctrl+S saves unsaved raw XML in the detail's

@@ -248,6 +248,10 @@ pub struct App {
     pub loadout_slot: modforge_core::mods::LoadoutSlot,
     pub loadout_available_sel: Option<String>,
     pub loadout_active_sel: Option<String>,
+    /// Which loadout list keyboard input acts on (false =
+    /// available/left, true = active/right); clicking a row
+    /// focuses its list, add/remove focus the destination.
+    pub loadout_focus_active: bool,
     /// Buff sums for the active loadout, keyed by (generation, ids):
     /// recomputing scanned every item of every active mod per frame.
     pub loadout_sums_cache: Option<(u64, Vec<String>, Vec<modforge_core::mods::BuffParamSum>)>,
@@ -400,6 +404,7 @@ impl App {
             loadout_slot: modforge_core::mods::LoadoutSlot::Save1,
             loadout_available_sel: None,
             loadout_active_sel: None,
+            loadout_focus_active: false,
             loadout_sums_cache: None,
             conflict_prefs: ConflictPrefs::default(),
             conflict_scan: None,
