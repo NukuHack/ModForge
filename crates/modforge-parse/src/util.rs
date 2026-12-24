@@ -421,7 +421,7 @@ pub fn ends_with_path_suffix_ignore_case(text: &str, suffix: &str) -> bool {
 /// cfg, files and pak). Non-ASCII bytes compare as themselves,
 /// matching `to_ascii_lowercase` on both sides.
 #[must_use]
-pub(crate) fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
     a.bytes()
         .map(|c| c.to_ascii_lowercase())
         .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))

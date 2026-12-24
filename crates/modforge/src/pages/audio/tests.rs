@@ -28,6 +28,7 @@ fn waveform_peaks_bucket_and_normalize() {
         pak: None,
         loose: None,
         size: bytes.len() as u64,
+        localization: false,
     };
     // No loose/pak source: compute_waveform must fail soft.
     assert!(super::compute_waveform(&entry).is_none());

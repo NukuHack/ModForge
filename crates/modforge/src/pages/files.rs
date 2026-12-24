@@ -1048,6 +1048,7 @@ impl App {
                     pak: entry.pak.as_deref().cloned(),
                     loose: entry.loose.clone(),
                     size: entry.size,
+                    localization: false,
                 };
                 self.audio_player_bar(ui, &audio);
             }

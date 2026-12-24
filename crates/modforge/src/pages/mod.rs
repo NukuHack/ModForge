@@ -45,15 +45,15 @@ use files::{RawActions, RawSection, RowRawRequest, RowResolve};
 
 pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, cumulative_offsets, danger_button, detail_column_ui,
-    ensure_filtered, entity_form, flattened_rows, form_row, form_text_toggle, grid_row, header,
-    kind_controls, kind_count, kind_status_line, kind_warning_line, language_selector,
-    list_column_ui, list_key, list_selectable, list_selectable_font, list_width, load_prompt,
-    loading_placeholder, loading_prompt, muted_label, muted_small, page_header,
-    page_header_with_action, path_edit_row, path_pick_button, pick_file, pick_folder,
-    primary_button, primary_button_sized, related_row, removable_list, search_field, section_label,
-    stepped_pos, text_buffer_ui, truncate_ellipsis, truncated_label, undo_redo_buttons, vscroll,
-    vscroll_min, vscroll_rows, warning_line, wide_text, ListKey, PathPick, TextBuffer, CFG_RED,
-    LOAD_NOTE,
+    ensure_filtered, ensure_filtered_parallel, entity_form, flattened_rows, form_row,
+    form_text_toggle, grid_row, header, kind_controls, kind_count, kind_status_line,
+    kind_warning_line, language_selector, list_column_ui, list_key, list_selectable,
+    list_selectable_font, list_width, load_prompt, loading_placeholder, loading_prompt,
+    muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
+    path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
+    removable_list, search_field, section_label, stepped_pos, text_buffer_ui, truncate_ellipsis,
+    truncated_label, undo_redo_buttons, vscroll, vscroll_min, vscroll_rows, warning_line,
+    wide_text, ListKey, PathPick, TextBuffer, CFG_RED, LOAD_NOTE,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -235,6 +235,11 @@ pub struct KindCollect {
     pub materials: Option<LoadToken<PageSource>>,
     pub adb: Option<LoadToken<PageSource>>,
     pub audio: Option<LoadToken<PageSource>>,
+    /// Base-game audio collects Data + Localization from the
+    /// game root, not the shared `root` (Data): voiceover
+    /// lives outside Data. `None` = collect `root` as-is
+    /// (mod folder / custom path).
+    pub audio_game_dir: Option<PathBuf>,
     /// (token, folder, mod id, include entities)
     pub scripts: Option<(LoadToken<PageSource>, PathBuf, String, bool)>,
 }
@@ -249,6 +254,7 @@ impl KindCollect {
             materials,
             adb,
             audio,
+            audio_game_dir,
             scripts,
         } = self;
         if files.is_some() || textures.is_some() {
@@ -295,7 +301,10 @@ impl KindCollect {
             ));
         }
         if let Some(token) = audio {
-            let (entries, skipped) = modforge_core::audio::collect_audio(&root);
+            let (entries, skipped) = match &audio_game_dir {
+                Some(game_dir) => modforge_core::audio::collect_audio_game(game_dir),
+                None => modforge_core::audio::collect_audio(&root),
+            };
             let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
         }
         if let Some((token, folder, mod_id, include_entities)) = scripts {

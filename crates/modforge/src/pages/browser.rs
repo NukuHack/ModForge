@@ -919,7 +919,7 @@ impl App {
         let (textures_token, textures_prev) = self.textures.load_gate.begin(source.clone());
         let (materials_token, materials_prev) = self.materials.load_gate.begin(source.clone());
         let (adb_token, adb_prev) = self.adb.load_gate.begin(source.clone());
-        let (audio_token, audio_prev) = self.audio.load_gate.begin(source);
+        let (audio_token, audio_prev) = self.audio.load_gate.begin(source.clone());
         let scripts_gate = scripts_folder
             .is_some()
             .then(|| self.scripts.load_gate.begin(scripts_source));
@@ -934,6 +934,8 @@ impl App {
             materials: Some(materials_token),
             adb: Some(adb_token),
             audio: Some(audio_token),
+            audio_game_dir: matches!(source, super::PageSource::BaseGame)
+                .then(|| std::path::PathBuf::from(&game_dir)),
             scripts: match (scripts_folder, scripts_token) {
                 (Some(folder), Some(token)) => Some((token, folder, mod_id.clone(), true)),
                 _ => None,

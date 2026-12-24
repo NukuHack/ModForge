@@ -140,6 +140,49 @@ pub fn ensure_filtered<T>(
     *cache = Some((search.to_owned(), indices.into()));
 }
 
+/// [`ensure_filtered`] for the ~300k-row base-game Audio list
+/// (voiceover): parallel chunks past a threshold, order
+/// preserved by joining chunk results in chunk order (same
+/// pattern as the Files type filter). Small lists stay
+/// inline. Separate from the shared helper because the
+/// Materials/ADB entry docs are not `Sync`.
+pub fn ensure_filtered_parallel<T: Sync>(
+    cache: &mut Option<(String, super::IndexRows)>,
+    search: &str,
+    entries: &[T],
+    matches: impl Fn(&T, &str) -> bool + Sync,
+) {
+    if cache.as_ref().is_some_and(|(text, _)| text == search) {
+        return;
+    }
+    const PARALLEL_MIN: usize = 20_000;
+    const CHUNK: usize = 8_192;
+    let indices: Vec<usize> = if entries.len() < PARALLEL_MIN {
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches(e, search))
+            .map(|(i, _)| i)
+            .collect()
+    } else {
+        let chunks: Vec<usize> = (0..entries.len().div_ceil(CHUNK)).collect();
+        let results = modforge_core::util::parallel_slots(
+            &chunks,
+            usize::MAX,
+            modforge_core::util::PanicPolicy::Resume,
+            |chunk| {
+                let start = chunk * CHUNK;
+                let end = (start + CHUNK).min(entries.len());
+                (start..end)
+                    .filter(|&i| matches(&entries[i], search))
+                    .collect::<Vec<usize>>()
+            },
+        );
+        results.into_iter().flatten().flatten().collect()
+    };
+    *cache = Some((search.to_owned(), indices.into()));
+}
+
 /// Undo/Redo buttons + Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, shared
 /// by the item/lang editors, STORM and Config (was three
 /// copies). Buttons render inline in the caller's row; `hint`

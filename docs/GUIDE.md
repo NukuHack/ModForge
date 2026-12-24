@@ -270,7 +270,7 @@ and the detail pane scroll independently:
 | Storm | storm rows (Items body, Storm filter) | row fields, relations; STORM editor entry |
 | Localization | localisation keys per language | key/value, related rows |
 | Textures | DDS/TIF list (`dds,dds.*,tif,tiff` preset) | decoded preview + Save as PNG |
-| Audio | `.ogg`/`.wav` tracks | player + waveform |
+| Audio | `.ogg`/`.wav` tracks + `.bank` containers | player + waveform (banks listed, not playable) |
 | Materials | `.mtl` files | typed material editor |
 | ADB | `.adb` files | typed Mannequin editor |
 | Scripts | Lua scripts / Entities (.ent) tab | Lua editor / entity form |
@@ -517,12 +517,18 @@ Sets over 512 MiB are not previewed (clone/extract still work).
 
 #### Audio (Browser kind)
 
-The **Mod:** selector picks the source — base game (every `.ogg`/`.wav` in
-the game paks, indexed by name+size from central directories, collected in
-parallel across paks) or one mod's folder (loose files and its paks) — list +
-detail pane like Files; or open a folder / single pak / file. Picking a
-source does not load it: click **Load audio** where the list would be.
-Search matches inner path and source pak. The detail pane is a player:
+The **Mod:** selector picks the source — base game (every `.ogg`/`.wav`
+plus `.bank` containers in `Data/` **and** the voiceover oggs in
+`Localization/` — a real install has ~300k of those against 225 Data oggs
+and 345 banks in `Data/Sounds.pak`; indexed by name+size from central
+directories, collected in parallel across paks, `Mods/` excluded) or one
+mod's folder (loose files and its paks, its `Localization/` voiceover
+included) — list + detail pane like Files; or open a folder / single pak /
+file. Picking a source does not load it: click **Load audio** where the list
+would be. Search matches inner path and source pak (so `.bank` filters to
+banks); the ~300k-row list is virtualized and search filtering is cached
+per search text and parallel past 20k rows. Voiceover rows carry their
+`Localization/` prefix. The detail pane is a player:
 play/pause (Space toggles the selected track when no field is
 focused), restart, stop, elapsed/total time and a waveform of peak
 bars (decoded in the background, played part highlighted) you can
@@ -532,12 +538,17 @@ the decoder, so length comes from the Ogg container and seeking
 recreates playback at the target page). Pak entries decode from memory,
 loose files stream from disk. It also copies the
 inner path, and **Clone into mod** / **Extract to…** copy the file
-preserving its inner path, confirming before overwrite. **Load audio at
-startup** in Settings does the game-Data collect automatically; opening the
-kind loads nothing. For checking voiceover and sound files before packing
-them (export packs `Localization/Dialog/**.ogg` into the right language pak
-automatically). Only `.ogg`/`.wav` are listed — what the player can decode;
-`.bank`/`.fsb` containers are not in the Audio list; they show in the Files kind, where the preview says so and they clone/extract but do not play.
+preserving its inner path, confirming before overwrite — voiceover clones
+under the mod's `Localization/`, everything else under `Data/`. **Load
+audio at startup** in Settings does the base-game (Data + Localization)
+collect automatically; opening the kind loads nothing. For checking
+voiceover and sound files before packing them (export packs
+`Localization/Dialog/**.ogg` into the right language pak automatically).
+`.ogg`/`.wav` play; `.bank` FMOD containers are listed and clone/extract
+byte-exact but do not play (play button disabled, detail pane says why) —
+UiSound references like `ui_inv_item_weapon_shield` are events inside those
+banks, not files, which is why they resolve to the ItemUiSound table entry
+instead of an audio row.
 
 #### Materials (Browser kind)
 
@@ -1266,7 +1277,7 @@ tried by hand; the logic underneath is tested.
 | Archives cannot write outside the target folder; size/entry limits | Tested |
 | Official Modding Tool parity | Table-diff import (modified tables vs base game), loose Data files → data.pak, voiceover ogg → <Language>.pak (stored uncompressed), auto normalized name |
 | Browser | Unified kinds (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts), one list + typed/raw detail sections per kind, navigation funnel (relations/Open in editor/Show in Files/history), row-kind raw anchor, Ctrl+F/arrow/Enter keyboard, one count/status/empty wording shape; kind switches keep loaded data and dirty edits | Tested (render/isolation/goto/history smoke), Manual (page) |
-| Audio | Browse/play .ogg/.wav from game Data paks, mod folders, folders or single paks: search path/source, clone into mod / extract preserving inner path with overwrite confirm | Tested (collect), Manual (page) |
+| Audio | Browse/play .ogg/.wav from the game install (Data + Localization voiceover), mod folders, folders or single paks; .bank containers listed/cloneable, not playable: search path/source, clone into mod (voiceover to Localization/, rest to Data/) / extract preserving inner path with overwrite confirm | Tested (collect), Manual (page) |
 | Files | Browse/search all pak files (names+sizes index), preview text/XML/JSON/Lua or hex, structured XML tree edit, clone into mod / extract preserving inner path with overwrite confirm | Tested (core), Manual (page) |
 | Textures (Browser kind) | DDS list preset, split-set assembly from pak/loose parts, decoded preview with dimensions, Save as PNG, whole-set clone/extract | Tested (assembly), Manual (page) |
 | ADB | Browse/edit `.adb` animation databases from game Data paks, folders or single paks: search path/group/animation, edit root/group/fragment/layer/blend attributes, clone into mod; loose files save in place, pak entries Save as… a loose copy | Tested (parser/collect), Manual (page) |

@@ -679,6 +679,7 @@ impl App {
             materials: materials_token,
             adb: adb_token,
             audio: audio_token,
+            audio_game_dir: Some(std::path::PathBuf::from(&game_dir)),
             scripts: scripts_token.map(|token| {
                 (
                     token,

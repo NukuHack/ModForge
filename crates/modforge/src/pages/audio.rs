@@ -1,17 +1,19 @@
-//! Audio page: browse/play `.ogg`/`.wav` from the game Data
-//! paks, a mod folder, a folder, or a single pak/file, and
-//! clone/extract preserving the inner path. Same layout and
-//! loading rules as Files/ADB: picking a source loads
-//! nothing, the Load button (or Settings) does. Pak entries
-//! are indexed by name+size only; bytes read on play/clone.
+//! Audio page: browse/play `.ogg`/`.wav` (plus listed,
+//! not-playable `.bank` containers) from the game install
+//! (Data + Localization voiceover), a mod folder, a folder,
+//! or a single pak/file, and clone/extract preserving the
+//! inner path. Same layout and loading rules as Files/ADB:
+//! picking a source loads nothing, the Load button (or
+//! Settings) does. Pak entries are indexed by name+size
+//! only; bytes read on play/clone.
 
 use super::{
-    detail_column_ui, ensure_filtered, kind_count, kind_status_line, list_column_ui,
+    detail_column_ui, ensure_filtered_parallel, kind_count, kind_status_line, list_column_ui,
     list_selectable, list_width, mod_folder, muted_label, muted_small, pick_folder,
     truncated_label, vscroll_rows, App, BrowserKind, JobMsg, PageSource, PathBuf, PendingFileWrite,
     ACCENT, LOAD_NOTE, MUTED,
 };
-use modforge_core::audio::{collect_audio, read_audio, CollectedAudio};
+use modforge_core::audio::{collect_audio, collect_audio_game, read_audio, CollectedAudio};
 use modforge_core::pak::Collected as _;
 
 impl App {
@@ -53,7 +55,7 @@ impl App {
                 search_hint: "filter path",
                 search_width: 220.0,
                 search_id: "audio_search",
-                file_filter: ("Audio", &["pak", "ogg", "wav"]),
+                file_filter: ("Audio", &["pak", "ogg", "wav", "bank"]),
             },
             |app, ui| {
                 // Right of search, always allocated (disabled when
@@ -69,9 +71,9 @@ impl App {
         );
         if let Some(path) = open {
             let label = path.display().to_string();
-            self.load_audio_from(path, label);
+            self.load_audio_from(path, label, false);
         }
-        ensure_filtered(
+        ensure_filtered_parallel(
             &mut self.audio.filter_cache,
             &self.browser.kinds[BrowserKind::Audio].list.search,
             &self.audio.entries,
@@ -152,7 +154,22 @@ impl App {
                                 // (was formatted twice).
                                 let location = entry.location();
                                 let is_playing = playing.as_deref() == Some(location.as_str());
-                                if ui.button(if is_playing { "♪" } else { "▶" }).clicked() {
+                                // .bank rows list/clone but never
+                                // play: disabled button, explained
+                                // on hover, no decode attempt.
+                                let playable = entry.playable();
+                                if ui
+                                    .add_enabled(
+                                        playable,
+                                        egui::Button::new(if is_playing { "♪" } else { "▶" }),
+                                    )
+                                    .on_hover_text(if playable {
+                                        "Play"
+                                    } else {
+                                        "FMOD bank — not playable (UiSound events live inside); clone/extract works"
+                                    })
+                                    .clicked()
+                                {
                                     play = Some(idx);
                                 }
                                 if list_selectable(
@@ -254,7 +271,14 @@ impl App {
             ),
         );
         ui.add_space(8.0);
-        self.audio_player_bar(ui, &entry);
+        if entry.playable() {
+            self.audio_player_bar(ui, &entry);
+        } else {
+            muted_label(
+                ui,
+                "FMOD bank — not playable. UiSound events live inside banks like this; clone/extract copies it byte-exact.",
+            );
+        }
         ui.add_space(8.0);
         let mut action: Option<AudioAction> = None;
         ui.horizontal(|ui| {
@@ -268,7 +292,7 @@ impl App {
             self.audio.clone_mod = clone_mod;
             if ui
                 .add_enabled(clone_mod.is_some(), egui::Button::new("Clone into mod"))
-                .on_hover_text("Copy to <mod>/Data/<inner path>")
+                .on_hover_text(format!("Copy to <mod>/{}", entry.mod_clone_rel()))
                 .clicked()
             {
                 action = Some(AudioAction::Clone);
@@ -288,7 +312,7 @@ impl App {
         let file = modforge_core::files::IndexedFile::from_parts(
             entry.pak.clone(),
             entry.source.clone(),
-            entry.inner.clone(),
+            entry.pak_entry_inner().to_owned(),
             entry.size,
             entry.loose.clone(),
         );
@@ -511,11 +535,12 @@ impl App {
             .and_then(|i| self.audio.entries.get(i).cloned());
         match selected {
             Some(entry)
-                if !self
-                    .audio
-                    .playing
-                    .as_deref()
-                    .is_some_and(|l| entry.location_eq(l)) =>
+                if entry.playable()
+                    && !self
+                        .audio
+                        .playing
+                        .as_deref()
+                        .is_some_and(|l| entry.location_eq(l)) =>
             {
                 self.play_audio(&entry);
             }
@@ -581,16 +606,29 @@ impl App {
         duration
     }
 
-    /// Load audio for the selector source: base game Data, or
-    /// the selected mod's folder (loose + its paks).
+    /// Load audio for the selector source: base game
+    /// (Data + Localization voiceover), or the selected
+    /// mod's folder (loose + its paks, Localization included).
     pub fn load_audio_source(&mut self, source: &PageSource) {
         self.browser.kinds[BrowserKind::Audio].list.pending_source = Some(source.clone());
-        if let Some((path, label)) = self.resolve_load_source(source) {
-            self.load_audio_from(path, label);
+        if matches!(source, PageSource::BaseGame) {
+            let game_dir = self
+                .forge
+                .as_ref()
+                .map(|forge| forge.user_config.game_dir.clone())
+                .unwrap_or_default();
+            if game_dir.trim().is_empty() {
+                self.warn("No game directory configured (Settings).".to_owned());
+                return;
+            }
+            let label = format!("{game_dir}/Data + Localization");
+            self.load_audio_from(PathBuf::from(game_dir), label, true);
+        } else if let Some((path, label)) = self.resolve_load_source(source) {
+            self.load_audio_from(path, label, false);
         }
     }
 
-    pub fn load_audio_from(&mut self, path: PathBuf, label: String) {
+    pub fn load_audio_from(&mut self, path: PathBuf, label: String, game_root: bool) {
         let list = &mut self.browser.kinds[BrowserKind::Audio].list;
         super::take_pending_source(&mut list.pending_source, &mut list.pointed, false, true);
         // loaded_source is set when the result lands (payload
@@ -598,7 +636,11 @@ impl App {
         // page loaded-but-empty when spawn was busy-refused.
         let source = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
         crate::jobs::spawn_gated!(self, self.audio.load_gate, source, |token, tx| {
-            let (entries, skipped) = collect_audio(&path);
+            let (entries, skipped) = if game_root {
+                collect_audio_game(&path)
+            } else {
+                collect_audio(&path)
+            };
             let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
         });
     }
@@ -613,26 +655,18 @@ impl App {
         else {
             return;
         };
-        // Loose files collected from a mod folder carry a
-        // Data/ prefix; pak entries and game-Data loose files
-        // do not. Clone target is always <mod>/Data/<inner>.
-        let inner = entry
-            .inner
-            .strip_prefix("Data/")
-            .unwrap_or(&entry.inner)
-            .to_owned();
+        // Voiceover clones under <mod>/Localization/,
+        // everything else under <mod>/Data/ (core routing).
+        let rel = entry.mod_clone_rel();
         let Some(forge) = self.forge.as_ref() else {
             return;
         };
         let Some(m) = forge.mods.get(mod_index) else {
             return;
         };
-        let base = modforge_core::paths::existing_child_ci(
-            &mod_folder(&forge.user_config.game_dir, &m.id),
-            "Data",
-        );
-        let done = format!("Cloned {inner} into mod {}", m.id);
-        self.write_audio_preserving(base, inner, &entry, done);
+        let base = mod_folder(&forge.user_config.game_dir, &m.id);
+        let done = format!("Cloned {rel} into mod {}", m.id);
+        self.write_audio_preserving(base, rel, &entry, done);
     }
 
     fn extract_selected_audio(&mut self) {
@@ -645,13 +679,9 @@ impl App {
         let Some(dir) = pick_folder() else {
             return;
         };
-        let inner = entry
-            .inner
-            .strip_prefix("Data/")
-            .unwrap_or(&entry.inner)
-            .to_owned();
-        let done = format!("Extracted {inner} to {}", dir.display());
-        self.write_audio_preserving(dir, inner, &entry, done);
+        let rel = entry.extract_rel();
+        let done = format!("Extracted {rel} to {}", dir.display());
+        self.write_audio_preserving(dir, rel, &entry, done);
     }
 
     fn write_audio_preserving(
@@ -680,6 +710,11 @@ impl App {
     /// skip is mostly done by slicing at a page boundary, so
     /// only the remainder of one page is decoded-and-dropped.
     fn play_audio_at(&mut self, entry: &CollectedAudio, start: std::time::Duration, paused: bool) {
+        if !entry.playable() {
+            // .bank rows: explained in the detail pane, never
+            // a decode attempt or error toast.
+            return;
+        }
         if self.audio.stream.is_none() {
             match rodio::OutputStream::try_default() {
                 Ok((stream, handle)) => {

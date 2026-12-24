@@ -999,6 +999,7 @@ mod smoke_tests {
             pak: Some(PathBuf::from("English.pak")),
             loose: None,
             size: 2048,
+            localization: true,
         });
         app.select_kind_entry(BrowserKind::Audio, 0);
         app.audio.loaded_source = Some(PageSource::BaseGame);
@@ -1406,6 +1407,7 @@ mod smoke_tests {
             pak: Some(PathBuf::from("English.pak")),
             loose: None,
             size: 1,
+            localization: false,
         }
     }
 
