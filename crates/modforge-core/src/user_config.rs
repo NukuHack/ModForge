@@ -181,7 +181,7 @@ impl UserConfig {
             cfg.nexus_mods_dir = v;
         }
         if let Some(code) = get_str("language") {
-            cfg.language = Language::from_iso_code(&code).unwrap_or(Language::ENGLISH);
+            cfg.language = Language::from_any(&code).unwrap_or(Language::ENGLISH);
         }
         for (key, field) in cfg.bool_fields_mut() {
             if let Some(b) = obj.get(key).and_then(serde_json::Value::as_bool) {
@@ -303,12 +303,11 @@ impl UserConfig {
                 "nexusModsDir"
             }
             "language" => {
-                self.language = Language::from_iso_code(value.trim())
-                    .or_else(|| Language::from_display_name(value.trim()))
-                    .or_else(|| Language::from_name(value.trim()))
-                    .ok_or_else(|| SetSettingError::UnknownLanguage {
+                self.language = Language::from_any(value.trim()).ok_or_else(|| {
+                    SetSettingError::UnknownLanguage {
                         value: value.to_owned(),
-                    })?;
+                    }
+                })?;
                 "language"
             }
             _ => {

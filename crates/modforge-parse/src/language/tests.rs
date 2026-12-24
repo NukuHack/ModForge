@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn languages() {
-    assert_eq!(Language::valid().count(), 17);
+    assert_eq!(Language::valid().count(), 18);
     assert_eq!(
         Language::from_iso_code("ZH-cn").unwrap().name(),
         "Chinese (Simplified)"
@@ -23,4 +23,40 @@ fn languages() {
         "Chineset"
     );
     assert_eq!(Language::ENGLISH.pak_stem(), "English");
+}
+
+#[test]
+fn language_identity_is_case_insensitive() {
+    // english_xml.pak / ENGLISH.PAK / czech_xml.pak are the
+    // same language identity; display canonicalizes.
+    for name in ["english", "ENGLISH", "English", "en", "EN"] {
+        assert_eq!(Language::from_any(name), Some(Language::ENGLISH), "{name}");
+    }
+    assert_eq!(Language::from_name("english"), Some(Language::ENGLISH));
+    assert_eq!(
+        Language::from_name("chineses").unwrap().pak_stem(),
+        "Chineses"
+    );
+    assert_eq!(
+        Language::from_any("CHINESE_SIMPLIFIED").unwrap().pak_stem(),
+        "Chineses"
+    );
+    assert_eq!(
+        Language::from_any("chinese traditional")
+            .unwrap()
+            .pak_stem(),
+        "Chineset"
+    );
+    assert_eq!(
+        Language::from_display_name("magyar").unwrap().iso_code(),
+        "hu"
+    );
+    assert_eq!(Language::from_any("Čeština").unwrap().name(), "Czech");
+    assert_eq!(Language::from_any("klingon"), None);
+    // Mod-added Vietnamese, any casing/spelling.
+    for name in ["Vietnamese", "vietnamese", "VIETNAMESE", "vi", "Tiếng Việt"] {
+        let lang = Language::from_any(name).unwrap();
+        assert_eq!(lang.pak_stem(), "Vietnamese", "{name}");
+        assert_eq!(lang.display_name(), "Tiếng Việt", "{name}");
+    }
 }

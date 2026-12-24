@@ -2,7 +2,7 @@
 //! for both game paks and the bundled UI translations.
 
 use crate::language::Language;
-use crate::paths::loc_import;
+use crate::paths::child_dirs_ci;
 use crate::util::{escape_xml, write_xml};
 use crate::xml::parse;
 use indexmap::IndexMap;
@@ -18,10 +18,17 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
         return IndexMap::new();
     };
     let mut out = IndexMap::with_capacity(root.children.len());
-    for row in root.children.iter().filter(|r| r.tag == "Row") {
+    for row in root
+        .children
+        .iter()
+        .filter(|r| r.tag.eq_ignore_ascii_case("Row"))
+    {
         // First and third Cell, without collecting a Vec per row
         // (tens of thousands of rows per language).
-        let mut cells = row.children.iter().filter(|c| c.tag == "Cell");
+        let mut cells = row
+            .children
+            .iter()
+            .filter(|c| c.tag.eq_ignore_ascii_case("Cell"));
         let (Some(key_cell), Some(_), Some(value_cell)) =
             (cells.next(), cells.next(), cells.next())
         else {
@@ -44,7 +51,7 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
 /// must agree with the merge or it shows the wrong file.
 #[must_use]
 pub fn table_file_rank(name: &str) -> u8 {
-    let file = name.rsplit('/').next().unwrap_or(name);
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
     if file
         .get(..6)
         .is_some_and(|p| p.eq_ignore_ascii_case("text__"))
@@ -155,7 +162,7 @@ pub type TableEntriesParse =
 
 pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
     let root = crate::xml::parse_str_detailed(text)?;
-    if root.tag != "Table" {
+    if !root.tag.eq_ignore_ascii_case("Table") {
         return Err(crate::xml::XmlParseError::at_root(
             text,
             format!("expected root element <Table>, found <{}>", root.tag),
@@ -169,14 +176,17 @@ pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
         .collect();
     let mut entries: Vec<(String, String)> = Vec::with_capacity(root.children.len());
     for row in &root.children {
-        if row.tag != "Row" {
+        if !row.tag.eq_ignore_ascii_case("Row") {
             return Err(crate::xml::XmlParseError::at_root(
                 text,
                 format!("expected <Row> inside <Table>, found <{}>", row.tag),
             ));
         }
-        let cells: Vec<&crate::xml::XmlNode> =
-            row.children.iter().filter(|c| c.tag == "Cell").collect();
+        let cells: Vec<&crate::xml::XmlNode> = row
+            .children
+            .iter()
+            .filter(|c| c.tag.eq_ignore_ascii_case("Cell"))
+            .collect();
         if cells.len() != 3 || row.children.len() != 3 {
             return Err(crate::xml::XmlParseError::at_root(
                 text,
@@ -229,15 +239,111 @@ pub fn load_localizations_for(
         .collect()
 }
 
-/// One language's table from `<dir>/Localization/<Language>_xml.pak`.
+/// Language a `<identity>_xml[.pak]` name belongs to, any
+/// spelling: canonical stem, lowercase, or an alias
+/// (`chinese_simplified_xml.pak`, `Magyar_xml/`) — identity
+/// is the language, not the authored casing.
+fn lang_xml_identity(name: &str, pak: bool) -> Option<Language> {
+    let stem = if pak {
+        name.get(..name.len().checked_sub(4)?).filter(|_| {
+            name.get(name.len() - 4..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(".pak"))
+        })?
+    } else {
+        name
+    };
+    let base = stem.get(..stem.len().checked_sub(4)?).filter(|_| {
+        stem.get(stem.len() - 4..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case("_xml"))
+    })?;
+    Language::from_any(base)
+}
+
+/// Every `<Language>_xml.pak` under `dir`, any casing or
+/// alias spelling of folder or file name
+/// (`localization/english_xml.pak`,
+/// `Localization/ENGLISH_XML.PAK`,
+/// `chinese_simplified_xml.pak` — all valid input, the
+/// language identity is canonical regardless), canonical
+/// spelling first. Case-variant duplicates on a
+/// case-sensitive filesystem all load and merge; picking
+/// one spelling would silently drop the other's keys.
+#[must_use]
+pub fn loc_paks(dir: &Path, lang: Language) -> Vec<std::path::PathBuf> {
+    let want = format!("{}_xml.pak", lang.pak_stem());
+    let mut paks: Vec<std::path::PathBuf> = Vec::new();
+    for root in child_dirs_ci(dir, "Localization") {
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            paks.extend(rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
+                p.is_file()
+                    && p.file_name().is_some_and(|n| {
+                        lang_xml_identity(&n.to_string_lossy(), true) == Some(lang)
+                    })
+            }));
+        }
+    }
+    paks.sort_by(|a, b| {
+        let rank = |p: &std::path::PathBuf| {
+            usize::from(p.file_name().is_none_or(|n| n.to_string_lossy() != want))
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+    });
+    paks
+}
+
+/// Loose `<Language>_xml/` source folders under `dir`, any
+/// casing or alias spelling (the official-tool source
+/// shape validate already reads keys from).
+#[must_use]
+pub fn loc_loose_folders(dir: &Path, lang: Language) -> Vec<std::path::PathBuf> {
+    let mut folders: Vec<std::path::PathBuf> = Vec::new();
+    for root in child_dirs_ci(dir, "Localization") {
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            folders.extend(rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
+                p.is_dir()
+                    && p.file_name().is_some_and(|n| {
+                        lang_xml_identity(&n.to_string_lossy(), false) == Some(lang)
+                    })
+            }));
+        }
+    }
+    folders.sort();
+    folders
+}
+
+/// One language's table from `<dir>/Localization/`:
+/// `<Language>_xml.pak` entries plus loose
+/// `<Language>_xml/*.xml`, every casing merged (loose
+/// first — it is the editable source; canonical pak
+/// spelling before case variants). Keys dedupe by the
+/// usual table priority. `None` when nothing readable
+/// defines a key.
 #[must_use]
 pub fn load_one_language(game_dir: &str, lang: Language) -> Option<IndexMap<String, String>> {
-    let pak = loc_import(game_dir, lang);
-    let entries = crate::pak::read_entries(&pak).ok()?;
+    let dir = Path::new(game_dir);
+    let mut owned: Vec<(String, Vec<u8>)> = Vec::new();
+    for folder in loc_loose_folders(dir, lang) {
+        let mut files = Vec::new();
+        crate::pak::collect_files(&folder, &mut files);
+        files.sort();
+        for file in files {
+            if !crate::util::ends_with_ignore_case(&file.to_string_lossy(), ".xml") {
+                continue;
+            }
+            if let (Ok(rel), Ok(data)) = (file.strip_prefix(&folder), std::fs::read(&file)) {
+                owned.push((crate::util::slash_path(rel), data));
+            }
+        }
+    }
+    for pak in loc_paks(dir, lang) {
+        if let Ok(entries) = crate::pak::read_entries(&pak) {
+            owned.extend(entries.into_iter().map(|e| (e.name, e.data)));
+        }
+    }
     let map = merge_table_entries(
-        entries
+        owned
             .iter()
-            .map(|entry| (entry.name.as_str(), entry.data.as_slice())),
+            .map(|(name, data)| (name.as_str(), data.as_slice())),
     );
     (!map.is_empty()).then_some(map)
 }

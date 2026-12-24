@@ -39,7 +39,7 @@ fn typed_tables_consistent() {
     );
     assert_eq!(BUFF_PARAMS.len(), 378);
     assert_eq!(FIELD_INFO.len(), 56);
-    assert_eq!(LANGUAGES.len(), 18);
+    assert_eq!(LANGUAGES.len(), 19);
     assert_eq!(ITEM_CATEGORY_INSTANCEABLE.len(), 29);
     assert!(BUFF_PARAMS.iter().any(|p| p.key == "strenght"));
 }

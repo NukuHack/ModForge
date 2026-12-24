@@ -95,6 +95,7 @@ pub fn canonical_inner_path(inner: &str) -> String {
         ("data", "animations", "Animations"),
         ("data", "sounds", "Sounds"),
         ("data", "music", "Music"),
+        ("data", "localization", "Localization"),
         ("libs", "tables", "Tables"),
         ("libs", "ui", "UI"),
         ("libs", "flownodes", "FlowNodes"),
@@ -122,30 +123,47 @@ pub fn canonical_inner_path(inner: &str) -> String {
         } else {
             parts[i - 1].to_lowercase()
         };
-        let canonical = SEGMENTS
+        let canonical: Option<String> = SEGMENTS
             .iter()
             .find(|(p, lower, _)| *p == parent && part.eq_ignore_ascii_case(lower))
-            .map(|(_, _, canonical)| *canonical)
+            .map(|(_, _, canonical)| (*canonical).to_owned())
             .or_else(|| {
-                // Localization/<Language>/Dialog
+                // A localization folder under any parent
+                // (`Data/localization/…`, nested copies).
+                part.eq_ignore_ascii_case("localization")
+                    .then(|| "Localization".to_owned())
+            })
+            .or_else(|| {
+                // Localization/<Language>/Dialog and
+                // Localization/<Language>_xml/…: the language
+                // identity canonicalizes (`english_xml` ->
+                // `English_xml`) however it was authored.
                 (parent == "localization")
                     .then(|| {
-                        Language::valid().find(|l| {
-                            l.pak_stem().eq_ignore_ascii_case(part)
-                                || l.name().eq_ignore_ascii_case(part)
-                        })
+                        let (stem, suffix) = match part
+                            .get(part.len().saturating_sub(4)..)
+                            .filter(|tail| tail.eq_ignore_ascii_case("_xml"))
+                        {
+                            Some(_) => (&part[..part.len() - 4], "_xml"),
+                            None => (*part, ""),
+                        };
+                        Language::from_any(stem).map(|l| format!("{}{suffix}", l.pak_stem()))
                     })
                     .flatten()
-                    .map(|l| l.pak_stem())
             })
             .or_else(|| {
                 // Dialog directly under a language folder.
                 Language::valid()
-                    .any(|l| l.pak_stem().eq_ignore_ascii_case(&parent))
-                    .then_some("Dialog")
+                    .any(|l| {
+                        l.pak_stem().eq_ignore_ascii_case(&parent)
+                            || parent
+                                .strip_suffix("_xml")
+                                .is_some_and(|stem| l.pak_stem().eq_ignore_ascii_case(stem))
+                    })
+                    .then(|| "Dialog".to_owned())
                     .filter(|_| part.eq_ignore_ascii_case("dialog"))
             });
-        out.push(canonical.unwrap_or(part).to_owned());
+        out.push(canonical.unwrap_or_else(|| (*part).to_owned()));
     }
     out.join("/")
 }
@@ -175,12 +193,18 @@ pub fn canonical_pak_stem(stem: &str) -> Option<&'static str> {
         .map(|(_, canonical)| *canonical)
 }
 
-/// `<game>/Localization/<Language>_xml.pak`
+/// `<game>/Localization/<Language>_xml.pak`, resolved
+/// case-insensitively when a variant exists on disk
+/// (`localization/english_xml.pak` is valid input; the
+/// canonical spelling is only the not-yet-created
+/// fallback). Loading merges every variant — see
+/// `localization::loc_paks`; this is the single-path form.
 #[must_use]
 pub fn loc_import(game: &str, lang: Language) -> PathBuf {
-    PathBuf::from(game)
-        .join("Localization")
-        .join(format!("{}_xml.pak", lang.pak_stem()))
+    existing_child_ci(
+        &existing_child_ci(&PathBuf::from(game), "Localization"),
+        &format!("{}_xml.pak", lang.pak_stem()),
+    )
 }
 
 /// Export staging, Data-relative or pak-inner namespace:

@@ -33,7 +33,8 @@ impl Language {
     pub fn all() -> impl Iterator<Item = Language> {
         LANGUAGES.iter().map(Language)
     }
-    /// Game languages + Hungarian/Slovak extras, without the not-valid entry.
+    /// Game languages + Hungarian/Slovak/Vietnamese extras,
+    /// without the not-valid entry.
     pub fn valid() -> impl Iterator<Item = Language> {
         Self::all().skip(1)
     }
@@ -54,13 +55,48 @@ impl Language {
     pub const fn iso_code(&self) -> &'static str {
         self.0.iso_code
     }
+    /// By constant (`ENGLISH`), English name (`English`) or
+    /// pak stem (`Chineses`), case-insensitive: authored
+    /// spellings vary (`english_xml.pak` is valid input) and
+    /// identity must not depend on their casing. Display
+    /// always uses the canonical name.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Language> {
-        Self::all().find(|l| l.constant() == name || l.name() == name)
+        Self::all().find(|l| {
+            l.constant().eq_ignore_ascii_case(name)
+                || l.name().eq_ignore_ascii_case(name)
+                || l.pak_stem().eq_ignore_ascii_case(name)
+        })
     }
     #[must_use]
     pub fn from_display_name(name: &str) -> Option<Language> {
-        Self::all().find(|l| l.display_name() == name)
+        Self::all().find(|l| l.display_name().to_lowercase() == name.trim().to_lowercase())
+    }
+    /// Any identity spelling a file/folder/config may carry:
+    /// constant, English name, display name, pak stem or ISO
+    /// code, case-insensitive, with `_`/`-`/parentheses
+    /// treated as spaces (`CHINESE_SIMPLIFIED`,
+    /// `chinese traditional`, `Čeština`, `en`). Valid
+    /// languages only — the picker identity home, so
+    /// `english.pak`, `ENGLISH_XML.PAK` and `czech/` all
+    /// resolve to the one canonical [`Language`].
+    #[must_use]
+    pub fn from_any(name: &str) -> Option<Language> {
+        let want = normalize_identity(name);
+        if want.is_empty() {
+            return None;
+        }
+        Self::valid().find(|l| {
+            [
+                l.constant(),
+                l.name(),
+                l.display_name(),
+                l.pak_stem(),
+                l.iso_code(),
+            ]
+            .iter()
+            .any(|candidate| normalize_identity(candidate) == want)
+        })
     }
     #[must_use]
     pub fn from_iso_code(code: &str) -> Option<Language> {
@@ -76,6 +112,26 @@ impl Language {
             _ => self.name(),
         }
     }
+}
+
+/// Identity comparison form: lowercased, `_`/`-`/parens as
+/// spaces, runs collapsed (`Chinese (Simplified)` and
+/// `CHINESE_SIMPLIFIED` both become `chinese simplified`).
+fn normalize_identity(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.trim().chars() {
+        let ch = match ch {
+            '_' | '-' | '(' | ')' => ' ',
+            _ => ch,
+        };
+        for lower in ch.to_lowercase() {
+            if lower == ' ' && (out.is_empty() || out.ends_with(' ')) {
+                continue;
+            }
+            out.push(lower);
+        }
+    }
+    out.trim_end().to_owned()
 }
 
 impl Default for Language {

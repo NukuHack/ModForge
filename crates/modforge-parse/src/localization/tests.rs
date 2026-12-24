@@ -30,6 +30,62 @@ fn merge_dedupes_keys_preferring_text_style() {
 }
 
 #[test]
+fn table_tags_and_file_rank_are_case_insensitive() {
+    let xml = "<table><row><cell>k</cell><cell/><cell>v</cell></row></table>";
+    assert_eq!(parse_table(xml.as_bytes())["k"], "v");
+    let (entries, _) = parse_table_entries_detailed(xml).unwrap();
+    assert_eq!(entries, vec![("k".to_owned(), "v".to_owned())]);
+    assert_eq!(table_file_rank("TEXT__My_Mod.XML"), 0);
+    assert_eq!(table_file_rank(r"sub\ENGLISH_XML__My_Mod.XML"), 1);
+}
+
+#[test]
+fn load_one_language_merges_case_variant_paks_and_loose_folder() {
+    let dir = std::env::temp_dir().join(format!("modforge-loc-ci-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let table = |k: &str, v: &str| {
+        format!("<Table><Row><Cell>{k}</Cell><Cell/><Cell>{v}</Cell></Row></Table>").into_bytes()
+    };
+    // Lowercase folder + lowercase pak name is valid input.
+    let lower = dir.join("localization");
+    std::fs::create_dir_all(&lower).unwrap();
+    crate::pak::write_pak(
+        &lower.join("english_xml.pak"),
+        &[("text__m.xml".into(), table("from_lower", "lower"))],
+    )
+    .unwrap();
+    // Canonical folder beside it, upper-case pak: both load,
+    // neither silently dropped.
+    let upper = dir.join("Localization");
+    std::fs::create_dir_all(&upper).unwrap();
+    crate::pak::write_pak(
+        &upper.join("ENGLISH_XML.PAK"),
+        &[("text__m.xml".into(), table("from_upper", "upper"))],
+    )
+    .unwrap();
+    // Loose source folder (any casing) merges too.
+    let loose = upper.join("english_xml");
+    std::fs::create_dir_all(&loose).unwrap();
+    std::fs::write(loose.join("TEXT__m.XML"), table("from_loose", "loose")).unwrap();
+
+    // Alias spelling is the same language identity.
+    crate::pak::write_pak(
+        &lower.join("chinese_simplified_xml.pak"),
+        &[("text__m.xml".into(), table("from_alias", "alias"))],
+    )
+    .unwrap();
+    let chineses = Language::from_any("chineses").unwrap();
+    let map = load_one_language(&dir.to_string_lossy(), chineses).unwrap();
+    assert_eq!(map["from_alias"], "alias");
+
+    let map = load_one_language(&dir.to_string_lossy(), Language::ENGLISH).unwrap();
+    assert_eq!(map["from_lower"], "lower");
+    assert_eq!(map["from_upper"], "upper");
+    assert_eq!(map["from_loose"], "loose");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn substitution_is_single_pass() {
     // Raw key is its own template when untranslated.
     let ui = UiStrings::default();

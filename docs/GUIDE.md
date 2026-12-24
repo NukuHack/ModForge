@@ -482,13 +482,20 @@ of one enum, so invalid combinations don't exist in memory.
 Browse/search every localisation key per language and source, jump to
 editing. The detail pane has a collapsed **Related** section listing every
 row referencing the key (including `StringName` child elements in menu and
-tutorial tables); clicking one opens that item. 16 game languages, loaded
-on demand.
+tutorial tables); clicking one opens that item. Game languages plus
+Hungarian, Slovak and Vietnamese mod localizations, loaded on demand.
 
 *Technical:* keys come from the game's `<Language>_xml.pak` tables and each mod's
 own, deduped by key on load (`text__<modid>.xml` wins over the
 `<language>_xml__<modid>.xml` twin or a hand-named table); export writes
 the keys once as `text__<modid>.xml`, never as duplicated twin files.
+Language identity is case-insensitive everywhere it is read — folder,
+pak and file names (`localization/english_xml.pak`, `ENGLISH.PAK`,
+`TEXT__<modid>.XML` are valid input and mean the canonical language,
+shown capitalized in pickers/labels), loose `<Language>_xml/` source
+folders merge with the pak, and case-variant duplicates merge instead
+of one silently shadowing the other. Authored file names on disk are
+not renamed; only what ModForge writes takes canonical casing.
 
 #### Textures (Browser kind)
 The Files body preset to `dds,dds.*,tif,tiff` — main `.dds` files, their

@@ -24,4 +24,9 @@ pub static LANGUAGES: &[LanguageInfo] = &[
     LanguageInfo::new("UKRAINIAN", "Ukrainian", "Українська", "uk", 15),
     LanguageInfo::new("HUNGARIAN", "Hungarian", "Magyar", "hu", 16),
     LanguageInfo::new("SLOVAK", "Slovak", "Slovenčina", "sk", 17),
+    // Mod-added localization (Vietnamese_xml.pak ships in
+    // community translations), handled like every other
+    // language on load/save; no bundled UI translation, so
+    // the UI falls back to English for it.
+    LanguageInfo::new("VIETNAMESE", "Vietnamese", "Tiếng Việt", "vi", 18),
 ];
