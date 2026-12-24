@@ -162,6 +162,12 @@ fn collect_game_covers_data_and_localization_not_mods() {
     let (mod_entries, skipped) = collect_audio(&dir.join("Localization"));
     assert_eq!(skipped, 0);
     assert_eq!(mod_entries.len(), 2);
+    // Root is the Localization folder itself: loose voiceover
+    // is localization too, prefixed for clone routing.
+    assert!(mod_entries.iter().all(|e| e.localization));
+    assert!(mod_entries
+        .iter()
+        .any(|e| e.inner == "Localization/loose_line.ogg"));
     let (folder_entries, _) = collect_audio(&dir);
     let nested = folder_entries
         .iter()
@@ -205,6 +211,30 @@ fn language_derives_from_pak_and_path() {
     assert_eq!(
         row("Localization/German/Dialog/a.ogg", "", true).language(),
         Some(Language::from_name("German").unwrap())
+    );
+    // Mod-added Vietnamese voiceover pak, any casing.
+    assert_eq!(
+        row("Localization/dialog/a.ogg", "vietnamese.PAK", true)
+            .language()
+            .unwrap()
+            .pak_stem(),
+        "Vietnamese"
+    );
+    // Any authored casing resolves to the canonical language.
+    for source in ["ENGLISH.PaK", "english_XML.PAK", "English.pak"] {
+        assert_eq!(
+            row("Localization/dialog/a.ogg", source, true).language(),
+            Some(english),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        row(r"localization\CZECH\dialog\a.ogg", "", true).language(),
+        Some(czech)
+    );
+    assert_eq!(
+        row("LOCALIZATION/dialog/a.ogg", "english.pak", true).mod_clone_rel(),
+        "Localization/dialog/a.ogg"
     );
     // No marker, and non-localization rows never claim one.
     assert_eq!(

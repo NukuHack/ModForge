@@ -98,32 +98,36 @@ impl CollectedAudio {
         if !self.localization {
             return None;
         }
-        // Pak stem first: it is the game's own naming.
-        let stem = self
-            .source
-            .strip_suffix(".pak")
-            .or_else(|| self.source.strip_suffix(".PAK"))
-            .unwrap_or(&self.source);
+        // Pak stem first: it is the game's own naming, in
+        // whatever casing it was authored (`ENGLISH.PaK`,
+        // `czech_XML.PAK` are the canonical language).
+        let stem = strip_suffix_ci(&self.source, ".pak").unwrap_or(&self.source);
         let stem = strip_suffix_ci(stem, "_xml").unwrap_or(stem);
-        if let Some(lang) = language_named(stem) {
+        if let Some(lang) = Language::from_any(stem) {
             return Some(lang);
         }
         if let Some(rest) = strip_prefix_ci(&self.inner, "Localization/")
-            && let Some(seg) = rest.split('/').next()
-            && let Some(lang) = language_named(seg)
+            .or_else(|| strip_prefix_ci(&self.inner, r"Localization\"))
+            && let Some(seg) = rest.split(['/', '\\']).next()
+            && let Some(lang) = Language::from_any(seg)
         {
             return Some(lang);
         }
-        // Pak/loose path: segment after a Localization folder
-        // (Localization/English/voice.pak, loose dialog trees).
+        // Pak/loose path: first language-named segment after
+        // a Localization folder (Localization/English/…,
+        // Localization/english_xml.pak, loose dialog trees).
         let path = self.pak.as_deref().or(self.loose.as_deref())?;
         let mut after_localization = false;
         for component in path.components() {
             let name = component.as_os_str().to_string_lossy();
             if after_localization {
-                return language_named(&name);
+                let stem = strip_suffix_ci(&name, ".pak").unwrap_or(&name);
+                let stem = strip_suffix_ci(stem, "_xml").unwrap_or(stem);
+                if let Some(lang) = Language::from_any(stem) {
+                    return Some(lang);
+                }
             }
-            after_localization = name.eq_ignore_ascii_case("Localization");
+            after_localization |= name.eq_ignore_ascii_case("Localization");
         }
         None
     }
@@ -146,11 +150,15 @@ impl CollectedAudio {
     /// prefix is not doubled).
     #[must_use]
     pub fn mod_clone_rel(&self) -> String {
-        if self.localization
-            || strip_prefix_ci(&self.inner, "Localization/").is_some()
-            || strip_prefix_ci(&self.inner, "Data/").is_some()
-        {
-            self.inner.clone()
+        // Top folder canonicalizes on write (`LOCALIZATION/…`
+        // clones under `Localization/…`); the rest of the
+        // authored path is verbatim.
+        if let Some(rest) = strip_prefix_ci(&self.inner, "Localization/") {
+            format!("Localization/{rest}")
+        } else if self.localization {
+            format!("Localization/{}", self.inner)
+        } else if let Some(rest) = strip_prefix_ci(&self.inner, "Data/") {
+            format!("Data/{rest}")
         } else {
             format!("Data/{}", self.inner)
         }
@@ -162,9 +170,13 @@ impl CollectedAudio {
     /// bare inner paths stay bare.
     #[must_use]
     pub fn extract_rel(&self) -> String {
-        strip_prefix_ci(&self.inner, "Data/")
-            .unwrap_or(&self.inner)
-            .to_owned()
+        if let Some(rest) = strip_prefix_ci(&self.inner, "Localization/") {
+            format!("Localization/{rest}")
+        } else {
+            strip_prefix_ci(&self.inner, "Data/")
+                .unwrap_or(&self.inner)
+                .to_owned()
+        }
     }
 }
 
@@ -180,17 +192,6 @@ fn strip_suffix_ci<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
     (path.len() > suffix.len()
         && path.as_bytes()[path.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes()))
     .then(|| &path[..path.len() - suffix.len()])
-}
-
-/// Language a pak stem / path segment names, by pak stem
-/// (`Chineses`), English name (`English`), or ISO code
-/// (`en`), case-insensitive.
-fn language_named(name: &str) -> Option<Language> {
-    Language::valid().find(|lang| {
-        lang.pak_stem().eq_ignore_ascii_case(name)
-            || lang.name().eq_ignore_ascii_case(name)
-            || lang.iso_code().eq_ignore_ascii_case(name)
-    })
 }
 
 /// Which rows the Audio list shows by origin.
@@ -301,7 +302,28 @@ pub fn collect_audio(root: &Path) -> (Vec<CollectedAudio>, usize) {
         root,
         is_listed_audio,
         &|path, inner| {
-            let localization = strip_prefix_ci(&inner, "Localization/").is_some();
+            // Voiceover loose shapes, any casing: under
+            // <root>/Localization/ (inner carries the
+            // prefix), root is the Localization folder
+            // itself, or a single file opened from inside
+            // one. An ancestor folder merely named
+            // Localization higher up does not count.
+            let root_is_localization = root
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("Localization"));
+            let single_in_localization = root.is_file()
+                && path.ancestors().skip(1).take(2).any(|a| {
+                    a.file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("Localization"))
+                });
+            let localization = strip_prefix_ci(&inner, "Localization/").is_some()
+                || root_is_localization
+                || single_in_localization;
+            let inner = if localization && strip_prefix_ci(&inner, "Localization/").is_none() {
+                format!("Localization/{inner}")
+            } else {
+                inner
+            };
             std::fs::metadata(path).ok().map(|meta| CollectedAudio {
                 inner,
                 source: String::new(),
@@ -361,9 +383,13 @@ fn collect_audio_from_pak(root: &Path, pak: &Path, out: &mut Vec<CollectedAudio>
     let source = pak
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    // A pak under <root>/Localization/ is voiceover: rows
-    // get the Localization/ prefix so display and clone
-    // routing stay truthful (entry names inside stay bare).
+    // A pak under <root>/Localization/ (any casing), in a
+    // root that is the Localization folder, or opened
+    // directly from one is voiceover: rows get the
+    // Localization/ prefix so display and clone routing
+    // stay truthful (entry names inside stay bare). An
+    // ancestor merely named Localization higher up (an
+    // install under ~/Localization/KCD2) does not count.
     let localization = pak
         .strip_prefix(root)
         .ok()
@@ -374,21 +400,25 @@ fn collect_audio_from_pak(root: &Path, pak: &Path, out: &mut Vec<CollectedAudio>
                 .to_string_lossy()
                 .eq_ignore_ascii_case("Localization")
         })
-        // Single pak opened directly from a Localization
-        // folder (root is the pak itself): still voiceover,
-        // so its language derives and clones route right.
-        || pak.components().any(|component| {
-            component
-                .as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case("Localization")
-        });
+        || root
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("Localization"))
+        || (root == pak
+            && pak
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|n| n.eq_ignore_ascii_case("Localization")));
     let Ok(index) = crate::pak::entry_index(pak) else {
         return 1;
     };
     for (inner, size) in index {
         if is_listed_audio(&inner) {
-            let inner = if localization && strip_prefix_ci(&inner, "Localization/").is_none() {
+            // Prefix unconditionally: an authored
+            // `Localization/…` entry inside a voiceover pak
+            // keeps its full name under our prefix, so
+            // pak_entry_inner strips exactly one level and
+            // the read stays byte-exact.
+            let inner = if localization {
                 format!("Localization/{inner}")
             } else {
                 inner
