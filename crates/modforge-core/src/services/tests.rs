@@ -922,7 +922,15 @@ fn vietnamese_localization_loads_and_exports_like_any_language() {
         mod_dir.join("localization/Vietnamese_xml.pak").exists(),
         "canonical Vietnamese pak written"
     );
-    assert!(!mod_dir.join("localization/vietnamese_xml.pak").exists());
+    // Exactly one pak remains, under the canonical spelling
+    // (exists() cannot distinguish case on Windows/macOS).
+    let pak_names: Vec<String> = std::fs::read_dir(mod_dir.join("localization"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.to_ascii_lowercase().ends_with(".pak"))
+        .collect();
+    assert_eq!(pak_names, ["Vietnamese_xml.pak"]);
     let reloaded = load_mod(&mod_dir);
     assert_eq!(reloaded.localizations[&vietnamese]["xx_a"], "Xin chao!");
     let _ = std::fs::remove_dir_all(&dir);

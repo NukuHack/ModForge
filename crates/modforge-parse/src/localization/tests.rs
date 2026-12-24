@@ -55,8 +55,16 @@ fn load_one_language_merges_case_variant_paks_and_loose_folder() {
     )
     .unwrap();
     // Canonical folder beside it, upper-case pak: both load,
-    // neither silently dropped.
-    let upper = dir.join("Localization");
+    // neither silently dropped. On case-insensitive
+    // filesystems the two folders/paks are one file, so the
+    // upper variant gets its own root there and loads are
+    // asserted per root below.
+    let upper_root = if cfg!(any(windows, target_os = "macos")) {
+        dir.join("upper-root")
+    } else {
+        dir.clone()
+    };
+    let upper = upper_root.join("Localization");
     std::fs::create_dir_all(&upper).unwrap();
     crate::pak::write_pak(
         &upper.join("ENGLISH_XML.PAK"),
@@ -80,8 +88,15 @@ fn load_one_language_merges_case_variant_paks_and_loose_folder() {
 
     let map = load_one_language(&dir.to_string_lossy(), Language::ENGLISH).unwrap();
     assert_eq!(map["from_lower"], "lower");
-    assert_eq!(map["from_upper"], "upper");
-    assert_eq!(map["from_loose"], "loose");
+    if cfg!(any(windows, target_os = "macos")) {
+        let upper_map =
+            load_one_language(&upper_root.to_string_lossy(), Language::ENGLISH).unwrap();
+        assert_eq!(upper_map["from_upper"], "upper");
+        assert_eq!(upper_map["from_loose"], "loose");
+    } else {
+        assert_eq!(map["from_upper"], "upper");
+        assert_eq!(map["from_loose"], "loose");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
