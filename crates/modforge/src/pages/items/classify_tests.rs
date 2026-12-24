@@ -24,9 +24,15 @@ fn relations_classify_by_shape() {
         classify_attr_link("UiSound", "consume_cake", true),
         Some(AttrLink::Item("consume_cake".into()))
     );
+    // UiSound is an ItemUiSound id, never a localization key
+    // (ui_ prefix) or an audio file.
     assert_eq!(
-        classify_attr_link("UiSound", "consume_cake", false),
-        Some(AttrLink::Audio("consume_cake".into()))
+        classify_attr_link("UiSound", "ui_inv_item_weapon_shield", true),
+        Some(AttrLink::Item("ui_inv_item_weapon_shield".into()))
+    );
+    assert_eq!(
+        classify_attr_link("UiSound", "ui_inv_item_weapon_shield", false),
+        Some(AttrLink::Unresolved)
     );
     assert_eq!(
         classify_attr_link("BlacksmithRecipeId", "r_sword", true),

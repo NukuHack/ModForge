@@ -24,6 +24,16 @@ pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Opti
     // Allocation-free case checks: this runs per attribute on
     // every item click (detail-cache build); it used to
     // lowercase both name and value first.
+    // UiSound is an ItemUiSound table id (ui_inv_item_weapon_shield),
+    // not a localization key despite the ui_ prefix and not an
+    // audio file: the actual sound is an FMOD event in a bank.
+    if eq_ignore_case(name, "UiSound") {
+        return Some(if in_pool {
+            AttrLink::Item(v.to_owned())
+        } else {
+            AttrLink::Unresolved
+        });
+    }
     if matches!(name, "IconId" | "icon_id" | "Icon" | "icon") || ends_with_ignore_case(v, ".dds") {
         return Some(AttrLink::Texture(v.to_owned()));
     }
