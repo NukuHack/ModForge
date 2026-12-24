@@ -1125,10 +1125,27 @@ fn export_after_modid_rename_keeps_original_folder() {
         !game.join("Mods/zfast_forward").exists(),
         "rename created a fresh folder"
     );
+    // The old-identity pak folds into <modid>.pak (entries
+    // preserved) and the old name prunes — no shadowing pair.
+    assert!(
+        !mod_dir.join("Data/zfast_forward_r3.pak").exists(),
+        "old-stem pak survived the rename"
+    );
+    let renamed = read_entries(&mod_dir.join("Data/zfast_forward.pak")).unwrap();
+    let before_entries: Vec<(String, Vec<u8>)> = {
+        let tmp = dir.join("before.pak");
+        std::fs::write(&tmp, &data_before).unwrap();
+        read_entries(&tmp)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.name, e.data))
+            .collect()
+    };
+    let renamed_entries: Vec<(String, Vec<u8>)> =
+        renamed.into_iter().map(|e| (e.name, e.data)).collect();
     assert_eq!(
-        std::fs::read(mod_dir.join("Data/zfast_forward_r3.pak")).unwrap(),
-        data_before,
-        "Data pak lost/changed"
+        renamed_entries, before_entries,
+        "Data pak entries lost/changed"
     );
     assert_eq!(
         std::fs::read(mod_dir.join("Localization/English_xml.pak")).unwrap(),
@@ -2591,5 +2608,174 @@ fn size_guards_thresholds_and_checked_load() {
     m.allow_large_load = true;
     m.ensure_content_loaded_checked(IconLoading::All).unwrap();
     assert!(!m.is_metadata() && !m.carried.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// automatic_greetings -> auto_greeting (real artifact
+/// 2026-12-24): export-as regenerated the storm under the
+/// old suffix (never loads) and split the quest XMLs into
+/// a second, old-named Data pak. One pak, renamed outer
+/// storm file only (contexts + source path untouched),
+/// quests byte-identical.
+#[test]
+fn export_as_renames_storm_and_folds_old_stem_pak() {
+    let (dir, game) = game_fixture("export-as-storm-rename");
+    let config = dir.join("config");
+    let mod_dir = game.join("Mods/automatic_greetings");
+    std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<kcd_mod><info><name>Automatic Greetings</name><modid>auto_greeting</modid><version>1.0</version></info></kcd_mod>",
+    )
+    .unwrap();
+    let quests: Vec<(String, Vec<u8>)> = (0..5)
+        .map(|i| {
+            (
+                format!("Quests/Final/Barbora/open_world/reakce/quest_{i}/quest_{i}.xml"),
+                format!("<quest id=\"q{i}\"><objective/></quest>").into_bytes(),
+            )
+        })
+        .collect();
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (
+            "libs/Storm/storm__automatic_greetings.xml".into(),
+            br#"<?xml version="1.0"?><storm><tasks><task name="contexts" class="contexts"><source path="contexts\automatic_greetings.xml" /></task></tasks></storm>"#
+                .to_vec(),
+        ),
+        (
+            "libs/Storm/contexts/automatic_greetings.xml".into(),
+            br#"<?xml version="1.0"?><storm><rules><rule name="automatic_greetings_enable_human_chat"><selectors><isHuman /></selectors><operations><addContext name="crime_alwaysGreetPlayerWithChat" /></operations></rule></rules></storm>"#
+                .to_vec(),
+        ),
+    ];
+    entries.extend(quests.iter().cloned());
+    crate::pak::write_pak(&mod_dir.join("Data/automatic_greetings.pak"), &entries).unwrap();
+
+    // Validate warns on the original shape.
+    let report = crate::validate::validate_mod_folder(&mod_dir).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == crate::validate::FindingKind::StormSuffixMismatch),
+        "{:?}",
+        report.findings
+    );
+
+    let m = load_mod(&mod_dir);
+    let dest = dir.join("elsewhere/auto_greeting");
+    export_mod_as(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &dest,
+        ExportOptions::default(),
+    )
+    .unwrap();
+
+    let data_paks: Vec<PathBuf> = std::fs::read_dir(dest.join("Data"))
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "pak"))
+        .collect();
+    assert_eq!(data_paks, [dest.join("Data/auto_greeting.pak")]);
+    let exported = read_entries(&data_paks[0]).unwrap();
+    let by_name: std::collections::HashMap<String, Vec<u8>> = exported
+        .into_iter()
+        .map(|e| (e.name.to_lowercase(), e.data))
+        .collect();
+    let storm = String::from_utf8(by_name["libs/storm/storm__auto_greeting.xml"].clone()).unwrap();
+    // Source path still points at the unrenamed contexts file.
+    assert!(
+        storm.contains(r#"path="contexts\automatic_greetings.xml""#),
+        "{storm}"
+    );
+    let contexts =
+        String::from_utf8(by_name["libs/storm/contexts/automatic_greetings.xml"].clone()).unwrap();
+    // Rule names are identifiers: untouched.
+    assert!(
+        contexts.contains("automatic_greetings_enable_human_chat"),
+        "{contexts}"
+    );
+    assert!(
+        !by_name.contains_key("libs/storm/storm__automatic_greetings.xml"),
+        "{:?}",
+        by_name.keys().collect::<Vec<_>>()
+    );
+    for (name, data) in &quests {
+        assert_eq!(&by_name[&name.to_lowercase()], data, "{name}");
+    }
+    // Exported shape validates silent on storm suffix.
+    let report = crate::validate::validate_mod_folder(&dest).unwrap();
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.kind == crate::validate::FindingKind::StormSuffixMismatch),
+        "{:?}",
+        report.findings
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In-place export after a modid rename folds the old pak
+/// into `<modid>.pak` and prunes the old one, instead of
+/// leaving a shadowing pair.
+#[test]
+fn export_in_place_rename_prunes_old_stem_pak() {
+    let (dir, game) = game_fixture("export-rename-prune");
+    let config = dir.join("config");
+    let mod_dir = game.join("Mods/automatic_greetings");
+    std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<kcd_mod><info><name>Automatic Greetings</name><modid>auto_greeting</modid><version>1.0</version></info></kcd_mod>",
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &mod_dir.join("Data/automatic_greetings.pak"),
+        &[
+            (
+                "libs/Storm/storm__automatic_greetings.xml".into(),
+                br#"<storm><tasks><task name="contexts" class="contexts"><source path="contexts\automatic_greetings.xml" /></task></tasks></storm>"#
+                    .to_vec(),
+            ),
+            (
+                "libs/Storm/contexts/automatic_greetings.xml".into(),
+                br#"<storm><rules><rule name="r"><selectors/><operations/></rule></rules></storm>"#
+                    .to_vec(),
+            ),
+            (
+                "Quests/q.xml".into(),
+                b"<quest id=\"q\"/>".to_vec(),
+            ),
+            // Genuinely foreign stem in the same folder stays.
+        ],
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &mod_dir.join("Data/data.pak"),
+        &[("Scripts/loose.lua".into(), b"print(1)".to_vec())],
+    )
+    .unwrap();
+    let m = load_mod(&mod_dir);
+    let plan = export_plan(&m, game.to_str().unwrap(), &config);
+    assert!(
+        plan.prunes
+            .contains(&mod_dir.join("Data/automatic_greetings.pak")),
+        "plan prunes: {:?}",
+        plan.prunes
+    );
+    export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(!mod_dir.join("Data/automatic_greetings.pak").exists());
+    let exported = read_entries(&mod_dir.join("Data/auto_greeting.pak")).unwrap();
+    let names: Vec<String> = exported.iter().map(|e| e.name.to_lowercase()).collect();
+    assert!(
+        names.contains(&"libs/storm/storm__auto_greeting.xml".to_owned()),
+        "{names:?}"
+    );
+    assert!(names.contains(&"quests/q.xml".to_owned()), "{names:?}");
+    // Foreign data.pak preserved.
+    assert!(mod_dir.join("Data/data.pak").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

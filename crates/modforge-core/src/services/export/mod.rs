@@ -18,9 +18,49 @@ use std::path::{Path, PathBuf};
 
 use super::icons::write_mod_icons;
 use super::items::{
-    dup_pak_stem, export_stem, read_items_from_xml, sanitize_stem, table_output_file,
-    write_mod_items,
+    dup_pak_stem, export_stem, read_items_from_xml, sanitize_stem, storm_rename_olds,
+    table_output_file, write_mod_items,
 };
+
+/// Pak stems that are this mod's old identity, renamed away
+/// on export: the source folder name and old
+/// `storm__<old>` suffixes, when they differ from the
+/// current modid. A carried Data pak under one of these
+/// stems is the mod's own pak from before the rename
+/// (automatic_greetings folder + storm suffix, modid
+/// auto_greeting), so its unrepresented entries land in
+/// `<modid>.pak` with the staged entries instead of
+/// surviving as a second, old-named pak. Genuinely foreign
+/// stems (`data.pak`, dup paks, other mods' stems in a
+/// merge, vanilla stems) are preserved exactly.
+fn renamed_stems(mod_data: &ModData) -> Vec<String> {
+    let mut stems: Vec<String> = Vec::new();
+    let mut add = |stem: &str| {
+        if !stem.is_empty()
+            && !stem.eq_ignore_ascii_case(&mod_data.id)
+            && !stem.eq_ignore_ascii_case("data")
+            && crate::paths::canonical_pak_stem(stem).is_none()
+            && !stems.iter().any(|s| s.eq_ignore_ascii_case(stem))
+        {
+            stems.push(stem.to_owned());
+        }
+    };
+    // Only a real loaded-from folder counts: the fallback
+    // destination folder name is the user's chosen export-as
+    // name, not an old identity.
+    if let Some(name) = mod_data
+        .source_folder
+        .as_ref()
+        .and_then(|folder| folder.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+    {
+        add(&name);
+    }
+    for old in storm_rename_olds(mod_data.items.iter(), &mod_data.id) {
+        add(&old);
+    }
+    stems
+}
 
 // ── Export ────────────────────────────────────────────────────────────────
 
@@ -928,6 +968,15 @@ pub(super) struct ExportSources {
     /// staged/loose/carried Data entry lands in
     /// `Data/<modid>.pak`, other Data paks prune.
     pub single_data_pak: bool,
+    /// Old-identity pak stems renamed into `<modid>.pak`
+    /// (see [`renamed_stems`]).
+    pub renamed_stems: Vec<String>,
+    /// Destination Data paks under a renamed-away stem:
+    /// their entries land in `<modid>.pak`, then the old
+    /// pak prunes (in-place rename leaves one pak, not a
+    /// shadowing pair). Unreadable ones are excluded —
+    /// left untouched with a warning instead.
+    pub renamed_away_paks: Vec<PathBuf>,
     /// Starting-inventory names from the sidecar (read once).
     pub starting_inventory: Vec<String>,
 }
@@ -1288,7 +1337,10 @@ pub(super) fn export_sources(
             claimed.insert(crate::util::slash_path(rel).to_lowercase());
         }
     }
+    let renamed = renamed_stems(mod_data);
+    let is_renamed = |stem: &str| renamed.iter().any(|s| s.eq_ignore_ascii_case(stem));
     let mut carried: Vec<CarriedPak> = Vec::new();
+    let mut renamed_away_paks: Vec<PathBuf> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     for (root, is_source) in [(&folder, false), (&source, true)] {
         if is_source && dest_is_source {
@@ -1304,8 +1356,32 @@ pub(super) fn export_sources(
                         .file_stem()
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let key = format!("{}/{}.pak", rel_dir.to_lowercase(), stem.to_lowercase());
+                    // Old-identity stem: this pak is the
+                    // mod's own from before the rename; its
+                    // entries land in `<modid>.pak`.
+                    let renamed_away = kind == CarriedKind::Data && is_renamed(&stem);
+                    let effective_stem = if renamed_away {
+                        sanitize_stem(&mod_data.id)
+                    } else {
+                        stem.clone()
+                    };
+                    let key = format!(
+                        "{}/{}.pak",
+                        rel_dir.to_lowercase(),
+                        effective_stem.to_lowercase()
+                    );
                     if claimed.contains(&key) {
+                        // Staged phase writes `<modid>.pak`
+                        // and carries this pak's entries
+                        // (create_mod_paks); the destination
+                        // copy then prunes.
+                        if renamed_away
+                            && !is_source
+                            && crate::pak::entry_index(&pak).is_ok()
+                            && !renamed_away_paks.iter().any(|p| same_path(p, &pak))
+                        {
+                            renamed_away_paks.push(pak);
+                        }
                         continue;
                     }
                     if !is_source && crate::pak::entry_index(&pak).is_err() {
@@ -1319,10 +1395,16 @@ pub(super) fn export_sources(
                         warnings.push(format!("unreadable pak left untouched: {}", pak.display()));
                         continue;
                     }
+                    if renamed_away
+                        && !is_source
+                        && !renamed_away_paks.iter().any(|p| same_path(p, &pak))
+                    {
+                        renamed_away_paks.push(pak.clone());
+                    }
                     let merge_into_existing = carried.iter_mut().find(|c| {
                         c.kind == kind
                             && ((single_data_pak && kind == CarriedKind::Data)
-                                || c.stem.eq_ignore_ascii_case(&stem))
+                                || c.stem.eq_ignore_ascii_case(&effective_stem))
                     });
                     if let Some(existing) = merge_into_existing {
                         if !existing.sources.iter().any(|s| same_path(&s.pak, &pak)) {
@@ -1330,7 +1412,10 @@ pub(super) fn export_sources(
                                 pak,
                                 stem: stem.clone(),
                             });
-                            if is_source && !(single_data_pak && kind == CarriedKind::Data) {
+                            if is_source
+                                && !renamed_away
+                                && !(single_data_pak && kind == CarriedKind::Data)
+                            {
                                 // Source spelling wins for
                                 // the generated pak name
                                 // (canonical vanilla stems
@@ -1342,12 +1427,13 @@ pub(super) fn export_sources(
                             }
                         }
                     } else if pak_has_unrepresented(mod_data, kind, &stem, &pak, !is_source) {
-                        let dest_stem = if single_data_pak && kind == CarriedKind::Data {
-                            sanitize_stem(&mod_data.id)
-                        } else {
-                            crate::paths::canonical_pak_stem(&stem)
-                                .map_or_else(|| stem.clone(), str::to_owned)
-                        };
+                        let dest_stem =
+                            if (single_data_pak && kind == CarriedKind::Data) || renamed_away {
+                                sanitize_stem(&mod_data.id)
+                            } else {
+                                crate::paths::canonical_pak_stem(&stem)
+                                    .map_or_else(|| stem.clone(), str::to_owned)
+                            };
                         carried.push(CarriedPak {
                             dest: folder.join(rel_dir).join(format!("{dest_stem}.pak")),
                             sources: vec![CarriedSource { pak, stem }],
@@ -1374,7 +1460,7 @@ pub(super) fn export_sources(
         let (kind, rel_dir, dest_stem) = match entry.top() {
             "Data" => {
                 let origin_stem = entry.origin_stem().unwrap_or("data");
-                let dest_stem = if single_data_pak {
+                let dest_stem = if single_data_pak || is_renamed(origin_stem) {
                     sanitize_stem(&mod_data.id)
                 } else {
                     crate::paths::canonical_pak_stem(origin_stem)
@@ -1444,6 +1530,8 @@ pub(super) fn export_sources(
         source_folder: source,
         starting_inventory,
         single_data_pak,
+        renamed_stems: renamed,
+        renamed_away_paks,
     }
 }
 
@@ -1524,6 +1612,13 @@ pub fn export_plan_with_options(
             }
         }
         prunes.sort();
+    }
+    // Renamed-away destination paks prune once their
+    // entries land in `<modid>.pak`.
+    for pak in &sources.renamed_away_paks {
+        if !prunes.iter().any(|p| same_path(p, pak)) {
+            prunes.push(pak.clone());
+        }
     }
     writes.sort();
     writes.dedup();
@@ -1652,6 +1747,14 @@ pub fn export_mod_with_options(
         pack_voiceovers(mod_data, game_dir, &sources.voiceovers, exported)?;
         pack_loose_data(mod_data, game_dir, &sources, exported)?;
         pack_carried_paks(mod_data, &sources, exported)?;
+        // Renamed-away destination paks: entries landed in
+        // `<modid>.pak` above; the old pak must not stay
+        // and shadow it.
+        for pak in &sources.renamed_away_paks {
+            if pak.is_file() && !exported.iter().any(|p| same_path(p, pak)) {
+                std::fs::remove_file(pak)?;
+            }
+        }
         if sources.single_data_pak {
             prune_single_data_paks(mod_data, game_dir, warnings)?;
         }
@@ -2189,13 +2292,33 @@ fn create_mod_paks(
         let stem = os_string(stage_dir.file_name());
         let dest = mod_data.data_dir_in(game_dir).join(format!("{stem}.pak"));
         let origins = represented_origins(mod_data, &stem);
-        let source_paks = source_paks_for(mod_data, game_dir, "Data", &stem);
+        let mut source_paks = source_paks_for(mod_data, game_dir, "Data", &stem);
+        // Renamed-away old-identity paks fold into
+        // `<modid>.pak`: carry their unrepresented entries
+        // here (source and destination copies alike), the
+        // destination old pak prunes afterwards.
+        let mut memory = memory_entries(mod_data, "Data", Some(&stem));
+        if stem.eq_ignore_ascii_case(&sanitize_stem(&mod_data.id)) {
+            for old in &sources.renamed_stems {
+                for pak in source_paks_for(mod_data, game_dir, "Data", old) {
+                    if !source_paks.iter().any(|p| same_path(p, &pak)) {
+                        source_paks.push(pak);
+                    }
+                }
+                memory.extend(memory_entries(mod_data, "Data", Some(old)));
+            }
+            for pak in &sources.renamed_away_paks {
+                if !source_paks.iter().any(|p| same_path(p, pak)) {
+                    source_paks.push(pak.clone());
+                }
+            }
+        }
         let dest = write_pak_carrying(
             &dest,
             entries,
             &|name, data| represented_data_entry(name, data, &origins, &stem),
             &source_paks,
-            &memory_entries(mod_data, "Data", Some(&stem)),
+            &memory,
         )?;
         exported.push(dest);
     }
