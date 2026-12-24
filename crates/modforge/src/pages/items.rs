@@ -37,8 +37,16 @@ pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Opti
     if matches!(name, "IconId" | "icon_id" | "Icon" | "icon") || ends_with_ignore_case(v, ".dds") {
         return Some(AttrLink::Texture(v.to_owned()));
     }
+    // Localization keys: UIName-style attrs, ui_* values on
+    // ui-named attrs, and *_ui_name/_ui_desc/_ui_lore_desc
+    // attrs (perk_ui_name = perk_onslaught_name — the value
+    // carries no ui_ prefix, the attribute name is the tell).
     if matches!(name, "UIName" | "UIDesc" | "UIInfo")
         || (v.starts_with("ui_") && contains_ignore_case(name, "ui"))
+        || (contains_ignore_case(name, "_ui_")
+            && (ends_with_ignore_case(name, "_name")
+                || ends_with_ignore_case(name, "_desc")
+                || ends_with_ignore_case(name, "_info")))
     {
         return Some(AttrLink::Localization(v.to_owned()));
     }

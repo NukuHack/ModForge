@@ -16,6 +16,18 @@ fn relations_classify_by_shape() {
         classify_attr_link("UIInfo", "in_boarRump", false),
         Some(AttrLink::Localization("in_boarRump".into()))
     );
+    // Perk localization attrs: value has no ui_ prefix.
+    for (attr, value) in [
+        ("perk_ui_name", "perk_onslaught_name"),
+        ("perk_ui_desc", "perk_onslaught_desc"),
+        ("perk_ui_lore_desc", "perk_onslaught_lore_desc"),
+    ] {
+        assert_eq!(
+            classify_attr_link(attr, value, false),
+            Some(AttrLink::Localization(value.into())),
+            "{attr}"
+        );
+    }
     assert_eq!(
         classify_attr_link("Model", "manmade/x/skinned_deer_piece_c.cgf", false),
         Some(AttrLink::File("manmade/x/skinned_deer_piece_c.cgf".into()))
