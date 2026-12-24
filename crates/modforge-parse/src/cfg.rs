@@ -17,8 +17,38 @@ const HEADER: &str =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommentMarker {
     Semicolon,
+    /// `//`: parsed as a comment, but NOT valid CryEngine cfg
+    /// syntax — the game logs "invalid configuration line"
+    /// and ignores it (verified in nukuhack's game log,
+    /// 2026-12-24). Warned about and rewritten as `;` on save.
     Slashes,
+    /// `#`: same story as `//` (old mods used it anyway).
+    Hash,
+    /// `--`: validity in the game is unverified; kept as
+    /// written rather than rewritten on a guess.
     Dashes,
+}
+
+impl CommentMarker {
+    /// Markers the game rejects: parsed forgivingly, warned
+    /// about once per kind per file, rewritten as `;` on save.
+    const fn is_invalid(self) -> bool {
+        matches!(self, CommentMarker::Slashes | CommentMarker::Hash)
+    }
+    const fn label(self) -> &'static str {
+        match self {
+            CommentMarker::Semicolon => ";",
+            CommentMarker::Slashes => "//",
+            CommentMarker::Hash => "#",
+            CommentMarker::Dashes => "--",
+        }
+    }
+    const fn len(self) -> usize {
+        match self {
+            CommentMarker::Semicolon | CommentMarker::Hash => 1,
+            CommentMarker::Slashes | CommentMarker::Dashes => 2,
+        }
+    }
 }
 
 /// Split `value ; comment` / `value // comment` / `value -- comment` into
@@ -38,6 +68,17 @@ fn split_comment(
     s: &str,
     leading_marker_is_comment: bool,
 ) -> (&str, Option<(&str, CommentMarker)>) {
+    let (value, comment) = split_comment_at(s, leading_marker_is_comment);
+    (value, comment.map(|(_, text, marker)| (text, marker)))
+}
+
+/// [`split_comment`] plus the marker's byte offset in `s`,
+/// for surgical marker rewriting that keeps the rest of the
+/// line (spacing, value, comment text) byte-for-byte.
+fn split_comment_at(
+    s: &str,
+    leading_marker_is_comment: bool,
+) -> (&str, Option<(usize, &str, CommentMarker)>) {
     let bytes = s.as_bytes();
     // First non-whitespace byte: a `--`/`//` there starts the
     // value when the caller says a leading marker is content.
@@ -67,7 +108,13 @@ fn split_comment(
                 }
             }
             b';' if quote.is_none() => {
-                return (&s[..i], Some((&s[i + 1..], CommentMarker::Semicolon)));
+                return (&s[..i], Some((i, &s[i + 1..], CommentMarker::Semicolon)));
+            }
+            b'#' if quote.is_none()
+                && ((i == value_start && leading_marker_is_comment)
+                    || (i > value_start && matches!(bytes[i - 1], b' ' | b'\t' | b'\r'))) =>
+            {
+                return (&s[..i], Some((i, &s[i + 1..], CommentMarker::Hash)));
             }
             b'/' | b'-'
                 if quote.is_none()
@@ -80,7 +127,7 @@ fn split_comment(
                 } else {
                     CommentMarker::Dashes
                 };
-                return (&s[..i], Some((&s[i + 2..], marker)));
+                return (&s[..i], Some((i, &s[i + 2..], marker)));
             }
             _ => {}
         }
@@ -89,51 +136,170 @@ fn split_comment(
     (s, None)
 }
 
-/// Inline comment of a typed line (setting or bind), scanned from
-/// where its value/command starts so a leading `--flag` value is
-/// not mistaken for the comment (`key = --flag ; note`).
-fn comment_text(line: &str) -> Option<String> {
-    let s = line.trim();
-    let (rest, leading) = if let Some(after_bind) = s
+/// Where a line's value/command starts (byte offset in the
+/// trimmed line) and whether a marker leading it is a
+/// comment: after `=` / the bound key it is value content
+/// (`key = --flag`), in the space form it is a comment
+/// (`key -- note`). One home for that position rule, shared
+/// by comment extraction, marker rewriting and warnings.
+fn value_position(s: &str) -> (usize, bool) {
+    if let Some(after_bind) = s
         .strip_prefix("bind")
         .filter(|r| r.starts_with(char::is_whitespace))
     {
         // Skip the bound key: the command is the value position.
-        let after_key = after_bind
-            .trim_start()
+        let after_key = after_bind.trim_start();
+        let command = after_key
             .split_once(char::is_whitespace)
             .map_or("", |(_, command)| command);
-        (after_key, false)
-    } else if let Some((_, value)) = s.split_once('=') {
-        (value, false)
+        (s.len() - command.len(), false)
+    } else if let Some((key, _)) = s.split_once('=') {
+        (key.len() + 1, false)
     } else if let Some((_, value)) = s.split_once(char::is_whitespace) {
         // Space form `key value -- note`.
-        (value.trim(), true)
+        (s.len() - value.trim_start().len(), true)
     } else {
-        (s, true)
-    };
-    split_comment(rest, leading).1.and_then(|(c, marker)| {
-        let c = c.trim();
-        match (c.is_empty(), marker) {
-            (true, _) => None,
-            (_, CommentMarker::Slashes) => Some(format!("// {c}")),
-            (_, CommentMarker::Dashes) => Some(format!("-- {c}")),
-            // `;--` alone is an empty comment: normalizing it
-            // to `-- ` would re-parse as an empty dashes
-            // comment and vanish on the next render.
-            (_, CommentMarker::Semicolon) if c == "--" || c == "//" => None,
-            // `;--note` renders as `--note`, which re-parses as
-            // a dashes comment (`-- note`); normalize now so
-            // rendering is a fixpoint.
-            (_, CommentMarker::Semicolon) if c.starts_with("--") => {
-                Some(format!("-- {}", c[2..].trim()))
-            }
-            (_, CommentMarker::Semicolon) if c.starts_with("//") => {
-                Some(format!("// {}", c[2..].trim()))
-            }
-            (_, CommentMarker::Semicolon) => Some(c.to_owned()),
+        (0, true)
+    }
+}
+
+/// The inline comment marker of one line (full-line comments
+/// included), as (byte offset in the trimmed line, marker).
+/// `None` for no comment, and for markers that are value
+/// content or inside quotes / after a `;`.
+fn line_comment_marker(s: &str) -> Option<(usize, CommentMarker)> {
+    // Offset is in `s` itself: indent and a BOM on the
+    // first line ride along for surgical rewriting.
+    let trimmed = s.trim().trim_start_matches('\u{feff}');
+    let base = s.len() - s.trim_start().len()
+        + (s.trim_start().len() - s.trim_start().trim_start_matches('\u{feff}').len());
+    for (prefix, marker) in [
+        ("//", CommentMarker::Slashes),
+        ("#", CommentMarker::Hash),
+        (";", CommentMarker::Semicolon),
+        ("--", CommentMarker::Dashes),
+    ] {
+        if trimmed.starts_with(prefix) {
+            return Some((base, marker));
         }
-    })
+    }
+    let (offset, leading) = value_position(trimmed);
+    split_comment_at(&trimmed[offset..], leading)
+        .1
+        .map(|(at, _, marker)| (base + offset + at, marker))
+}
+
+/// Inline comment of a typed line (setting or bind), scanned from
+/// where its value/command starts so a leading `--flag` value is
+/// not mistaken for the comment (`key = --flag ; note`).
+/// `//`/`#` comments lose their marker here: rendering writes
+/// them back as `;` comments (the only kind the game accepts).
+fn comment_text(line: &str) -> Option<String> {
+    let s = line.trim();
+    let (offset, leading) = value_position(s);
+    split_comment(&s[offset..], leading)
+        .1
+        .and_then(|(c, marker)| {
+            let c = c.trim();
+            match (c.is_empty(), marker) {
+                (true, _) => None,
+                (_, CommentMarker::Dashes) => Some(format!("-- {c}")),
+                // `;--` alone is an empty comment: normalizing it
+                // to `-- ` would re-parse as an empty dashes
+                // comment and vanish on the next render.
+                (_, CommentMarker::Semicolon) if c == "--" => None,
+                // `;--note` would render as `--note`, which
+                // re-parses as a dashes comment (`-- note`);
+                // normalize now so rendering is a fixpoint.
+                // (`;//note` / `;#note` render back behind the
+                // `;`, so their text survives verbatim.)
+                (_, CommentMarker::Semicolon) if c.starts_with("--") => {
+                    Some(format!("-- {}", c[2..].trim()))
+                }
+                // `;` text verbatim; `//`/`#` lose their
+                // invalid marker and render behind `;`.
+                (_, _) => Some(c.to_owned()),
+            }
+        })
+}
+
+/// Invalid comment markers (`//`, `#`) used in `text`, in
+/// first-use order, block comments excluded. The game logs
+/// each such line as an invalid configuration line and
+/// ignores it — undefined behaviour ModForge parses
+/// forgivingly and rewrites as `;` on save.
+fn invalid_comment_markers(text: &str) -> Vec<CommentMarker> {
+    let mut found: Vec<CommentMarker> = Vec::new();
+    let mut in_block = false;
+    for line in text.lines() {
+        if block_comment_step(line, &mut in_block) {
+            continue;
+        }
+        if let Some((_, marker)) = line_comment_marker(line)
+            && marker.is_invalid()
+            && !found.contains(&marker)
+        {
+            found.push(marker);
+        }
+    }
+    found
+}
+
+/// One warning per invalid comment kind in `text` (never per
+/// line), for mod load warnings, the config editor and
+/// `--validate`. Empty when every comment is a valid `;`
+/// (or the unverified `--`, kept as written).
+#[must_use]
+pub fn invalid_comment_warnings(text: &str) -> Vec<String> {
+    invalid_comment_markers(text)
+        .into_iter()
+        .map(|marker| {
+            format!(
+                "'{}' comments are not valid CryEngine cfg syntax (undefined behaviour — \
+                 the game logs an error and ignores the line); ModForge parses them and \
+                 rewrites them as ';' on save",
+                marker.label()
+            )
+        })
+        .collect()
+}
+
+/// Rewrite every invalid comment marker in `text` to `;`,
+/// surgically: spacing, values, comment text, BOM and line
+/// endings survive byte-for-byte, block comments are left
+/// alone. A text with only valid comments comes back
+/// identical, so unedited saves stay byte-exact.
+#[must_use]
+pub fn rewrite_invalid_comment_markers(text: &str) -> String {
+    if invalid_comment_markers(text).is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut in_block = false;
+    for chunk in text.split_inclusive('\n') {
+        let (line, ending) = match chunk.strip_suffix('\n') {
+            Some(line) => (line, "\n"),
+            None => (chunk, ""),
+        };
+        let (line, cr) = match line.strip_suffix('\r') {
+            Some(line) => (line, "\r"),
+            None => (line, ""),
+        };
+        if block_comment_step(line, &mut in_block) {
+            out.push_str(line);
+        } else if let Some((at, marker)) = line_comment_marker(line)
+            && marker.is_invalid()
+        {
+            out.push_str(&line[..at]);
+            out.push(';');
+            out.push_str(&line[at + marker.len()..]);
+        } else {
+            out.push_str(line);
+        }
+        out.push_str(cr);
+        out.push_str(ending);
+    }
+    out
 }
 
 fn is_comment_line(s: &str) -> bool {
@@ -476,6 +642,14 @@ pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> Result<()> 
                     .is_some_and(|w| *w == v.as_str())
             });
         if same {
+            // Settings already match, but invalid `//`/`#`
+            // comment markers still auto-convert to `;`
+            // (surgically — everything else byte-for-byte).
+            // A cfg with only valid comments is untouched.
+            let rewritten = rewrite_invalid_comment_markers(text);
+            if rewritten != *text {
+                return crate::util::write_atomic(&path, rewritten.as_bytes());
+            }
             return Ok(());
         }
     }
@@ -560,7 +734,10 @@ impl CfgLine {
             }
         };
         match comment {
-            Some(c) if c.starts_with("//") || c.starts_with("--") => {
+            // Only a dashes comment renders bare; `//`/`#`
+            // comment text (from `;// note`) stays behind
+            // the valid `;` marker.
+            Some(c) if c.starts_with("-- ") => {
                 let _ = write!(out, " {c}");
             }
             Some(c) => {
@@ -745,9 +922,12 @@ impl CfgDocument {
                 lines.push(CfgLine::Raw(line.to_owned()));
                 continue;
             }
-            lines.push(
-                parse_typed_line(line, false).unwrap_or_else(|| CfgLine::Raw(line.to_owned())),
-            );
+            lines.push(parse_typed_line(line, false).unwrap_or_else(|| {
+                // Raw lines keep their text, but an invalid
+                // `//`/`#` marker (full-line or trailing)
+                // already shows as the `;` save will write.
+                CfgLine::Raw(rewrite_invalid_comment_markers(line))
+            }));
         }
         let mut doc = CfgDocument {
             lines,
@@ -811,7 +991,7 @@ impl CfgDocument {
         let Some(original) = &self.original else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut out = invalid_comment_warnings(&String::from_utf8_lossy(&original.bytes));
         if std::str::from_utf8(&original.bytes).is_err() {
             out.push(
                 "file is not UTF-8: unedited save is byte-exact, edited save is refused".to_owned(),
@@ -829,6 +1009,17 @@ impl CfgDocument {
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(original) = &self.original {
             if original.lines == self.lines {
+                // Unedited: byte-exact, except invalid
+                // `//`/`#` markers auto-convert to `;`
+                // surgically (BOM/CRLF/spacing preserved).
+                // Non-UTF8 originals stay byte-exact rather
+                // than mangling through a lossy decode.
+                if let Ok(text) = std::str::from_utf8(&original.bytes) {
+                    let rewritten = rewrite_invalid_comment_markers(text);
+                    if rewritten != text {
+                        return crate::util::write_atomic(path, rewritten.as_bytes());
+                    }
+                }
                 return crate::util::write_atomic(path, &original.bytes);
             }
             if std::str::from_utf8(&original.bytes).is_err() {

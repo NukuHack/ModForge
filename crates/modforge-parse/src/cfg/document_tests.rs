@@ -29,10 +29,11 @@ fn merge_configs_overlay_wins_at_overlay_position() {
 fn document_round_trip_preserves_comments() {
     let text = "; my config\n\nfoo = bar ; inline note\n// about baz\nbaz = 1 // one\nweird line\n";
     let mut doc = CfgDocument::parse(text);
-    // settings normalize to spec form cvar=value (no spaces)
+    // settings normalize to spec form cvar=value (no spaces);
+    // invalid `//` markers normalize to the valid `;`
     assert_eq!(
         doc.to_string(),
-        "; my config\n\nfoo=bar ; inline note\n// about baz\nbaz=1 // one\nweird line\n"
+        "; my config\n\nfoo=bar ; inline note\n; about baz\nbaz=1 ; one\nweird line\n"
     );
     doc.set("foo", "new", None);
     doc.set("wh_sys_PreferredDB", "XML", Some("editor table format"));
@@ -90,25 +91,32 @@ fn duplicates_block_comments_binds_and_case() {
 
 #[test]
 fn comment_out_and_enable_preserves_inline_comment() {
-    for text in [
-        "r_VSync=1 ; keep me\n",
-        "r_VSync=1 // keep me\n",
-        "r_VSync=1 -- keep me\n",
-        "bind 6 t_scale 0.3 ; slow-mo\n",
-        "bind 6 t_scale 0.3 // slow-mo\n",
+    for (text, round_trip) in [
+        ("r_VSync=1 ; keep me\n", "r_VSync=1 ; keep me\n"),
+        // `//` is invalid cfg syntax: it comes back as `;`.
+        ("r_VSync=1 // keep me\n", "r_VSync=1 ; keep me\n"),
+        ("r_VSync=1 -- keep me\n", "r_VSync=1 -- keep me\n"),
+        (
+            "bind 6 t_scale 0.3 ; slow-mo\n",
+            "bind 6 t_scale 0.3 ; slow-mo\n",
+        ),
+        (
+            "bind 6 t_scale 0.3 // slow-mo\n",
+            "bind 6 t_scale 0.3 ; slow-mo\n",
+        ),
     ] {
         let mut doc = CfgDocument::parse(text);
         assert!(doc.comment_out(0), "{text}");
         assert!(doc.enable_commented(0), "{text}");
-        assert_eq!(doc.to_string(), text, "round-trip {text:?}");
+        assert_eq!(doc.to_string(), round_trip, "round-trip {text:?}");
     }
     // Already-commented lines in a file keep their inline comment
     // when enabled, whatever the outer marker was.
     for (commented, enabled) in [
         (";r_VSync=1 ; keep me\n", "r_VSync=1 ; keep me\n"),
-        (";r_VSync=1 // keep me\n", "r_VSync=1 // keep me\n"),
+        (";r_VSync=1 // keep me\n", "r_VSync=1 ; keep me\n"),
         ("//r_VSync=1 ; keep me\n", "r_VSync=1 ; keep me\n"),
-        ("// r_VSync=1 // keep me\n", "r_VSync=1 // keep me\n"),
+        ("// r_VSync=1 // keep me\n", "r_VSync=1 ; keep me\n"),
     ] {
         let mut doc = CfgDocument::parse(commented);
         assert!(doc.enable_commented(0), "{commented}");

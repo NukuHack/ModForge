@@ -933,7 +933,14 @@ value picks, duplicate clearing/merging — is one undo/redo step.
 Commented-out settings are amber and can be enabled in place; settings parked
 inside a `/* … */` block stay parked, and enabling one inserts an active copy
 after the block. Empty values, unknown keys and soft value warnings are flagged
-without blocking save.
+without blocking save. Only `;` is a valid CryEngine cfg comment: `//` and
+`#` lines make the game log an "invalid configuration line" error and ignore
+the line (verified in-game), so ModForge parses them as comments, warns once
+per kind per file (mod load, config editor, `--validate`), and rewrites them
+as `;` on save/export — even an otherwise unedited save, surgically, keeping
+spacing and line endings; a cfg with only `;` comments still saves
+byte-for-byte. `--` comments are kept as written (their validity in the game
+is unverified).
 
 **Documented values vs suggested range:** CryEngine registers cvars as typed
 int/float/string values with a default, flags and help text; there is no generic

@@ -322,3 +322,104 @@ fn save_preserves_binds_raw_and_comments() {
     assert_eq!(std::fs::read(dir.join("Mod.CFG")).unwrap(), [0xE9, b'\n']);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn invalid_comment_markers_parse_warn_and_rewrite_as_semicolon() {
+    // Game log 2026-12-24: `//` lines are "invalid
+    // configuration line" errors; `#` is the same class.
+    // Both parse as comments, warn once per kind, and
+    // render/save as `;`.
+    let text = "// header\n# old style\n; fine\nr_VSync=1 // vsync\n\
+                r_Foo=2 # foo\nbind f1 cmd // bind note\n//r_Old=3\n";
+    let doc = CfgDocument::parse(text);
+    assert_eq!(doc.get("r_VSync"), Some("1"));
+    assert_eq!(doc.get("r_Foo"), Some("2"));
+    assert_eq!(doc.get("r_Old"), None, "commented out, not active");
+    let rendered = doc.to_string();
+    assert_eq!(
+        rendered,
+        "; header\n; old style\n; fine\nr_VSync=1 ; vsync\n\
+         r_Foo=2 ; foo\nbind f1 cmd ; bind note\n;r_Old=3\n"
+    );
+    // Render is a fixpoint.
+    assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
+    // One warning per kind, not per line.
+    let warnings = invalid_comment_warnings(text);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("'//'"), "{warnings:?}");
+    assert!(warnings[1].contains("'#'"), "{warnings:?}");
+    assert!(warnings.iter().all(|w| w.contains("undefined behaviour")));
+    // The editor surface carries the same warnings.
+    assert!(
+        doc.lossy_warnings()
+            .iter()
+            .any(|w| w.contains("'//' comments are not valid")),
+        "{:?}",
+        doc.lossy_warnings()
+    );
+    // Valid-only comments warn about nothing.
+    assert!(invalid_comment_warnings("; a\nkey=1 ; b\nkey2=2 -- c\n").is_empty());
+}
+
+#[test]
+fn invalid_markers_convert_on_unedited_save_valid_stays_byte_exact() {
+    let dir = crate::util::temp_dir("cfg-invalid-markers");
+    // Unedited save: markers convert surgically, spacing /
+    // CRLF / BOM otherwise byte-for-byte.
+    let path = dir.join("user.cfg");
+    std::fs::write(&path, "\u{feff}// header\r\nkey = 1 // note\r\n# tail\r\n").unwrap();
+    CfgDocument::load(&path).save(&path).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        "\u{feff}; header\r\nkey = 1 ; note\r\n; tail\r\n".as_bytes()
+    );
+    // Only valid `;` comments: byte-exact, untouched.
+    let valid = "; header\r\nkey = 1 ; note\r\n";
+    std::fs::write(&path, valid).unwrap();
+    CfgDocument::load(&path).save(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), valid);
+    // save_mod_config with matching settings still converts.
+    let mod_dir = dir.join("mymod");
+    std::fs::create_dir_all(&mod_dir).unwrap();
+    std::fs::write(mod_dir.join("mod.cfg"), "// hi\nr_VSync=1 # on\n").unwrap();
+    let config = load_mod_config(&mod_dir);
+    save_mod_config(&mod_dir, "mymod", &config).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(mod_dir.join("mod.cfg")).unwrap(),
+        "; hi\nr_VSync=1 ; on\n"
+    );
+}
+
+#[test]
+fn marker_lookalikes_in_values_are_not_comments() {
+    // Leading markers after `=` are values, quoted markers
+    // are text, `;//` is a valid comment whose text starts
+    // with slashes, block comments are left alone.
+    for text in [
+        "key = //server/path\n",
+        "key = #fff\n",
+        "key = 'a // b' ; note\n",
+        "key=1 ; // slashes are the comment text\n",
+        "/* parked\n// not a cfg comment\n*/\nkey=1\n",
+    ] {
+        assert!(invalid_comment_warnings(text).is_empty(), "{text:?}");
+        assert_eq!(rewrite_invalid_comment_markers(text), text, "{text:?}");
+        let rendered = CfgDocument::parse(text).to_string();
+        assert_eq!(
+            CfgDocument::parse(&rendered).to_string(),
+            rendered,
+            "fixpoint {text:?}"
+        );
+    }
+    assert_eq!(
+        parse_config("key = #fff\n").get("key").map(String::as_str),
+        Some("#fff")
+    );
+    // Trailing `#` after value content is a comment, like `//`.
+    assert_eq!(
+        parse_config("key = val # note\n")
+            .get("key")
+            .map(String::as_str),
+        Some("val")
+    );
+}

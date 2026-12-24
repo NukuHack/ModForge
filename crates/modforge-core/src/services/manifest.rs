@@ -392,6 +392,23 @@ fn fill_inventory(mod_data: &mut ModData, mod_path: &Path) {
     }
 }
 
+/// Load `mod.cfg` into the mod, warning once per invalid
+/// comment kind (`//`/`#` — the game rejects them; save
+/// rewrites them as `;`). Shared by metadata and full load
+/// so the warning cannot depend on load level.
+fn load_config_with_warnings(mod_data: &mut ModData, mod_path: &Path) {
+    mod_data.config = load_mod_config(mod_path);
+    let cfg_path = existing_child_ci(mod_path, "mod.cfg");
+    if let Ok(bytes) = std::fs::read(&cfg_path) {
+        for warning in crate::cfg::invalid_comment_warnings(&String::from_utf8_lossy(&bytes)) {
+            let warning = format!("mod.cfg: {warning}");
+            if !mod_data.load_warnings.contains(&warning) {
+                mod_data.load_warnings.push(warning);
+            }
+        }
+    }
+}
+
 /// Metadata load: manifest + config + content inventory,
 /// NO item/localization/icon pools. This is what the
 /// mods scan loads for every installed mod; pools load
@@ -399,7 +416,7 @@ fn fill_inventory(mod_data: &mut ModData, mod_path: &Path) {
 #[must_use]
 pub fn load_mod_metadata(mod_path: &Path) -> ModData {
     let mut mod_data = load_mod_manifest(mod_path);
-    mod_data.config = load_mod_config(mod_path);
+    load_config_with_warnings(&mut mod_data, mod_path);
     fill_inventory(&mut mod_data, mod_path);
     mod_data
 }
@@ -680,7 +697,7 @@ pub fn load_mod(mod_path: &Path) -> ModData {
 #[must_use]
 pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModData {
     let mut mod_data = load_mod_manifest(mod_path);
-    mod_data.config = load_mod_config(mod_path);
+    load_config_with_warnings(&mut mod_data, mod_path);
     mod_data.localizations = load_game_localizations(&mod_path.to_string_lossy());
     // Case-variant Data folders (a stupid mod shipping
     // `data/x.pak` beside loose files in `Data/`) all load:
