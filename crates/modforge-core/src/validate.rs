@@ -82,6 +82,63 @@ pub fn is_patch_table_name(rel: &str) -> bool {
         .is_some_and(|(table, suffix)| !table.is_empty() && !suffix.is_empty())
 }
 
+/// The `__<suffix>` of a patch-shaped file name, when both
+/// sides are named (see [`is_patch_table_name`]).
+fn patch_suffix(rel: &str) -> Option<&str> {
+    let file = rel.rsplit('/').next().unwrap_or(rel);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    stem.rsplit_once("__")
+        .filter(|(base, suffix)| !base.is_empty() && !suffix.is_empty())
+        .map(|(_, suffix)| suffix)
+}
+
+/// Vanilla localisation stems a mod may override wholesale
+/// (the aa_uk_spelling shape: the whole English table set).
+/// Anything else `text_*.xml` without a `__<modid>` suffix
+/// looks like a patch the game will not load. The list is
+/// the observed vanilla set; an unlisted vanilla stem
+/// would warn — a warning, never a block.
+const VANILLA_LOC_STEMS: &[&str] = &[
+    "text_rich_presence",
+    "text_ui_dialog",
+    "text_ui_ingame",
+    "text_ui_items",
+    "text_ui_menu",
+    "text_ui_menus",
+    "text_ui_minigames",
+    "text_ui_misc",
+    "text_ui_quest",
+    "text_ui_soul",
+    "text_ui_tutorials",
+];
+
+/// True when a localisation XML name looks like a patch
+/// that will not load for `mod_id`: a `__<suffix>` that is
+/// not the modid, or a non-vanilla `text_*.xml` stem
+/// (single-underscore `text_<modid>.xml` included), or the
+/// `<Language>_xml_<name>.xml` shape old mods shipped.
+/// Vanilla-named overrides and correct `text*__<modid>`
+/// patches pass; non-`text_` names (`kcd2.xml`) are not
+/// this checker's business.
+fn localization_patch_mismatch(file: &str, mod_id: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    if !ends_with_ignore_case(name, ".xml") {
+        return false;
+    }
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    if let Some(suffix) = patch_suffix(name) {
+        return !suffix.eq_ignore_ascii_case(mod_id);
+    }
+    if crate::util::contains_ignore_case(stem, "_xml_") {
+        return true;
+    }
+    stem.get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("text_"))
+        && !VANILLA_LOC_STEMS
+            .iter()
+            .any(|vanilla| stem.eq_ignore_ascii_case(vanilla))
+}
+
 /// True for a path inside the table tree (pak-entry namespace,
 /// `/` separators, case-insensitive like the game FS).
 fn in_tables(inner: &str) -> bool {
@@ -282,6 +339,28 @@ pub enum FindingKind {
     /// alpha companion). Warning: the base game or another
     /// pak may supply missing parts.
     IncompleteDdsSet,
+    /// Patch table `<table>__<suffix>.xml` whose suffix is
+    /// not the manifest modid: the game only applies
+    /// `<table>__<modid>` patches (game log, 2026-12-24),
+    /// so this table silently never applies.
+    PatchTableSuffixMismatch,
+    /// Localisation file that looks like a patch but the
+    /// game will not load it: `text*__<suffix>.xml` with
+    /// suffix != modid, a single-underscore
+    /// `text_<modid>.xml`, or a non-vanilla `text_*.xml`
+    /// stem. Only `text*__<modid>.xml` patches load (game
+    /// log, 2026-12-24); vanilla-named overrides
+    /// (`text_ui_items.xml` …) are a different mechanism
+    /// and pass.
+    LocalizationPatchMismatch,
+    /// Same inner path in several Data paks of one mod:
+    /// the game opens paks lexicographically and the last
+    /// copy wins, earlier copies are silently shadowed.
+    ShadowedPakEntry,
+    /// `//`/`#` comments in a shipped `.cfg`: not valid
+    /// CryEngine cfg syntax, the game logs an error per
+    /// line and ignores it. Save rewrites them as `;`.
+    InvalidCfgComment,
 }
 
 impl FindingKind {
@@ -303,7 +382,11 @@ impl FindingKind {
             | Self::MultipleDataPaks
             | Self::TruncatedDds
             | Self::InvalidDdsHeader
-            | Self::IncompleteDdsSet => Severity::Warning,
+            | Self::IncompleteDdsSet
+            | Self::PatchTableSuffixMismatch
+            | Self::LocalizationPatchMismatch
+            | Self::ShadowedPakEntry
+            | Self::InvalidCfgComment => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
     }
@@ -360,6 +443,25 @@ impl FindingKind {
                 "more than one Data/*.pak: the game loads them all, but Steam Workshop \
                  allows a single Data pak per mod — select only this mod on the Merge \
                  page and use Pak merge to consolidate into Data/<modid>.pak"
+            }
+            Self::PatchTableSuffixMismatch => {
+                "patch table suffix is not the manifest modid: the game only applies \
+                 <table>__<modid>.xml patches, so this table never applies — rename \
+                 the suffix to the modid (or fix the manifest modid)"
+            }
+            Self::LocalizationPatchMismatch => {
+                "localisation patch will not load: the game only loads \
+                 text*__<modid>.xml patches (vanilla-named text_*.xml overrides are \
+                 the other mechanism) — rename it to text__<modid>.xml shape"
+            }
+            Self::ShadowedPakEntry => {
+                "same inner path in several Data paks: the game opens paks in \
+                 lexicographic order and only the last copy applies, earlier \
+                 copies are silently shadowed"
+            }
+            Self::InvalidCfgComment => {
+                "invalid cfg comment marker(s): the game logs an error and ignores \
+                 those lines; ModForge rewrites them as ';' on save"
             }
         }
     }
@@ -886,7 +988,13 @@ fn check_table_xml(
 /// pak is the same error class as an unreadable data pak:
 /// its keys cannot be checked, so referenced keys would
 /// otherwise warn as missing against a pak nobody read.
-fn check_localization_file(collector: &mut Collector, lang: &mut LangKeys, file: &Path, rel: &str) {
+fn check_localization_file(
+    collector: &mut Collector,
+    lang: &mut LangKeys,
+    file: &Path,
+    rel: &str,
+    mod_id: Option<&str>,
+) {
     let mut parts = rel.split('/');
     let (Some(top), Some(second)) = (parts.next(), parts.next()) else {
         return;
@@ -911,6 +1019,16 @@ fn check_localization_file(collector: &mut Collector, lang: &mut LangKeys, file:
                     );
                 }
                 for entry in entries {
+                    if let Some(mod_id) = mod_id
+                        && localization_patch_mismatch(&entry.name, mod_id)
+                    {
+                        collector.push(
+                            FindingKind::LocalizationPatchMismatch,
+                            entry.name.clone(),
+                            Origin::Pak(rel.to_owned()),
+                            format!("modid is {mod_id}"),
+                        );
+                    }
                     let keys: Vec<String> = crate::localization::parse_table(&entry.data)
                         .into_keys()
                         .collect();
@@ -938,6 +1056,17 @@ fn check_localization_file(collector: &mut Collector, lang: &mut LangKeys, file:
     // folders and `<Language>/` trees are not text tables.)
     let loose_table = ends_with_ignore_case(rel, ".xml")
         && (rest.is_empty() || ends_with_ignore_case(second, "_xml"));
+    if loose_table
+        && let Some(mod_id) = mod_id
+        && localization_patch_mismatch(rel, mod_id)
+    {
+        collector.push(
+            FindingKind::LocalizationPatchMismatch,
+            rel.to_owned(),
+            Origin::Loose,
+            format!("modid is {mod_id}"),
+        );
+    }
     if loose_table && let Ok(bytes) = std::fs::read(file) {
         let keys: Vec<String> = crate::localization::parse_table(&bytes)
             .into_keys()
@@ -946,6 +1075,15 @@ fn check_localization_file(collector: &mut Collector, lang: &mut LangKeys, file:
             LangKeys::add(&mut lang.defined, rel, &Origin::Loose, keys);
         }
     }
+}
+
+/// Cross-file scan accumulators: framework evidence and
+/// Data-pak inner paths (lowercased -> first-seen casing +
+/// paks carrying it, for the shadowed-entry finding).
+#[derive(Default)]
+struct ScanState {
+    frameworks: BTreeMap<Framework, BTreeSet<String>>,
+    pak_inner_paths: BTreeMap<String, (String, BTreeSet<String>)>,
 }
 
 /// Validate one mod folder. `Err` only when the folder itself
@@ -1025,8 +1163,8 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
     // scratch, never shipped, so it is not checked.
     let mut lang = LangKeys::default();
     let mut data_pak_names: Vec<String> = Vec::new();
+    let mut scan = ScanState::default();
     let mut dds = dds_sets::DdsSets::default();
-    let mut framework_evidence: BTreeMap<Framework, BTreeSet<String>> = BTreeMap::new();
     let mut files = Vec::new();
     crate::pak::collect_files(mod_dir, &mut files);
     files.sort();
@@ -1039,14 +1177,38 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             continue;
         }
         if let Some(framework) = detect_framework_path(&rel) {
-            framework_evidence
+            scan.frameworks
                 .entry(framework)
                 .or_default()
                 .insert(rel.clone());
         }
         let Some(inner) = strip_data_prefix(&rel) else {
             // Not table data; may still define localisation keys.
-            check_localization_file(&mut collector, &mut lang, file, &rel);
+            check_localization_file(
+                &mut collector,
+                &mut lang,
+                file,
+                &rel,
+                report.mod_id.as_deref(),
+            );
+            // A shipped root .cfg (mod.cfg & friends) with
+            // `//`/`#` comments: the game rejects those
+            // lines. One finding per file, kinds aggregated.
+            if !rel.contains('/')
+                && ends_with_ignore_case(&rel, ".cfg")
+                && let Ok(bytes) = std::fs::read(file)
+            {
+                let warnings =
+                    crate::cfg::invalid_comment_warnings(&String::from_utf8_lossy(&bytes));
+                if !warnings.is_empty() {
+                    collector.push(
+                        FindingKind::InvalidCfgComment,
+                        rel.clone(),
+                        Origin::Loose,
+                        warnings.join("; "),
+                    );
+                }
+            }
             continue;
         };
         if ends_with_ignore_case(&rel, ".pak") {
@@ -1061,7 +1223,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 &mut report,
                 &mut lang,
                 &mut dds,
-                &mut framework_evidence,
+                &mut scan,
                 file,
                 &rel,
             );
@@ -1077,6 +1239,13 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }) {
             collector.push(kind, rel.clone(), Origin::Loose, String::new());
         }
+        check_patch_table_suffix(
+            &mut collector,
+            inner,
+            rel.clone(),
+            Origin::Loose,
+            report.mod_id.as_deref(),
+        );
         if let Some(size) = size {
             dds.observe(inner, size, &Origin::Loose, &rel);
         }
@@ -1133,7 +1302,40 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             ),
         );
     }
-    report.frameworks = framework_evidence
+    // Shadowed inner paths: same entry in several Data
+    // paks, lexicographically last pak wins (game log
+    // order). Localisation language paks are not Data
+    // paks, so their repeated text__<modid>.xml is exempt
+    // by construction.
+    for (inner, paks) in scan.pak_inner_paths.values() {
+        if paks.len() > 1 {
+            let mut ordered: Vec<&String> = paks.iter().collect();
+            ordered.sort_by_key(|pak| pak.to_ascii_lowercase());
+            let winner = (*ordered.last().expect("more than one pak")).clone();
+            let sample = ordered
+                .iter()
+                .take(4)
+                .map(|pak| pak.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = if ordered.len() > 4 {
+                format!(" (+{} more)", ordered.len() - 4)
+            } else {
+                String::new()
+            };
+            collector.push(
+                FindingKind::ShadowedPakEntry,
+                inner.clone(),
+                Origin::Pak(winner.clone()),
+                format!(
+                    "in {} Data paks ({sample}{more}); {winner} wins",
+                    ordered.len()
+                ),
+            );
+        }
+    }
+    report.frameworks = scan
+        .frameworks
         .into_iter()
         .map(|(framework, evidence)| FrameworkDependency {
             framework,
@@ -1229,12 +1431,36 @@ fn read_dds_prefix(
     }
 }
 
+/// Patch table whose `__<suffix>` is not the modid: the
+/// game applies only `<table>__<modid>` (2026-12-24 log),
+/// so the table is dead weight. XML only — the `.tbl`
+/// shadow beside it is the same mistake, not a second one.
+fn check_patch_table_suffix(
+    collector: &mut Collector,
+    inner: &str,
+    path: String,
+    origin: Origin,
+    mod_id: Option<&str>,
+) {
+    if is_table_xml(inner)
+        && let (Some(suffix), Some(mod_id)) = (patch_suffix(inner), mod_id)
+        && !suffix.eq_ignore_ascii_case(mod_id)
+    {
+        collector.push(
+            FindingKind::PatchTableSuffixMismatch,
+            path,
+            origin,
+            format!("suffix is {suffix}, modid is {mod_id}"),
+        );
+    }
+}
+
 fn check_pak(
     collector: &mut Collector,
     report: &mut ValidationReport,
     lang: &mut LangKeys,
     dds: &mut dds_sets::DdsSets,
-    framework_evidence: &mut BTreeMap<Framework, BTreeSet<String>>,
+    scan: &mut ScanState,
     pak_path: &Path,
     pak_rel: &str,
 ) {
@@ -1256,7 +1482,7 @@ fn check_pak(
             continue;
         }
         if let Some(framework) = detect_framework_path(inner) {
-            framework_evidence
+            scan.frameworks
                 .entry(framework)
                 .or_default()
                 .insert(format!("{pak_rel}:{inner}"));
@@ -1271,6 +1497,18 @@ fn check_pak(
                 String::new(),
             );
         }
+        check_patch_table_suffix(
+            collector,
+            inner,
+            inner.clone(),
+            Origin::Pak(pak_rel.to_owned()),
+            report.mod_id.as_deref(),
+        );
+        scan.pak_inner_paths
+            .entry(inner.to_ascii_lowercase())
+            .or_insert_with(|| (inner.clone(), BTreeSet::new()))
+            .1
+            .insert(pak_rel.to_owned());
         dds.observe(inner, *size, &Origin::Pak(pak_rel.to_owned()), inner);
     }
     // Decompress table XML whole and main-.dds headers as a

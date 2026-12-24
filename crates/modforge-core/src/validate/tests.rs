@@ -887,6 +887,10 @@ fn const_enum_names_are_byte_identical() {
             "invalid-dds-header",
             "multiple-data-paks",
             "incomplete-dds-set",
+            "patch-table-suffix-mismatch",
+            "localization-patch-mismatch",
+            "shadowed-pak-entry",
+            "invalid-cfg-comment",
         ]
     );
     assert_eq!(Framework::NAMES, ["sound-framework", "animation-framework"]);
@@ -1001,4 +1005,168 @@ fn validate_multiple_data_paks_warns_single_silent() {
         "{}",
         report.to_text()
     );
+}
+
+#[test]
+fn patch_suffix_must_match_modid() {
+    // Game log 2026-12-24: only <table>__<modid> patches
+    // apply; buff__zz_better_combat_training in modid
+    // better_combat_training never appeared.
+    let dir = temp("validate-suffix").join("better_combat_training");
+    manifest(&dir, "better_combat_training");
+    write_pak(
+        &dir.join("Data/zz.pak"),
+        &[
+            (
+                "Libs/Tables/rpg/buff__zz_better_combat_training.xml".into(),
+                b"<buffs/>".to_vec(),
+            ),
+            (
+                "Libs/Tables/rpg/buff__better_combat_training.xml".into(),
+                b"<buffs/>".to_vec(),
+            ),
+            (
+                "Libs/Tables/rpg/perk__BETTER_COMBAT_TRAINING.xml".into(),
+                b"<perks/>".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    // Loose shape too.
+    write(
+        &dir.join("Data/Libs/Tables/rpg/perk__other_mod.xml"),
+        b"<perks/>",
+    );
+    let report = validate_mod_folder(&dir).unwrap();
+    let mismatches: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::PatchTableSuffixMismatch)
+        .collect();
+    assert_eq!(mismatches.len(), 2, "{:?}", report.findings);
+    assert!(
+        mismatches
+            .iter()
+            .any(|f| f.detail.contains("zz_better_combat_training")),
+        "{mismatches:?}"
+    );
+}
+
+#[test]
+fn localization_patch_must_be_text_double_underscore_modid() {
+    // Game log 2026-12-24: only text*__<modid>.xml loads.
+    let dir = temp("validate-loc-suffix").join("zfast_forward");
+    manifest(&dir, "zfast_forward_r");
+    write_pak(
+        &dir.join("Localization/English_xml.pak"),
+        &[
+            // suffix is the folder-ish old id, not the modid
+            ("text__zfast_forward.xml".into(), b"<Table/>".to_vec()),
+            // correct patch
+            ("text__zfast_forward_r.xml".into(), b"<Table/>".to_vec()),
+            ("text_ui__zfast_forward_r.xml".into(), b"<Table/>".to_vec()),
+            // vanilla override: different mechanism, passes
+            ("text_ui_items.xml".into(), b"<Table/>".to_vec()),
+            ("text_rich_presence.xml".into(), b"<Table/>".to_vec()),
+            // single-underscore patch attempt
+            ("text_zfast_forward_r.xml".into(), b"<Table/>".to_vec()),
+            // old-mod shape
+            (
+                "English_xml_MagusRightMouseButton.xml".into(),
+                b"<Table/>".to_vec(),
+            ),
+            // not a text_ name: not this checker's business
+            ("kcd2.xml".into(), b"<Table/>".to_vec()),
+        ],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let mismatches: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::LocalizationPatchMismatch)
+        .map(|f| f.path.as_str())
+        .collect();
+    assert_eq!(
+        mismatches,
+        [
+            "English_xml_MagusRightMouseButton.xml",
+            "text__zfast_forward.xml",
+            "text_zfast_forward_r.xml"
+        ],
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn shadowed_inner_path_names_lexicographic_winner() {
+    // small_perks shape: perk__small_perks.xml in many
+    // paks, only the lexicographically last copy applies.
+    let dir = temp("validate-shadow").join("small_perks");
+    manifest(&dir, "small_perks");
+    for pak in ["small_perks", "small_perks_dup2", "small_perks_dup10"] {
+        write_pak(
+            &dir.join(format!("Data/{pak}.pak")),
+            &[
+                (
+                    "Libs/Tables/rpg/perk__small_perks.xml".into(),
+                    b"<perks/>".to_vec(),
+                ),
+                (format!("Scripts/{pak}.lua"), b"-- x".to_vec()),
+            ],
+        )
+        .unwrap();
+    }
+    // Localisation repeats across languages are normal.
+    for lang in ["English", "Czech"] {
+        write_pak(
+            &dir.join(format!("Localization/{lang}_xml.pak")),
+            &[("text__small_perks.xml".into(), b"<Table/>".to_vec())],
+        )
+        .unwrap();
+    }
+    let report = validate_mod_folder(&dir).unwrap();
+    let shadowed: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::ShadowedPakEntry)
+        .collect();
+    assert_eq!(shadowed.len(), 1, "{:?}", report.findings);
+    let finding = shadowed[0];
+    assert_eq!(finding.path, "Libs/Tables/rpg/perk__small_perks.xml");
+    // dup2 sorts after dup10 lexicographically: it wins.
+    assert_eq!(
+        finding.origin,
+        Origin::Pak("Data/small_perks_dup2.pak".to_owned())
+    );
+    assert!(finding.detail.contains("3 Data paks"), "{}", finding.detail);
+    assert!(
+        finding.detail.contains("small_perks_dup2.pak wins"),
+        "{}",
+        finding.detail
+    );
+}
+
+#[test]
+fn invalid_cfg_comments_warn_once_per_file() {
+    let dir = temp("validate-cfg-comments").join("mymod");
+    manifest(&dir, "mymod");
+    write(
+        &dir.join("mod.cfg"),
+        b"// header\n# old style\n; fine\nr_VSync=1 // trailing\n",
+    );
+    let report = validate_mod_folder(&dir).unwrap();
+    let findings: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidCfgComment)
+        .collect();
+    assert_eq!(findings.len(), 1, "{:?}", report.findings);
+    assert!(
+        findings[0].detail.contains("'//'"),
+        "{}",
+        findings[0].detail
+    );
+    assert!(findings[0].detail.contains("'#'"), "{}", findings[0].detail);
 }
