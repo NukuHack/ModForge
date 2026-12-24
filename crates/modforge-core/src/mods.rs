@@ -390,14 +390,15 @@ pub fn game_dir_problems(dir: &str) -> Vec<&'static str> {
     if dir.trim().is_empty() || !path.is_dir() {
         return vec!["ui_gamedir_missing"];
     }
+    let data = crate::paths::existing_child_ci(path, "Data");
     [
-        (!path.join("Data").is_dir(), "ui_gamedir_no_data"),
+        (!data.is_dir(), "ui_gamedir_no_data"),
         (
-            !path.join("Localization").is_dir(),
+            !crate::paths::existing_child_ci(path, "Localization").is_dir(),
             "ui_gamedir_no_localization",
         ),
         (
-            !path.join("Data/Tables.pak").is_file(),
+            !crate::paths::existing_child_ci(&data, "Tables.pak").is_file(),
             "ui_gamedir_no_tables",
         ),
     ]

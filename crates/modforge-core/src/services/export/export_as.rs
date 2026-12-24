@@ -3,7 +3,7 @@
 //! explicit imports below.
 
 use super::{
-    canonical_inner_path, ensured_clone, existing_child_ci, export_mod_with_options,
+    canonical_inner_path, child_dirs_ci, ensured_clone, existing_child_ci, export_mod_with_options,
     export_plan_with_options, hash_file, is_plain_dir, is_stage_inner, is_stage_rel,
     loose_data_included, read_entries, represented_loc_entry, source_folder, table_output_file,
     write_pak, Error, ExportOptions, ExportOutcome, ExportPlan, HashMap, HashSet, Language,
@@ -53,9 +53,7 @@ pub(super) fn carry_nonloadable_loose(
             let in_lang_folder = first
                 .to_lowercase()
                 .strip_suffix("_xml")
-                .is_some_and(|stem| {
-                    Language::valid().any(|l| l.pak_stem().eq_ignore_ascii_case(stem))
-                });
+                .is_some_and(|stem| Language::from_any(stem).is_some());
             let in_dialog = inner.to_lowercase().split('/').any(|part| part == "dialog");
             // Language-folder tables pack (or were sidelined
             // as loose conflicts); Dialog oggs pack as
@@ -557,9 +555,12 @@ fn sideline_loose_conflicts(
                 continue;
             };
             let rel_str = crate::util::slash_path(rel);
-            let Some(inner) = rel_str.strip_prefix("Data/") else {
+            let Some((top, inner)) = rel_str.split_once('/') else {
                 continue;
             };
+            if !top.eq_ignore_ascii_case("Data") {
+                continue;
+            }
             if generated.contains(&canonical_inner_path(inner).to_lowercase())
                 && loose_data_included(&data, inner)
             {
@@ -567,8 +568,7 @@ fn sideline_loose_conflicts(
             }
         }
     }
-    let local = existing_child_ci(dest, "Localization");
-    if local.is_dir() {
+    for local in child_dirs_ci(dest, "Localization") {
         let mut files = Vec::new();
         crate::pak::collect_files(&local, &mut files);
         files.sort();
@@ -582,8 +582,8 @@ fn sideline_loose_conflicts(
             if name
                 .rsplit('/')
                 .next()
-                .is_some_and(|f| f == format!("text__{}.xml", mod_data.id))
-                && name.contains("_xml/")
+                .is_some_and(|f| f.eq_ignore_ascii_case(&format!("text__{}.xml", mod_data.id)))
+                && crate::util::contains_ignore_case(&name, "_xml/")
             {
                 continue;
             }

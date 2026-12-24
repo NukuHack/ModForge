@@ -126,6 +126,35 @@ fn existing_pak(dest: &Path) -> Option<PathBuf> {
     found.is_file().then_some(found)
 }
 
+/// Every loose `<Language>_xml/` folder under these
+/// Localization roots, any casing (`english_xml` beside
+/// `English_xml` both pack — picking one spelling would
+/// drop the other's tables), deduped.
+fn lang_xml_folders(roots: &[PathBuf], lang: Language) -> Vec<PathBuf> {
+    // Alias spellings too (`chinese_simplified_xml/` is
+    // the Chineses source folder): identity, not spelling.
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if let Ok(rd) = std::fs::read_dir(root) {
+            for folder in rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
+                p.is_dir()
+                    && p.file_name().is_some_and(|n| {
+                        n.to_string_lossy()
+                            .to_lowercase()
+                            .strip_suffix("_xml")
+                            .is_some_and(|stem| Language::from_any(stem) == Some(lang))
+                    })
+            }) {
+                if !folders.iter().any(|f| same_path(f, &folder)) {
+                    folders.push(folder);
+                }
+            }
+        }
+    }
+    folders.sort();
+    folders
+}
+
 /// Folder the mod was loaded from (export's source of
 /// unrepresented pak entries and loose files), or the
 /// destination folder for a mod not loaded from disk.
@@ -371,6 +400,35 @@ fn write_pak_carrying(
     {
         std::fs::remove_file(&existing)?;
     }
+    // Case-variant duplicates of the destination pak in
+    // the destination folder (`english_xml.pak` beside the
+    // canonical `English_xml.pak` just written): their
+    // entries carried above, so the variant spellings go —
+    // two language paks would shadow each other in game.
+    // Source-folder paks are never touched.
+    if let (Some(dest_dir), Some(dest_name)) = (dest.parent(), dest.file_name()) {
+        for pak in &paks {
+            if pak.parent().is_some_and(|d| same_path(d, dest_dir))
+                && pak.file_name().is_some_and(|n| {
+                    n.eq_ignore_ascii_case(dest_name) || {
+                        // Alias language pak spelling
+                        // (`chinese_simplified_xml.pak` beside
+                        // canonical `Chineses_xml.pak`).
+                        let identity = |name: &std::ffi::OsStr| {
+                            let name = name.to_string_lossy().to_lowercase();
+                            name.strip_suffix(".pak")
+                                .and_then(|stem| stem.strip_suffix("_xml"))
+                                .and_then(Language::from_any)
+                        };
+                        identity(n).is_some() && identity(n) == identity(dest_name)
+                    }
+                })
+                && !same_path(pak, dest)
+            {
+                let _ = std::fs::remove_file(pak);
+            }
+        }
+    }
     Ok(dest.to_path_buf())
 }
 
@@ -612,8 +670,7 @@ fn check_export_collisions(
         if loc.preserved.is_some() {
             continue;
         }
-        let folder = existing_child_ci(&local, &format!("{}_xml", lang.pak_stem()));
-        if folder.is_dir() {
+        for folder in lang_xml_folders(std::slice::from_ref(&local), lang) {
             check_entry_claims(
                 &loc.dest,
                 folder_claims(&folder, "", "localization folder", |_| true)?,
@@ -734,9 +791,13 @@ fn represented_data_entry(name: &str, data: &[u8], origins: &HashSet<String>, st
 /// other entries in a localization pak are the user's and
 /// carry forward unless the model represents their keys.
 fn generated_loc_name(mod_data: &ModData, name: &str) -> bool {
-    let file = name.rsplit('/').next().unwrap_or(name).to_lowercase();
-    file == format!("text__{}.xml", mod_data.id)
-        || (file.ends_with(&format!("_xml__{}.xml", mod_data.id)))
+    let file = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_lowercase();
+    let id = mod_data.id.to_lowercase();
+    file == format!("text__{id}.xml") || file.ends_with(&format!("_xml__{id}.xml"))
 }
 
 /// A localization pak entry the model already represents:
@@ -1283,9 +1344,7 @@ pub(super) fn export_sources(
                     first
                         .to_lowercase()
                         .strip_suffix("_xml")
-                        .is_some_and(|stem| {
-                            Language::valid().any(|l| l.pak_stem().eq_ignore_ascii_case(stem))
-                        })
+                        .is_some_and(|stem| Language::from_any(stem).is_some())
                 });
                 if in_lang_folder
                     && crate::util::ends_with_ignore_case(&rel_str, ".xml")
@@ -2212,8 +2271,13 @@ fn preserved_localization(mod_data: &ModData, game_dir: &str) -> Vec<(Language, 
     let local = mod_data.local_dir_in(game_dir);
     let mut preserved = Vec::new();
     for (lang, entries) in mod_data.localizations.iter().filter(|(_, e)| !e.is_empty()) {
-        let folder = existing_child_ci(&local, &format!("{}_xml", lang.pak_stem()));
-        if folder.is_dir() {
+        if !lang_xml_folders(std::slice::from_ref(&local), *lang).is_empty() {
+            continue;
+        }
+        // Case-variant duplicate language paks consolidate
+        // into the canonical spelling instead of preserving
+        // one and shadowing the other.
+        if crate::localization::loc_paks(&mod_data.folder_in(game_dir), *lang).len() > 1 {
             continue;
         }
         let dest = local.join(format!("{}_xml.pak", lang.pak_stem()));
@@ -2258,7 +2322,10 @@ fn write_mod_localization(
         let Some(entries) = mod_data.localizations.get(lang).filter(|e| !e.is_empty()) else {
             continue;
         };
-        let dir = existing_child_ci(&local, &format!("{}_xml", lang.pak_stem()));
+        let dir = lang_xml_folders(std::slice::from_ref(&local), *lang)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| local.join(format!("{}_xml", lang.pak_stem())));
         // One file, items-style name: writing the
         // `<language>_xml__<modid>.xml` twin as well
         // duplicated every key in the pak.
@@ -2398,24 +2465,22 @@ fn pack_localization(
     // folders may be the user's own sources
     for loc in localization.iter().filter(|l| l.preserved.is_none()) {
         let lang = loc.lang;
-        let folder = existing_child_ci(&local, &format!("{}_xml", lang.pak_stem()));
-        // Source loose folder too (import/Export-as): its
-        // unrepresented entries pack, represented ones were
-        // sidelined as loose conflicts in discovery.
+        // Source loose folders too (import/Export-as), every
+        // casing variant: their unrepresented entries pack,
+        // represented ones were sidelined as loose conflicts
+        // in discovery. Destination folders last: the
+        // generated table wins.
         let source = source_folder(mod_data, game_dir);
+        let dest_folders = lang_xml_folders(std::slice::from_ref(&local), lang);
         let mut folders: Vec<PathBuf> = Vec::new();
-        for root in child_dirs_ci(&source, "Localization") {
-            let candidate = existing_child_ci(&root, &format!("{}_xml", lang.pak_stem()));
-            if candidate.is_dir()
-                && !same_path(&candidate, &folder)
-                && !folders.iter().any(|f| same_path(f, &candidate))
+        for folder in lang_xml_folders(&child_dirs_ci(&source, "Localization"), lang) {
+            if !dest_folders.iter().any(|f| same_path(f, &folder))
+                && !folders.iter().any(|f| same_path(f, &folder))
             {
-                folders.push(candidate);
+                folders.push(folder);
             }
         }
-        if folder.is_dir() {
-            folders.push(folder.clone());
-        }
+        folders.extend(dest_folders.iter().cloned());
         if !folders.is_empty() {
             // Loose duplicates of the model (hand-named table
             // beside the generated one) stay loose, not packed
@@ -2428,7 +2493,10 @@ fn pack_localization(
                     folder_entries(folder, |_| true)?
                         .into_iter()
                         .filter(|(name, data)| {
-                            name.rsplit('/').next().unwrap_or(name) == generated
+                            name.rsplit('/')
+                                .next()
+                                .unwrap_or(name)
+                                .eq_ignore_ascii_case(&generated)
                                 || !represented_loc_entry(mod_data, Some(lang), name, data)
                         })
                         .collect::<PakEntries>(),
@@ -2442,7 +2510,21 @@ fn pack_localization(
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let source_paks = source_paks_for(mod_data, game_dir, "Localization", &stem);
+            // Alias-spelled language paks carry too
+            // (`chinese_simplified_xml.pak` consolidates
+            // into the canonical `Chineses_xml.pak`).
+            let mut source_paks = source_paks_for(mod_data, game_dir, "Localization", &stem);
+            for pak in crate::localization::loc_paks(&source, lang)
+                .into_iter()
+                .chain(crate::localization::loc_paks(
+                    &mod_data.folder_in(game_dir),
+                    lang,
+                ))
+            {
+                if !source_paks.iter().any(|p| same_path(p, &pak)) {
+                    source_paks.push(pak);
+                }
+            }
             let dest = write_pak_carrying(
                 &dest,
                 entries,
@@ -2455,18 +2537,30 @@ fn pack_localization(
             // folder (notes, extra XML) keep their loose copy.
             // A symlinked folder (deliberate dev setup) is packed
             // but never touched.
-            if is_plain_dir(&folder) {
-                for name in [
+            for folder in &dest_folders {
+                if !is_plain_dir(folder) {
+                    continue;
+                }
+                let generated_names = [
                     format!("text__{}.xml", mod_data.id),
                     format!(
                         "{}_xml__{}.xml",
                         lang.pak_stem().to_lowercase(),
                         mod_data.id
                     ),
-                ] {
-                    let _ = std::fs::remove_file(folder.join(name));
+                ];
+                if let Ok(rd) = std::fs::read_dir(folder) {
+                    for entry in rd.filter_map(|e| e.ok().map(|e| e.path())) {
+                        if entry.file_name().is_some_and(|n| {
+                            generated_names
+                                .iter()
+                                .any(|g| n.to_string_lossy().eq_ignore_ascii_case(g))
+                        }) {
+                            let _ = std::fs::remove_file(&entry);
+                        }
+                    }
                 }
-                let _ = std::fs::remove_dir(&folder);
+                let _ = std::fs::remove_dir(folder);
             }
         }
     }
@@ -2495,11 +2589,7 @@ fn voiceover_sources(local: &Path) -> Vec<(Language, PathBuf)> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if let Some(lang) = Language::valid().find(|l| {
-            l.name().eq_ignore_ascii_case(&name)
-                || l.pak_stem().eq_ignore_ascii_case(&name)
-                || l.display_name().eq_ignore_ascii_case(&name)
-        }) {
+        if let Some(lang) = Language::from_any(&name) {
             let dialog = existing_child_ci(&path, "Dialog");
             if dialog.is_dir() {
                 sources.push((lang, dialog));

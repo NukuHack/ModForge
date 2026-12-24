@@ -107,11 +107,11 @@ impl RowAnchor {
             }
             RowAnchor::WholeDocument => true,
             RowAnchor::LangKey { key } => {
-                node.tag == "Row"
+                node.tag.eq_ignore_ascii_case("Row")
                     && node
                         .children
                         .iter()
-                        .find(|c| c.tag == "Cell")
+                        .find(|c| c.tag.eq_ignore_ascii_case("Cell"))
                         .is_some_and(|cell| cell.text.trim() == key)
             }
         }
@@ -162,7 +162,11 @@ impl RowAnchor {
                 };
                 node = child;
             }
-            let cells = node.children.iter().filter(|c| c.tag == "Cell").count();
+            let cells = node
+                .children
+                .iter()
+                .filter(|c| c.tag.eq_ignore_ascii_case("Cell"))
+                .count();
             if cells < 3 {
                 return RowCheck::Missing;
             }
@@ -301,61 +305,91 @@ pub fn resolve_item_file(root: &Path, root_is_mod: bool, item: &ModItem) -> Cont
     }
 }
 
-/// Resolve a localization key's containing file: the
-/// `<Language>_xml.pak` under `root` (game dir or mod
-/// folder — both load from `Localization/` there), picking
-/// the entry that wins the load-time dedupe for this key
-/// (`text__<mod>.xml` first, then `<language>_xml__<mod>.xml`,
-/// then any other name; see `localization::merge_table_entries`).
-/// Reads the pak's XML entries, so callers run this on a
-/// worker, never on the click frame.
+/// Resolve a localization key's containing file: every
+/// `<Language>_xml.pak` and loose `<Language>_xml/` folder
+/// under `root` (game dir or mod folder), any casing —
+/// the same set `localization::load_one_language` merges,
+/// picking the entry that wins the load-time dedupe for
+/// this key (`text__<mod>.xml` first, then
+/// `<language>_xml__<mod>.xml`, then any other name; loose
+/// before pak, canonical pak spelling before variants).
+/// Reads the XML entries, so callers run this on a worker,
+/// never on the click frame.
 #[must_use]
 pub fn resolve_lang_file(root: &Path, lang: Language, key: &str) -> ContainingFile {
-    let pak = existing_child_ci(
-        &existing_child_ci(root, "Localization"),
-        &format!("{}_xml.pak", lang.pak_stem()),
-    );
-    if !pak.is_file() {
+    // (rank, name, load order, found file, bytes)
+    let mut candidates: Vec<(u8, String, usize, IndexedFile, Vec<u8>)> = Vec::new();
+    let mut order = 0usize;
+    for folder in crate::localization::loc_loose_folders(root, lang) {
+        let mut files = Vec::new();
+        crate::pak::collect_files(&folder, &mut files);
+        files.sort();
+        for file in files {
+            if !crate::util::ends_with_ignore_case(&file.to_string_lossy(), ".xml") {
+                continue;
+            }
+            let (Ok(rel), Ok(data)) = (file.strip_prefix(&folder), std::fs::read(&file)) else {
+                continue;
+            };
+            let inner = crate::util::slash_path(rel);
+            let size = data.len() as u64;
+            candidates.push((
+                crate::localization::table_file_rank(&inner),
+                inner.clone(),
+                order,
+                IndexedFile::from_parts(None, "loose".to_owned(), inner, size, Some(file)),
+                data,
+            ));
+            order += 1;
+        }
+    }
+    let paks = crate::localization::loc_paks(root, lang);
+    for pak in &paks {
+        let Ok(entries) = crate::pak::read_entries_filtered(pak, |name| {
+            crate::util::ends_with_ignore_case(name, ".xml")
+        }) else {
+            continue;
+        };
+        for entry in entries {
+            let source = pak.file_name().map_or_else(
+                || "Localization/localization.pak".to_owned(),
+                |n| format!("Localization/{}", n.to_string_lossy()),
+            );
+            candidates.push((
+                crate::localization::table_file_rank(&entry.name),
+                entry.name.clone(),
+                order,
+                IndexedFile::from_parts(
+                    Some(pak.clone()),
+                    source,
+                    entry.name,
+                    entry.data.len() as u64,
+                    None,
+                ),
+                entry.data,
+            ));
+            order += 1;
+        }
+    }
+    if candidates.is_empty() {
+        let pak = existing_child_ci(
+            &existing_child_ci(root, "Localization"),
+            &format!("{}_xml.pak", lang.pak_stem()),
+        );
         return ContainingFile::NotOnDisk(format!(
             "{} is not on disk — export the mod first, or reload the source",
             pak.display()
         ));
     }
-    let entries = match crate::pak::read_entries_filtered(&pak, |name| {
-        crate::util::ends_with_ignore_case(name, ".xml")
-    }) {
-        Ok(entries) => entries,
-        Err(e) => {
-            return ContainingFile::NotOnDisk(format!("cannot read {}: {e}", pak.display()));
-        }
-    };
-    // Same priority as the load merge, so the file shown is
-    // the file the displayed value came from.
-    let mut sorted: Vec<&crate::pak::PakEntry> = entries.iter().collect();
-    sorted.sort_by_cached_key(|e| {
-        (
-            crate::localization::table_file_rank(&e.name),
-            e.name.as_str(),
-        )
-    });
-    for entry in sorted {
-        if crate::localization::parse_table(&entry.data).contains_key(key) {
-            let source = pak.file_name().map_or_else(
-                || "localization.pak".to_owned(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            return ContainingFile::Found(Box::new(IndexedFile::from_parts(
-                Some(pak),
-                format!("Localization/{source}"),
-                entry.name.clone(),
-                entry.data.len() as u64,
-                None,
-            )));
+    candidates.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
+    for (_, _, _, file, data) in candidates {
+        if crate::localization::parse_table(&data).contains_key(key) {
+            return ContainingFile::Found(Box::new(file));
         }
     }
     ContainingFile::RowNotInFile(format!(
-        "key {key} is not in {} yet — export the mod first, or reload the source",
-        pak.display()
+        "key {key} is not in the {} localization yet — export the mod first, or reload the source",
+        lang.display_name()
     ))
 }
 

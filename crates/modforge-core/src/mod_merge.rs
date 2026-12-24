@@ -10,7 +10,7 @@
 use crate::adb::AnimDb;
 use crate::language::Language;
 use crate::model::{AttrValue, Attribute, ItemBody, ItemPath, ModData, ModItem};
-use crate::paths::{is_stage_inner, mod_data_dir, mod_folder, mod_local_dir};
+use crate::paths::{child_dirs_ci, is_stage_inner, mod_folder};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::PathBuf;
@@ -1624,13 +1624,18 @@ fn collect_loose_candidates(
             match root {
                 SourceRoot::ModFolder => {
                     let folder = mod_folder(game_dir, &m.id);
-                    for (dir, top) in [
-                        (mod_data_dir(game_dir, &m.id), "Data"),
-                        (mod_local_dir(game_dir, &m.id), "Localization"),
-                        (folder, ""),
+                    // Every case-variant Data/Localization
+                    // folder merges (canonical first): picking
+                    // one spelling dropped the other's files.
+                    for (dirs, top) in [
+                        (child_dirs_ci(&folder, "Data"), "Data"),
+                        (child_dirs_ci(&folder, "Localization"), "Localization"),
                     ] {
-                        collect_root_candidates(mi, m, &dir, top, true, &mut candidates, r);
+                        for dir in dirs {
+                            collect_root_candidates(mi, m, &dir, top, true, &mut candidates, r);
+                        }
                     }
+                    collect_root_candidates(mi, m, &folder, "", true, &mut candidates, r);
                 }
                 SourceRoot::Pak { top, pak } => {
                     collect_pak_candidates(mi, m, pak, top, &mut candidates, r);
@@ -1857,10 +1862,7 @@ fn classify_loose_candidates(
         } else {
             PathBuf::from(top).join(&rel_s)
         };
-        let key = dest
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_ascii_lowercase();
+        let key = dest.to_string_lossy().replace('\\', "/").to_lowercase();
         if !files.contains_key(&key) {
             file_order.push(key.clone());
         }
@@ -1896,7 +1898,7 @@ fn group_loose_units(
                     dds_base(&src.dest)
                         .to_string_lossy()
                         .replace('\\', "/")
-                        .to_ascii_lowercase(),
+                        .to_lowercase(),
                     suffix,
                 ),
                 None => (key.clone(), String::new()),
@@ -2740,9 +2742,8 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             let base =
                 unique_keep_all_base(&unit.base_dest, &self.mods[*mi].id, parts, &self.reserved);
             for (suffix, _) in parts {
-                self.reserved.insert(
-                    format!("{}{}", crate::util::slash_path(&base), suffix).to_ascii_lowercase(),
-                );
+                self.reserved
+                    .insert(format!("{}{}", crate::util::slash_path(&base), suffix).to_lowercase());
             }
             r.loose_notes.push(format!(
                 "keep-all: {dest_s} ({}{}) -> {}{}",
@@ -2808,9 +2809,8 @@ fn unique_keep_all_base(
     let mut n = 2;
     let collides = |base: &PathBuf, reserved: &HashSet<String>| {
         parts.iter().any(|(suffix, _)| {
-            reserved.contains(
-                &format!("{}{}", crate::util::slash_path(base), suffix).to_ascii_lowercase(),
-            )
+            reserved
+                .contains(&format!("{}{}", crate::util::slash_path(base), suffix).to_lowercase())
         })
     };
     while collides(&base, reserved) {

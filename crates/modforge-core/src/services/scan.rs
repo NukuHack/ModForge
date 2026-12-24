@@ -729,7 +729,8 @@ fn audit_xml(name: &str, ext: &str, data: &[u8]) -> AuditOutcome {
     // Known-used shapes that yield no table items.
     if root.tag == "kcd_mod"
         || (root.tag == "Entity" && root.attr("Name").is_some())
-        || (root.tag == "Table" && !crate::localization::parse_table(data).is_empty())
+        || (root.tag.eq_ignore_ascii_case("Table")
+            && !crate::localization::parse_table(data).is_empty())
     {
         return AuditOutcome::Used;
     }

@@ -928,8 +928,13 @@ impl CarriedEntry {
     /// `""` for a root file.
     #[must_use]
     pub fn top(&self) -> &str {
+        // Canonical spelling out, whatever casing the dest
+        // was authored with (`localization/…` is the same
+        // top); inner() slices by the canonical length,
+        // which case variants share.
         match self.dest.split_once('/') {
-            Some((top, _)) if top == "Data" || top == "Localization" => top,
+            Some((top, _)) if top.eq_ignore_ascii_case("Data") => "Data",
+            Some((top, _)) if top.eq_ignore_ascii_case("Localization") => "Localization",
             _ => "",
         }
     }

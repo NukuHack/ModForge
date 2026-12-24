@@ -71,7 +71,7 @@ use std::path::{Path, PathBuf};
 /// name and shadows the base game's table of that name.
 #[must_use]
 pub fn is_patch_table_name(rel: &str) -> bool {
-    let file = rel.rsplit('/').next().unwrap_or(rel);
+    let file = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     // Both sides named: `__mod.xml` has no table and
     // `table__.xml` no mod — neither is a patch, and calling
@@ -85,7 +85,7 @@ pub fn is_patch_table_name(rel: &str) -> bool {
 /// The `__<suffix>` of a patch-shaped file name, when both
 /// sides are named (see [`is_patch_table_name`]).
 fn patch_suffix(rel: &str) -> Option<&str> {
-    let file = rel.rsplit('/').next().unwrap_or(rel);
+    let file = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     stem.rsplit_once("__")
         .filter(|(base, suffix)| !base.is_empty() && !suffix.is_empty())
@@ -121,7 +121,7 @@ const VANILLA_LOC_STEMS: &[&str] = &[
 /// patches pass; non-`text_` names (`kcd2.xml`) are not
 /// this checker's business.
 fn localization_patch_mismatch(file: &str, mod_id: &str) -> bool {
-    let name = file.rsplit('/').next().unwrap_or(file);
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
     if !ends_with_ignore_case(name, ".xml") {
         return false;
     }
@@ -142,9 +142,9 @@ fn localization_patch_mismatch(file: &str, mod_id: &str) -> bool {
 /// True for a path inside the table tree (pak-entry namespace,
 /// `/` separators, case-insensitive like the game FS).
 fn in_tables(inner: &str) -> bool {
-    inner
-        .get(.."libs/tables/".len())
-        .is_some_and(|p| p.eq_ignore_ascii_case("libs/tables/"))
+    inner.get(.."libs/tables/".len()).is_some_and(|p| {
+        p.eq_ignore_ascii_case("libs/tables/") || p.eq_ignore_ascii_case(r"libs\tables\")
+    })
 }
 
 /// A table XML entry: the only entries whose bytes validation
@@ -556,7 +556,7 @@ impl FrameworkDependency {
 /// framework patch, and does not match.
 #[must_use]
 pub fn detect_framework_path(rel: &str) -> Option<Framework> {
-    let file = rel.rsplit('/').next().unwrap_or(rel);
+    let file = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
     if ends_with_ignore_case(file, ".ini")
         && rel
             .split('/')
@@ -1532,7 +1532,7 @@ fn check_pak(
             report.mod_id.as_deref(),
         );
         scan.pak_inner_paths
-            .entry(inner.to_ascii_lowercase())
+            .entry(inner.replace('\\', "/").to_lowercase())
             .or_insert_with(|| (inner.clone(), BTreeSet::new()))
             .1
             .insert(pak_rel.to_owned());

@@ -856,6 +856,48 @@ fn localization_export_keeps_user_loose_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn vietnamese_localization_loads_and_exports_like_any_language() {
+    let (dir, game) = game_fixture("export-loc-vietnamese");
+    let config = dir.join("config");
+    let mod_dir = game.join("Mods/my_mod");
+    // Mod-added language, lowercase folder + pak name.
+    std::fs::create_dir_all(mod_dir.join("localization")).unwrap();
+    crate::pak::write_pak(
+        &mod_dir.join("localization/vietnamese_xml.pak"),
+        &[(
+            "text__my_mod.xml".to_owned(),
+            b"<Table><Row><Cell>xx_a</Cell><Cell/><Cell>Xin chao</Cell></Row></Table>".to_vec(),
+        )],
+    )
+    .unwrap();
+    let vietnamese = Language::from_any("vietnamese").unwrap();
+    let mut m = load_mod(&mod_dir);
+    assert_eq!(m.localizations[&vietnamese]["xx_a"], "Xin chao");
+    export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    // Unchanged pak is preserved byte-for-byte under its
+    // authored spelling; identity is canonical regardless.
+    assert!(mod_dir.join("localization/vietnamese_xml.pak").exists());
+    let reloaded = load_mod(&mod_dir);
+    assert_eq!(reloaded.localizations[&vietnamese]["xx_a"], "Xin chao");
+    // An edit regenerates under the canonical file
+    // spelling (authored folder kept) and the lowercase
+    // variant does not shadow it.
+    m.localizations
+        .get_mut(&vietnamese)
+        .unwrap()
+        .insert("xx_a".to_owned(), "Xin chao!".to_owned());
+    export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(
+        mod_dir.join("localization/Vietnamese_xml.pak").exists(),
+        "canonical Vietnamese pak written"
+    );
+    assert!(!mod_dir.join("localization/vietnamese_xml.pak").exists());
+    let reloaded = load_mod(&mod_dir);
+    assert_eq!(reloaded.localizations[&vietnamese]["xx_a"], "Xin chao!");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A keybind profile (`Libs/Config/*.xml`, root
 /// `profile`) is not a table: its `<action>` rows share
 /// `consoleCmd="1"`, so classifying them as generic
