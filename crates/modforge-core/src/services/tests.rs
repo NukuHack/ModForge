@@ -926,7 +926,7 @@ fn vietnamese_localization_loads_and_exports_like_any_language() {
     // (exists() cannot distinguish case on Windows/macOS).
     let pak_names: Vec<String> = std::fs::read_dir(mod_dir.join("localization"))
         .unwrap()
-        .filter_map(|e| e.ok())
+        .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.to_ascii_lowercase().ends_with(".pak"))
         .collect();
