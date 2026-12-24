@@ -1,4 +1,6 @@
-use super::items::{output_file_in, sorted_dir_entries};
+use super::items::{
+    dup_stem_remap, export_stem, output_file_in, remap_stage_path, sorted_dir_entries,
+};
 use crate::error::Result;
 use crate::model::{Icon, ItemPath, ModData};
 use crate::pak::map_entries_parallel;
@@ -88,8 +90,26 @@ pub fn icon_rgba_by_id(
 }
 
 pub(super) fn write_mod_icons(mod_data: &ModData, game_dir: &str) -> Result<()> {
+    // Same preserved-dup padding as items (dup02..dup27).
+    let remap = dup_stem_remap(
+        mod_data
+            .items
+            .iter()
+            .map(|i| export_stem(&i.path, &mod_data.id))
+            .chain(
+                mod_data
+                    .icons()
+                    .iter()
+                    .map(|i| export_stem(&i.path, &mod_data.id)),
+            ),
+        &mod_data.id,
+        0,
+    );
     for icon in mod_data.icons() {
-        let out = output_file_in(&mod_data.folder_in(game_dir), &icon.path, &mod_data.id);
+        let out = remap_stage_path(
+            &output_file_in(&mod_data.folder_in(game_dir), &icon.path, &mod_data.id),
+            &remap,
+        );
         // Atomic (tmp+rename): a crash must not leave a truncated
         // icon staged for packing. Creates the parent itself.
         crate::util::write_atomic(&out, &icon.data)?;

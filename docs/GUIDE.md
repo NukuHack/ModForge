@@ -891,7 +891,17 @@ of its filename line and a collapsible **Edit merged result**
 editor (collapsed by default): write the merged file
 yourself — Lua glue code, hand-combined XML — and it ships
 exactly as written, with Lua/XML validation shown live and
-broken text warned about at build, never silently. Manual
+broken text warned about at build, never silently.
+Duplicate-id item conflicts (same class+id under several
+paths) have the same editor under their candidate list:
+seeded from a candidate row's XML (Start from: switches
+source), the manual text ships as the single resulting row
+instead of keep-both/one-mod's; Clear manual text returns
+to the candidate picks, and unparseable row text leaves the
+conflict unresolved. Duplicate-row `_dup<N>` paks zero-pad
+past 9 (`dup02`…`dup27`) whether newly generated or
+preserved from a source mod, so lexicographic pak load
+order stays numeric. Manual
 text is keyed by file path and survives re-analyze/reorder
 (mod-index picks do not). The merged mod's name/id fields
 only reset to defaults when they lose focus empty — deleting

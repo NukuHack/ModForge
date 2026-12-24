@@ -1050,6 +1050,7 @@ fn write_file_handler_item(
     item: &ModItem,
     storm: Option<&Storm>,
     olds: &[String],
+    remap: &std::collections::HashMap<String, String>,
 ) -> Result<()> {
     let entry = item.entry;
     // keep origin filename (storm patch/contexts rename aside)
@@ -1066,6 +1067,7 @@ fn write_file_handler_item(
     } else {
         parent.join(mod_xml_file(&file_name, &mod_data.id, XmlFileNaming::Base))
     };
+    let out = remap_stage_path(&out, remap);
     let body = if entry.is_storm() {
         storm.map_or_else(|| Storm::default().serialize(), Storm::serialize)
     } else {
@@ -1200,6 +1202,71 @@ pub(super) fn dup_pak_stem(mod_id: &str, n: usize, max_n: usize) -> String {
     format!("{mod_id}_dup{n:0width$}")
 }
 
+/// Remap for preserved `<modid>_dup<N>` stems (a merged mod
+/// keeping its source dup paks verbatim): when the largest
+/// dup number — preserved or newly generated (`extra_max`) —
+/// passes 9, every preserved stem renames to the zero-padded
+/// form, or lexicographic pak order scrambles (`dup10`
+/// before `dup2`). Empty when nothing needs padding.
+pub(super) fn dup_stem_remap(
+    stems: impl Iterator<Item = String>,
+    mod_id: &str,
+    extra_max: usize,
+) -> std::collections::HashMap<String, String> {
+    let mut numbered: Vec<(String, usize)> = Vec::new();
+    let mut max_n = extra_max;
+    for stem in stems {
+        let Some(n) = stem
+            .strip_prefix(mod_id)
+            .and_then(|rest| rest.strip_prefix("_dup"))
+            .and_then(|digits| digits.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        max_n = max_n.max(n);
+        if !numbered.iter().any(|(s, _)| s == &stem) {
+            numbered.push((stem, n));
+        }
+    }
+    if max_n <= 9 {
+        return std::collections::HashMap::new();
+    }
+    numbered
+        .into_iter()
+        .filter_map(|(stem, n)| {
+            let padded = dup_pak_stem(mod_id, n, max_n);
+            (padded != stem).then_some((stem, padded))
+        })
+        .collect()
+}
+
+/// `stem` through a [`dup_stem_remap`] (identity if absent).
+pub(super) fn remapped_stem(
+    stem: String,
+    remap: &std::collections::HashMap<String, String>,
+) -> String {
+    remap.get(&stem).cloned().unwrap_or(stem)
+}
+
+/// Rewrite the `_stage/<stem>/` component of a staging path
+/// through a [`dup_stem_remap`].
+pub(super) fn remap_stage_path(
+    path: &Path,
+    remap: &std::collections::HashMap<String, String>,
+) -> PathBuf {
+    if remap.is_empty() {
+        return path.to_path_buf();
+    }
+    path.components()
+        .map(|c| {
+            let s = c.as_os_str().to_string_lossy();
+            remap
+                .get(s.as_ref())
+                .map_or_else(|| c.as_os_str().to_owned(), std::ffi::OsString::from)
+        })
+        .collect()
+}
+
 pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
     let mut items: Vec<&ModItem> = mod_data.items.iter().collect();
     items.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
@@ -1250,12 +1317,28 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
             numbered.push((item, out, *n));
         }
     }
+    // Preserved source dup stems (merge keeping small_perks_dup2
+    // ..dup27 verbatim) pad like generated ones past 9.
+    let remap = dup_stem_remap(
+        mod_data
+            .items
+            .iter()
+            .map(|i| export_stem(&i.path, &mod_data.id))
+            .chain(
+                mod_data
+                    .icons()
+                    .iter()
+                    .map(|i| export_stem(&i.path, &mod_data.id)),
+            ),
+        &mod_data.id,
+        max_n,
+    );
     let merged: std::collections::HashMap<usize, Storm> = storm_groups
         .into_values()
         .map(|(index, storms)| (index, merge_storms(&storms)))
         .collect();
     for (index, item) in file_handlers.iter().enumerate() {
-        write_file_handler_item(game_dir, mod_data, item, merged.get(&index), &olds)?;
+        write_file_handler_item(game_dir, mod_data, item, merged.get(&index), &olds, &remap)?;
     }
     let mut dup_items: Vec<ModItem> = Vec::new();
     for (item, out, n) in numbered {
@@ -1267,7 +1350,10 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
             )));
             dup_items.push(dup);
         } else {
-            by_file.entry(out).or_default().push(item);
+            by_file
+                .entry(remap_stage_path(&out, &remap))
+                .or_default()
+                .push(item);
         }
     }
     for item in &dup_items {

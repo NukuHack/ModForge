@@ -253,6 +253,36 @@ fn duplicate_rows_and_non_tree_children_survive() {
 }
 
 #[test]
+fn preserved_dup_stems_pad_past_nine_on_write() {
+    // Merge output keeping source dup paks verbatim
+    // (my_mod_dup2..dup12): staging must pad to dup02..dup12
+    // or lexicographic pak order scrambles.
+    let (dir, game) = game_fixture("dup-pad");
+    let mut m = my_mod();
+    for n in 2..=12 {
+        let xml = format!(
+            r#"<database><perks version="1"><perk perk_id="p1" perk_name="V{n}"/></perks></database>"#
+        );
+        read_items_from_xml(
+            xml.as_bytes(),
+            &format!("my_mod_dup{n}.pak:Libs/Tables/rpg/perk__my_mod.xml"),
+            &mut m.items,
+        );
+    }
+    assert_eq!(m.items.len(), 11);
+    write_mod_items(&m, &game.to_string_lossy()).unwrap();
+    let stage = game.join("Mods/my_mod/Data/_stage");
+    let mut stems: Vec<String> = std::fs::read_dir(&stage)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    stems.sort();
+    let expected: Vec<String> = (2..=12).map(|n| format!("my_mod_dup{n:02}")).collect();
+    assert_eq!(stems, expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn manifest_round_trip() {
     let mut m = ModData::new("my_mod", "My <Mod>", "desc", "me", "1.0", "2026-01-01");
     m.supports_game_versions = vec!["1.0".into(), "1.1".into()];
