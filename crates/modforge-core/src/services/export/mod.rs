@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 
 use super::icons::write_mod_icons;
 use super::items::{
-    export_stem, read_items_from_xml, sanitize_stem, table_output_file, write_mod_items,
+    dup_pak_stem, export_stem, read_items_from_xml, sanitize_stem, table_output_file,
+    write_mod_items,
 };
 
 // ── Export ────────────────────────────────────────────────────────────────
@@ -1073,6 +1074,11 @@ pub(super) fn export_sources(
     let mut items: Vec<&crate::model::ModItem> = mod_data.items.iter().collect();
     items.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
     let mut seen: HashMap<(PathBuf, &'static str, &str), usize> = HashMap::new();
+    // Number first, name after: dup stems zero-pad to the
+    // largest dup number (dup_pak_stem), mirroring
+    // write_mod_items so plan and export agree.
+    let mut numbered: Vec<(&crate::model::ModItem, usize)> = Vec::new();
+    let mut max_n = 0usize;
     for item in items {
         if item.entry.is_file_handler() {
             add_stem(export_stem(&item.path, &mod_data.id), &mut staged_stems);
@@ -1083,8 +1089,12 @@ pub(super) fn export_sources(
             .entry((out, item.entry.class, item.id.as_str()))
             .or_insert(0);
         *n += 1;
-        if *n > 1 {
-            add_stem(format!("{}_dup{}", mod_data.id, *n), &mut staged_stems);
+        max_n = max_n.max(*n);
+        numbered.push((item, *n));
+    }
+    for (item, n) in numbered {
+        if n > 1 {
+            add_stem(dup_pak_stem(&mod_data.id, n, max_n), &mut staged_stems);
         } else {
             add_stem(export_stem(&item.path, &mod_data.id), &mut staged_stems);
         }

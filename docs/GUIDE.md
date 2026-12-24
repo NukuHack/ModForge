@@ -125,7 +125,10 @@ imported.
 is (table class, id). Export stages files under `Data/_stage/`, packs patch tables
 as `<table>__<modid>.xml` inside origin-named vanilla paks (`Tables.pak`, …;
 rows from a source mod's pak consolidate into `<modid>.pak`, duplicate-id
-rows kept from several mods into `<modid>_dup<N>.pak`), and packs loose
+rows kept from several mods into `<modid>_dup<N>.pak`, zero-padded to the
+largest dup number once that passes 9 — `dup02`…`dup27` — because the game
+opens Data paks in lexicographic order and unpadded `dup10` would apply
+before `dup2`), and packs loose
 files under `Data/` into `data.pak`, removing the packed
 loose copies (re-export carries the pak), voiceover `.ogg` into the matching
 `<Language>.pak` (stored uncompressed, as the game expects for audio), and bumps

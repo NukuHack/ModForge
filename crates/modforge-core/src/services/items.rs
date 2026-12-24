@@ -1075,6 +1075,18 @@ fn new_database(entry: &ItemEntry) -> XmlNode {
     root
 }
 
+/// Duplicate-row pak stem `<modid>_dup<N>`, zero-padded to
+/// the width of the largest dup number in the batch. The
+/// game opens Data paks in lexicographic order (verified in
+/// nukuhack's game log, 2026-12-24: `dup10`…`dup19`, `dup2`,
+/// `dup20`…), so unpadded numbers past 9 scramble the order
+/// the rows were meant to apply in. Under 10 stays plain
+/// (`dup2`…`dup9` already sort correctly).
+pub(super) fn dup_pak_stem(mod_id: &str, n: usize, max_n: usize) -> String {
+    let width = max_n.to_string().len();
+    format!("{mod_id}_dup{n:0width$}")
+}
+
 pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
     let mut items: Vec<&ModItem> = mod_data.items.iter().collect();
     items.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
@@ -1085,7 +1097,11 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
     // same tag+id): extras stage into `<modid>_dup<N>` paks.
     let mut seen: std::collections::HashMap<(PathBuf, &'static str, String), usize> =
         std::collections::HashMap::new();
-    let mut dup_items: Vec<ModItem> = Vec::new();
+    // Number every row first: dup pak names zero-pad to
+    // the largest number, which is only known once all
+    // duplicates are counted (see dup_pak_stem).
+    let mut numbered: Vec<(&ModItem, PathBuf, usize)> = Vec::new();
+    let mut max_n = 0usize;
     for item in items {
         if item.entry.is_file_handler() {
             write_file_handler_item(game_dir, mod_data, item)?;
@@ -1095,14 +1111,21 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
                 .entry((out.clone(), item.entry.class, item.id.clone()))
                 .or_insert(0);
             *n += 1;
-            if *n > 1 {
-                let mut dup = item.clone();
-                dup.path
-                    .set_pak(Some(&format!("{}_dup{}.pak", mod_data.id, *n)));
-                dup_items.push(dup);
-            } else {
-                by_file.entry(out).or_default().push(item);
-            }
+            max_n = max_n.max(*n);
+            numbered.push((item, out, *n));
+        }
+    }
+    let mut dup_items: Vec<ModItem> = Vec::new();
+    for (item, out, n) in numbered {
+        if n > 1 {
+            let mut dup = item.clone();
+            dup.path.set_pak(Some(&format!(
+                "{}.pak",
+                dup_pak_stem(&mod_data.id, n, max_n)
+            )));
+            dup_items.push(dup);
+        } else {
+            by_file.entry(out).or_default().push(item);
         }
     }
     for item in &dup_items {
@@ -1119,3 +1142,31 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
 
 #[cfg(test)]
 mod streaming_tests;
+
+#[cfg(test)]
+mod dup_stem_tests {
+    use super::dup_pak_stem;
+
+    #[test]
+    fn dup_stems_pad_only_past_single_digit() {
+        // Max dup number 9: plain numbers already sort.
+        assert_eq!(dup_pak_stem("small_perks", 2, 9), "small_perks_dup2");
+        assert_eq!(dup_pak_stem("small_perks", 9, 9), "small_perks_dup9");
+        // Boundary: dup10 would sort before dup2 unpadded.
+        assert_eq!(dup_pak_stem("small_perks", 2, 10), "small_perks_dup02");
+        assert_eq!(dup_pak_stem("small_perks", 10, 10), "small_perks_dup10");
+        // The game-log case: 27 dups pad to width 2, so
+        // lexicographic pak order is the intended order.
+        let stems: Vec<String> = (2..=27)
+            .map(|n| dup_pak_stem("small_perks", n, 27))
+            .collect();
+        let mut sorted = stems.clone();
+        sorted.sort();
+        assert_eq!(stems, sorted);
+        assert_eq!(stems[0], "small_perks_dup02");
+        assert_eq!(stems[7], "small_perks_dup09");
+        assert_eq!(stems[25], "small_perks_dup27");
+        // Width follows the max, however large.
+        assert_eq!(dup_pak_stem("m", 2, 100), "m_dup002");
+    }
+}
