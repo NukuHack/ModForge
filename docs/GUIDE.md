@@ -697,7 +697,38 @@ original trusted the file.
 
 ### Merge mods
 
-Combine loaded mods into one new mod, git-style. Merge order is
+Combine loaded mods into one new mod, git-style. Selecting
+exactly one mod switches the section to **Pak merge** instead:
+Steam Workshop allows a single `.pak` in a mod's `Data/` folder
+(the game itself allows many), so pak merge consolidates that
+mod's Data paks into a new single-pak mod. Each pak is a merge
+source — items/icons parsed from that pak only — plus a
+loose-files source (loose `Data/` files, loose `Localization/`
+files, root extras) so those pack in too; sources list in pak
+load order (Data paks alphabetical by filename, nested paks
+after top-level ones, root paks after Data paks, loose files
+last), so *whatever*'s last-wins matches what the game loads
+from the multi-pak mod. Config, localization text and manifest
+fields belong to the mod once and carry over unchanged — they
+never self-conflict per pak. Everything else is the ordinary
+mod merge below: item-attribute conflicts, detailed
+.adb/XML/Lua merge, identical dedupe, split-DDS units, the
+0-byte `.tbl` guard, loose strategies, the manual editor and
+provenance (sources are the pak filenames). Defaults are
+`<title> (single pak)` / `<modid>_pak`, both editable; the
+output id cannot be the original's (the usual collision check
+refuses, nothing is overwritten). The merged mod exports
+automatically as exactly one `Data/<modid>.pak` — staged,
+loose and carried Data entries all land there, other Data
+paks prune after their entries carry in, and a pak whose
+entries cannot all land is kept with a warning instead of
+being silently dropped; the export verifies one Data pak
+remains and says so if not. One pak and no loose Data content
+is already the Workshop form: the panel says so and Analyze
+stays disabled. The original mod folder is never modified.
+Headless, `--export <mod-id> --single-data-pak` (and
+`--export-plan … --single-data-pak`) exports any mod in that
+form without the merge. Merge order is
 explicit: ticking a mod appends it to the order (numbered `#1`, `#2`,
 … in the pick list), ↑/↓ reorder it, **All** takes list order and
 **A–Z** sorts the selection by name; reordering invalidates the
@@ -843,8 +874,9 @@ hand-write the merged entry and it ships verbatim under the entry's name,
 resolving the conflict without a source pick; merely opening the editor
 resolves nothing, and picking a source afterwards clears the manual text.
 Binary entries stay pick-only. Merging is blocked until every
-conflict is resolved — it never silently picks one. Also the way to hand-make a
-single Workshop-style `<modid>.pak`.
+conflict is resolved — it never silently picks one. For arbitrary pak files;
+consolidating one mod's paks is Pak merge above, which also
+merges item rows, localization and detailed .adb/XML/Lua.
 
 *Technical:* entries keyed by lowercased inner path, candidates compared by
 size + FNV-1a hash; output sorted, first source's casing kept.
@@ -969,7 +1001,9 @@ that does not parse and unreadable `Data/*.pak` files (errors), and as
 warnings a non-empty `.tbl` (export does not pack loose binary
 tables), a vanilla-named table XML that overrides the whole vanilla
 table instead of patching it (`__<mod>` suffix), dummy rows with an
-empty `id`, a manifest modid outside the id rule (kept verbatim), a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked — and a main `.dds` shorter than a DDS header (128 bytes, so it cannot load as a texture) or with an invalid header — bad magic, wrong header/pixel-format size, zero dimensions, a mip count the dimensions cannot hold (only when the mip-count flag claims one — the field is otherwise unused), a FourCC format with no FourCC, or a DX10 header cut off/naming no format; only the first 148 bytes are read, loose or packed, and non-power-of-two dimensions pass. Split sets are checked for internal consistency from names, sizes and the main/alpha headers: the main payload must be a tail of the declared mip chain, each shipped part (`.dds.1`, `.dds.1a`, …) must be exactly its mip's size, extra parts beyond the chain and inert part names (`.dds.0`) are named, a set shipping some parts but missing others warns (the base game or another pak may supply them), and a shipped alpha companion (`.dds.a`) must have a valid header at the colour texture's dimensions. A main with no parts, a parts-only mip override, an absent alpha companion (opaque textures have none) and a declared chain shorter than a full chain to 1×1 are not flagged — a partial vanilla override looks exactly like that.
+empty `id`, more than one top-level `Data/*.pak` (the game loads them
+all, Steam Workshop allows a single Data pak — the finding points at
+Pak merge on the Merge page), a manifest modid outside the id rule (kept verbatim), a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked — and a main `.dds` shorter than a DDS header (128 bytes, so it cannot load as a texture) or with an invalid header — bad magic, wrong header/pixel-format size, zero dimensions, a mip count the dimensions cannot hold (only when the mip-count flag claims one — the field is otherwise unused), a FourCC format with no FourCC, or a DX10 header cut off/naming no format; only the first 148 bytes are read, loose or packed, and non-power-of-two dimensions pass. Split sets are checked for internal consistency from names, sizes and the main/alpha headers: the main payload must be a tail of the declared mip chain, each shipped part (`.dds.1`, `.dds.1a`, …) must be exactly its mip's size, extra parts beyond the chain and inert part names (`.dds.0`) are named, a set shipping some parts but missing others warns (the base game or another pak may supply them), and a shipped alpha companion (`.dds.a`) must have a valid header at the colour texture's dimensions. A main with no parts, a parts-only mip override, an absent alpha companion (opaque textures have none) and a declared chain shorter than a full chain to 1×1 are not flagged — a partial vanilla override looks exactly like that.
 Localisation keys are checked too: keys referenced from table XML
 (`UIName`/`UIDesc`/`UIInfo` and similar, plus `StringName`) that the
 mod's own localisation does not define are a warning per referencing
@@ -1016,9 +1050,11 @@ ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursiv
                                          # filters: --summary --failed-only
                                          # --hide-skipped --grep TEXT --ext EXT --skip-ext EXT
                                          # --limit N (see --scan-paks --help)
-ModForge --export-plan <mod-id>          # dry-run: what exporting would write/prune
+ModForge --export-plan <mod-id> [--single-data-pak]
+                                         # dry-run: what exporting would write/prune
                                          # (full-loads only that mod)
-ModForge --export <mod-id> [--json]      # silent pack: exactly the GUI Export
+ModForge --export <mod-id> [--json] [--single-data-pak]
+                                         # silent pack: exactly the GUI Export
                                          # (manifest/mod.cfg/paks/version bump);
                                          # refuses while the game runs or the
                                          # load skipped entries, unless
@@ -1085,7 +1121,10 @@ Exit codes for the headless commands are listed under
   (`Tables.pak`, `data.pak`) instead of the Workshop's stored single
   `<modid>.pak` — the game allows hundreds of paks per mod, and origin names make
   conflicts readable. Source-mod paks from a merge consolidate into
-  `<modid>.pak`. Use Merge Paks if you need the Workshop form.
+  `<modid>.pak`. When you need the Workshop form, Pak merge (one mod
+  selected on the Merge page) or `--export --single-data-pak` produces
+  exactly one `Data/<modid>.pak`; **Check mod folder** / `--validate`
+  warn when a mod ships more than one Data pak.
 - **Safety caps:** archive entry count/size limits, a zip-bomb compression-ratio
   limit (>64 MiB expanding at >100:1, per entry where the format reports it and
   for the archive as a whole), symlink/hardlink/non-regular entries skipped,

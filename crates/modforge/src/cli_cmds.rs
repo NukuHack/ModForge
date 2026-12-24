@@ -274,7 +274,7 @@ fn resolve_mod_folder(
 /// files an export would write and prune, writing nothing.
 /// Only the target mod is full-loaded (like --export);
 /// no game data load, so it stays fast for scripts/CI.
-pub fn export_plan_cli(mod_id: &str) -> std::process::ExitCode {
+pub fn export_plan_cli(mod_id: &str, single_data_pak: bool) -> std::process::ExitCode {
     let config_dir = modforge_core::paths::config_dir();
     let (_, config) = load_config();
     if config.game_dir.trim().is_empty() {
@@ -290,7 +290,15 @@ pub fn export_plan_cli(mod_id: &str) -> std::process::ExitCode {
         modforge_core::services::IconLoading::from_bool(config.load_all_icons),
     );
     let m = &m;
-    let plan = modforge_core::services::export_plan(m, &config.game_dir, &config_dir);
+    let plan = modforge_core::services::export_plan_with_options(
+        m,
+        &config.game_dir,
+        &config_dir,
+        modforge_core::services::ExportOptions {
+            allow_incomplete_load: false,
+            single_data_pak,
+        },
+    );
     println!("Export plan for {} (dry-run, nothing written):", m.id);
     if m.skipped_pak_entries > 0 {
         println!(
@@ -322,8 +330,8 @@ pub fn export_plan_cli(mod_id: &str) -> std::process::ExitCode {
 pub fn export_cli(
     mod_id: &str,
     json: bool,
-    allow_incomplete_load: bool,
     allow_game_running: bool,
+    options: modforge_core::services::ExportOptions,
 ) -> std::process::ExitCode {
     let config_dir = modforge_core::paths::config_dir();
     let (_, config) = load_config();
@@ -352,9 +360,7 @@ pub fn export_cli(
         &mut m,
         &config.game_dir,
         &config_dir,
-        modforge_core::services::ExportOptions {
-            allow_incomplete_load,
-        },
+        options,
         None,
     ) {
         Ok(done) => done,
@@ -433,8 +439,11 @@ pub fn export_preset_cli(name: &str, json: bool) -> std::process::ExitCode {
     export_cli(
         &preset.mod_id,
         json,
-        preset.allow_incomplete_load,
         preset.allow_game_running,
+        modforge_core::services::ExportOptions {
+            allow_incomplete_load: preset.allow_incomplete_load,
+            single_data_pak: false,
+        },
     )
 }
 

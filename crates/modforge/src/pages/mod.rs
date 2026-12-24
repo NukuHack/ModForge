@@ -1213,6 +1213,15 @@ pub struct MergePlanCache {
     pub hunk_offsets: Option<(u32, u64, std::sync::Arc<Vec<f32>>)>,
 }
 
+/// Which merge the current plan/selection is: several
+/// mods, or one mod's paks consolidated (pak merge).
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum MergePlanKind {
+    #[default]
+    Mods,
+    Pak,
+}
+
 #[derive(Default)]
 pub struct MergeState {
     pub sources: Vec<PathBuf>,
@@ -1242,6 +1251,12 @@ pub struct MergeState {
     pub mod_plan: Option<modforge_core::mod_merge::ModMergePlan>,
     /// Selection (in plan order) the current plan was made for.
     pub mod_plan_ids: Vec<String>,
+    /// Mod merge vs pak merge (single selected mod).
+    pub mod_plan_kind: MergePlanKind,
+    /// Pak-merge source list for the single selected mod,
+    /// cached by mod id (pak central directories are not
+    /// re-read every frame).
+    pub pak_summary: Option<(String, Vec<modforge_core::mod_merge::PakSourceSummary>)>,
     pub mod_choices: std::collections::HashMap<
         modforge_core::mod_merge::ConflictKey,
         modforge_core::mod_merge::Choice,
@@ -1288,6 +1303,8 @@ pub struct PendingMergeCopies {
     pub mod_id: String,
     pub copies: Vec<modforge_core::mod_merge::LooseCopy>,
     pub provenance: String,
+    /// Pak merge: export as exactly one Data/<modid>.pak.
+    pub single_data_pak: bool,
 }
 
 /// Scripts page tab (was `show_entities: bool`).

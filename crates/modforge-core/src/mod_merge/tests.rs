@@ -1772,3 +1772,351 @@ fn genuinely_empty_mod_still_warns() {
         p.warnings
     );
 }
+
+// ── Pak merge ─────────────────────────────────────────────────────────
+
+/// One mod folder with manifest + cfg + localization pak +
+/// the given Data paks (name, entries) and loose Data files.
+type PakFixture<'a> = (&'a str, Vec<(&'a str, Vec<u8>)>);
+
+fn pak_merge_fixture(
+    dir: &std::path::Path,
+    paks: &[PakFixture<'_>],
+    loose: &[(&str, &[u8])],
+) -> ModData {
+    let folder = dir.join("Mods/multi");
+    std::fs::create_dir_all(folder.join("Data")).unwrap();
+    std::fs::create_dir_all(folder.join("Localization")).unwrap();
+    std::fs::write(
+        folder.join("mod.manifest"),
+        "<mod><modid>multi</modid><name>Multi Pak</name><version>2.0</version></mod>",
+    )
+    .unwrap();
+    std::fs::write(folder.join("mod.cfg"), "foo = 1\n").unwrap();
+    crate::pak::write_pak(
+        &folder.join("Localization/English_xml.pak"),
+        &[(
+            "text__multi.xml".into(),
+            br"<Table><Row><Cell>ui_multi</Cell><Cell/><Cell>Multi</Cell></Row></Table>".to_vec(),
+        )],
+    )
+    .unwrap();
+    for (name, entries) in paks {
+        let entries: Vec<(String, Vec<u8>)> = entries
+            .iter()
+            .map(|(n, b)| ((*n).into(), b.clone()))
+            .collect();
+        crate::pak::write_pak(&folder.join("Data").join(name), &entries).unwrap();
+    }
+    for (rel, body) in loose {
+        let path = folder.join("Data").join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    crate::services::load_mod_metadata(&folder)
+}
+
+fn perk_xml(buff: &str) -> Vec<u8> {
+    format!(
+        r#"<database><perks><perk perk_id="eee4fd1d-461d-4915-997c-1d6d4ba67f5f" buff_params="{buff}"/></perks></database>"#
+    )
+    .into_bytes()
+}
+
+#[test]
+fn pak_merge_table_rows_conflict_like_different_mods() {
+    let dir = crate::util::temp_dir("pak-merge-tables");
+    let game = dir.to_string_lossy().into_owned();
+    let m = pak_merge_fixture(
+        &dir,
+        &[
+            (
+                "a_tables.pak",
+                vec![("Libs/Tables/rpg/perk__multi.xml", perk_xml("strength+5"))],
+            ),
+            (
+                "b_tables.pak",
+                vec![("Libs/Tables/rpg/perk__multi.xml", perk_xml("strength+6"))],
+            ),
+        ],
+        &[],
+    );
+    let summary = pak_merge_summary(&m, &game);
+    let labels: Vec<&str> = summary.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["a_tables.pak", "b_tables.pak", "Loose files"]);
+    assert!(pak_merge_worthwhile(&summary));
+    assert_eq!(summary[0].content.table_files, 1);
+
+    // Same row, different attribute: an item conflict, not
+    // a whole-file pick. Config/localization seed from the
+    // original once (no per-pak self-conflict).
+    let p = plan_pak_merge(&m, &game, LooseStrategy::Manual);
+    assert_eq!(
+        p.conflicts.len(),
+        1,
+        "{:?}",
+        p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    assert_eq!(p.stats.config, 1);
+    assert_eq!(p.stats.localization, 1);
+    assert!(
+        !p.warnings.iter().any(|w| w.contains("nothing to merge")),
+        "{:?}",
+        p.warnings
+    );
+    let mut ch = HashMap::new();
+    ch.insert(p.conflicts[0].key.clone(), Choice::Mod(1));
+    let out = build_pak_merge(&m, &game, &ch, LooseStrategy::Manual, &meta()).unwrap();
+    assert_eq!(out.data.items.len(), 1);
+    assert_eq!(out.data.config.len(), 1);
+    assert_eq!(
+        out.data
+            .localizations
+            .values()
+            .map(indexmap::IndexMap::len)
+            .sum::<usize>(),
+        1
+    );
+    for expected in [
+        "1. a_tables.pak (a_tables)",
+        "2. b_tables.pak (b_tables)",
+        "Pak merge of 'Multi Pak' (multi)",
+        "config, localization and manifest carried",
+    ] {
+        assert!(
+            out.provenance.contains(expected),
+            "missing {expected:?} in:\n{}",
+            out.provenance
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pak_merge_adb_lua_dds_tbl_and_loose() {
+    let dir = crate::util::temp_dir("pak-merge-kinds");
+    let game = dir.to_string_lossy().into_owned();
+    let adb = |tags: &str, anim: &str| {
+        format!(
+            r#"<AnimDB><FragmentList><Door><Fragment GUID="{{1}}" Tags="{tags}"><AnimLayer><Animation name="{anim}"/></AnimLayer></Fragment></Door></FragmentList></AnimDB>"#
+        )
+        .into_bytes()
+    };
+    // Vanilla Lua copy for the detailed hunk merge.
+    std::fs::create_dir_all(dir.join("Data/Scripts")).unwrap();
+    std::fs::write(dir.join("Data/Scripts/x.lua"), "local a = 1\nlocal b = 2\n").unwrap();
+    let m = pak_merge_fixture(
+        &dir,
+        &[
+            (
+                "a.pak",
+                vec![
+                    ("Animations/db.adb", adb("a", "door_a")),
+                    (
+                        "Scripts/x.lua",
+                        b"local a = 1\n-- glue a\nlocal b = 2\n".to_vec(),
+                    ),
+                    ("Objects/tex.dds", b"\x00main".to_vec()),
+                    ("Objects/tex.dds.1", b"\x00mip-a".to_vec()),
+                    ("Scripts/shared.lua", b"same".to_vec()),
+                    ("Libs/Tables/rpg/perk2perk_exclusivity.tbl", Vec::new()),
+                ],
+            ),
+            (
+                "b.pak",
+                vec![
+                    ("Animations/db.adb", adb("b", "door_b")),
+                    (
+                        "Scripts/x.lua",
+                        b"local a = 1\n-- glue b\nlocal b = 2\n".to_vec(),
+                    ),
+                    ("Objects/tex.dds", b"\x00main".to_vec()),
+                    ("Objects/tex.dds.1", b"\x00mip-b".to_vec()),
+                    ("Objects/tex.dds.a", b"\x00alpha".to_vec()),
+                    ("Scripts/shared.lua", b"same".to_vec()),
+                ],
+            ),
+        ],
+        &[("Scripts/loose.lua", b"-- loose")],
+    );
+    let p = plan_pak_merge(&m, &game, LooseStrategy::Manual);
+    // Detailed adb + lua conflicts and one split-DDS file
+    // conflict; identical script dedupes; crasher dropped.
+    assert_eq!(p.adb_diffs.len(), 1, "{:?}", p.warnings);
+    assert_eq!(p.lua_diffs.len(), 1, "{:?}", p.warnings);
+    assert!(
+        p.conflicts
+            .iter()
+            .any(|c| c.kind() == ConflictKind::File && c.title.contains("tex.dds")),
+        "{:?}",
+        p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("crashes game startup")),
+        "{:?}",
+        p.warnings
+    );
+    assert_eq!(p.stats.identical, 1, "shared.lua identical in both paks");
+    // Whatever: last pak in load order wins the texture set
+    // whole; loose file packs in as a copy.
+    let out =
+        build_pak_merge(&m, &game, &HashMap::new(), LooseStrategy::Whatever, &meta()).unwrap();
+    let dests: Vec<String> = out
+        .copies
+        .iter()
+        .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
+        .collect();
+    for want in [
+        "Data/Animations/db.adb",
+        "Data/Scripts/x.lua",
+        "Data/Scripts/shared.lua",
+        "Data/Scripts/loose.lua",
+        "Data/Objects/tex.dds",
+        "Data/Objects/tex.dds.1",
+        "Data/Objects/tex.dds.a",
+    ] {
+        assert!(
+            dests.contains(&want.to_owned()),
+            "missing {want}: {dests:?}"
+        );
+    }
+    assert!(
+        !dests
+            .iter()
+            .any(|d| d.to_ascii_lowercase().ends_with(".tbl")),
+        "{dests:?}"
+    );
+    assert!(
+        out.provenance.contains("3. Loose files (loose_files)"),
+        "{}",
+        out.provenance
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pak_merge_single_pak_not_worthwhile_and_loose_only_is() {
+    let dir = crate::util::temp_dir("pak-merge-single");
+    let game = dir.to_string_lossy().into_owned();
+    let m = pak_merge_fixture(
+        &dir,
+        &[("only.pak", vec![("Scripts/x.lua", b"-- x".to_vec())])],
+        &[],
+    );
+    let summary = pak_merge_summary(&m, &game);
+    assert!(
+        !pak_merge_worthwhile(&summary),
+        "one pak + localization only: {summary:?}"
+    );
+    // Loose Data content beside the pak makes it worthwhile.
+    std::fs::write(dir.join("Mods/multi/Data/loose.lua"), "-- loose").unwrap();
+    let summary = pak_merge_summary(&m, &game);
+    assert!(pak_merge_worthwhile(&summary), "{summary:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // No pak at all, loose only: consolidation creates one.
+    let dir = crate::util::temp_dir("pak-merge-loose-only");
+    let game = dir.to_string_lossy().into_owned();
+    let m = pak_merge_fixture(&dir, &[], &[("Scripts/x.lua", b"-- x")]);
+    let summary = pak_merge_summary(&m, &game);
+    assert!(pak_merge_worthwhile(&summary), "{summary:?}");
+    let out = build_pak_merge(&m, &game, &HashMap::new(), LooseStrategy::Manual, &meta()).unwrap();
+    assert_eq!(out.copies.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pak_merge_exports_exactly_one_data_pak() {
+    // The GUI flow end to end: build the pak merge, export
+    // with merge copies + single_data_pak, and the new mod
+    // folder holds exactly Data/<modid>.pak with every
+    // source entry; the original keeps its two paks.
+    let dir = crate::util::temp_dir("pak-merge-export");
+    let game = dir.to_string_lossy().into_owned();
+    let m = pak_merge_fixture(
+        &dir,
+        &[
+            (
+                "a.pak",
+                vec![
+                    ("Libs/Tables/rpg/perk__multi.xml", perk_xml("strength+5")),
+                    ("Scripts/a.lua", b"-- a".to_vec()),
+                ],
+            ),
+            (
+                "b.pak",
+                vec![
+                    ("Scripts/b.lua", b"-- b".to_vec()),
+                    ("Objects/thing.mtl", b"<Material/>".to_vec()),
+                ],
+            ),
+        ],
+        &[("Scripts/loose.lua", b"-- loose")],
+    );
+    let mut meta = meta();
+    meta.id = "multi_pak".into();
+    meta.name = "Multi Pak (single pak)".into();
+    let out = build_pak_merge(&m, &game, &HashMap::new(), LooseStrategy::Manual, &meta).unwrap();
+    let mut data = out.data;
+    let config = dir.join("config");
+    let done = crate::services::export_mod_full(
+        &mut data,
+        &game,
+        &config,
+        crate::services::ExportOptions {
+            allow_incomplete_load: false,
+            single_data_pak: true,
+        },
+        Some(crate::services::MergePrefiles {
+            copies: &out.copies,
+            provenance: &out.provenance,
+        }),
+    )
+    .unwrap();
+    assert!(
+        !done
+            .outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("single-Data-pak export left")),
+        "{:?}",
+        done.outcome.warnings
+    );
+    let exported = dir.join("Mods/multi_pak/Data");
+    let paks: Vec<String> = std::fs::read_dir(&exported)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.to_ascii_lowercase().ends_with(".pak"))
+        .collect();
+    assert_eq!(paks, ["multi_pak.pak"]);
+    let entries = crate::pak::read_entries(&exported.join("multi_pak.pak")).unwrap();
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    for want in [
+        "Scripts/a.lua",
+        "Scripts/b.lua",
+        "Scripts/loose.lua",
+        "Objects/thing.mtl",
+    ] {
+        assert!(
+            names.iter().any(|n| n.eq_ignore_ascii_case(want)),
+            "missing {want}: {names:?}"
+        );
+    }
+    assert!(
+        names
+            .iter()
+            .any(|n| n.to_ascii_lowercase().contains("perk")),
+        "perk rows staged in: {names:?}"
+    );
+    // Original untouched: still two Data paks.
+    let original: Vec<String> = std::fs::read_dir(dir.join("Mods/multi/Data"))
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.to_ascii_lowercase().ends_with(".pak"))
+        .collect();
+    assert_eq!(original.len(), 2, "{original:?}");
+    assert!(dir.join("Mods/multi_pak/merge-provenance.txt").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

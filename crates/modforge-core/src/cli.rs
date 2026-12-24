@@ -23,12 +23,16 @@ pub enum Command {
     Tex(TexCommand),
     ScanPaks(Box<ScanArgs>),
     ScanHelp,
-    ExportPlan(String),
+    ExportPlan {
+        mod_id: String,
+        single_data_pak: bool,
+    },
     Export {
         mod_id: String,
         json: bool,
         allow_incomplete_load: bool,
         allow_game_running: bool,
+        single_data_pak: bool,
     },
     ExportPreset {
         name: String,
@@ -211,10 +215,18 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         Some("--settings") => Ok(Command::Settings),
         Some("tex") => parse_tex(&args[1..]).map(Command::Tex),
         Some("--scan-paks") => parse_scan(&args[1..]),
-        Some("--export-plan") => match &args[1..] {
-            [mod_id] => Ok(Command::ExportPlan(mod_id.clone())),
-            _ => Err("usage: ModForge --export-plan <mod-id>".into()),
-        },
+        Some("--export-plan") => {
+            let usage = "usage: ModForge --export-plan <mod-id> [--single-data-pak]";
+            let (positional, flags) =
+                parse_flags(&args[1..], "--export-plan", usage, &["--single-data-pak"])?;
+            match positional.as_slice() {
+                [mod_id] => Ok(Command::ExportPlan {
+                    mod_id: mod_id.clone(),
+                    single_data_pak: flags[0],
+                }),
+                _ => Err(usage.into()),
+            }
+        }
         Some("--export") => parse_export(&args[1..]),
         Some("--export-preset") => parse_named(&args[1..], "--export-preset")
             .map(|(name, json)| Command::ExportPreset { name, json }),
@@ -272,16 +284,21 @@ fn parse_flags(
 }
 
 /// `--export <mod-id> [--json] [--allow-incomplete-load]
-/// [--allow-game-running]`: the two allow flags are the
+/// [--allow-game-running] [--single-data-pak]`: the two allow flags are the
 /// headless spelling of the GUI's preview/game-running
 /// confirmations — never implied.
 fn parse_export(args: &[String]) -> Result<Command, String> {
-    let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running]";
+    let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running] [--single-data-pak]";
     let (positional, flags) = parse_flags(
         args,
         "--export",
         usage,
-        &["--json", "--allow-incomplete-load", "--allow-game-running"],
+        &[
+            "--json",
+            "--allow-incomplete-load",
+            "--allow-game-running",
+            "--single-data-pak",
+        ],
     )?;
     match positional.as_slice() {
         [mod_id] => Ok(Command::Export {
@@ -289,6 +306,7 @@ fn parse_export(args: &[String]) -> Result<Command, String> {
             json: flags[0],
             allow_incomplete_load: flags[1],
             allow_game_running: flags[2],
+            single_data_pak: flags[3],
         }),
         _ => Err(usage.to_owned()),
     }

@@ -16,8 +16,9 @@ pub use modforge_parse::formats::parse_json_lenient;
 
 pub use checks::{check_mod_items, diff_table_rows, load_modified_tables, Finding};
 pub use export::{
-    export_as_plan, export_mod, export_mod_as, export_mod_full, export_mod_with_options,
-    export_plan, ExportOptions, ExportOutcome, ExportPlan, FullExportOutcome, MergePrefiles,
+    export_as_plan, export_as_plan_with_options, export_mod, export_mod_as, export_mod_full,
+    export_mod_with_options, export_plan, export_plan_with_options, ExportOptions, ExportOutcome,
+    ExportPlan, FullExportOutcome, MergePrefiles,
 };
 pub use forge::{Forge, GameData};
 pub use icons::{
@@ -25,7 +26,7 @@ pub use icons::{
 };
 pub use items::{
     deep_copy_item, item_from_xml_text, item_to_xml_text, load_items, load_items_counted,
-    read_items_from_xml, write_mod_items, ItemTextError, ItemTextParse,
+    load_pak_items_counted, read_items_from_xml, write_mod_items, ItemTextError, ItemTextParse,
 };
 pub use manifest::{
     load_mod, load_mod_manifest, load_mod_metadata, load_mod_with_icon_loading,

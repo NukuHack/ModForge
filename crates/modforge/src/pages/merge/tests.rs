@@ -281,3 +281,33 @@ fn merge_rows_show_inventory_for_loose_only_mod() {
         .iter()
         .any(|(n, label)| *n == 4 && *label == "adb"));
 }
+
+#[test]
+fn pak_merge_panel_gating_by_source_shape() {
+    // The panel's Analyze enablement derives from the core
+    // summary: two paks consolidate, one pak alone is
+    // already the Workshop form, loose-only creates a pak.
+    let summary = |kind, consolidates| mm::PakSourceSummary {
+        label: "x".into(),
+        kind,
+        content: Default::default(),
+        consolidates,
+    };
+    use mm::PakSourceKind::{Loose, Pak};
+    assert!(mm::pak_merge_worthwhile(&[
+        summary(Pak, true),
+        summary(Pak, true)
+    ]));
+    assert!(mm::pak_merge_worthwhile(&[
+        summary(Pak, true),
+        summary(Loose, true)
+    ]));
+    assert!(!mm::pak_merge_worthwhile(&[
+        summary(Pak, true),
+        summary(Loose, false)
+    ]));
+    assert!(!mm::pak_merge_worthwhile(&[summary(Pak, true)]));
+    assert!(mm::pak_merge_worthwhile(&[summary(Loose, true)]));
+    assert!(!mm::pak_merge_worthwhile(&[summary(Loose, false)]));
+    assert!(!mm::pak_merge_worthwhile(&[]));
+}

@@ -885,6 +885,7 @@ fn const_enum_names_are_byte_identical() {
             "unused-lang-key",
             "truncated-dds",
             "invalid-dds-header",
+            "multiple-data-paks",
             "incomplete-dds-set",
         ]
     );
@@ -964,4 +965,40 @@ fn const_enum_names_are_byte_identical() {
         ]
     );
     assert_eq!(crate::conflicts::Source::NAMES, ["Local", "Workshop"]);
+}
+
+#[test]
+fn validate_multiple_data_paks_warns_single_silent() {
+    let dir = temp("validate-multi-pak").join("mymod");
+    manifest(&dir, "mymod");
+    write_pak(
+        &dir.join("Data/a.pak"),
+        &[("Scripts/a.lua".into(), b"-- a".to_vec())],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    assert!(
+        !kinds(&report).contains(&FindingKind::MultipleDataPaks),
+        "single Data pak is the Workshop form: {:?}",
+        report.findings
+    );
+    write_pak(
+        &dir.join("Data/b.pak"),
+        &[("Scripts/b.lua".into(), b"-- b".to_vec())],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.kind == FindingKind::MultipleDataPaks)
+        .expect("two Data paks warn");
+    assert_eq!(finding.severity(), Severity::Warning);
+    assert!(finding.detail.contains("Data/a.pak"), "{}", finding.detail);
+    assert!(finding.detail.contains("Data/b.pak"), "{}", finding.detail);
+    assert!(
+        report.to_text().contains("Pak merge"),
+        "{}",
+        report.to_text()
+    );
 }

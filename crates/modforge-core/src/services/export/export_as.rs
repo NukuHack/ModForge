@@ -3,11 +3,11 @@
 //! explicit imports below.
 
 use super::{
-    canonical_inner_path, ensured_clone, existing_child_ci, export_mod_with_options, export_plan,
-    hash_file, is_plain_dir, is_stage_inner, is_stage_rel, loose_data_included, read_entries,
-    represented_loc_entry, source_folder, table_output_file, write_pak, Error, ExportOptions,
-    ExportOutcome, ExportPlan, HashMap, HashSet, Language, ModData, PakEntries, Path, PathBuf,
-    Result,
+    canonical_inner_path, ensured_clone, existing_child_ci, export_mod_with_options,
+    export_plan_with_options, hash_file, is_plain_dir, is_stage_inner, is_stage_rel,
+    loose_data_included, read_entries, represented_loc_entry, source_folder, table_output_file,
+    write_pak, Error, ExportOptions, ExportOutcome, ExportPlan, HashMap, HashSet, Language,
+    ModData, PakEntries, Path, PathBuf, Result,
 };
 
 /// Carry non-loadable loose files from the source folder
@@ -265,6 +265,22 @@ pub fn export_as_plan(
     config_dir: &Path,
     dest: &Path,
 ) -> Result<ExportPlan> {
+    export_as_plan_with_options(
+        mod_data,
+        game_dir,
+        config_dir,
+        dest,
+        ExportOptions::default(),
+    )
+}
+
+pub fn export_as_plan_with_options(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    dest: &Path,
+    options: ExportOptions,
+) -> Result<ExportPlan> {
     let ensured = ensured_clone(mod_data);
     let mod_data = &*ensured;
     let source = source_folder(mod_data, game_dir);
@@ -354,7 +370,7 @@ pub fn export_as_plan(
     }
     let mut target = mod_data.clone();
     target.target_folder = Some(dest.to_path_buf());
-    let mut plan = export_plan(&target, game_dir, config_dir);
+    let mut plan = export_plan_with_options(&target, game_dir, config_dir, options);
     plan.warnings = warnings;
     Ok(plan)
 }
@@ -591,7 +607,8 @@ pub fn export_mod_as(
     let mod_data = &*ensured;
     let source = source_folder(mod_data, game_dir);
     validate_export_as_dest(mod_data, game_dir, &source, dest)?;
-    let mut warnings = export_as_plan(mod_data, game_dir, config_dir, dest)?.warnings;
+    let mut warnings =
+        export_as_plan_with_options(mod_data, game_dir, config_dir, dest, options)?.warnings;
     std::fs::create_dir_all(dest)?;
     let mut target = mod_data.clone();
     target.target_folder = Some(dest.to_path_buf());

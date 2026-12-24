@@ -3,8 +3,8 @@
 use super::{
     card, cfg_badge, cumulative_offsets, filled_frame, flattened_rows, generate_mod_id,
     muted_label, muted_small, page_header, pick_folder, primary_button, small_hover_button,
-    vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergePlanCache, ModData, Modal, Page,
-    PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
+    vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergePlanCache, MergePlanKind, ModData,
+    Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
@@ -816,6 +816,7 @@ impl App {
     fn merge_mods_reset_plan(&mut self) {
         self.merge.mod_plan = None;
         self.merge.mod_plan_ids.clear();
+        self.merge.mod_plan_kind = MergePlanKind::Mods;
         // Mod-index picks die with the plan (reorder changes
         // what an index means); manual merged text is keyed
         // by file path and survives re-analyze/reorder.
@@ -849,6 +850,13 @@ impl App {
         }
         let strategy = self.merge.loose_strategy;
         let icon_loading = self.icon_loading();
+        // Exactly one mod selected: pak merge — its paks
+        // are the sources, same plan/conflict UI.
+        let kind = if ids.len() == 1 {
+            MergePlanKind::Pak
+        } else {
+            MergePlanKind::Mods
+        };
         for m in &sel {
             if m.is_metadata() {
                 self.mod_content_loading.insert(m.id.clone());
@@ -863,11 +871,17 @@ impl App {
             for m in &mut sel {
                 m.ensure_content_loaded(icon_loading);
             }
-            let refs: Vec<&ModData> = sel.iter().collect();
-            let plan = mm::plan_with(&refs, &game_dir, strategy);
+            let plan = match kind {
+                MergePlanKind::Pak => mm::plan_pak_merge(&sel[0], &game_dir, strategy),
+                MergePlanKind::Mods => {
+                    let refs: Vec<&ModData> = sel.iter().collect();
+                    mm::plan_with(&refs, &game_dir, strategy)
+                }
+            };
             let _ = tx.send(JobMsg::ModMergePlan {
                 loaded: sel,
                 ids,
+                kind,
                 plan: Box::new(plan),
             });
         });
@@ -882,6 +896,7 @@ impl App {
         &mut self,
         loaded: Vec<ModData>,
         ids: Vec<String>,
+        kind: MergePlanKind,
         plan: mm::ModMergePlan,
     ) {
         self.apply_mod_content_loaded(loaded);
@@ -890,23 +905,65 @@ impl App {
         if self.selected_mod_ids() != ids {
             return;
         }
-        self.apply_merge_plan(ids, plan);
+        self.apply_merge_plan(ids, kind, plan);
     }
 
-    fn apply_merge_plan(&mut self, ids: Vec<String>, plan: mm::ModMergePlan) {
+    fn apply_merge_plan(&mut self, ids: Vec<String>, kind: MergePlanKind, plan: mm::ModMergePlan) {
         // Labels/counts/columns once here, not per frame.
-        let labels: std::sync::Arc<[String]> = {
-            let forge = self.forge();
-            ids.iter()
-                .map(|id| {
-                    forge
-                        .mods
-                        .iter()
-                        .find(|m| &m.id == id)
-                        .map_or_else(|| id.clone(), mod_title)
-                })
-                .collect()
+        // Pak merge labels are the pak filenames (plus the
+        // loose-files source), in source order.
+        let labels: std::sync::Arc<[String]> = match kind {
+            MergePlanKind::Mods => {
+                let forge = self.forge();
+                ids.iter()
+                    .map(|id| {
+                        forge
+                            .mods
+                            .iter()
+                            .find(|m| &m.id == id)
+                            .map_or_else(|| id.clone(), mod_title)
+                    })
+                    .collect()
+            }
+            MergePlanKind::Pak => {
+                let game_dir = self.forge().user_config.game_dir.clone();
+                let summary = self
+                    .forge()
+                    .mods
+                    .iter()
+                    .find(|m| Some(&m.id) == ids.first())
+                    .map(|m| mm::pak_merge_summary(m, &game_dir))
+                    .unwrap_or_default();
+                self.merge.pak_summary = ids.first().map(|id| (id.clone(), summary.clone()));
+                summary.into_iter().map(|s| s.label).collect()
+            }
         };
+        if kind == MergePlanKind::Pak
+            && let Some(id) = ids.first().cloned()
+            && let Some(title) = self
+                .forge()
+                .mods
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.title().to_owned())
+        {
+            // Defaults only: never clobber what the user typed.
+            if self.merge.mod_name.trim().is_empty() || self.merge.mod_name == "Merged Mod" {
+                self.merge.mod_name = format!("{title} (single pak)");
+            }
+            if self.merge.mod_id.trim().is_empty() || self.merge.mod_id.starts_with("merged_mod") {
+                let mut candidate = format!("{id}_pak");
+                let mut n = 2;
+                while self.forge().mods.iter().any(|m| m.id == candidate) {
+                    candidate = format!("{id}_pak{n}");
+                    n += 1;
+                }
+                self.merge.mod_id = candidate;
+            }
+            if self.merge.mod_description.trim().is_empty() {
+                self.merge.mod_description = format!("Single-pak consolidation of {title}");
+            }
+        }
         let cache = MergePlanCache {
             adb_auto: plan.adb_diffs.iter().map(mm::AdbFileDiff::auto_count).sum(),
             has_duplicate_id: plan
@@ -948,6 +1005,7 @@ impl App {
         self.merge_mods_reset_plan();
         self.merge.mod_plan = Some(plan);
         self.merge.mod_plan_ids = ids;
+        self.merge.mod_plan_kind = kind;
         self.merge.plan_cache = Some(cache);
     }
 
@@ -974,6 +1032,7 @@ impl App {
             },
             created: modforge_core::util::today(),
         };
+        let kind = self.merge.mod_plan_kind;
         let result = {
             let forge = self.forge();
             let sel: Vec<&ModData> = ids
@@ -981,13 +1040,22 @@ impl App {
                 .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
                 .collect();
             if sel.len() == ids.len() {
-                mm::build_with(
-                    &sel,
-                    &game_dir,
-                    &self.merge.mod_choices,
-                    self.merge.loose_strategy,
-                    &meta,
-                )
+                match kind {
+                    MergePlanKind::Pak => mm::build_pak_merge(
+                        sel[0],
+                        &game_dir,
+                        &self.merge.mod_choices,
+                        self.merge.loose_strategy,
+                        &meta,
+                    ),
+                    MergePlanKind::Mods => mm::build_with(
+                        &sel,
+                        &game_dir,
+                        &self.merge.mod_choices,
+                        self.merge.loose_strategy,
+                        &meta,
+                    ),
+                }
             } else {
                 Err("A selected mod is no longer loaded. Analyze again.".to_owned())
             }
@@ -1003,6 +1071,7 @@ impl App {
                     mod_id: id.clone(),
                     copies: out.copies,
                     provenance: out.provenance,
+                    single_data_pak: kind == MergePlanKind::Pak,
                 });
                 // Fresh state: no plan/conflicts/picks/selection
                 // or name/id from the finished merge may linger
@@ -1014,9 +1083,13 @@ impl App {
                 self.merge.mod_author.clear();
                 self.merge.mod_version.clear();
                 self.merge.mod_description.clear();
-                self.success(format!(
-                    "Merged into {id} — exporting it now. Pick mods to merge again."
-                ));
+                self.success(if kind == MergePlanKind::Pak {
+                    format!(
+                        "Consolidated into {id} — exporting as a single Data pak now. The original mod is untouched."
+                    )
+                } else {
+                    format!("Merged into {id} — exporting it now. Pick mods to merge again.")
+                });
                 self.start_export(idx, GameRunningGate::Ask, super::IncompleteLoadGate::Refuse);
                 true
             }
@@ -1047,8 +1120,8 @@ impl App {
                 .expect("forge loaded before pages render (ui gates on splash)")
                 .mods,
         );
-        if rows.len() < 2 {
-            muted_label(ui, "You need at least two loaded mods to merge.");
+        if rows.is_empty() {
+            muted_label(ui, "You need at least one loaded mod to merge.");
             return;
         }
         // Rows borrow the forge's mods; the selection is
@@ -1088,8 +1161,12 @@ impl App {
         // ── 2. analyze ──────────────────────────────────────────────
         ui.add_space(8.0);
         self.merge_loose_strategy_row(ui);
-        self.merge_analyze_row(ui, &ids);
-        self.merge_overlap_note(ui, &overlap_inputs);
+        if ids.len() == 1 {
+            self.merge_pak_panel(ui, &ids[0]);
+        } else {
+            self.merge_analyze_row(ui, &ids);
+            self.merge_overlap_note(ui, &overlap_inputs);
+        }
         self.merge_mods_plan_section(ui);
     }
 
@@ -1098,9 +1175,11 @@ impl App {
     fn merge_mods_intro(&mut self, ui: &mut egui::Ui) -> bool {
         muted_small(
             ui,
-            "Combine loaded mods into one new mod. Whatever only one mod touches, or where \
-             mods agree, merges on its own. Where they disagree you pick the winner per \
-             key / attribute, like a git merge. Your original mods stay untouched.",
+            "Combine loaded mods into one new mod — or select exactly one mod to pak-merge \
+             its Data paks into a single Data/<modid>.pak (the Steam Workshop form). Whatever \
+             only one source touches, or where sources agree, merges on its own. Where they \
+             disagree you pick the winner per key / attribute, like a git merge. Your \
+             original mods stay untouched.",
         );
         ui.add_space(6.0);
         if !self.forge.as_ref().is_some_and(|f| f.mods_loaded) {
@@ -1137,6 +1216,88 @@ impl App {
         });
     }
 
+    /// Pak merge panel for exactly one selected mod: its
+    /// Data paks (load order) with inventory counts, the
+    /// loose-files source, and the same Analyze the mod
+    /// merge uses. One pak and no loose Data content is
+    /// already the Workshop form — say so, disable Analyze.
+    fn merge_pak_panel(&mut self, ui: &mut egui::Ui, id: &str) {
+        if self
+            .merge
+            .pak_summary
+            .as_ref()
+            .is_none_or(|(cached, _)| cached != id)
+        {
+            let game_dir = self.forge().user_config.game_dir.clone();
+            let summary = self
+                .forge()
+                .mods
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| mm::pak_merge_summary(m, &game_dir))
+                .unwrap_or_default();
+            self.merge.pak_summary = Some((id.to_owned(), summary));
+        }
+        let summary = self
+            .merge
+            .pak_summary
+            .as_ref()
+            .map(|(_, summary)| summary.clone())
+            .unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("2 · Pak merge")
+                    .strong()
+                    .color(ACCENT),
+            );
+            muted_small(
+                ui,
+                "Steam Workshop allows a single Data pak per mod. This consolidates the                  selected mod's paks like merging mods, into a new single-pak mod.",
+            );
+        });
+        for (index, source) in summary.iter().enumerate() {
+            filled_frame(TITLEBAR, 6.0, (8, 4)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    cfg_badge(ui, &format!("#{}", index + 1), ACCENT);
+                    ui.label(egui::RichText::new(&source.label).strong());
+                    for (n, label) in source.content.nonzero() {
+                        cfg_badge(ui, &format!("{n} {label}"), MUTED);
+                    }
+                    if source.content.is_empty() {
+                        muted_small(ui, "no files");
+                    }
+                });
+            });
+            ui.add_space(2.0);
+        }
+        let worthwhile = mm::pak_merge_worthwhile(&summary);
+        ui.horizontal(|ui| {
+            let can = worthwhile && self.busy.is_none();
+            if ui
+                .add_enabled(can, egui::Button::new("Find conflicts"))
+                .on_hover_text("Compares the mod's paks like merging mods; nothing is changed yet")
+                .clicked()
+            {
+                self.merge_mods_analyze();
+            }
+            if !worthwhile {
+                let pak_count = summary
+                    .iter()
+                    .filter(|s| s.kind == mm::PakSourceKind::Pak)
+                    .count();
+                muted_small(
+                    ui,
+                    if pak_count == 1 {
+                        "Already a single Data pak — nothing to consolidate."
+                    } else {
+                        "No Data paks or loose Data files to consolidate."
+                    },
+                );
+            }
+        });
+    }
+
     /// "2 · Analyze" row: Find conflicts, plus the
     /// Conflict Checker shortcut.
     fn merge_analyze_row(&mut self, ui: &mut egui::Ui, ids: &[String]) {
@@ -1151,7 +1312,7 @@ impl App {
                 self.merge_mods_analyze();
             }
             if ids.len() < 2 {
-                muted_small(ui, "select at least two mods");
+                muted_small(ui, "select one mod for pak merge, or at least two to merge mods");
             }
             if ui
                 .button("Open Conflict Checker")
@@ -1580,7 +1741,16 @@ impl App {
         ui.horizontal(|ui| {
             let can = problem.is_none() && self.busy.is_none();
             if ui
-                .add_enabled_ui(can, |ui| primary_button(ui, "Merge into new mod"))
+                .add_enabled_ui(can, |ui| {
+                    primary_button(
+                        ui,
+                        if self.merge.mod_plan_kind == MergePlanKind::Pak {
+                            "Merge into single-pak mod"
+                        } else {
+                            "Merge into new mod"
+                        },
+                    )
+                })
                 .inner
                 .clicked()
             {

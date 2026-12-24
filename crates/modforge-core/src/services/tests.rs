@@ -795,6 +795,7 @@ fn export_refuses_incomplete_load_unless_confirmed() {
         &config,
         ExportOptions {
             allow_incomplete_load: true,
+            single_data_pak: false,
         },
     )
     .unwrap();
@@ -2008,7 +2009,7 @@ fn crafted_export_record_cannot_delete_outside_mod() {
     std::fs::write(config.join("exported-paks/my_mod.txt"), record).unwrap();
     let m = my_mod();
     let exported = vec![folder.join("Data/keep.pak")];
-    prune_stale_exported_paks(&m, game.to_str().unwrap(), &config, &exported).unwrap();
+    prune_stale_exported_paks(&m, game.to_str().unwrap(), &config, false, &exported).unwrap();
     assert!(!folder.join("Data/stale.pak").exists(), "stale pak pruned");
     assert!(folder.join("Data/keep.pak").exists(), "current pak kept");
     assert!(folder.join("Data/notes.txt").exists(), "non-pak kept");
@@ -2226,5 +2227,105 @@ fn scan_mods_snapshot_is_metadata_only() {
     assert!(mods[0].is_metadata());
     assert!(mods[0].items.is_empty());
     assert_eq!(mods[0].content.scripts, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_single_data_pak_consolidates_and_prunes() {
+    let (dir, game) = game_fixture("export-single-pak");
+    let config = dir.join("config");
+    let folder = game.join("Mods/my_mod");
+    let data = folder.join("Data");
+    std::fs::create_dir_all(data.join("Scripts")).unwrap();
+    std::fs::write(
+        folder.join("mod.manifest"),
+        "<mod><modid>my_mod</modid><name>My Mod</name><version>1.0</version></mod>",
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &data.join("Tables.pak"),
+        &[
+            (
+                "Libs/Tables/perk__my_mod.xml".to_owned(),
+                br#"<database><perks><perk perk_id="p1" perk_name="P"/></perks></database>"#
+                    .to_vec(),
+            ),
+            ("Scripts/from_tables.lua".to_owned(), b"-- tables".to_vec()),
+        ],
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &data.join("extra.pak"),
+        &[
+            ("Scripts/from_extra.lua".to_owned(), b"-- extra".to_vec()),
+            ("Objects/thing.mtl".to_owned(), b"<Material/>".to_vec()),
+        ],
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &data.join("data.pak"),
+        &[("Scripts/from_data.lua".to_owned(), b"-- data".to_vec())],
+    )
+    .unwrap();
+    std::fs::write(data.join("Scripts/loose.lua"), "-- loose").unwrap();
+
+    let m = load_mod(&folder);
+    let options = ExportOptions {
+        allow_incomplete_load: false,
+        single_data_pak: true,
+    };
+    let plan = export_plan_with_options(&m, game.to_str().unwrap(), &config, options);
+    let write_names: Vec<String> = plan
+        .writes
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        write_names,
+        ["my_mod.pak"],
+        "plan writes: {:?}",
+        plan.writes
+    );
+    assert_eq!(plan.prunes.len(), 3, "plan prunes: {:?}", plan.prunes);
+
+    let outcome = export_mod_with_options(&m, game.to_str().unwrap(), &config, options).unwrap();
+    assert!(
+        !outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("single-Data-pak export left")),
+        "{:?}",
+        outcome.warnings
+    );
+    let paks: Vec<String> = std::fs::read_dir(&data)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.to_ascii_lowercase().ends_with(".pak"))
+        .collect();
+    assert_eq!(paks, ["my_mod.pak"]);
+    let entries = read_entries(&data.join("my_mod.pak")).unwrap();
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    for want in [
+        "Libs/Tables/perk__my_mod.xml",
+        "Scripts/from_tables.lua",
+        "Scripts/from_extra.lua",
+        "Objects/thing.mtl",
+        "Scripts/from_data.lua",
+        "Scripts/loose.lua",
+    ] {
+        assert!(
+            names.iter().any(|n| n.eq_ignore_ascii_case(want)),
+            "missing {want}: {names:?}"
+        );
+    }
+    // Second single export is stable: still exactly one pak.
+    let m = load_mod(&folder);
+    export_mod_with_options(&m, game.to_str().unwrap(), &config, options).unwrap();
+    let paks: Vec<String> = std::fs::read_dir(&data)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.to_ascii_lowercase().ends_with(".pak"))
+        .collect();
+    assert_eq!(paks, ["my_mod.pak"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

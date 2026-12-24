@@ -1017,6 +1017,7 @@ impl App {
                 &dest,
                 ExportOptions {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
+                    single_data_pak: false,
                 },
             );
             let _ = tx.send(JobMsg::ExportedAs(m.id, dest, outcome));
@@ -1075,6 +1076,9 @@ impl App {
         // Dirty-generation snapshot: edits landing while the
         // export runs keep the mod marked unexported.
         let snapshot = self.unexported_snapshot(&m.id);
+        let single_data_pak = prefiles
+            .as_ref()
+            .is_some_and(|pending| pending.single_data_pak);
         self.spawn_job("ui_loading", move |tx| {
             // One core call owns manifest/config/packing/
             // version bump/post-merge check, so headless
@@ -1085,6 +1089,7 @@ impl App {
                 &config_dir,
                 ExportOptions {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
+                    single_data_pak,
                 },
                 prefiles
                     .as_ref()

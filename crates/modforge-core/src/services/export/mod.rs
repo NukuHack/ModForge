@@ -110,6 +110,41 @@ fn pak_files_in(dir: &Path) -> Vec<PathBuf> {
     paks
 }
 
+/// The one Data pak of a single-Data-pak export.
+pub(super) fn single_data_dest(mod_data: &ModData, game_dir: &str) -> PathBuf {
+    mod_data
+        .data_dir_in(game_dir)
+        .join(format!("{}.pak", sanitize_stem(&mod_data.id)))
+}
+
+/// Every Data pak in destination + source folders,
+/// alphabetical by filename (pak load order), deduped.
+fn all_data_paks(mod_data: &ModData, game_dir: &str) -> Vec<PathBuf> {
+    let mut paks: Vec<PathBuf> = Vec::new();
+    for root in [
+        mod_data.folder_in(game_dir),
+        source_folder(mod_data, game_dir),
+    ] {
+        for dir in child_dirs_ci(&root, "Data") {
+            for pak in pak_files_in(&dir) {
+                if !paks.iter().any(|p| same_path(p, &pak)) {
+                    paks.push(pak);
+                }
+            }
+        }
+    }
+    paks.sort_by(|a, b| {
+        a.file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .cmp(
+                &b.file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase()),
+            )
+            .then_with(|| a.cmp(b))
+    });
+    paks
+}
+
 /// Source paks with `stem` under the source folder's
 /// `Data/`/`Localization/` (case variants included): the
 /// unrepresented entries export regenerates into the
@@ -401,7 +436,9 @@ fn check_export_collisions(
     };
 
     // Staged paks, with the staged `data` stem's entries kept
-    // for the deliberate loose merge check below.
+    // for the deliberate loose merge check below. Single-
+    // Data-pak: every stem's claims check together against
+    // the one destination (with the loose claims below).
     let stage_root = mod_data.staging_in(game_dir);
     let mut staged_data: EntryClaims = Vec::new();
     for stage_dir in sorted_dir_entries(&stage_root)
@@ -411,14 +448,18 @@ fn check_export_collisions(
         let stem = os_string(stage_dir.file_name());
         let dest = data.join(format!("{stem}.pak"));
         let claims = folder_claims(&stage_dir, "", "staged", |_| true)?;
-        check_entry_claims(&dest, claims.clone())?;
-        if stem.eq_ignore_ascii_case("data") {
-            staged_data = claims;
+        if sources.single_data_pak {
+            staged_data.extend(claims);
         } else {
-            claim_dest(
-                format!("data/{}.pak", stem.to_lowercase()),
-                "staged rows/icons",
-            )?;
+            check_entry_claims(&dest, claims.clone())?;
+            if stem.eq_ignore_ascii_case("data") {
+                staged_data = claims;
+            } else {
+                claim_dest(
+                    format!("data/{}.pak", stem.to_lowercase()),
+                    "staged rows/icons",
+                )?;
+            }
         }
     }
 
@@ -440,10 +481,20 @@ fn check_export_collisions(
             }
         }
         if !loose.is_empty() || !staged_data.is_empty() {
-            claim_dest("data/data.pak".to_owned(), "loose Data files")?;
-            let mut claims = staged_data;
-            claims.extend(loose);
-            check_entry_claims(&data.join("data.pak"), claims)?;
+            if sources.single_data_pak {
+                claim_dest(
+                    format!("data/{}.pak", sanitize_stem(&mod_data.id).to_lowercase()),
+                    "single Data pak",
+                )?;
+                let mut claims = staged_data;
+                claims.extend(loose);
+                check_entry_claims(&single_data_dest(mod_data, game_dir), claims)?;
+            } else {
+                claim_dest("data/data.pak".to_owned(), "loose Data files")?;
+                let mut claims = staged_data;
+                claims.extend(loose);
+                check_entry_claims(&data.join("data.pak"), claims)?;
+            }
         }
     }
 
@@ -495,9 +546,16 @@ fn check_export_collisions(
             CarriedKind::Data => "data",
             CarriedKind::Localization => "localization",
         };
+        // Single-Data-pak carried entries merge into the
+        // one destination the staged/loose phases claimed.
+        let phase = if sources.single_data_pak && carried.kind == CarriedKind::Data {
+            "single Data pak"
+        } else {
+            "carried pak entries"
+        };
         claim_dest(
             format!("{rel_dir}/{}.pak", carried.stem.to_lowercase()),
-            "carried pak entries",
+            phase,
         )?;
     }
     Ok(())
@@ -519,6 +577,18 @@ fn represented_origins(mod_data: &ModData, stem: &str) -> HashSet<String> {
         }
     }
     origins
+}
+
+/// Every model origin inner path, any stem (single-Data-pak
+/// export regenerates into one pak whatever the origin stem).
+fn represented_origins_all(mod_data: &ModData) -> HashSet<String> {
+    mod_data
+        .items
+        .iter()
+        .map(|i| &i.path)
+        .chain(mod_data.icons().iter().map(|i| &i.path))
+        .map(|path| canonical_inner_path(path.inner()).to_lowercase())
+        .collect()
 }
 
 /// Whether a `Data/*.pak` entry is represented by the model
@@ -642,12 +712,19 @@ fn regeneration_lossy_warnings(
         }
     };
     let data = mod_data.data_dir_in(game_dir);
-    for stem in &sources.staged_stems {
-        let origins = represented_origins(mod_data, stem);
-        scan(
-            &data.join(format!("{}.pak", sanitize_stem(stem))),
-            &|name, bytes| represented_data_entry(name, bytes, &origins, stem),
-        );
+    if sources.single_data_pak {
+        let origins = represented_origins_all(mod_data);
+        scan(&single_data_dest(mod_data, game_dir), &|name, bytes| {
+            represented_data_entry(name, bytes, &origins, &mod_data.id)
+        });
+    } else {
+        for stem in &sources.staged_stems {
+            let origins = represented_origins(mod_data, stem);
+            scan(
+                &data.join(format!("{}.pak", sanitize_stem(stem))),
+                &|name, bytes| represented_data_entry(name, bytes, &origins, stem),
+            );
+        }
     }
     for loc in sources
         .localization
@@ -739,10 +816,18 @@ pub(super) enum CarriedKind {
 /// unrepresented entries export generates into the
 /// destination pak. Without this, export wrote nothing
 /// for such a mod and a fresh destination lost the pak.
+/// One carried source pak with its own stem (represented
+/// checks are per-stem: `data.pak` table XML carries,
+/// `Tables.pak` table XML regenerates).
+pub(super) struct CarriedSource {
+    pub pak: PathBuf,
+    pub stem: String,
+}
+
 pub(super) struct CarriedPak {
     pub dest: PathBuf,
     /// Destination pak first, source pak(s) last (source wins).
-    pub sources: Vec<PathBuf>,
+    pub sources: Vec<CarriedSource>,
     pub kind: CarriedKind,
     pub stem: String,
 }
@@ -766,6 +851,10 @@ pub(super) struct ExportSources {
     /// Folder the mod was loaded from (== destination for
     /// an installed mod).
     pub source_folder: PathBuf,
+    /// Single-Data-pak export (Steam Workshop form): every
+    /// staged/loose/carried Data entry lands in
+    /// `Data/<modid>.pak`, other Data paks prune.
+    pub single_data_pak: bool,
     /// Starting-inventory names from the sidecar (read once).
     pub starting_inventory: Vec<String>,
 }
@@ -773,11 +862,22 @@ pub(super) struct ExportSources {
 impl ExportSources {
     fn writes(&self, mod_data: &ModData, game_dir: &str) -> Vec<PathBuf> {
         let data = mod_data.data_dir_in(game_dir);
-        let mut writes: Vec<PathBuf> = self
-            .staged_stems
-            .iter()
-            .map(|stem| data.join(format!("{}.pak", sanitize_stem(stem))))
-            .collect();
+        let mut writes: Vec<PathBuf> = if self.single_data_pak {
+            // One Data destination however many stems/loosely
+            // carried paks feed it (plan dedupes too).
+            let has_data = !self.staged_stems.is_empty()
+                || matches!(self.loose, LooseData::Pack { .. })
+                || self.carried.iter().any(|c| c.kind == CarriedKind::Data);
+            has_data
+                .then(|| single_data_dest(mod_data, game_dir))
+                .into_iter()
+                .collect()
+        } else {
+            self.staged_stems
+                .iter()
+                .map(|stem| data.join(format!("{}.pak", sanitize_stem(stem))))
+                .collect()
+        };
         writes.extend(self.localization.iter().map(|l| l.dest.clone()));
         writes.extend(self.voiceovers.iter().map(|v| v.dest.clone()));
         if let LooseData::Pack { dest, .. } = &self.loose {
@@ -878,7 +978,11 @@ fn pak_has_unrepresented(
 /// disk at pack time (that content is generated in between),
 /// but *which* paks, languages, folders and files take part
 /// is decided only here.
-pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSources {
+pub(super) fn export_sources(
+    mod_data: &ModData,
+    game_dir: &str,
+    single_data_pak: bool,
+) -> ExportSources {
     let folder = mod_data.folder_in(game_dir);
     // Staged stems, mirroring write_mod_items: duplicate
     // class+id rows stage into `<modid>_dup<N>` paks.
@@ -1061,7 +1165,11 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
         LooseData::None
     } else {
         LooseData::Pack {
-            dest: data.join("data.pak"),
+            dest: if single_data_pak {
+                single_data_dest(mod_data, game_dir)
+            } else {
+                data.join("data.pak")
+            },
             files: loose_files,
         }
     };
@@ -1071,11 +1179,17 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
     // localization, voice) already generate their pak and
     // carry source entries through write_pak_carrying.
     let mut claimed: HashSet<String> = HashSet::new();
-    for stem in &staged_stems {
-        claimed.insert(format!("data/{}.pak", sanitize_stem(stem).to_lowercase()));
-    }
-    if let LooseData::Pack { .. } = &loose {
-        claimed.insert("data/data.pak".to_owned());
+    if !single_data_pak {
+        // Single-Data-pak: carried Data paks all merge into
+        // the one destination, claimed stems included —
+        // claiming them would drop their unrepresented
+        // entries when no staged/loose phase writes first.
+        for stem in &staged_stems {
+            claimed.insert(format!("data/{}.pak", sanitize_stem(stem).to_lowercase()));
+        }
+        if let LooseData::Pack { .. } = &loose {
+            claimed.insert("data/data.pak".to_owned());
+        }
     }
     for dest in localization
         .iter()
@@ -1117,13 +1231,18 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
                         warnings.push(format!("unreadable pak left untouched: {}", pak.display()));
                         continue;
                     }
-                    if let Some(existing) = carried
-                        .iter_mut()
-                        .find(|c| c.kind == kind && c.stem.eq_ignore_ascii_case(&stem))
-                    {
-                        if !existing.sources.iter().any(|p| same_path(p, &pak)) {
-                            existing.sources.push(pak);
-                            if is_source {
+                    let merge_into_existing = carried.iter_mut().find(|c| {
+                        c.kind == kind
+                            && ((single_data_pak && kind == CarriedKind::Data)
+                                || c.stem.eq_ignore_ascii_case(&stem))
+                    });
+                    if let Some(existing) = merge_into_existing {
+                        if !existing.sources.iter().any(|s| same_path(&s.pak, &pak)) {
+                            existing.sources.push(CarriedSource {
+                                pak,
+                                stem: stem.clone(),
+                            });
+                            if is_source && !(single_data_pak && kind == CarriedKind::Data) {
                                 // Source spelling wins for
                                 // the generated pak name
                                 // (canonical vanilla stems
@@ -1135,11 +1254,15 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
                             }
                         }
                     } else if pak_has_unrepresented(mod_data, kind, &stem, &pak, !is_source) {
-                        let dest_stem = crate::paths::canonical_pak_stem(&stem)
-                            .map_or_else(|| stem.clone(), str::to_owned);
+                        let dest_stem = if single_data_pak && kind == CarriedKind::Data {
+                            sanitize_stem(&mod_data.id)
+                        } else {
+                            crate::paths::canonical_pak_stem(&stem)
+                                .map_or_else(|| stem.clone(), str::to_owned)
+                        };
                         carried.push(CarriedPak {
                             dest: folder.join(rel_dir).join(format!("{dest_stem}.pak")),
-                            sources: vec![pak],
+                            sources: vec![CarriedSource { pak, stem }],
                             kind,
                             stem: dest_stem,
                         });
@@ -1158,6 +1281,7 @@ pub(super) fn export_sources(mod_data: &ModData, game_dir: &str) -> ExportSource
         warnings,
         source_folder: source,
         starting_inventory,
+        single_data_pak,
     }
 }
 
@@ -1178,12 +1302,22 @@ fn ensured_clone(mod_data: &ModData) -> std::borrow::Cow<'_, ModData> {
 
 #[must_use]
 pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> ExportPlan {
+    export_plan_with_options(mod_data, game_dir, config_dir, ExportOptions::default())
+}
+
+#[must_use]
+pub fn export_plan_with_options(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    options: ExportOptions,
+) -> ExportPlan {
     let ensured = ensured_clone(mod_data);
     let mod_data = &*ensured;
     let folder = mod_data.folder_in(game_dir);
     // Same discovery the real export consumes: the plan cannot
     // drift from export's stems/languages/folders/files.
-    let sources = export_sources(mod_data, game_dir);
+    let sources = export_sources(mod_data, game_dir, options.single_data_pak);
     let lossy_warnings = regeneration_lossy_warnings(mod_data, game_dir, &sources);
     let mut writes = sources.writes(mod_data, game_dir);
     writes.sort();
@@ -1196,6 +1330,13 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
         let Some(target) = stale_export_target(&folder, rel) else {
             continue;
         };
+        if options.single_data_pak && rel.replace('\\', "/").to_lowercase().starts_with("data/") {
+            // Recorded Data pak the single pak replaces:
+            // pruned whole (entries carried or deleted from
+            // the model), never rescued back into a second pak.
+            prunes.push(target);
+            continue;
+        }
         // A stale pak holding unrepresented entries is not
         // deleted: it is rewritten without the represented
         // entries (a write), or kept as-is when it holds
@@ -1208,6 +1349,19 @@ pub fn export_plan(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Exp
             }
             None => prunes.push(target),
         }
+    }
+    if options.single_data_pak {
+        // Other Data paks already in the folder prune into
+        // the single pak (their carried entries land there).
+        let dest = single_data_dest(mod_data, game_dir);
+        for dir in child_dirs_ci(&folder, "Data") {
+            for pak in pak_files_in(&dir) {
+                if !same_path(&pak, &dest) && !prunes.iter().any(|p| same_path(p, &pak)) {
+                    prunes.push(pak);
+                }
+            }
+        }
+        prunes.sort();
     }
     writes.sort();
     writes.dedup();
@@ -1228,6 +1382,14 @@ pub struct ExportOptions {
     /// preview showed the incomplete-load warning and the
     /// user confirmed; every other caller gets the refusal.
     pub allow_incomplete_load: bool,
+    /// Steam Workshop form: every staged, loose and carried
+    /// Data entry lands in exactly one `Data/<modid>.pak`
+    /// (vanilla stems included), loose Data files pack in,
+    /// and other Data paks prune (entries carried first;
+    /// a pak whose entries cannot all land in the single
+    /// pak is kept with a warning, never silently dropped).
+    /// Pak merge exports this way automatically.
+    pub single_data_pak: bool,
 }
 
 pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Result<ExportOutcome> {
@@ -1254,11 +1416,15 @@ pub fn export_mod_with_options(
         return Err(Error::msg(format!("invalid mod id: {}", mod_data.id)));
     }
     let folder = mod_data.folder_in(game_dir);
-    let sources = export_sources(mod_data, game_dir);
+    let sources = export_sources(mod_data, game_dir, options.single_data_pak);
     // Before anything is overwritten: shapes in existing
     // regenerated entries that this export will not preserve.
     let lossy_warnings = regeneration_lossy_warnings(mod_data, game_dir, &sources);
-    check_staged_stem_collisions(&sources.staged_stems)?;
+    if !options.single_data_pak {
+        // Single-Data-pak stems merge into one destination
+        // on purpose; entry collisions still check below.
+        check_staged_stem_collisions(&sources.staged_stems)?;
+    }
     // fresh staging: leftovers from a crashed/older export must not be
     // re-packed (deleted items would resurrect). A cleanup failure
     // aborts: exporting over a wedged stage dir would silently
@@ -1295,11 +1461,14 @@ pub fn export_mod_with_options(
         // Destination/entry collisions abort before any pak is
         // written (existing paks and loose sources stay untouched).
         check_export_collisions(mod_data, game_dir, &sources)?;
-        create_mod_paks(mod_data, game_dir, exported)?;
+        create_mod_paks(mod_data, game_dir, &sources, exported)?;
         pack_localization(mod_data, game_dir, &sources.localization, exported)?;
         pack_voiceovers(mod_data, game_dir, &sources.voiceovers, exported)?;
-        pack_loose_data(mod_data, game_dir, &sources.loose, exported)?;
+        pack_loose_data(mod_data, game_dir, &sources, exported)?;
         pack_carried_paks(mod_data, &sources, exported)?;
+        if sources.single_data_pak {
+            prune_single_data_paks(mod_data, game_dir, warnings)?;
+        }
         // Loose files parsed content overrode: preserved in
         // the destination backups folder, named in warnings.
         for (file, rel) in &sources.loose_conflicts {
@@ -1331,7 +1500,13 @@ pub fn export_mod_with_options(
                 &folder,
             )?);
         }
-        prune_stale_exported_paks(mod_data, game_dir, config_dir, exported)
+        prune_stale_exported_paks(
+            mod_data,
+            game_dir,
+            config_dir,
+            options.single_data_pak,
+            exported,
+        )
     };
     if let Err(e) = sequence(&mut exported, &mut warnings) {
         if !exported.is_empty() {
@@ -1346,6 +1521,25 @@ pub fn export_mod_with_options(
     // Success only — a failed export must not tidy away the
     // evidence (e.g. a folder blocking a pak destination).
     prune_empty_export_dirs(&folder);
+    if options.single_data_pak {
+        // Post-export verify: exactly one Data pak, or say
+        // so loudly (a kept pak above already warned why).
+        let mut data_paks: Vec<PathBuf> = Vec::new();
+        for dir in child_dirs_ci(&folder, "Data") {
+            data_paks.extend(pak_files_in(&dir));
+        }
+        if data_paks.len() != 1 {
+            warnings.push(format!(
+                "single-Data-pak export left {} Data pak(s) ({}); Steam Workshop allows exactly one Data/<modid>.pak",
+                data_paks.len(),
+                data_paks
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
     warnings.sort();
     warnings.dedup();
     Ok(ExportOutcome {
@@ -1487,12 +1681,15 @@ pub(super) fn prune_stale_exported_paks(
     mod_data: &ModData,
     game_dir: &str,
     config_dir: &Path,
+    single_data_pak: bool,
     exported: &[PathBuf],
 ) -> Result<()> {
     let record = exported_paks_record(config_dir, &mod_data.id);
     let previous = read_exported_paks_record(&record);
     let folder = mod_data.folder_in(game_dir);
     let mut current = record_lines(exported, &folder);
+    current.sort();
+    current.dedup();
     for rel in &previous {
         if current.contains(rel) {
             continue;
@@ -1505,6 +1702,18 @@ pub(super) fn prune_stale_exported_paks(
         let Some(target) = stale_export_target(&folder, rel) else {
             continue;
         };
+        // Single-Data-pak: a recorded Data pak the single
+        // pak replaces prunes whole — its unrepresented
+        // entries already carried into the single pak, and
+        // rescuing it would resurrect a second Data pak.
+        if single_data_pak && rel.replace('\\', "/").to_lowercase().starts_with("data/") {
+            match std::fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            continue;
+        }
         // No-loss: a stale pak still holding unrepresented
         // entries (the user deleted the last item, but the
         // pak also carries textures/scripts) is rewritten
@@ -1546,6 +1755,60 @@ fn record_exported_paks(
         }
     }
     crate::util::write_atomic(&record, current.join("\n").as_bytes())
+}
+
+/// Single-Data-pak prune: delete every other top-level
+/// Data pak whose entries all landed in the single pak
+/// (by name: regenerated/carried/packed entries are there;
+/// content may differ where the model regenerated it). A
+/// pak holding an entry that did not land — or unreadable
+/// — is kept with a warning, never silently dropped; the
+/// post-export verify then reports the extra pak.
+fn prune_single_data_paks(
+    mod_data: &ModData,
+    game_dir: &str,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    let folder = mod_data.folder_in(game_dir);
+    let dest = single_data_dest(mod_data, game_dir);
+    let landed: HashSet<String> = existing_pak(&dest)
+        .and_then(|pak| crate::pak::entry_index(&pak).ok())
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|(name, _)| canonical_inner_path(name).to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    for dir in child_dirs_ci(&folder, "Data") {
+        for pak in pak_files_in(&dir) {
+            if same_path(&pak, &dest) {
+                continue;
+            }
+            let missing = match crate::pak::entry_index(&pak) {
+                Ok(entries) => entries
+                    .iter()
+                    .map(|(name, _)| canonical_inner_path(name))
+                    .find(|name| !landed.contains(&name.to_lowercase())),
+                Err(e) => {
+                    warnings.push(format!(
+                        "single-Data-pak export kept unreadable pak {} ({e}); remove or fix it for the Workshop form",
+                        pak.display()
+                    ));
+                    continue;
+                }
+            };
+            match missing {
+                None => std::fs::remove_file(&pak)?,
+                Some(entry) => warnings.push(format!(
+                    "single-Data-pak export kept {}: entry {entry} did not land in {} (not represented by the model and not carried); merge or remove it manually for the Workshop form",
+                    pak.display(),
+                    dest.display()
+                )),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Unrepresented entries of a stale pak, when it has any:
@@ -1678,7 +1941,15 @@ fn write_mod_localization(
     Ok(())
 }
 
-fn create_mod_paks(mod_data: &ModData, game_dir: &str, exported: &mut Vec<PathBuf>) -> Result<()> {
+fn create_mod_paks(
+    mod_data: &ModData,
+    game_dir: &str,
+    sources: &ExportSources,
+    exported: &mut Vec<PathBuf>,
+) -> Result<()> {
+    if sources.single_data_pak {
+        return create_single_data_pak(mod_data, game_dir, exported);
+    }
     let stage_root = mod_data.staging_in(game_dir);
     // Staging is ModForge-owned: a symlinked stage dir is never a
     // legitimate setup, and packing through it would pull outside
@@ -1715,6 +1986,57 @@ fn any_file(dir: &Path, pred: impl Fn(&Path) -> bool) -> bool {
     let mut files = Vec::new();
     crate::pak::collect_files(dir, &mut files);
     files.iter().any(|f| pred(f))
+}
+
+/// Single-Data-pak staged phase: every staging stem's
+/// entries into `Data/<modid>.pak`, carrying unrepresented
+/// entries from every existing Data pak (per-pak stem
+/// represented checks, alphabetical load order, staged
+/// entries win). Loose/carried phases merge into the same
+/// destination afterwards.
+fn create_single_data_pak(
+    mod_data: &ModData,
+    game_dir: &str,
+    exported: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let stage_root = mod_data.staging_in(game_dir);
+    let mut entries: PakEntries = Vec::new();
+    for stage_dir in sorted_dir_entries(&stage_root)
+        .into_iter()
+        .filter(|p| is_plain_dir(p))
+    {
+        entries.extend(folder_entries(&stage_dir, |_| true)?);
+    }
+    let _ = delete_recursively(&stage_root);
+    if entries.is_empty() {
+        // Loose/carried phases write the single pak.
+        return Ok(());
+    }
+    let dest = single_data_dest(mod_data, game_dir);
+    let entries = dedupe_entries(entries, &dest)?;
+    let overriding: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
+    let origins = represented_origins_all(mod_data);
+    let mut combined: PakEntries = Vec::new();
+    for pak in all_data_paks(mod_data, game_dir) {
+        let stem = pak
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let carried = carried_entries_from(&[pak], &overriding, &|name, data| {
+            represented_data_entry(name, data, &origins, &stem)
+        })?;
+        combined = merge_entries_later_wins(vec![combined, carried]);
+    }
+    combined.extend(entries);
+    let existing = existing_pak(&dest);
+    write_pak(&dest, &combined)?;
+    if let Some(existing) = existing
+        && !same_path(&existing, &dest)
+    {
+        std::fs::remove_file(&existing)?;
+    }
+    exported.push(dest);
+    Ok(())
 }
 
 fn pack_localization(
@@ -1909,11 +2231,11 @@ fn loose_data_included(data: &Path, rel: &str) -> bool {
 fn pack_loose_data(
     mod_data: &ModData,
     game_dir: &str,
-    loose: &LooseData,
+    sources: &ExportSources,
     exported: &mut Vec<PathBuf>,
 ) -> Result<()> {
     let data = mod_data.data_dir_in(game_dir);
-    let (dest, files) = match loose {
+    let (dest, files) = match &sources.loose {
         LooseData::None => return Ok(()),
         LooseData::Pack { dest, files } => (dest.clone(), files),
     };
@@ -1938,12 +2260,27 @@ fn pack_loose_data(
     // carry into the generated pak.
     let existing = existing_pak(&dest);
     let mut paks: Vec<PathBuf> = Vec::new();
-    if let Some(existing) = &existing {
-        paks.push(existing.clone());
-    }
-    for pak in source_paks_for(mod_data, game_dir, "Data", "data") {
-        if !paks.iter().any(|p| same_path(p, &pak)) {
-            paks.push(pak);
+    if sources.single_data_pak {
+        // Source data.pak first, the staged single pak
+        // last: regenerated entries win over carried ones.
+        for pak in source_paks_for(mod_data, game_dir, "Data", "data") {
+            if !paks.iter().any(|p| same_path(p, &pak)) {
+                paks.push(pak);
+            }
+        }
+        if let Some(existing) = &existing
+            && !paks.iter().any(|p| same_path(p, existing))
+        {
+            paks.push(existing.clone());
+        }
+    } else {
+        if let Some(existing) = &existing {
+            paks.push(existing.clone());
+        }
+        for pak in source_paks_for(mod_data, game_dir, "Data", "data") {
+            if !paks.iter().any(|p| same_path(p, &pak)) {
+                paks.push(pak);
+            }
         }
     }
     let mut entries = carried_entries_from(&paks, &loose_names, &|_, _| false)?;
@@ -2012,17 +2349,37 @@ fn pack_carried_paks(
     exported: &mut Vec<PathBuf>,
 ) -> Result<()> {
     for carried in &sources.carried {
-        let origins = represented_origins(mod_data, &carried.stem);
-        let represented = |name: &str, data: &[u8]| match carried.kind {
-            CarriedKind::Data => represented_data_entry(name, data, &origins, &carried.stem),
-            CarriedKind::Localization => represented_loc_entry(mod_data, None, name, data),
-        };
-        let entries = carried_entries_from(&carried.sources, &[], &represented)?;
+        // Per-source stem represented checks, later sources
+        // winning a differing duplicate (destination first,
+        // source last in discovery order).
+        let mut entries: PakEntries = Vec::new();
+        for source in &carried.sources {
+            let origins = represented_origins(mod_data, &source.stem);
+            let represented = |name: &str, data: &[u8]| match carried.kind {
+                CarriedKind::Data => represented_data_entry(name, data, &origins, &source.stem),
+                CarriedKind::Localization => represented_loc_entry(mod_data, None, name, data),
+            };
+            let carried_entries =
+                carried_entries_from(std::slice::from_ref(&source.pak), &[], &represented)?;
+            entries = merge_entries_later_wins(vec![entries, carried_entries]);
+        }
         if entries.is_empty() {
             continue;
         }
-        let in_place_unchanged = carried.sources.len() == 1
-            && same_path(&carried.sources[0], &carried.dest)
+        // Single-Data-pak: staged/loose phases may already
+        // have written the destination; their generated
+        // entries win over carried duplicates.
+        let dest_already_exported = exported.iter().any(|p| same_path(p, &carried.dest));
+        if dest_already_exported && let Some(existing) = existing_pak(&carried.dest) {
+            let existing_entries: PakEntries = read_entries(&existing)?
+                .into_iter()
+                .map(|e| (canonical_inner_path(&e.name), e.data))
+                .collect();
+            entries = merge_entries_later_wins(vec![entries, existing_entries]);
+        }
+        let in_place_unchanged = !dest_already_exported
+            && carried.sources.len() == 1
+            && same_path(&carried.sources[0].pak, &carried.dest)
             && read_entries(&carried.dest).is_ok_and(|existing| {
                 let mut existing: PakEntries = existing
                     .into_iter()
@@ -2038,22 +2395,28 @@ fn pack_carried_paks(
             // Case-variant destination pak merged into the
             // canonical one: remove the old spelling when it
             // lives in the destination folder (source folder
-            // files are never touched).
-            let dest_folder = carried
-                .dest
-                .parent()
-                .and_then(|p| p.parent())
-                .map(Path::to_path_buf);
-            for source in &carried.sources {
-                if !same_path(source, &carried.dest)
-                    && dest_folder.as_ref().is_some_and(|folder| {
-                        source
-                            .parent()
-                            .and_then(|p| p.parent())
-                            .is_some_and(|parent| same_path(parent, folder))
-                    })
-                {
-                    let _ = std::fs::remove_file(source);
+            // files are never touched). Single-Data-pak:
+            // other Data source paks in the destination are
+            // pruned by prune_single_data_paks instead,
+            // which verifies every entry landed first.
+            if !sources.single_data_pak {
+                let dest_folder = carried
+                    .dest
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(Path::to_path_buf);
+                for source in &carried.sources {
+                    if !same_path(&source.pak, &carried.dest)
+                        && dest_folder.as_ref().is_some_and(|folder| {
+                            source
+                                .pak
+                                .parent()
+                                .and_then(|p| p.parent())
+                                .is_some_and(|parent| same_path(parent, folder))
+                        })
+                    {
+                        let _ = std::fs::remove_file(&source.pak);
+                    }
                 }
             }
         }
@@ -2068,4 +2431,4 @@ use export_as::{
     carry_nonloadable_loose, generated_inners, prune_empty_dirs, prune_empty_export_dirs,
     unique_sibling,
 };
-pub use export_as::{export_as_plan, export_mod_as};
+pub use export_as::{export_as_plan, export_as_plan_with_options, export_mod_as};

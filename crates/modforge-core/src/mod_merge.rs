@@ -434,6 +434,60 @@ pub struct MergeOutput {
     pub provenance: String,
 }
 
+/// One merge source: parsed pools (`data`: items, config,
+/// localization, icons, inventory counts, label/id for
+/// provenance) plus where its loose/pak-entry candidates
+/// live on disk. Mod merge builds one source per mod
+/// ([`SourceRoot::ModFolder`], resolved by mod id exactly
+/// as before); pak merge builds one source per pak of a
+/// single mod plus a loose-files source, reusing every
+/// merge phase (item attributes, detailed .adb/XML/Lua,
+/// identical dedupe, split-DDS units, .tbl guard,
+/// strategies, provenance) unchanged.
+#[derive(Debug, Clone)]
+pub struct MergeSource {
+    pub data: ModData,
+    pub roots: Vec<SourceRoot>,
+    /// Source-level warnings (unreadable/nested pak, …)
+    /// surfaced in the plan and provenance, never silent.
+    pub warnings: Vec<String>,
+}
+
+impl MergeSource {
+    /// A whole mod as one source, candidates discovered
+    /// from its installed folder by mod id.
+    #[must_use]
+    pub fn from_mod(data: ModData) -> Self {
+        Self {
+            data,
+            roots: vec![SourceRoot::ModFolder],
+            warnings: Vec::new(),
+        }
+    }
+}
+
+/// Where one source's loose-file candidates are discovered.
+#[derive(Debug, Clone)]
+pub enum SourceRoot {
+    /// The mod's installed folder (Data/, Localization/,
+    /// root), resolved by mod id — mod merge's shape.
+    ModFolder,
+    /// One pak file; its entries head for `top`
+    /// (`Data` for a mod Data pak).
+    Pak { top: String, pak: PathBuf },
+    /// Loose files under `dir` heading for `top`
+    /// (`Data`/`Localization`); `.pak` files inside are
+    /// not expanded (they are their own sources).
+    LooseTree { top: String, dir: PathBuf },
+    /// Top-level loose files of a mod folder (readmes,
+    /// `mod.xml`), bookkeeping and paks excluded.
+    RootFiles { dir: PathBuf },
+    /// Loose files plus pak entries under `dir` heading
+    /// for `top` (pak merge's Localization tree: loc paks
+    /// stay, but their unrepresented entries must carry).
+    PakTree { top: String, dir: PathBuf },
+}
+
 #[derive(Default)]
 struct Run {
     conflicts: Vec<Conflict>,
@@ -788,23 +842,40 @@ type ItemKey<'a> = (&'a str, &'a str, ItemPath);
 type ItemsById<'a> = crate::util::FastMap<(&'a str, &'a str), Vec<(usize, ItemPath)>>;
 
 fn run<S: std::hash::BuildHasher>(
-    mods: &[&ModData],
+    sources: &[MergeSource],
     game_dir: &str,
     choices: &HashMap<ConflictKey, Choice, S>,
     loose: LooseStrategy,
+    base: Option<&ModData>,
     out: &mut ModData,
 ) -> (Run, Vec<LooseCopy>) {
+    let mods: Vec<&ModData> = sources.iter().map(|s| &s.data).collect();
+    let mods = &mods[..];
     let mut r = Run {
         loose_contributed: vec![0; mods.len()],
+        warnings: sources.iter().flat_map(|s| s.warnings.clone()).collect(),
         ..Run::default()
     };
+    // Pak merge's base pools: config/localization/manifest
+    // belong to the mod once, not to any one pak, so they
+    // seed the output instead of self-conflicting per pak.
+    if let Some(base) = base {
+        out.config.clone_from(&base.config);
+        out.localizations.clone_from(&base.localizations);
+        r.stats.config += base.config.len();
+        r.stats.localization += base
+            .localizations
+            .values()
+            .map(indexmap::IndexMap::len)
+            .sum::<usize>();
+    }
     let ctx = MergeCtx { mods, choices };
     merge_config(&ctx, &mut r, out);
     merge_localization(&ctx, &mut r, out);
     merge_icons(&ctx, &mut r, out);
     let by_id = merge_items(&ctx, &mut r, out);
     resolve_duplicate_ids(&ctx, &mut r, out, &by_id);
-    let copies = merge_loose_files(mods, game_dir, choices, loose, &mut r);
+    let copies = merge_loose_files(sources, mods, game_dir, choices, loose, &mut r);
     (r, copies)
 }
 
@@ -1451,7 +1522,7 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
 
 /// (mod, top, rel, kind, size) loose-file candidate before
 /// classification; `top` is "Data", "Localization" or "" (mod root).
-type LooseCandidate = (usize, &'static str, String, FileSrcKind, u64);
+type LooseCandidate = (usize, String, String, FileSrcKind, u64);
 /// One mod's variant of a loose-file unit: (mod, [(part suffix, src)]).
 type LooseVariant = (usize, Vec<(String, FileSrc)>);
 /// Identity signature of a variant: (suffix, size, content hash)
@@ -1471,6 +1542,7 @@ type VariantGroups<'a> = Vec<(VariantSig, Vec<&'a LooseVariant>)>;
 /// unreadable paks, 0-byte vanilla .tbl) are skipped, each
 /// warned individually — never a whole pak.
 fn merge_loose_files<S: std::hash::BuildHasher>(
+    sources: &[MergeSource],
     mods: &[&ModData],
     game_dir: &str,
     choices: &HashMap<ConflictKey, Choice, S>,
@@ -1481,7 +1553,7 @@ fn merge_loose_files<S: std::hash::BuildHasher>(
     if game_dir.trim().is_empty() {
         return copies;
     }
-    let candidates = collect_loose_candidates(mods, game_dir, r);
+    let candidates = collect_loose_candidates(sources, mods, game_dir, r);
     let (file_order, files) = classify_loose_candidates(mods, r, candidates);
     let (unit_order, units) = group_loose_units(&file_order, &files);
     // every dest name that exists, so keep-all renames never
@@ -1502,73 +1574,131 @@ fn merge_loose_files<S: std::hash::BuildHasher>(
     copies
 }
 
-/// Walk each mod's Data/, Localization/ and root, listing loose
-/// files and `.pak` entries as candidates (unreadable paks warn
-/// and are skipped whole; their entries never reach classification).
-fn collect_loose_candidates(mods: &[&ModData], game_dir: &str, r: &mut Run) -> Vec<LooseCandidate> {
+/// Walk each source's roots, listing loose files and
+/// `.pak` entries as candidates (unreadable paks warn and
+/// are skipped whole; their entries never reach
+/// classification).
+fn collect_loose_candidates(
+    sources: &[MergeSource],
+    mods: &[&ModData],
+    game_dir: &str,
+    r: &mut Run,
+) -> Vec<LooseCandidate> {
     // (mod, top, rel, kind, size) candidates before classification
     let mut candidates: Vec<LooseCandidate> = Vec::new();
-    for (mi, m) in mods.iter().enumerate() {
-        let folder = mod_folder(game_dir, &m.id);
-        let roots = [
-            (mod_data_dir(game_dir, &m.id), "Data"),
-            (mod_local_dir(game_dir, &m.id), "Localization"),
-            (folder, ""),
-        ];
-        for (root, top) in roots {
-            let mut list = Vec::new();
-            crate::pak::collect_files(&root, &mut list);
-            list.sort();
-            for f in list {
-                let Ok(rel) = f.strip_prefix(&root) else {
-                    continue;
-                };
-                let rel_s = crate::util::slash_path(rel);
-                let low = rel_s.to_ascii_lowercase();
-                if top.is_empty()
-                    && (rel_s.contains('/')
-                        || matches!(
-                            low.as_str(),
-                            "mod.manifest" | "mod.cfg" | "merge-provenance.txt"
-                        ))
-                {
-                    continue;
-                }
-                // Staging is Data/_stage only; a shipped
-                // Localization/_stage/… is content.
-                if top == "Data" && is_stage_inner(&rel_s) {
-                    continue;
-                }
-                if crate::util::ends_with_ignore_case(&low, ".pak") {
-                    match crate::pak::entry_index(&f) {
-                    Ok(entries) => {
-                        for (inner, size) in entries {
-                            let inner = inner.replace('\\', "/");
-                            if inner.is_empty() || inner.ends_with('/') {
-                                continue;
-                            }
-                            candidates.push((
-                                mi,
-                                if top.is_empty() { "Data" } else { top },
-                                inner.clone(),
-                                FileSrcKind::Pak(f.clone(), inner),
-                                size,
-                            ));
-                        }
+    for (mi, source) in sources.iter().enumerate() {
+        let m = mods[mi];
+        for root in &source.roots {
+            match root {
+                SourceRoot::ModFolder => {
+                    let folder = mod_folder(game_dir, &m.id);
+                    for (dir, top) in [
+                        (mod_data_dir(game_dir, &m.id), "Data"),
+                        (mod_local_dir(game_dir, &m.id), "Localization"),
+                        (folder, ""),
+                    ] {
+                        collect_root_candidates(mi, m, &dir, top, true, &mut candidates, r);
                     }
-                    Err(e) => r.warnings.push(format!(
-                        "'{}' ships {top}/{rel_s} but it cannot be read ({e}); its entries are skipped.",
-                        mod_label(m)
-                    )),
                 }
-                    continue;
+                SourceRoot::Pak { top, pak } => {
+                    collect_pak_candidates(mi, m, pak, top, &mut candidates, r);
                 }
-                let size = std::fs::metadata(&f).map_or(0, |md| md.len());
-                candidates.push((mi, top, rel_s, FileSrcKind::Loose(f), size));
+                SourceRoot::LooseTree { top, dir } => {
+                    collect_root_candidates(mi, m, dir, top, false, &mut candidates, r);
+                }
+                SourceRoot::RootFiles { dir } => {
+                    collect_root_candidates(mi, m, dir, "", false, &mut candidates, r);
+                }
+                SourceRoot::PakTree { top, dir } => {
+                    collect_root_candidates(mi, m, dir, top, true, &mut candidates, r);
+                }
             }
         }
     }
     candidates
+}
+
+/// One pak's entries as candidates under `top`.
+fn collect_pak_candidates(
+    mi: usize,
+    m: &ModData,
+    pak: &std::path::Path,
+    top: &str,
+    candidates: &mut Vec<LooseCandidate>,
+    r: &mut Run,
+) {
+    match crate::pak::entry_index(pak) {
+        Ok(entries) => {
+            for (inner, size) in entries {
+                let inner = inner.replace('\\', "/");
+                if inner.is_empty() || inner.ends_with('/') {
+                    continue;
+                }
+                candidates.push((
+                    mi,
+                    top.to_owned(),
+                    inner.clone(),
+                    FileSrcKind::Pak(pak.to_path_buf(), inner),
+                    size,
+                ));
+            }
+        }
+        Err(e) => r.warnings.push(format!(
+            "'{}' ships {} but it cannot be read ({e}); its entries are skipped.",
+            mod_label(m),
+            pak.display()
+        )),
+    }
+}
+
+/// Loose files under one root as candidates. With
+/// `expand_paks`, `.pak` files contribute their entries
+/// (mod merge); without, paks are skipped whole (pak
+/// merge: each pak is its own source). The root top
+/// (`top == ""`) takes top-level files only, bookkeeping
+/// excluded, root paks counting as Data when expanded.
+fn collect_root_candidates(
+    mi: usize,
+    m: &ModData,
+    root: &std::path::Path,
+    top: &str,
+    expand_paks: bool,
+    candidates: &mut Vec<LooseCandidate>,
+    r: &mut Run,
+) {
+    let mut list = Vec::new();
+    crate::pak::collect_files(root, &mut list);
+    list.sort();
+    for f in list {
+        let Ok(rel) = f.strip_prefix(root) else {
+            continue;
+        };
+        let rel_s = crate::util::slash_path(rel);
+        let low = rel_s.to_ascii_lowercase();
+        if top.is_empty()
+            && (rel_s.contains('/')
+                || matches!(
+                    low.as_str(),
+                    "mod.manifest" | "mod.cfg" | "merge-provenance.txt"
+                ))
+        {
+            continue;
+        }
+        // Staging is Data/_stage only; a shipped
+        // Localization/_stage/… is content.
+        if top == "Data" && is_stage_inner(&rel_s) {
+            continue;
+        }
+        if crate::util::ends_with_ignore_case(&low, ".pak") {
+            if expand_paks {
+                let pak_top = if top.is_empty() { "Data" } else { top };
+                collect_pak_candidates(mi, m, &f, pak_top, candidates, r);
+            }
+            continue;
+        }
+        let size = std::fs::metadata(&f).map_or(0, |md| md.len());
+        candidates.push((mi, top.to_owned(), rel_s, FileSrcKind::Loose(f), size));
+    }
 }
 
 /// Classify candidates into mergeable dest files, in first-seen
@@ -2632,6 +2762,12 @@ fn unique_keep_all_base(
 
 mod adb;
 mod detail;
+mod pak_merge;
+
+pub use pak_merge::{
+    build_pak_merge, pak_merge_sources, pak_merge_summary, pak_merge_worthwhile, plan_pak_merge,
+    PakSourceKind, PakSourceSummary,
+};
 
 use adb::{merge_adb, vanilla_adb};
 use detail::{merge_lua, merge_xml};
@@ -2718,6 +2854,10 @@ fn source_warnings(mods: &[&ModData], loose_contributed: &[usize]) -> Vec<String
             ));
         }
     }
+    // Pak sources of one mod share manifest flags; the
+    // same warning once per pak is noise, not information.
+    let mut seen: HashSet<String> = HashSet::new();
+    warnings.retain(|w| seen.insert(w.clone()));
     warnings
 }
 
@@ -2754,6 +2894,7 @@ fn provenance<S: std::hash::BuildHasher>(
     choices: &HashMap<ConflictKey, Choice, S>,
     out: &ModData,
     r: &Run,
+    base_note: Option<&str>,
 ) -> String {
     use std::fmt::Write as _;
     let mut text = format!(
@@ -2784,6 +2925,9 @@ fn provenance<S: std::hash::BuildHasher>(
                 "s"
             }
         );
+    }
+    if let Some(note) = base_note {
+        let _ = writeln!(text, "{note}");
     }
     let _ = writeln!(
         text,
@@ -3022,6 +3166,24 @@ pub fn plan(mods: &[&ModData], game_dir: &str) -> ModMergePlan {
 
 #[must_use]
 pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> ModMergePlan {
+    let sources: Vec<MergeSource> = ensured_sources(mods, game_dir)
+        .into_iter()
+        .map(MergeSource::from_mod)
+        .collect();
+    plan_sources(&sources, game_dir, loose, None)
+}
+
+/// Analyze merge sources (pak merge's entry point; mod
+/// merge wraps mods as sources and lands here too).
+/// `base` seeds config/localization pools that belong to
+/// the whole output, not to any one source.
+#[must_use]
+pub fn plan_sources(
+    sources: &[MergeSource],
+    game_dir: &str,
+    loose: LooseStrategy,
+    base: Option<&ModData>,
+) -> ModMergePlan {
     let meta = MergeMeta {
         id: "merged".into(),
         name: "merged".into(),
@@ -3030,12 +3192,13 @@ pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> Mod
         version: "1.0".into(),
         created: String::new(),
     };
-    let ensured = ensured_sources(mods, game_dir);
-    let mods: Vec<&ModData> = ensured.iter().collect();
+    let mods: Vec<&ModData> = sources.iter().map(|s| &s.data).collect();
     let mut out = base_output(&mods, &meta);
-    let (r, _) = run(&mods, game_dir, &HashMap::new(), loose, &mut out);
+    let (r, _) = run(sources, game_dir, &HashMap::new(), loose, base, &mut out);
     let mut warnings = r.warnings.clone();
     warnings.extend(source_warnings(&mods, &r.loose_contributed));
+    let mut seen: HashSet<String> = HashSet::new();
+    warnings.retain(|w| seen.insert(w.clone()));
     ModMergePlan {
         conflicts: r.conflicts,
         adb_diffs: r.adb_diffs,
@@ -3067,10 +3230,37 @@ pub fn build_with<S: std::hash::BuildHasher>(
     if mods.len() < 2 {
         return Err("Select at least two mods to merge.".into());
     }
-    let ensured = ensured_sources(mods, game_dir);
-    let mods: Vec<&ModData> = ensured.iter().collect();
+    let sources: Vec<MergeSource> = ensured_sources(mods, game_dir)
+        .into_iter()
+        .map(MergeSource::from_mod)
+        .collect();
+    build_sources(&sources, game_dir, choices, loose, meta, None, None)
+}
+
+/// Build from merge sources (pak merge's entry point).
+/// `base` seeds config/localization; `base_note` is
+/// recorded in the provenance header.
+pub fn build_sources<S: std::hash::BuildHasher>(
+    sources: &[MergeSource],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    loose: LooseStrategy,
+    meta: &MergeMeta,
+    base: Option<&ModData>,
+    base_note: Option<&str>,
+) -> Result<MergeOutput, String> {
+    if sources.is_empty() {
+        return Err("Nothing to merge.".into());
+    }
+    let mods: Vec<&ModData> = sources.iter().map(|s| &s.data).collect();
     let mut out = base_output(&mods, meta);
-    let (r, copies) = run(&mods, game_dir, choices, loose, &mut out);
+    if let Some(base) = base {
+        // Manifest fields belong to the original mod once.
+        out.supports_game_versions
+            .clone_from(&base.supports_game_versions);
+        out.modifies_level = base.modifies_level;
+    }
+    let (r, copies) = run(sources, game_dir, choices, loose, base, &mut out);
     if let Some(e) = r.errors.first() {
         return Err(e.clone());
     }
@@ -3088,7 +3278,7 @@ pub fn build_with<S: std::hash::BuildHasher>(
         ));
     }
     out.content.icons = out.icons().len();
-    let provenance = provenance(&mods, meta, loose, choices, &out, &r);
+    let provenance = provenance(&mods, meta, loose, choices, &out, &r, base_note);
     Ok(MergeOutput {
         data: out,
         copies,

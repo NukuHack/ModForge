@@ -356,6 +356,14 @@ impl Collector {
     }
 
     fn add_loose_tree(&mut self, dir: &Path, top: &str) {
+        self.add_loose_tree_paks(dir, top, true);
+    }
+
+    /// Loose tree walk; `expand_paks` false counts only the
+    /// loose files (pak merge's loose source: the paks are
+    /// their own sources, counting them here too would
+    /// double-count every entry).
+    fn add_loose_tree_paks(&mut self, dir: &Path, top: &str, expand_paks: bool) {
         let mut files = Vec::new();
         crate::pak::collect_files(dir, &mut files);
         files.sort();
@@ -368,12 +376,82 @@ impl Collector {
                 continue;
             }
             if ends_with_ignore_case(&rel, ".pak") {
-                self.add_pak(&file, top);
+                if expand_paks {
+                    self.add_pak(&file, top);
+                }
             } else {
                 self.add(&format!("{top}/{rel}"), true);
             }
         }
     }
+}
+
+impl Collector {
+    const fn new() -> Self {
+        Self {
+            units: BTreeMap::new(),
+            unreadable_paks: 0,
+            warnings: Vec::new(),
+        }
+    }
+
+    fn finish(self) -> ModInventory {
+        let mut counts = ModContentCounts::default();
+        for (kind, _loose) in self.units.values() {
+            counts.add(*kind);
+        }
+        ModInventory {
+            counts,
+            unreadable_paks: self.unreadable_paks,
+            warnings: self.warnings,
+        }
+    }
+}
+
+/// Inventory of one pak's entries under `top` (`Data` for a
+/// mod Data pak): pak merge's per-source counts. An
+/// unreadable pak warns and counts as skipped, never silent.
+#[must_use]
+pub fn collect_pak_inventory(pak: &Path, top: &str) -> ModInventory {
+    let mut collector = Collector::new();
+    collector.add_pak(pak, top);
+    collector.finish()
+}
+
+/// Inventory of loose files under `(dir, top)` roots.
+/// `Data` paks are excluded (they are separate sources in
+/// pak merge); paks under other tops (Localization) count
+/// their entries, as they ride along with the loose
+/// source. Bookkeeping root files excluded when `top`
+/// is empty. `Data/_stage` excluded as everywhere.
+#[must_use]
+pub fn collect_loose_inventory(roots: &[(PathBuf, String)]) -> ModInventory {
+    let mut collector = Collector::new();
+    for (dir, top) in roots {
+        if top.is_empty() {
+            // Root: top-level loose files only.
+            let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok().map(|e| e.path()))
+                        .filter(|p| p.is_file())
+                        .collect()
+                })
+                .unwrap_or_default();
+            files.sort();
+            for file in files {
+                let Some(name) = file.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                    continue;
+                };
+                if is_bookkeeping_root(&name) || ends_with_ignore_case(&name, ".pak") {
+                    continue;
+                }
+                collector.add(&name, true);
+            }
+        } else {
+            collector.add_loose_tree_paks(dir, top, top != "Data");
+        }
+    }
+    collector.finish()
 }
 
 /// Inventory a mod folder, mirroring merge discovery:
@@ -385,11 +463,7 @@ impl Collector {
 /// content; `Data/_stage` is export staging, excluded.
 #[must_use]
 pub fn collect_mod_inventory(mod_path: &Path) -> ModInventory {
-    let mut collector = Collector {
-        units: BTreeMap::new(),
-        unreadable_paks: 0,
-        warnings: Vec::new(),
-    };
+    let mut collector = Collector::new();
     for dir in child_dirs_ci(mod_path, "Data") {
         collector.add_loose_tree(&dir, "Data");
     }
@@ -418,15 +492,7 @@ pub fn collect_mod_inventory(mod_path: &Path) -> ModInventory {
             collector.add(&name, true);
         }
     }
-    let mut counts = ModContentCounts::default();
-    for (kind, _loose) in collector.units.values() {
-        counts.add(*kind);
-    }
-    ModInventory {
-        counts,
-        unreadable_paks: collector.unreadable_paks,
-        warnings: collector.warnings,
-    }
+    collector.finish()
 }
 
 #[cfg(test)]

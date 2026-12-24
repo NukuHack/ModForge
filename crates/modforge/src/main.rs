@@ -138,14 +138,26 @@ fn main() -> std::process::ExitCode {
             print_scan_help();
             return std::process::ExitCode::SUCCESS;
         }
-        Ok(Command::ExportPlan(mod_id)) => return export_plan_cli(&mod_id),
+        Ok(Command::ExportPlan {
+            mod_id,
+            single_data_pak,
+        }) => return export_plan_cli(&mod_id, single_data_pak),
         Ok(Command::Export {
             mod_id,
             json,
             allow_incomplete_load,
             allow_game_running,
+            single_data_pak,
         }) => {
-            return export_cli(&mod_id, json, allow_incomplete_load, allow_game_running);
+            return export_cli(
+                &mod_id,
+                json,
+                allow_game_running,
+                modforge_core::services::ExportOptions {
+                    allow_incomplete_load,
+                    single_data_pak,
+                },
+            );
         }
         Ok(Command::ExportPreset { name, json }) => return export_preset_cli(&name, json),
         Ok(Command::ListExportPresets { json }) => return list_export_presets_cli(json),
@@ -180,10 +192,11 @@ fn main() -> std::process::ExitCode {
                  ModForge --scan-paks [path]  load every .pak under path (recursive, default:\n                               \
                  the configured game dir's Data/) plus loose files, and report\n                               \
                  per pak what parsed and what did not\n  \
-                 ModForge --export-plan MODID print what exporting that mod would write\n                               \
+                 ModForge --export-plan MODID [--single-data-pak]\n                               \
+                 print what exporting that mod would write\n                               \
                  and prune, without writing anything (dry-run)\n  \
                  ModForge --export MODID [--json] [--allow-incomplete-load]\n                               \
-                               [--allow-game-running]\n                               \
+                               [--allow-game-running] [--single-data-pak]\n                               \
                                export that mod exactly like the GUI Export\n                               \
                                button (manifest, mod.cfg, paks, version\n                               \
                                bump); refuses while the game runs or the\n                               \

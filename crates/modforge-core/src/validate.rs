@@ -273,6 +273,10 @@ pub enum FindingKind {
     /// (see [`dds_header_problems`]). Warning: the game may
     /// still refuse it, and only the first 148 bytes were read.
     InvalidDdsHeader,
+    /// More than one top-level `Data/*.pak`: the game loads
+    /// them all, Steam Workshop allows a single Data pak.
+    /// Warning, not error — point at pak merge.
+    MultipleDataPaks,
     /// Split-DDS set whose shipped parts do not add up
     /// (tail/part arithmetic, inert or extra parts, broken
     /// alpha companion). Warning: the base game or another
@@ -296,6 +300,7 @@ impl FindingKind {
             | Self::DigitModId
             | Self::BroadSupportsVersion
             | Self::MissingLangKey
+            | Self::MultipleDataPaks
             | Self::TruncatedDds
             | Self::InvalidDdsHeader
             | Self::IncompleteDdsSet => Severity::Warning,
@@ -350,6 +355,11 @@ impl FindingKind {
             Self::IncompleteDdsSet => {
                 "split-DDS set is inconsistent; the texture may load with wrong or missing \
                  mips in game (the base game or another pak may supply missing parts)"
+            }
+            Self::MultipleDataPaks => {
+                "more than one Data/*.pak: the game loads them all, but Steam Workshop \
+                 allows a single Data pak per mod — select only this mod on the Merge \
+                 page and use Pak merge to consolidate into Data/<modid>.pak"
             }
         }
     }
@@ -1014,6 +1024,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
     // under Localization/. Staging (`_stage/`) is export
     // scratch, never shipped, so it is not checked.
     let mut lang = LangKeys::default();
+    let mut data_pak_names: Vec<String> = Vec::new();
     let mut dds = dds_sets::DdsSets::default();
     let mut framework_evidence: BTreeMap<Framework, BTreeSet<String>> = BTreeMap::new();
     let mut files = Vec::new();
@@ -1044,6 +1055,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 continue;
             }
             report.paks += 1;
+            data_pak_names.push(rel.clone());
             check_pak(
                 &mut collector,
                 &mut report,
@@ -1109,6 +1121,18 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }
     }
 
+    if data_pak_names.len() > 1 {
+        collector.push(
+            FindingKind::MultipleDataPaks,
+            "Data".to_owned(),
+            Origin::Loose,
+            format!(
+                "{} Data paks: {}",
+                data_pak_names.len(),
+                data_pak_names.join(", ")
+            ),
+        );
+    }
     report.frameworks = framework_evidence
         .into_iter()
         .map(|(framework, evidence)| FrameworkDependency {

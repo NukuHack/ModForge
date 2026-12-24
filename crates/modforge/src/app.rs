@@ -2266,8 +2266,13 @@ impl App {
                 JobMsg::ModContentLoaded { loaded, then } => {
                     self.on_mod_content_loaded(loaded, then);
                 }
-                JobMsg::ModMergePlan { loaded, ids, plan } => {
-                    self.on_mod_merge_plan(loaded, ids, *plan);
+                JobMsg::ModMergePlan {
+                    loaded,
+                    ids,
+                    kind,
+                    plan,
+                } => {
+                    self.on_mod_merge_plan(loaded, ids, kind, *plan);
                 }
                 JobMsg::MergePlanDone(result) => self.on_merge_plan_done(result),
                 JobMsg::MergeDone(dest, result) => self.on_merge_done(&dest, result),

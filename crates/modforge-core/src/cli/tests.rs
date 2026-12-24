@@ -39,6 +39,20 @@ fn top_level_shapes() {
         parse_args(&argv(&["--validate", "Mods/x", "--json"])),
         Ok(Command::Validate { json: true, .. })
     ));
+    assert!(matches!(
+        parse_args(&argv(&["--export-plan", "my_mod", "--single-data-pak"])),
+        Ok(Command::ExportPlan {
+            single_data_pak: true,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--export", "my_mod", "--single-data-pak"])),
+        Ok(Command::Export {
+            single_data_pak: true,
+            ..
+        })
+    ));
     parse_args(&argv(&["--export-plan"])).unwrap_err();
     parse_args(&argv(&["--export-plan", "a", "b"])).unwrap_err();
     assert!(matches!(

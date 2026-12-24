@@ -791,6 +791,14 @@ fn base_game_table_entry(name: &str) -> bool {
     }
 }
 
+/// Items from one pak only (pak merge's per-pak source
+/// pool), plus skipped unreadable/oversized entries.
+#[must_use]
+pub fn load_pak_items_counted(pak: &Path) -> (Vec<ModItem>, usize) {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    load_pak_items(pak, GenericItems::Include, cores)
+}
+
 /// Parse one pak's XML tables: decompress+parse fused in parallel
 /// across cores, merged in entry order.
 fn load_pak_items(pak: &Path, generic: GenericItems, budget: usize) -> (Vec<ModItem>, usize) {

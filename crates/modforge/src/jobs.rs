@@ -117,6 +117,7 @@ pub enum JobMsg {
     ModMergePlan {
         loaded: Vec<ModData>,
         ids: Vec<String>,
+        kind: crate::pages::MergePlanKind,
         plan: Box<modforge_core::mod_merge::ModMergePlan>,
     },
     /// Merge page: pak analysis (reads every source pak) done.
