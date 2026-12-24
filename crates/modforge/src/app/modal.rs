@@ -248,6 +248,16 @@ impl App {
                         let ok = self.t("ui_mod_export_as");
                         close = self.modal_action(ui, &ok, || confirmed = true);
                     }
+                    Modal::LargeModLoad { body, .. } => {
+                        ui.heading("Large mod");
+                        ui.add_space(8.0);
+                        Self::modal_scroll(ui, "modal_large_mod", 300.0, |ui| {
+                            ui.label(body.as_str());
+                        });
+                        close = self.modal_action(ui, "I know what I'm doing", || {
+                            confirmed = true;
+                        });
+                    }
                 }
             });
 
@@ -309,6 +319,9 @@ impl App {
                 );
             }
             Modal::Message { .. } => {}
+            Modal::LargeModLoad { mods, action, .. } => {
+                self.confirm_large_load(&mods, action);
+            }
             Modal::ModCheck { fix, .. } => {
                 if let Some((folder, _)) = fix {
                     self.apply_ptf_fix_offer(folder);
@@ -345,7 +358,9 @@ impl App {
         match action {
             ConfirmAction::DeleteMod(index) => self.delete_mod(index),
             ConfirmAction::DeleteItem { mod_index, item } => {
-                self.ensure_mod_loaded_sync(mod_index);
+                if !self.ensure_mod_loaded_sync(mod_index) {
+                    return;
+                }
                 // Remove exactly one row: identity equality would
                 // retain-delete every duplicate. Marking unexported
                 // bumps the generation the filter caches key on.

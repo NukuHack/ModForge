@@ -419,10 +419,8 @@ fn loose_strategies_whatever_keep_all_sum_by() {
         .iter()
         .find(|c| c.dest.ends_with("Scripts/x.lua"))
         .unwrap();
-    let LooseCopyKind::Generated(content) = &combined.kind else {
-        panic!("sum-by copy is generated");
-    };
-    let text = String::from_utf8(content.clone()).unwrap();
+    let content = combined.held_bytes().expect("sum-by copy is generated");
+    let text = String::from_utf8(content.to_vec()).unwrap();
     assert!(
         text.starts_with("-- Merged by ModForge: Data/Scripts/x.lua"),
         "{text}"
@@ -1356,9 +1354,7 @@ fn detailed_xml_merge_extend_shorten_and_conflict() {
         .iter()
         .find(|c| c.dest.ends_with("InventoryPresets.xml"))
         .unwrap();
-    let LooseCopyKind::Generated(bytes) = &copy.kind else {
-        panic!("detailed merge generates content");
-    };
+    let bytes = copy.held_bytes().expect("detailed merge generates content");
     let text = String::from_utf8_lossy(bytes);
     assert!(!text.contains("merchant"), "{text}");
     assert!(text.contains("bandit") && text.contains("shield"), "{text}");
@@ -1374,9 +1370,7 @@ fn detailed_xml_merge_extend_shorten_and_conflict() {
         .iter()
         .find(|c| c.dest.ends_with("InventoryPresets.xml"))
         .unwrap();
-    let LooseCopyKind::Generated(bytes) = &copy.kind else {
-        panic!("manual text generates content");
-    };
+    let bytes = copy.held_bytes().expect("manual text generates content");
     assert_eq!(
         String::from_utf8_lossy(bytes),
         "<InventoryPresets><!-- mine --></InventoryPresets>"
@@ -1431,9 +1425,7 @@ fn detailed_lua_merge_hunks_and_manual_glue() {
         .iter()
         .find(|c| c.dest.ends_with("main.lua"))
         .unwrap();
-    let LooseCopyKind::Generated(bytes) = &copy.kind else {
-        panic!("manual text generates content");
-    };
+    let bytes = copy.held_bytes().expect("manual text generates content");
     assert!(String::from_utf8_lossy(bytes).contains("-- glue"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2118,5 +2110,188 @@ fn pak_merge_exports_exactly_one_data_pak() {
         .collect();
     assert_eq!(original.len(), 2, "{original:?}");
     assert!(dir.join("Mods/multi_pak/merge-provenance.txt").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn disk_pak_mod(dir: &std::path::Path, id: &str, entries: &[(&str, &[u8])]) -> ModData {
+    let folder = dir.join(format!("Mods/{id}"));
+    std::fs::create_dir_all(folder.join("Data")).unwrap();
+    std::fs::write(
+        folder.join("mod.manifest"),
+        format!("<mod><modid>{id}</modid><name>{id}</name><version>1.0</version></mod>"),
+    )
+    .unwrap();
+    let entries: Vec<(String, Vec<u8>)> = entries
+        .iter()
+        .map(|(n, b)| ((*n).into(), b.to_vec()))
+        .collect();
+    crate::pak::write_pak(&folder.join(format!("Data/{id}.pak")), &entries).unwrap();
+    crate::services::load_mod(&folder)
+}
+
+#[test]
+fn merge_after_source_deleted_uses_memory_and_output_survives() {
+    let dir = crate::util::temp_dir("merge-memory");
+    let game = dir.to_string_lossy().into_owned();
+    let a = disk_pak_mod(
+        &dir,
+        "a",
+        &[
+            ("Textures/a.dds", b"DDS-a"),
+            ("Textures/a.dds.1", b"DDS-a1"),
+            ("Scripts/shared.lua", b"-- a\n"),
+        ],
+    );
+    let b = disk_pak_mod(
+        &dir,
+        "b",
+        &[
+            ("Objects/b.mtl", b"<Material/>"),
+            ("Scripts/shared.lua", b"-- a\n"),
+        ],
+    );
+    assert!(!a.carried.is_empty());
+    // Delete a's folder after full load: merge from memory.
+    std::fs::remove_dir_all(dir.join("Mods/a")).unwrap();
+    let mods = [&a, &b];
+    let p = plan_with(&mods, &game, LooseStrategy::Manual);
+    assert!(
+        p.conflicts.is_empty(),
+        "{:?}",
+        p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    let out = build_with(
+        &mods,
+        &game,
+        &HashMap::new(),
+        LooseStrategy::Manual,
+        &meta(),
+    )
+    .unwrap();
+    let dests: Vec<String> = out
+        .copies
+        .iter()
+        .map(|c| crate::util::slash_path(&c.dest))
+        .collect();
+    for want in [
+        "Data/Textures/a.dds",
+        "Data/Textures/a.dds.1",
+        "Data/Objects/b.mtl",
+    ] {
+        assert!(dests.iter().any(|d| d == want), "missing {want}: {dests:?}");
+    }
+    assert!(
+        out.provenance
+            .contains("in-memory Data/a.pak:Textures/a.dds"),
+        "{}",
+        out.provenance
+    );
+    // Merged output holds copies: delete b too, apply+export still work.
+    std::fs::remove_dir_all(dir.join("Mods/b")).unwrap();
+    assert!(!out.data.carried.is_empty());
+    let folder = dir.join("Mods/merged");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    assert_eq!(
+        std::fs::read(folder.join("Data/Textures/a.dds")).unwrap(),
+        b"DDS-a"
+    );
+    let config = dir.join("config");
+    let dest = dir.join("elsewhere/merged");
+    crate::services::export_mod_as(
+        &out.data,
+        &game,
+        &config,
+        &dest,
+        crate::services::ExportOptions::default(),
+    )
+    .unwrap();
+    let mut found = Vec::new();
+    crate::pak::collect_files(&dest, &mut found);
+    let mut names = Vec::new();
+    for file in found {
+        if file.extension().is_some_and(|e| e == "pak") {
+            for entry in crate::pak::read_entries(&file).unwrap() {
+                names.push(entry.name.to_lowercase());
+            }
+        }
+    }
+    for want in ["textures/a.dds", "textures/a.dds.1", "objects/b.mtl"] {
+        assert!(names.iter().any(|n| n == want), "missing {want}: {names:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pak_merge_after_folder_deleted_reconstructs_sources() {
+    let dir = crate::util::temp_dir("pak-merge-memory");
+    let game = dir.to_string_lossy().into_owned();
+    let m = pak_merge_fixture(
+        &dir,
+        &[
+            (
+                "a.pak",
+                vec![
+                    ("Libs/Tables/rpg/perk__multi.xml", perk_xml("strength+5")),
+                    ("Scripts/a.lua", b"-- a".to_vec()),
+                    ("Textures/a.dds", b"DDS-a".to_vec()),
+                ],
+            ),
+            (
+                "b.pak",
+                vec![
+                    ("Scripts/b.lua", b"-- b".to_vec()),
+                    ("Objects/b.mtl", b"<Material/>".to_vec()),
+                ],
+            ),
+        ],
+        &[],
+    );
+    let mut full = m;
+    full.ensure_content_loaded(crate::services::IconLoading::All);
+    assert!(!full.carried.is_empty());
+    std::fs::remove_dir_all(dir.join("Mods/multi")).unwrap();
+
+    let summary = pak_merge_summary(&full, &game);
+    let labels: Vec<&str> = summary.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["a.pak", "b.pak"], "{labels:?}");
+    assert!(pak_merge_worthwhile(&summary));
+
+    let p = plan_pak_merge(&full, &game, LooseStrategy::Manual);
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("reconstructed from in-memory")),
+        "{:?}",
+        p.warnings
+    );
+    let out = build_pak_merge(
+        &full,
+        &game,
+        &HashMap::new(),
+        LooseStrategy::Manual,
+        &meta(),
+    )
+    .unwrap();
+    assert_eq!(out.data.items.len(), 1);
+    let dests: Vec<String> = out
+        .copies
+        .iter()
+        .map(|c| crate::util::slash_path(&c.dest))
+        .collect();
+    for want in [
+        "Data/Scripts/a.lua",
+        "Data/Scripts/b.lua",
+        "Data/Textures/a.dds",
+        "Data/Objects/b.mtl",
+    ] {
+        assert!(dests.iter().any(|d| d == want), "missing {want}: {dests:?}");
+    }
+    assert!(
+        out.provenance
+            .contains("reconstructed from in-memory content"),
+        "{}",
+        out.provenance
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

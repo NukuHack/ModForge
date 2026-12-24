@@ -104,6 +104,63 @@ mod smoke_tests {
     }
 
     #[test]
+    fn warning_toasts_dedupe_per_page_visit() {
+        let mut app = test_app();
+        app.warn("supports 1.*".to_owned());
+        app.warn("supports 1.*".to_owned());
+        app.warn("different warning".to_owned());
+        app.error("supports 1.*".to_owned());
+        app.success("supports 1.*".to_owned());
+        assert_eq!(
+            app.toasts
+                .iter()
+                .filter(|t| t.kind == ToastKind::Warning)
+                .count(),
+            2
+        );
+        assert_eq!(app.toasts.len(), 4, "errors/success never deduped");
+        // Leaving and returning shows it again.
+        app.navigate(Page::Mods);
+        app.warn("supports 1.*".to_owned());
+        assert_eq!(
+            app.toasts
+                .iter()
+                .filter(|t| t.kind == ToastKind::Warning && t.text == "supports 1.*")
+                .count(),
+            2
+        );
+        // Identical modal lines dedupe, order kept.
+        let lines = ["a".to_owned(), "b".to_owned(), "a".to_owned()];
+        assert_eq!(dedupe_lines(lines.iter()), [&lines[0], &lines[1]]);
+    }
+
+    #[test]
+    fn large_mod_gate_popup_and_session_confirm() {
+        let mut app = test_app();
+        let mut m = ModData::new("huge", "Huge", "", "me", "1.0", "2026");
+        m.load_level = modforge_core::model::ModLoadLevel::Metadata;
+        m.pak_bytes = modforge_core::services::HUGE_MOD_BYTES + 1;
+        m.largest_pak = Some(("huge.pak".into(), m.pak_bytes));
+        app.forge.as_mut().unwrap().mods.push(m);
+        let ids = vec!["huge".to_owned()];
+        assert!(!app.gate_large_load(&ids, LargeLoadAction::MergeAnalyze));
+        assert!(matches!(app.modal, Some(Modal::LargeModLoad { .. })));
+        // Cancel: modal cleared by UI, mod stays metadata,
+        // gate asks again next action.
+        app.modal = None;
+        assert!(!app.gate_large_load(&ids, LargeLoadAction::MergeAnalyze));
+        // Confirm records id+size; same size proceeds.
+        let Some(Modal::LargeModLoad { mods, .. }) = app.modal.take() else {
+            panic!("large modal");
+        };
+        app.large_load_confirmed.extend(mods.iter().cloned());
+        assert!(app.gate_large_load(&ids, LargeLoadAction::MergeAnalyze));
+        // Grown mod asks again.
+        app.forge.as_mut().unwrap().mods[0].pak_bytes += 1;
+        assert!(!app.gate_large_load(&ids, LargeLoadAction::MergeAnalyze));
+    }
+
+    #[test]
     fn splash_renders_without_forge() {
         let ctx = egui::Context::default();
         let (tx, rx) = channel();

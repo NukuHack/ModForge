@@ -730,6 +730,14 @@ pub fn toast_lifetime(visible: usize) -> f32 {
     (3.5 / visible.max(1) as f32).max(0.4)
 }
 
+/// Identical lines once, order kept: one modal body must
+/// not repeat the same warning line (exact-text dedupe,
+/// like warning toasts per page visit).
+pub fn dedupe_lines<'a>(lines: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
+    let mut seen = std::collections::HashSet::new();
+    lines.filter(|line| seen.insert(line.as_str())).collect()
+}
+
 pub enum Modal {
     Confirm {
         title: String,
@@ -785,6 +793,40 @@ pub enum Modal {
         mod_index: usize,
         dest: PathBuf,
         body: String,
+    },
+    /// Over-1 GiB mod(s) about to load into memory: exact
+    /// sizes + RAM implication, confirm is "I know what
+    /// I'm doing", cancel leaves mods at metadata level
+    /// and the triggering action does not proceed.
+    LargeModLoad {
+        body: String,
+        /// (mod id, pak bytes) confirmed by this popup.
+        mods: Vec<(String, u64)>,
+        action: LargeLoadAction,
+    },
+}
+
+/// One over-limit mod for the size-guard popup.
+pub struct LargeModInfo {
+    pub id: String,
+    pub title: String,
+    pub pak_bytes: u64,
+    pub largest_pak: Option<(String, u64)>,
+}
+
+/// What proceeds once over-limit mods are confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LargeLoadAction {
+    EnsureMod {
+        index: usize,
+        then: Option<PendingModAction>,
+    },
+    MergeAnalyze,
+    LoadAllKinds,
+    /// Sync mutation refused: confirm loads the mod,
+    /// the user repeats the click on the loaded pool.
+    LoadOnly {
+        index: usize,
     },
 }
 

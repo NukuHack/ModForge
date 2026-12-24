@@ -28,9 +28,11 @@ pub use items::{
     deep_copy_item, item_from_xml_text, item_to_xml_text, load_items, load_items_counted,
     load_pak_items_counted, read_items_from_xml, write_mod_items, ItemTextError, ItemTextParse,
 };
+pub(crate) use manifest::collect_carried_from_paks;
 pub use manifest::{
-    load_mod, load_mod_manifest, load_mod_metadata, load_mod_with_icon_loading,
-    manifest_lossy_warnings, parse_manifest, render_manifest, write_manifest,
+    format_bytes, large_pak_warning, load_mod, load_mod_checked, load_mod_manifest,
+    load_mod_metadata, load_mod_with_icon_loading, manifest_lossy_warnings, parse_manifest,
+    render_manifest, write_manifest, LargeModLoad, TooLargeMod, HUGE_MOD_BYTES, LARGE_PAK_BYTES,
 };
 pub use scan::{
     audit_all_paks, audit_report_json, audit_report_text, scan_all_paks, scan_snapshot_json,

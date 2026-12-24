@@ -890,16 +890,92 @@ pub struct Icon {
     pub path: ItemPath,
 }
 
+/// One pak entry held in memory because no parsed pool
+/// represents it: DDS/split parts, Lua, .adb, .mtl, .ent,
+/// audio, generic XML, patch `.tbl`, unknown binary — all
+/// of it. A full load holds every such entry, so deleting
+/// the mod folder after loading cannot lose content:
+/// export and merge fill from memory whatever disk no
+/// longer has (disk stays authoritative when present).
+/// Loose files are deliberately not held (see GUIDE).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedEntry {
+    /// Mod-relative destination, slash form, canonical
+    /// casing: `Data/...`, `Localization/...`, or a root
+    /// file (`mod.xml`, merged-output copies).
+    pub dest: String,
+    /// Pak the entry was read from, mod-relative slash
+    /// path (`Data/Tables.pak`, `Localization/English.pak`,
+    /// a root pak's bare filename); `None` for merged
+    /// output copies, which have no origin pak. The stem
+    /// preserves export pak grouping and lets pak merge
+    /// reconstruct its sources from memory.
+    pub origin: Option<String>,
+    /// Entry bytes, shared on clone.
+    pub data: std::sync::Arc<[u8]>,
+}
+
+impl CarriedEntry {
+    #[must_use]
+    pub fn new(dest: String, origin: Option<String>, data: Vec<u8>) -> Self {
+        Self {
+            dest,
+            origin,
+            data: data.into(),
+        }
+    }
+    /// Destination top folder (`Data`/`Localization`), or
+    /// `""` for a root file.
+    #[must_use]
+    pub fn top(&self) -> &str {
+        match self.dest.split_once('/') {
+            Some((top, _)) if top == "Data" || top == "Localization" => top,
+            _ => "",
+        }
+    }
+    /// Inner path below the top folder (the whole dest
+    /// for a root file).
+    #[must_use]
+    pub fn inner(&self) -> &str {
+        match self.top() {
+            "" => &self.dest,
+            top => &self.dest[top.len() + 1..],
+        }
+    }
+    /// Origin pak filename (`Tables.pak`), when known.
+    #[must_use]
+    pub fn origin_pak_name(&self) -> Option<&str> {
+        self.origin
+            .as_deref()
+            .map(|o| o.rsplit('/').next().unwrap_or(o))
+    }
+    /// Origin pak stem (`Tables`), when known.
+    #[must_use]
+    pub fn origin_stem(&self) -> Option<&str> {
+        self.origin_pak_name().map(|name| {
+            if name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".pak") {
+                &name[..name.len() - 4]
+            } else {
+                name
+            }
+        })
+    }
+}
+
 /// How much of a mod is in memory. The mods scan loads
 /// `Metadata` only (manifest + config + content
-/// inventory); the parsed item/localization/icon pools
-/// load on demand (`ensure_content_loaded`) when a page
-/// or operation actually needs them. New, merged and
-/// base-game mods are `Full`: their in-memory pools are
-/// authoritative, so that is the default. Anything that
-/// reads or mutates the pools must ensure `Full` first —
-/// an empty `Metadata` pool is "not loaded", never
-/// "the mod has none".
+/// inventory); a `Full` load additionally holds the
+/// parsed item/localization/icon pools AND every pak
+/// entry no pool represents ([`CarriedEntry`]), so the
+/// mod can be exported or merged after its folder is
+/// deleted. Full loads happen on demand
+/// (`ensure_content_loaded`) when a page or operation
+/// actually needs them. New, merged and base-game mods
+/// are `Full`: their in-memory content is authoritative,
+/// so that is the default. Anything that reads or
+/// mutates the pools must ensure `Full` first — an empty
+/// `Metadata` pool is "not loaded", never "the mod has
+/// none".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModLoadLevel {
     Metadata,
@@ -957,6 +1033,22 @@ pub struct ModData {
     /// makes a Lua/.adb-only mod visibly non-empty before
     /// its pools load.
     pub content: crate::inventory::ModContentCounts,
+    /// Pak entries no pool represents, held as bytes by a
+    /// full load (see [`CarriedEntry`]). Empty on a
+    /// metadata load: the scan counts, it does not hold.
+    pub carried: Vec<CarriedEntry>,
+    /// Total pak file bytes in the mod folder, recorded
+    /// by the inventory at both load levels (file sizes,
+    /// no decompression): the >1 GiB full-load guard input.
+    pub pak_bytes: u64,
+    /// Largest single pak `(filename, bytes)`: the
+    /// >100 MiB load warning names it.
+    pub largest_pak: Option<(String, u64)>,
+    /// The user confirmed loading this mod into memory
+    /// despite its size (GUI popup / CLI flag). Without
+    /// it, a >1 GiB mod refuses full load and stays
+    /// metadata — never a silent multi-GB RAM grab.
+    pub allow_large_load: bool,
 }
 
 impl Clone for ModData {
@@ -987,6 +1079,10 @@ impl Clone for ModData {
             target_folder: self.target_folder.clone(),
             load_level: self.load_level,
             content: self.content,
+            carried: self.carried.clone(),
+            pak_bytes: self.pak_bytes,
+            largest_pak: self.largest_pak.clone(),
+            allow_large_load: self.allow_large_load,
         }
     }
 }
@@ -1081,13 +1177,20 @@ impl ModData {
         matches!(self.load_level, ModLoadLevel::Metadata)
     }
     /// Any parsed pool content in memory (items, config,
-    /// localization text, icons).
+    /// localization text, icons, carried pak entries).
     #[must_use]
     pub fn has_loaded_content(&self) -> bool {
         !self.items.is_empty()
             || !self.config.is_empty()
             || self.localizations.values().any(|m| !m.is_empty())
             || !self.icons.is_empty()
+            || !self.carried.is_empty()
+    }
+    /// Bytes held in carried pak entries (the RAM cost of
+    /// a full load beyond the pools).
+    #[must_use]
+    pub fn carried_bytes(&self) -> usize {
+        self.carried.iter().map(|e| e.data.len()).sum()
     }
     /// Any content at all: parsed pools or inventoried
     /// files. A script/adb-only mod is content even with

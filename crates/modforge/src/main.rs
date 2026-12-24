@@ -141,18 +141,21 @@ fn main() -> std::process::ExitCode {
         Ok(Command::ExportPlan {
             mod_id,
             single_data_pak,
-        }) => return export_plan_cli(&mod_id, single_data_pak),
+            allow_large_mod,
+        }) => return export_plan_cli(&mod_id, single_data_pak, allow_large_mod),
         Ok(Command::Export {
             mod_id,
             json,
             allow_incomplete_load,
             allow_game_running,
             single_data_pak,
+            allow_large_mod,
         }) => {
             return export_cli(
                 &mod_id,
                 json,
                 allow_game_running,
+                allow_large_mod,
                 modforge_core::services::ExportOptions {
                     allow_incomplete_load,
                     single_data_pak,

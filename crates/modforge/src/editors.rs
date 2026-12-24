@@ -847,7 +847,9 @@ impl App {
         }
         match source {
             Some(mod_index) => {
-                self.ensure_mod_loaded_sync(mod_index);
+                if !self.ensure_mod_loaded_sync(mod_index) {
+                    return;
+                }
                 // Two copies are inherent: one lands in the mod, one
                 // becomes the editor's new "original" snapshot.
                 let Self {
@@ -1052,7 +1054,9 @@ impl App {
             .map(|e| (e.key.clone(), e.value.clone()))
             .collect();
         let count = entries.len();
-        self.ensure_mod_loaded_sync(target);
+        if !self.ensure_mod_loaded_sync(target) {
+            return;
+        }
         let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(target)) else {
             self.warn_key("ui_select_mod_first", &[]);
             return;
@@ -1422,7 +1426,9 @@ impl App {
                 e.text = Some(TextBuffer::new(text));
             }
         }
-        self.ensure_mod_loaded_sync(target);
+        if !self.ensure_mod_loaded_sync(target) {
+            return;
+        }
         let Some(item) = self.storm_editor.as_ref().map(|e| e.item.clone()) else {
             return;
         };

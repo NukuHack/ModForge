@@ -26,6 +26,7 @@ pub enum Command {
     ExportPlan {
         mod_id: String,
         single_data_pak: bool,
+        allow_large_mod: bool,
     },
     Export {
         mod_id: String,
@@ -33,6 +34,7 @@ pub enum Command {
         allow_incomplete_load: bool,
         allow_game_running: bool,
         single_data_pak: bool,
+        allow_large_mod: bool,
     },
     ExportPreset {
         name: String,
@@ -216,13 +218,19 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         Some("tex") => parse_tex(&args[1..]).map(Command::Tex),
         Some("--scan-paks") => parse_scan(&args[1..]),
         Some("--export-plan") => {
-            let usage = "usage: ModForge --export-plan <mod-id> [--single-data-pak]";
-            let (positional, flags) =
-                parse_flags(&args[1..], "--export-plan", usage, &["--single-data-pak"])?;
+            let usage =
+                "usage: ModForge --export-plan <mod-id> [--single-data-pak] [--allow-large-mod]";
+            let (positional, flags) = parse_flags(
+                &args[1..],
+                "--export-plan",
+                usage,
+                &["--single-data-pak", "--allow-large-mod"],
+            )?;
             match positional.as_slice() {
                 [mod_id] => Ok(Command::ExportPlan {
                     mod_id: mod_id.clone(),
                     single_data_pak: flags[0],
+                    allow_large_mod: flags[1],
                 }),
                 _ => Err(usage.into()),
             }
@@ -288,7 +296,7 @@ fn parse_flags(
 /// headless spelling of the GUI's preview/game-running
 /// confirmations — never implied.
 fn parse_export(args: &[String]) -> Result<Command, String> {
-    let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running] [--single-data-pak]";
+    let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running] [--single-data-pak] [--allow-large-mod]";
     let (positional, flags) = parse_flags(
         args,
         "--export",
@@ -298,6 +306,7 @@ fn parse_export(args: &[String]) -> Result<Command, String> {
             "--allow-incomplete-load",
             "--allow-game-running",
             "--single-data-pak",
+            "--allow-large-mod",
         ],
     )?;
     match positional.as_slice() {
@@ -307,6 +316,7 @@ fn parse_export(args: &[String]) -> Result<Command, String> {
             allow_incomplete_load: flags[1],
             allow_game_running: flags[2],
             single_data_pak: flags[3],
+            allow_large_mod: flags[4],
         }),
         _ => Err(usage.to_owned()),
     }

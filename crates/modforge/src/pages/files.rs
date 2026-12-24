@@ -1982,8 +1982,10 @@ impl App {
         }
         // Pool refresh must not turn a metadata pool into
         // an authoritative partial one.
-        if let Some(index) = source {
-            self.ensure_mod_loaded_sync(index);
+        if let Some(index) = source
+            && !self.ensure_mod_loaded_sync(index)
+        {
+            return;
         }
         let reselected = selected.as_ref().and_then(|(_, class, id, _)| {
             rows.iter()
@@ -2049,8 +2051,10 @@ impl App {
                 self.lang_selected().map(|(key, _, _)| key.clone()),
             ),
         };
-        if let Some(index) = source {
-            self.ensure_mod_loaded_sync(index);
+        if let Some(index) = source
+            && !self.ensure_mod_loaded_sync(index)
+        {
+            return;
         }
         let selected_value = selected_key
             .as_ref()

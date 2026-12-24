@@ -292,6 +292,11 @@ pub enum LooseCopyKind {
     PakEntry(PathBuf, String),
     /// Generated content (sum-by combined files).
     Generated(Vec<u8>),
+    /// Bytes held in memory (carried pak entry of a
+    /// full-loaded mod whose folder may be gone, or a
+    /// merged copy materialized at build time so apply
+    /// survives source deletion).
+    Memory(std::sync::Arc<[u8]>),
 }
 
 impl LooseCopy {
@@ -313,6 +318,16 @@ impl LooseCopy {
             kind: LooseCopyKind::Generated(content),
         }
     }
+    /// Bytes when the copy is held in memory (generated
+    /// or materialized at build), `None` for disk copies.
+    #[must_use]
+    pub fn held_bytes(&self) -> Option<&[u8]> {
+        match &self.kind {
+            LooseCopyKind::Generated(content) => Some(content),
+            LooseCopyKind::Memory(data) => Some(data),
+            LooseCopyKind::File(_) | LooseCopyKind::PakEntry(..) => None,
+        }
+    }
 }
 
 /// One loose-file candidate: a file on disk or an entry inside
@@ -329,6 +344,9 @@ struct FileSrc {
 enum FileSrcKind {
     Loose(PathBuf),
     Pak(PathBuf, String),
+    /// In-memory carried entry: bytes plus the origin
+    /// description for provenance (`Data/Tables.pak:inner`).
+    Memory(std::sync::Arc<[u8]>, String),
 }
 
 impl FileSrc {
@@ -341,6 +359,7 @@ impl FileSrc {
         match &self.kind {
             FileSrcKind::Loose(p) => std::fs::read(p).ok(),
             FileSrcKind::Pak(p, inner) => crate::pak::read_entry(p, inner).ok().flatten(),
+            FileSrcKind::Memory(data, _) => Some(data.to_vec()),
         }
     }
     /// Streamed content hash (never holds a large file in
@@ -360,12 +379,20 @@ impl FileSrc {
                 Ok(Some((hash, size))) if size == self.size => Some(hash),
                 _ => None,
             },
+            // Same FNV-1a the streamed hashes compute, so a
+            // memory candidate groups identical with its
+            // disk twin in another mod.
+            FileSrcKind::Memory(data, _) => Some(crate::util::fnv1a(data)),
         }
     }
     fn to_copy(&self, dest: PathBuf) -> LooseCopy {
         match &self.kind {
             FileSrcKind::Loose(p) => LooseCopy::copy(p.clone(), dest),
             FileSrcKind::Pak(p, inner) => LooseCopy::pak(p.clone(), inner.clone(), dest),
+            FileSrcKind::Memory(data, _) => LooseCopy {
+                dest,
+                kind: LooseCopyKind::Memory(data.clone()),
+            },
         }
     }
 }
@@ -458,10 +485,15 @@ impl MergeSource {
     /// from its installed folder by mod id.
     #[must_use]
     pub fn from_mod(data: ModData) -> Self {
+        // Load warnings ride along: a metadata mod whose
+        // folder is gone (or over the size guard) must
+        // surface in the plan/provenance, not merge as a
+        // silently empty source.
+        let warnings = data.load_warnings.clone();
         Self {
             data,
             roots: vec![SourceRoot::ModFolder],
-            warnings: Vec::new(),
+            warnings,
         }
     }
 }
@@ -1614,6 +1646,37 @@ fn collect_loose_candidates(
                 }
             }
         }
+        // In-memory carried entries fill dests disk no
+        // longer has (folder deleted after a full load,
+        // unreadable pak): disk stays authoritative per
+        // dest, so a present file/entry never duplicates.
+        let disk_dests: HashSet<String> = candidates
+            .iter()
+            .filter(|(index, ..)| *index == mi)
+            .map(|(_, top, rel, ..)| format!("{top}/{rel}").to_lowercase())
+            .collect();
+        for entry in &source.data.carried {
+            let top = entry.top();
+            let rel = if top.is_empty() {
+                entry.dest.clone()
+            } else {
+                entry.inner().to_owned()
+            };
+            if disk_dests.contains(&format!("{top}/{rel}").to_lowercase()) {
+                continue;
+            }
+            let origin = entry.origin.as_ref().map_or_else(
+                || entry.dest.clone(),
+                |origin| format!("{origin}:{}", entry.inner()),
+            );
+            candidates.push((
+                mi,
+                top.to_owned(),
+                rel,
+                FileSrcKind::Memory(entry.data.clone(), origin),
+                entry.data.len() as u64,
+            ));
+        }
     }
     candidates
 }
@@ -1715,7 +1778,9 @@ fn classify_loose_candidates(
     for (mi, top, rel_s, kind, size) in candidates {
         let m = mods[mi];
         let low = rel_s.to_ascii_lowercase();
-        let is_pak = matches!(kind, FileSrcKind::Pak(..));
+        // Memory candidates are pak entries held in RAM:
+        // represented checks apply exactly as for disk paks.
+        let is_pak = matches!(kind, FileSrcKind::Pak(..) | FileSrcKind::Memory(..));
         // unsafe inner path (pak entry escaping the folder)
         if rel_s.starts_with('/') || rel_s.split('/').any(|c| c == ".." || c.contains(':')) {
             r.warnings.push(format!(
@@ -1923,6 +1988,11 @@ fn source_desc(mods: &[&ModData], game_dir: &str, src: &FileSrc) -> String {
             "{}: {}:{inner} ({} bytes)",
             mod_ref(mods, src.mod_index),
             rel(p),
+            src.size
+        ),
+        FileSrcKind::Memory(_, origin) => format!(
+            "{}: in-memory {origin} ({} bytes)",
+            mod_ref(mods, src.mod_index),
             src.size
         ),
     }
@@ -3260,7 +3330,7 @@ pub fn build_sources<S: std::hash::BuildHasher>(
             .clone_from(&base.supports_game_versions);
         out.modifies_level = base.modifies_level;
     }
-    let (r, copies) = run(sources, game_dir, choices, loose, base, &mut out);
+    let (mut r, mut copies) = run(sources, game_dir, choices, loose, base, &mut out);
     if let Some(e) = r.errors.first() {
         return Err(e.clone());
     }
@@ -3270,6 +3340,37 @@ pub fn build_sources<S: std::hash::BuildHasher>(
             r.conflicts.len()
         ));
     }
+    // Materialize every copy into memory: the merged mod
+    // holds its content like a full load, so apply/export
+    // survive the sources being deleted after the merge.
+    // An unreadable copy source warns (never silent) and
+    // keeps its disk kind, so apply still errors loudly.
+    for copy in &mut copies {
+        let bytes = match &copy.kind {
+            LooseCopyKind::File(src) => std::fs::read(src).ok(),
+            LooseCopyKind::PakEntry(pak, inner) => {
+                crate::pak::read_entry(pak, inner).ok().flatten()
+            }
+            LooseCopyKind::Generated(content) => Some(content.clone()),
+            LooseCopyKind::Memory(data) => Some(data.to_vec()),
+        };
+        match bytes {
+            Some(bytes) => {
+                let data: std::sync::Arc<[u8]> = bytes.into();
+                out.carried.push(crate::model::CarriedEntry {
+                    dest: crate::util::slash_path(&copy.dest),
+                    origin: None,
+                    data: data.clone(),
+                });
+                copy.kind = LooseCopyKind::Memory(data);
+            }
+            None => r.warnings.push(format!(
+                "merged file {} could not be read into memory; it stays a disk copy and will fail if its source is deleted before export",
+                copy.dest.display()
+            )),
+        }
+    }
+    out.pak_bytes = out.carried_bytes() as u64;
     // The merged mod's inventory: what it ships, so its
     // badges/provenance are truthful before any rescan.
     for copy in &copies {
@@ -3310,7 +3411,7 @@ pub fn apply_copies(
                 std::fs::metadata(src)
                     .map_err(|e| format!("cannot read {}: {e}", src.display()))?;
             }
-            LooseCopyKind::Generated(_) => {}
+            LooseCopyKind::Generated(_) | LooseCopyKind::Memory(_) => {}
         }
     }
     let mut done: Vec<PathBuf> = Vec::new();
@@ -3324,6 +3425,8 @@ pub fn apply_copies(
             let tmp = dest.with_extension("merge-tmp");
             match &copy.kind {
                 LooseCopyKind::Generated(content) => std::fs::write(&tmp, content)
+                    .map_err(|e| format!("cannot write {}: {e}", dest.display()))?,
+                LooseCopyKind::Memory(data) => std::fs::write(&tmp, data)
                     .map_err(|e| format!("cannot write {}: {e}", dest.display()))?,
                 LooseCopyKind::File(src) => {
                     std::fs::copy(src, &tmp)

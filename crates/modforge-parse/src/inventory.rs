@@ -179,6 +179,12 @@ pub struct ModInventory {
     pub counts: ModContentCounts,
     pub unreadable_paks: usize,
     pub warnings: Vec<String>,
+    /// Sum of the mod's pak file sizes (bytes, from file
+    /// metadata — no decompression): the size-guard input
+    /// for full loads, which hold pak content in RAM.
+    pub pak_bytes: u64,
+    /// Largest single pak `(filename, bytes)`, when any.
+    pub largest_pak: Option<(String, u64)>,
 }
 
 /// Strip a leading `Data/` (any casing/separator) so inner
@@ -315,6 +321,8 @@ struct Collector {
     units: BTreeMap<String, (ContentKind, bool)>,
     unreadable_paks: usize,
     warnings: Vec<String>,
+    pak_bytes: u64,
+    largest_pak: Option<(String, u64)>,
 }
 
 impl Collector {
@@ -334,6 +342,19 @@ impl Collector {
     }
 
     fn add_pak(&mut self, pak: &Path, top: &str) {
+        let size = std::fs::metadata(pak).map_or(0, |m| m.len());
+        self.pak_bytes += size;
+        let name = pak
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if self
+            .largest_pak
+            .as_ref()
+            .is_none_or(|(_, largest)| size > *largest)
+        {
+            self.largest_pak = Some((name, size));
+        }
         match crate::pak::entry_index(pak) {
             Ok(entries) => {
                 for (name, _size) in entries {
@@ -392,6 +413,8 @@ impl Collector {
             units: BTreeMap::new(),
             unreadable_paks: 0,
             warnings: Vec::new(),
+            pak_bytes: 0,
+            largest_pak: None,
         }
     }
 
@@ -404,6 +427,8 @@ impl Collector {
             counts,
             unreadable_paks: self.unreadable_paks,
             warnings: self.warnings,
+            pak_bytes: self.pak_bytes,
+            largest_pak: self.largest_pak,
         }
     }
 }

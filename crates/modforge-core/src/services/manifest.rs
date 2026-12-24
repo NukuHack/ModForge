@@ -1,11 +1,11 @@
 use crate::cfg::load_mod_config;
 use crate::error::{Error, Result};
 use crate::localization::load_game_localizations;
-use crate::model::{ModData, ModLoadLevel};
-use crate::paths::{child_dirs_ci, existing_child_ci};
+use crate::model::{CarriedEntry, Icon, ModData, ModLoadLevel};
+use crate::paths::{canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner};
 use crate::util::random_string;
 use crate::xml::{parse, XmlNode};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::icons::load_mod_icons_mode;
 use super::icons::IconLoading;
@@ -382,6 +382,8 @@ pub fn load_mod_manifest(mod_path: &Path) -> ModData {
 fn fill_inventory(mod_data: &mut ModData, mod_path: &Path) {
     let inventory = crate::inventory::collect_mod_inventory(mod_path);
     mod_data.content = inventory.counts;
+    mod_data.pak_bytes = inventory.pak_bytes;
+    mod_data.largest_pak = inventory.largest_pak;
     mod_data.skipped_pak_entries = mod_data.skipped_pak_entries.max(inventory.unreadable_paks);
     for warning in inventory.warnings {
         if !mod_data.load_warnings.contains(&warning) {
@@ -400,6 +402,274 @@ pub fn load_mod_metadata(mod_path: &Path) -> ModData {
     mod_data.config = load_mod_config(mod_path);
     fill_inventory(&mut mod_data, mod_path);
     mod_data
+}
+
+/// Whether export/merge regenerate this pak entry from
+/// the pools, so holding its bytes too would only waste
+/// RAM. Exactly the represented shapes: table/STORM and
+/// localization XML (`is_pool_represented`) — except in
+/// `data`/`animations`/`sounds`/`shaders` paks, where
+/// export carries table XML verbatim instead of
+/// regenerating it — and icon DDS actually in the icon
+/// pool (fallback-only loading leaves the rest carried).
+fn pool_represents(dest: &str, origin_stem: &str, icons: &[Icon]) -> bool {
+    if crate::inventory::is_pool_represented(dest)
+        && !["data", "animations", "sounds", "shaders"]
+            .iter()
+            .any(|stem| origin_stem.eq_ignore_ascii_case(stem))
+    {
+        return true;
+    }
+    let Some(inner) = dest.strip_prefix("Data/") else {
+        return false;
+    };
+    inner
+        .get(.."libs/ui/textures".len())
+        .is_some_and(|p| p.eq_ignore_ascii_case("libs/ui/textures"))
+        && crate::util::ends_with_ignore_case(inner, ".dds")
+        && icons.iter().any(|icon| {
+            icon.path.inner().eq_ignore_ascii_case(inner)
+                && icon
+                    .path
+                    .pak()
+                    .is_some_and(|pak| pak.eq_ignore_ascii_case(&format!("{origin_stem}.pak")))
+        })
+}
+
+/// Hold every unrepresented entry of `paks` in memory.
+/// Each pak is `(path, top, origin)` with top `Data` or
+/// `Localization` and origin the mod-relative pak path.
+/// Unreadable paks/entries count as skipped and warn —
+/// never silent: a held set that quietly missed a pak
+/// would lose it on delete-then-export.
+pub fn collect_carried_from_paks(
+    paks: &[(PathBuf, String, String)],
+    icons: &[Icon],
+) -> (Vec<CarriedEntry>, usize, Vec<String>) {
+    let mut carried = Vec::new();
+    let mut skipped = 0usize;
+    let mut warnings = Vec::new();
+    for (pak, top, origin) in paks {
+        let stem = pak
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (entries, failures) =
+            match crate::pak::read_entries_filtered_partial(pak, |_| true, |_| None) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    skipped += 1;
+                    warnings.push(format!(
+                        "pak {} could not be read ({e}); its entries are not held in memory",
+                        pak.display()
+                    ));
+                    continue;
+                }
+            };
+        for (name, detail) in failures {
+            skipped += 1;
+            warnings.push(format!(
+                "pak entry {}:{name} could not be read ({detail}); it is not held in memory",
+                pak.display()
+            ));
+        }
+        for entry in entries {
+            let inner = entry.name.replace('\\', "/");
+            if inner.is_empty() || inner.ends_with('/') {
+                continue;
+            }
+            if inner.starts_with('/') || inner.split('/').any(|c| c == ".." || c.contains(':')) {
+                skipped += 1;
+                warnings.push(format!(
+                    "pak entry {}:{inner} has an unsafe path; it is not held in memory",
+                    pak.display()
+                ));
+                continue;
+            }
+            if top == "Data" && is_stage_inner(&inner) {
+                continue;
+            }
+            let dest = format!("{top}/{}", canonical_inner_path(&inner));
+            if pool_represents(&dest, &stem, icons) {
+                continue;
+            }
+            carried.push(CarriedEntry::new(dest, Some(origin.clone()), entry.data));
+        }
+    }
+    (carried, skipped, warnings)
+}
+
+/// Every pak of a mod folder as `(path, top, origin)`:
+/// Data/Localization trees (nested paks included, as
+/// merge discovery expands them) plus root paks as Data.
+/// Sorted for deterministic carried order.
+fn mod_paks(mod_path: &Path) -> Vec<(PathBuf, String, String)> {
+    let mut paks = Vec::new();
+    for (top, dirs) in [
+        ("Data", child_dirs_ci(mod_path, "Data")),
+        ("Localization", child_dirs_ci(mod_path, "Localization")),
+    ] {
+        for dir in dirs {
+            let mut files = Vec::new();
+            crate::pak::collect_files(&dir, &mut files);
+            files.sort();
+            for file in files {
+                if !file
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pak"))
+                {
+                    continue;
+                }
+                let rel = file
+                    .strip_prefix(&dir)
+                    .map(crate::util::slash_path)
+                    .unwrap_or_else(|_| {
+                        file.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    });
+                paks.push((file, top.to_owned(), format!("{top}/{rel}")));
+            }
+        }
+    }
+    let mut root_paks: Vec<PathBuf> = std::fs::read_dir(mod_path)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    root_paks.sort();
+    for pak in root_paks {
+        let name = pak
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        paks.push((pak, "Data".to_owned(), name));
+    }
+    paks
+}
+
+/// A single pak over this size (100 MiB) warns on full
+/// load, naming the pak: loading proceeds, but the user
+/// hears about the RAM before it is spent.
+pub const LARGE_PAK_BYTES: u64 = 100 * 1024 * 1024;
+/// A mod whose paks total over this size (1 GiB) refuses
+/// full load without an explicit user confirmation
+/// (GUI popup / `--allow-large-mod`): a full load holds
+/// the mod's pak content in RAM.
+pub const HUGE_MOD_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Whether a full load may proceed for an over-limit mod.
+/// State-like, so an enum, not a bare bool at call sites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LargeModLoad {
+    /// Refuse with [`TooLargeMod`] (the default posture).
+    Refuse,
+    /// The user confirmed ("I know what I'm doing").
+    Allow,
+}
+
+/// A full load refused by the size guard, carrying the
+/// exact sizes the GUI popup / CLI error must show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TooLargeMod {
+    pub id: String,
+    pub pak_bytes: u64,
+    pub largest_pak: Option<(String, u64)>,
+}
+
+impl std::fmt::Display for TooLargeMod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "mod '{}' has {} of pak files (over the {} in-memory load limit); \
+             a full load holds its content in RAM — confirm to load it anyway",
+            self.id,
+            format_bytes(self.pak_bytes),
+            format_bytes(HUGE_MOD_BYTES),
+        )?;
+        if let Some((name, size)) = &self.largest_pak {
+            write!(f, "; largest pak {name} is {}", format_bytes(*size))?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for TooLargeMod {}
+
+/// Human size in MiB/GiB, one decimal past 10 units.
+#[must_use]
+pub fn format_bytes(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * MIB;
+    if bytes >= GIB {
+        format!("{:.2} GiB", bytes as f64 / GIB as f64)
+    } else if bytes >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Pak byte totals of a mod folder from file sizes only
+/// (the metadata scan's inventory numbers, recomputed
+/// cheaply for a checked load).
+fn pak_size_totals(mod_path: &Path) -> (u64, Option<(String, u64)>) {
+    let mut total = 0u64;
+    let mut largest: Option<(String, u64)> = None;
+    for (pak, _, _) in mod_paks(mod_path) {
+        let size = std::fs::metadata(&pak).map_or(0, |m| m.len());
+        total += size;
+        let name = pak
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if largest.as_ref().is_none_or(|(_, s)| size > *s) {
+            largest = Some((name, size));
+        }
+    }
+    (total, largest)
+}
+
+/// The >100 MiB single-pak warning, when the largest pak
+/// crosses it. Fires on full load (and pak-merge source
+/// load), not on the metadata scan.
+#[must_use]
+pub fn large_pak_warning(largest_pak: &Option<(String, u64)>) -> Option<String> {
+    let (name, size) = largest_pak.as_ref()?;
+    (*size > LARGE_PAK_BYTES).then(|| {
+        format!(
+            "pak {name} is {} (over {}); loading it into memory",
+            format_bytes(*size),
+            format_bytes(LARGE_PAK_BYTES)
+        )
+    })
+}
+
+/// Full load with the size guard: an over-1 GiB mod
+/// returns [`TooLargeMod`] unless `large` is
+/// [`LargeModLoad::Allow`] (the user's confirmation).
+pub fn load_mod_checked(
+    mod_path: &Path,
+    loading: IconLoading,
+    large: LargeModLoad,
+) -> std::result::Result<ModData, TooLargeMod> {
+    let (pak_bytes, largest_pak) = pak_size_totals(mod_path);
+    if pak_bytes > HUGE_MOD_BYTES && large == LargeModLoad::Refuse {
+        return Err(TooLargeMod {
+            id: load_mod_manifest(mod_path).id,
+            pak_bytes,
+            largest_pak,
+        });
+    }
+    let mut mod_data = load_mod_with_icon_loading(mod_path, loading);
+    mod_data.allow_large_load = large == LargeModLoad::Allow;
+    Ok(mod_data)
 }
 
 #[must_use]
@@ -438,6 +708,22 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
         skipped += dir_skipped;
     }
     mod_data.items = items;
+    mod_data.set_icons(
+        data_dirs
+            .iter()
+            .flat_map(|dir| load_mod_icons_mode(dir, loading))
+            .collect(),
+    );
+    // Hold every pak entry no pool represents: a full
+    // load is the whole mod in memory, so deleting the
+    // folder afterwards loses nothing export/merge need.
+    let (carried, carried_skipped, carried_warnings) =
+        collect_carried_from_paks(&mod_paks(mod_path), mod_data.icons());
+    mod_data.carried = carried;
+    // One incomplete-load count: the same unreadable pak
+    // is seen by both the item load and the carried load,
+    // so take the larger, never the sum.
+    skipped = skipped.max(carried_skipped);
     mod_data.skipped_pak_entries = skipped;
     if skipped > 0 {
         mod_data.load_warnings.push(format!(
@@ -446,36 +732,87 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
             mod_data.id
         ));
     }
-    mod_data.set_icons(
-        data_dirs
-            .iter()
-            .flat_map(|dir| load_mod_icons_mode(dir, loading))
-            .collect(),
-    );
+    for warning in carried_warnings {
+        if !mod_data.load_warnings.contains(&warning) {
+            mod_data.load_warnings.push(warning);
+        }
+    }
     fill_inventory(&mut mod_data, mod_path);
+    if let Some(warning) = large_pak_warning(&mod_data.largest_pak)
+        && !mod_data.load_warnings.contains(&warning)
+    {
+        mod_data.load_warnings.push(warning);
+    }
     mod_data.load_level = ModLoadLevel::Full;
     mod_data
 }
 
 impl ModData {
-    /// Load the parsed pools if this is a metadata-only
-    /// mod, preserving in-memory manifest fields and
-    /// config (form edits) plus any pool rows already
-    /// added in memory. A mod with no source folder is
-    /// in-memory authoritative: marking it `Full` is the
-    /// whole job. Every pool reader/mutator (export,
-    /// merge, Browser kinds, add-to-mod) goes through
-    /// here so an unloaded pool can never pass for an
-    /// empty one.
+    /// Load the whole mod into memory if this is a
+    /// metadata-only mod, preserving in-memory manifest
+    /// fields and config (form edits) plus any pool rows
+    /// already added in memory. A mod with no source
+    /// folder is in-memory authoritative: marking it
+    /// `Full` is the whole job. Every pool reader/mutator
+    /// (export, merge, Browser kinds, add-to-mod) goes
+    /// through here so an unloaded pool can never pass
+    /// for an empty one.
+    ///
+    /// Refusals stay `Metadata` and warn, never silently
+    /// mark `Full` over empty pools: the source folder
+    /// is gone (deleted before the full load), or the
+    /// mod is over the 1 GiB guard without
+    /// `allow_large_load` confirmation.
     pub fn ensure_content_loaded(&mut self, loading: IconLoading) {
+        let _ = self.ensure_content_loaded_checked(loading);
+    }
+
+    /// Checked form of [`ModData::ensure_content_loaded`]:
+    /// `Err(TooLargeMod)` when the size guard refuses.
+    pub fn ensure_content_loaded_checked(
+        &mut self,
+        loading: IconLoading,
+    ) -> std::result::Result<(), TooLargeMod> {
         if !self.is_metadata() {
-            return;
+            return Ok(());
         }
         let Some(source) = self.source_folder.clone() else {
             self.load_level = ModLoadLevel::Full;
-            return;
+            return Ok(());
         };
+        if !source.is_dir() {
+            let warning = format!(
+                "mod '{}' was not fully loaded and its folder {} no longer exists; \
+                 its content cannot be loaded into memory — restore the folder and load it again",
+                self.id,
+                source.display()
+            );
+            if !self.load_warnings.contains(&warning) {
+                self.load_warnings.push(warning);
+            }
+            return Ok(());
+        }
+        // Size guard from recorded totals; a manifest-only
+        // mod has none yet, so measure before deciding.
+        if self.pak_bytes == 0 {
+            let (pak_bytes, largest_pak) = pak_size_totals(&source);
+            self.pak_bytes = pak_bytes;
+            self.largest_pak = largest_pak;
+        }
+        if self.pak_bytes > HUGE_MOD_BYTES && !self.allow_large_load {
+            let error = TooLargeMod {
+                id: self.id.clone(),
+                pak_bytes: self.pak_bytes,
+                largest_pak: self.largest_pak.clone(),
+            };
+            let warning = error.to_string();
+            if !self.load_warnings.contains(&warning) {
+                self.load_warnings.push(warning);
+            }
+            return Err(error);
+        }
         let mut full = load_mod_with_icon_loading(&source, loading);
+        full.allow_large_load = self.allow_large_load;
         // In-memory identity/config win over disk: the
         // form may hold unsaved edits. An empty config
         // means "never loaded" (manifest-only load), not
@@ -510,6 +847,18 @@ impl ModData {
                 full.push_icon(icon);
             }
         }
+        // Carried entries already in memory (merged copies
+        // attached before the load) survive where disk
+        // has no entry at that dest.
+        for entry in std::mem::take(&mut self.carried) {
+            if !full
+                .carried
+                .iter()
+                .any(|e| e.dest.eq_ignore_ascii_case(&entry.dest))
+            {
+                full.carried.push(entry);
+            }
+        }
         for warning in std::mem::take(&mut self.load_warnings) {
             if !full.load_warnings.contains(&warning) {
                 full.load_warnings.insert(0, warning);
@@ -517,5 +866,6 @@ impl ModData {
         }
         full.skipped_pak_entries = full.skipped_pak_entries.max(self.skipped_pak_entries);
         *self = full;
+        Ok(())
     }
 }

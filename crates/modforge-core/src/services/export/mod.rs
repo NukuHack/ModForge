@@ -2,7 +2,7 @@ use super::items::sorted_dir_entries;
 use crate::error::{Error, Result};
 use crate::language::Language;
 use crate::localization::{has_duplicate_keys, merge_table_entries, parse_table, write_table};
-use crate::model::ModData;
+use crate::model::{CarriedEntry, ModData};
 use crate::mods::{
     bump_version, export_backup, pak_fingerprint, starting_inventory_read,
     starting_inventory_write_table,
@@ -211,6 +211,61 @@ fn carried_entries_from(
     Ok(carried)
 }
 
+/// In-memory carried entries for one destination pak:
+/// `top` is `Data`/`Localization`, `stem` the origin pak
+/// stem they group into (`None` = every stem, single-
+/// Data-pak). Origin-less Data entries (merged copies)
+/// group into `data.pak`, where loose packing puts them.
+fn memory_entries<'a>(
+    mod_data: &'a ModData,
+    top: &str,
+    stem: Option<&str>,
+) -> Vec<&'a CarriedEntry> {
+    mod_data
+        .carried
+        .iter()
+        .filter(|entry| entry.top() == top)
+        .filter(|entry| match stem {
+            None => true,
+            Some(stem) => entry
+                .origin_stem()
+                .unwrap_or("data")
+                .eq_ignore_ascii_case(stem),
+        })
+        .collect()
+}
+
+/// Memory entries as pak entries, minus overriding and
+/// represented ones — the same filters disk carried
+/// entries pass, so a held entry can never duplicate or
+/// resurrect regenerated content.
+fn memory_pak_entries(
+    entries: &[&CarriedEntry],
+    overriding: &[String],
+    represented: &dyn Fn(&CarriedEntry) -> bool,
+) -> PakEntries {
+    let overriding: HashSet<String> = overriding
+        .iter()
+        .map(|n| canonical_inner_path(n).to_lowercase())
+        .collect();
+    let mut out: PakEntries = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for entry in entries {
+        let name = canonical_inner_path(entry.inner());
+        let key = name.to_lowercase();
+        if overriding.contains(&key) || represented(entry) {
+            continue;
+        }
+        if let Some(&i) = index.get(&key) {
+            out[i].1 = entry.data.to_vec();
+        } else {
+            index.insert(key, out.len());
+            out.push((name, entry.data.to_vec()));
+        }
+    }
+    out
+}
+
 /// Merge entry lists, later lists winning a differing
 /// duplicate (source loose folder vs destination staging
 /// folder for localization). Identical duplicates merge.
@@ -242,6 +297,7 @@ fn write_pak_carrying(
     entries: PakEntries,
     represented: &dyn Fn(&str, &[u8]) -> bool,
     source_paks: &[PathBuf],
+    memory: &[&CarriedEntry],
 ) -> Result<PathBuf> {
     let entries = dedupe_entries(entries, dest)?;
     let overriding: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
@@ -255,7 +311,13 @@ fn write_pak_carrying(
             paks.push(pak.clone());
         }
     }
-    let mut combined = carried_entries_from(&paks, &overriding, represented)?;
+    // Disk authoritative, memory fills what disk no
+    // longer has (source folder deleted after full load).
+    let disk = carried_entries_from(&paks, &overriding, represented)?;
+    let held = memory_pak_entries(memory, &overriding, &|entry| {
+        represented(&canonical_inner_path(entry.inner()), &entry.data)
+    });
+    let mut combined = merge_entries_later_wins(vec![held, disk]);
     combined.extend(entries);
     write_pak(dest, &combined)?;
     // Differently-cased existing pak: remove the old
@@ -830,6 +892,11 @@ pub(super) struct CarriedPak {
     pub sources: Vec<CarriedSource>,
     pub kind: CarriedKind,
     pub stem: String,
+    /// In-memory carried entries for this pak: they fill
+    /// whatever the disk sources no longer have (source
+    /// folder deleted after a full load). Disk wins a
+    /// differing duplicate.
+    pub memory: Vec<CarriedEntry>,
 }
 
 pub(super) struct ExportSources {
@@ -840,6 +907,11 @@ pub(super) struct ExportSources {
     pub voiceovers: Vec<VoiceSource>,
     pub loose: LooseData,
     pub carried: Vec<CarriedPak>,
+    /// In-memory entries that land as loose files (root
+    /// files and origin-less Localization copies from a
+    /// merged mod): written only where the destination
+    /// does not already have the file.
+    pub memory_loose: Vec<CarriedEntry>,
     /// Source loose files parsed content overrides (stale
     /// loose patch beside the parsed rows): excluded from
     /// packing, preserved in `modforge-loose-backups/` in
@@ -884,6 +956,12 @@ impl ExportSources {
             writes.push(dest.clone());
         }
         writes.extend(self.carried.iter().map(|c| c.dest.clone()));
+        let folder = mod_data.folder_in(game_dir);
+        writes.extend(
+            self.memory_loose
+                .iter()
+                .map(|entry| folder.join(&entry.dest)),
+        );
         writes
     }
     fn preserved_loc(&self) -> Vec<(Language, PathBuf)> {
@@ -1265,10 +1343,83 @@ pub(super) fn export_sources(
                             sources: vec![CarriedSource { pak, stem }],
                             kind,
                             stem: dest_stem,
+                            memory: Vec::new(),
                         });
                     }
                 }
             }
+        }
+    }
+    // In-memory carried entries: group into the pak they
+    // came from (origin stem), merging into a disk-
+    // discovered carried pak of that stem or creating a
+    // memory-only one when disk no longer has it (source
+    // folder deleted after a full load). Claimed stems
+    // are filled by their own phase instead. Root and
+    // origin-less Localization entries land as loose
+    // files. Represented-only groups create nothing:
+    // their content regenerates from the pools.
+    let mut memory_loose: Vec<CarriedEntry> = Vec::new();
+    for entry in &mod_data.carried {
+        let (kind, rel_dir, dest_stem) = match entry.top() {
+            "Data" => {
+                let origin_stem = entry.origin_stem().unwrap_or("data");
+                let dest_stem = if single_data_pak {
+                    sanitize_stem(&mod_data.id)
+                } else {
+                    crate::paths::canonical_pak_stem(origin_stem)
+                        .map_or_else(|| origin_stem.to_owned(), str::to_owned)
+                };
+                (CarriedKind::Data, "Data", dest_stem)
+            }
+            "Localization" => {
+                if let Some(stem) = entry.origin_stem() {
+                    (CarriedKind::Localization, "Localization", stem.to_owned())
+                } else {
+                    memory_loose.push(entry.clone());
+                    continue;
+                }
+            }
+            _ => {
+                memory_loose.push(entry.clone());
+                continue;
+            }
+        };
+        if claimed.contains(&format!(
+            "{}/{}.pak",
+            rel_dir.to_lowercase(),
+            dest_stem.to_lowercase()
+        )) {
+            continue;
+        }
+        if let Some(existing) = carried.iter_mut().find(|c| {
+            c.kind == kind
+                && ((single_data_pak && kind == CarriedKind::Data)
+                    || c.stem.eq_ignore_ascii_case(&dest_stem))
+        }) {
+            existing.memory.push(entry.clone());
+            continue;
+        }
+        let origin_stem = entry.origin_stem().unwrap_or("data");
+        let represented = match kind {
+            CarriedKind::Data => represented_data_entry(
+                &canonical_inner_path(entry.inner()),
+                &entry.data,
+                &represented_origins(mod_data, origin_stem),
+                origin_stem,
+            ),
+            CarriedKind::Localization => {
+                represented_loc_entry(mod_data, None, entry.inner(), &entry.data)
+            }
+        };
+        if !represented {
+            carried.push(CarriedPak {
+                dest: folder.join(rel_dir).join(format!("{dest_stem}.pak")),
+                sources: Vec::new(),
+                kind,
+                stem: dest_stem,
+                memory: vec![entry.clone()],
+            });
         }
     }
     ExportSources {
@@ -1277,6 +1428,7 @@ pub(super) fn export_sources(
         voiceovers,
         loose,
         carried,
+        memory_loose,
         loose_conflicts,
         warnings,
         source_folder: source,
@@ -1365,12 +1517,23 @@ pub fn export_plan_with_options(
     }
     writes.sort();
     writes.dedup();
+    let mut warnings = sources.warnings;
+    if mod_data.is_metadata() {
+        warnings.push(format!(
+            "mod '{}' is not loaded into memory; export will refuse{}",
+            mod_data.id,
+            mod_data
+                .load_warnings
+                .last()
+                .map_or_else(String::new, |w| format!(" — {w}"))
+        ));
+    }
     ExportPlan {
         writes,
         prunes,
         backup_dir: config_dir.join("Backups").join(&mod_data.id),
         lossy_warnings,
-        warnings: sources.warnings,
+        warnings,
     }
 }
 
@@ -1404,6 +1567,19 @@ pub fn export_mod_with_options(
 ) -> Result<ExportOutcome> {
     let ensured = ensured_clone(mod_data);
     let mod_data = &*ensured;
+    if mod_data.is_metadata() {
+        // Ensure refused (folder deleted before full load,
+        // or over the size guard unconfirmed): exporting
+        // empty pools would prune real content.
+        return Err(Error::msg(format!(
+            "refusing to export {}: it is not loaded into memory{}",
+            mod_data.id,
+            mod_data
+                .load_warnings
+                .last()
+                .map_or_else(String::new, |w| format!(" — {w}"))
+        )));
+    }
     if mod_data.skipped_pak_entries > 0 && !options.allow_incomplete_load {
         return Err(Error::msg(format!(
             "refusing to export {}: its load skipped {} unreadable pak entr{} (incomplete load) — exporting could prune the previously-good pak; fix the pak or confirm the export in the preview",
@@ -1500,6 +1676,33 @@ pub fn export_mod_with_options(
                 &folder,
             )?);
         }
+        // In-memory loose entries (merged copies): write
+        // where the destination does not already have the
+        // file; a differing destination file wins and the
+        // memory copy is preserved beside it, never lost.
+        for entry in &sources.memory_loose {
+            let target = folder.join(&entry.dest);
+            if target.is_file() {
+                if std::fs::read(&target).is_ok_and(|bytes| bytes == entry.data.as_ref()) {
+                    continue;
+                }
+                let renamed = unique_sibling(&target);
+                if let Some(parent) = renamed.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&renamed, &entry.data)?;
+                warnings.push(format!(
+                    "{} differs in destination; in-memory copy preserved as {}",
+                    entry.dest,
+                    renamed.display()
+                ));
+            } else {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&target, &entry.data)?;
+            }
+        }
         prune_stale_exported_paks(
             mod_data,
             game_dir,
@@ -1590,6 +1793,16 @@ pub fn export_mod_full(
     // In place: the caller's mod becomes the full one, so
     // its pools/badges are truthful after the export too.
     mod_data.ensure_content_loaded(super::icons::IconLoading::All);
+    if mod_data.is_metadata() {
+        return Err(Error::msg(format!(
+            "refusing to export {}: it is not loaded into memory{}",
+            mod_data.id,
+            mod_data
+                .load_warnings
+                .last()
+                .map_or_else(String::new, |w| format!(" — {w}"))
+        )));
+    }
     let mut lossy_warnings = crate::services::write_manifest(game_dir, mod_data)
         .map_err(|e| Error::msg(format!("Export aborted, manifest not written: {e}")))?;
     let folder = mod_data.folder_in(game_dir);
@@ -1972,6 +2185,7 @@ fn create_mod_paks(
             entries,
             &|name, data| represented_data_entry(name, data, &origins, &stem),
             &source_paks,
+            &memory_entries(mod_data, "Data", Some(&stem)),
         )?;
         exported.push(dest);
     }
@@ -2101,6 +2315,7 @@ fn pack_localization(
                 entries,
                 &|name, data| represented_loc_entry(mod_data, Some(lang), name, data),
                 &source_paks,
+                &memory_entries(mod_data, "Localization", Some(&stem)),
             )?;
             exported.push(dest);
             // Remove only the generated tables; user files in the
@@ -2195,6 +2410,7 @@ fn pack_voiceovers(
             entries,
             &|_, _| false,
             &source_paks,
+            &memory_entries(mod_data, "Localization", Some(voice.lang.pak_stem())),
         )?);
     }
     Ok(())
@@ -2283,7 +2499,13 @@ fn pack_loose_data(
             }
         }
     }
-    let mut entries = carried_entries_from(&paks, &loose_names, &|_, _| false)?;
+    let disk = carried_entries_from(&paks, &loose_names, &|_, _| false)?;
+    let held = memory_pak_entries(
+        &memory_entries(mod_data, "Data", Some("data")),
+        &loose_names,
+        &|_| false,
+    );
+    let mut entries = merge_entries_later_wins(vec![held, disk]);
     for loose_file in files {
         let rel = loose_file.rel();
         if loose_data_included(&loose_file.root, &rel) {
@@ -2349,10 +2571,27 @@ fn pack_carried_paks(
     exported: &mut Vec<PathBuf>,
 ) -> Result<()> {
     for carried in &sources.carried {
+        // Memory first, disk sources later winning a
+        // differing duplicate: disk is authoritative when
+        // present, memory fills what deletion took.
+        let memory_refs: Vec<&CarriedEntry> = carried.memory.iter().collect();
+        let mut entries: PakEntries = memory_pak_entries(&memory_refs, &[], &|entry| {
+            let origin_stem = entry.origin_stem().unwrap_or("data");
+            match carried.kind {
+                CarriedKind::Data => represented_data_entry(
+                    &canonical_inner_path(entry.inner()),
+                    &entry.data,
+                    &represented_origins(mod_data, origin_stem),
+                    origin_stem,
+                ),
+                CarriedKind::Localization => {
+                    represented_loc_entry(mod_data, None, entry.inner(), &entry.data)
+                }
+            }
+        });
         // Per-source stem represented checks, later sources
         // winning a differing duplicate (destination first,
         // source last in discovery order).
-        let mut entries: PakEntries = Vec::new();
         for source in &carried.sources {
             let origins = represented_origins(mod_data, &source.stem);
             let represented = |name: &str, data: &[u8]| match carried.kind {

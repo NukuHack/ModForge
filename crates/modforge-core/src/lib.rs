@@ -51,5 +51,5 @@ pub use modforge_parse::{
 
 pub use error::{Error, Result};
 pub use language::Language;
-pub use model::{Attribute, ItemEntry, ModData, ModItem, ModLoadLevel};
+pub use model::{Attribute, CarriedEntry, ItemEntry, ModData, ModItem, ModLoadLevel};
 pub use services::Forge;

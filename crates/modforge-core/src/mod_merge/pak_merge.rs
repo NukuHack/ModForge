@@ -22,7 +22,7 @@
 use super::{build_sources, plan_sources, Choice, ConflictKey, LooseStrategy, MergeMeta};
 use super::{MergeOutput, MergeSource, ModMergePlan, SourceRoot};
 use crate::inventory::ModContentCounts;
-use crate::model::ModData;
+use crate::model::{CarriedEntry, ModData};
 use crate::paths::{child_dirs_ci, is_stage_inner, mod_folder};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -219,7 +219,21 @@ pub fn pak_merge_summary(mod_data: &ModData, game_dir: &str) -> Vec<PakSourceSum
             consolidates: true,
         })
         .collect();
-    if discovery.has_loose {
+    // Paks disk no longer has but memory does (folder
+    // deleted after a full load): reconstructed sources,
+    // same order sources_from builds them.
+    for name in memory_pak_names(mod_data) {
+        if !summary.iter().any(|s| s.label.eq_ignore_ascii_case(&name)) {
+            summary.push(PakSourceSummary {
+                content: memory_pak_counts(mod_data, &name),
+                label: name,
+                kind: PakSourceKind::Pak,
+                consolidates: true,
+            });
+        }
+    }
+    let memory_loose = mod_data.carried.iter().any(|entry| entry.top() != "Data");
+    if discovery.has_loose || memory_loose {
         summary.push(PakSourceSummary {
             label: "Loose files".into(),
             kind: PakSourceKind::Loose,
@@ -229,6 +243,113 @@ pub fn pak_merge_summary(mod_data: &ModData, game_dir: &str) -> Vec<PakSourceSum
         });
     }
     summary
+}
+
+/// Data pak filenames the in-memory mod knows: carried
+/// origins plus item/icon origin paks (pools track their
+/// origin pak at load, so per-pak reconstruction after
+/// folder deletion is exact, not a fallback).
+fn memory_pak_names(base: &ModData) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut push = |name: &str| {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name.to_owned());
+        }
+    };
+    for entry in &base.carried {
+        if entry.top() == "Data"
+            && let Some(name) = entry.origin_pak_name()
+        {
+            push(name);
+        }
+    }
+    for item in &base.items {
+        if let Some(name) = item.path.pak() {
+            push(name);
+        }
+    }
+    for icon in base.icons() {
+        if let Some(name) = icon.path.pak() {
+            push(name);
+        }
+    }
+    names.sort_by_key(|n| n.to_ascii_lowercase());
+    names
+}
+
+/// Inventory counts of one memory-reconstructed pak:
+/// distinct dests across items/icons/carried, split-DDS
+/// parts one unit, matching disk inventory counting.
+fn memory_pak_counts(base: &ModData, pak_name: &str) -> ModContentCounts {
+    let mut units: std::collections::BTreeMap<String, crate::inventory::ContentKind> =
+        std::collections::BTreeMap::new();
+    let mut add = |dest: &str| {
+        let kind = crate::inventory::classify_content(dest);
+        let key = crate::files::split_dds_base_ref(dest)
+            .unwrap_or(dest)
+            .to_lowercase();
+        units.entry(key).or_insert(kind);
+    };
+    for item in &base.items {
+        if item
+            .path
+            .pak()
+            .is_some_and(|p| p.eq_ignore_ascii_case(pak_name))
+        {
+            add(&format!("Data/{}", item.path.inner()));
+        }
+    }
+    for icon in base.icons() {
+        if icon
+            .path
+            .pak()
+            .is_some_and(|p| p.eq_ignore_ascii_case(pak_name))
+        {
+            add(&format!("Data/{}", icon.path.inner()));
+        }
+    }
+    for entry in &base.carried {
+        if entry.top() == "Data"
+            && entry
+                .origin_pak_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(pak_name))
+        {
+            add(&entry.dest);
+        }
+    }
+    let mut counts = ModContentCounts::default();
+    for kind in units.values() {
+        counts.add(*kind);
+    }
+    counts
+}
+
+fn new_source_data(base: &ModData, id: &str, label: &str) -> ModData {
+    let mut data = ModData::new(
+        id,
+        label,
+        "",
+        &base.author,
+        &base.mod_version,
+        &base.created_on,
+    );
+    data.supports_game_versions
+        .clone_from(&base.supports_game_versions);
+    data.modifies_level = base.modifies_level;
+    data
+}
+
+fn distinct_source_id(used_ids: &mut Vec<String>, stem: &str) -> String {
+    let mut id = super::sanitize_modid(stem);
+    if used_ids.contains(&id) {
+        let mut n = 2;
+        while used_ids.contains(&format!("{id}_{n}")) {
+            n += 1;
+        }
+        id = format!("{id}_{n}");
+    }
+    used_ids.push(id.clone());
+    id
 }
 
 /// Full-loaded original: base pools + manifest fields.
@@ -263,36 +384,30 @@ fn sources_from(base: &ModData, game_dir: &str) -> Vec<MergeSource> {
             .unwrap_or_else(|| "pak".into());
         // Distinct source id per pak (keep-all renames and
         // provenance refs derive from it): stem, deduped.
-        let mut id = super::sanitize_modid(&stem);
-        if used_ids.contains(&id) {
-            let mut n = 2;
-            while used_ids.contains(&format!("{id}_{n}")) {
-                n += 1;
-            }
-            id = format!("{id}_{n}");
-        }
-        used_ids.push(id.clone());
-        let mut data = ModData::new(
-            &id,
-            &label,
-            "",
-            &base.author,
-            &base.mod_version,
-            &base.created_on,
-        );
-        data.supports_game_versions
-            .clone_from(&base.supports_game_versions);
-        data.modifies_level = base.modifies_level;
+        let id = distinct_source_id(&mut used_ids, &stem);
+        let mut data = new_source_data(base, &id, &label);
         let (items, skipped) = crate::services::load_pak_items_counted(pak);
         data.items = items;
         data.set_icons(crate::services::index_icons_from_pak_mode(
             pak,
             crate::services::IconLoading::All,
         ));
+        // Hold this pak's unrepresented entries too, so
+        // analyze -> delete folder -> build still merges.
+        let (carried, _, _) = crate::services::collect_carried_from_paks(
+            &[(pak.clone(), "Data".into(), format!("Data/{label}"))],
+            data.icons(),
+        );
+        data.carried = carried;
         let inventory = crate::inventory::collect_pak_inventory(pak, "Data");
         data.content = inventory.counts;
+        data.pak_bytes = inventory.pak_bytes;
+        data.largest_pak.clone_from(&inventory.largest_pak);
         data.skipped_pak_entries = skipped.max(inventory.unreadable_paks);
         let mut warnings = inventory.warnings;
+        if let Some(warning) = crate::services::large_pak_warning(&inventory.largest_pak) {
+            warnings.push(warning);
+        }
         if *nested {
             warnings.push(format!(
                 "'{label}' is nested under Data/ (only Data/*.pak mounts in game); its entries are merged as a pak source."
@@ -313,20 +428,80 @@ fn sources_from(base: &ModData, game_dir: &str) -> Vec<MergeSource> {
             warnings,
         });
     }
-    if discovery.has_loose {
-        let mut data = ModData::new(
-            "loose_files",
-            "Loose files",
-            "",
-            &base.author,
-            &base.mod_version,
-            &base.created_on,
+    // Paks disk no longer has but memory does: rebuild
+    // each source from its carried entries + the pool
+    // rows whose origin pak it is. Exact split, no loss;
+    // loose files were never held and are the only gap.
+    let disk_labels: Vec<String> = discovery
+        .paks
+        .iter()
+        .map(|(pak, _)| file_name(pak))
+        .collect();
+    for name in memory_pak_names(base) {
+        if disk_labels.iter().any(|l| l.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        let stem = name
+            .rsplit_once('.')
+            .map_or(name.as_str(), |(stem, _)| stem)
+            .to_owned();
+        let id = distinct_source_id(&mut used_ids, &stem);
+        let mut data = new_source_data(base, &id, &name);
+        data.items = base
+            .items
+            .iter()
+            .filter(|item| {
+                item.path
+                    .pak()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(&name))
+            })
+            .cloned()
+            .collect();
+        data.set_icons(
+            base.icons()
+                .iter()
+                .filter(|icon| {
+                    icon.path
+                        .pak()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(&name))
+                })
+                .cloned()
+                .collect(),
         );
-        data.supports_game_versions
-            .clone_from(&base.supports_game_versions);
-        data.modifies_level = base.modifies_level;
+        data.carried = base
+            .carried
+            .iter()
+            .filter(|entry| {
+                entry.top() == "Data"
+                    && entry
+                        .origin_pak_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+            })
+            .cloned()
+            .collect::<Vec<CarriedEntry>>();
+        data.content = memory_pak_counts(base, &name);
+        sources.push(MergeSource {
+            data,
+            roots: Vec::new(),
+            warnings: vec![format!(
+                "'{name}' was reconstructed from in-memory content (its folder is gone); loose files were not held."
+            )],
+        });
+    }
+    let memory_loose: Vec<CarriedEntry> = base
+        .carried
+        .iter()
+        .filter(|entry| entry.top() != "Data")
+        .cloned()
+        .collect();
+    if discovery.has_loose || !memory_loose.is_empty() {
+        let mut data = new_source_data(base, "loose_files", "Loose files");
         data.content =
             crate::inventory::collect_loose_inventory(&discovery.loose_inventory_roots).counts;
+        // Localization/root carried entries ride the loose
+        // source: disk candidates win per dest, memory
+        // fills a deleted Localization pak.
+        data.carried = memory_loose;
         sources.push(MergeSource {
             data,
             roots: discovery.loose_roots,
@@ -338,10 +513,20 @@ fn sources_from(base: &ModData, game_dir: &str) -> Vec<MergeSource> {
 }
 
 fn base_note(base: &ModData) -> String {
+    let reconstructed = base
+        .source_folder
+        .as_ref()
+        .is_some_and(|folder| !folder.is_dir())
+        && !base.carried.is_empty();
     format!(
-        "Pak merge of '{}' ({}): config, localization and manifest carried from the original mod unchanged; the original folder was not modified.",
+        "Pak merge of '{}' ({}): config, localization and manifest carried from the original mod unchanged; the original folder was not modified.{}",
         base.title(),
-        base.id
+        base.id,
+        if reconstructed {
+            " Pak sources were reconstructed from in-memory content (the folder is gone); loose files were not held."
+        } else {
+            ""
+        }
     )
 }
 

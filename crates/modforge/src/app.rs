@@ -90,6 +90,16 @@ pub struct App {
     /// Loading for these; cleared when the load lands
     /// or its job fails.
     pub mod_content_loading: std::collections::HashSet<String>,
+    /// Warning toast texts already shown on this page
+    /// visit: the same warning shows once per action
+    /// spree, not once per click. Cleared on navigation,
+    /// so leaving and returning shows it again. Errors
+    /// and success/info are never deduped.
+    pub seen_warnings: std::collections::HashSet<String>,
+    /// Session confirmations for over-1 GiB mods: mod id
+    /// -> pak bytes at confirm time. A grown/changed mod
+    /// (different byte total) asks again.
+    pub large_load_confirmed: std::collections::HashMap<String, u64>,
     /// Load lifecycle gates for game data / mods / language
     /// (source+generation tokens in job messages; unload or a
     /// newer load makes an in-flight result stale).
@@ -315,6 +325,8 @@ impl App {
             pending_rescan_mods: false,
             pending_reload_all: false,
             mod_content_loading: Default::default(),
+            seen_warnings: Default::default(),
+            large_load_confirmed: Default::default(),
             game_gate: Default::default(),
             mods_gate: Default::default(),
             lang_gate: Default::default(),
@@ -500,6 +512,14 @@ impl App {
     }
 
     pub fn toast(&mut self, kind: ToastKind, text: String) {
+        // Warning dedupe: identical warning text shows
+        // once per page visit (cleared in navigate).
+        // Exact-text key: a warning whose numbers/state
+        // changed, or that names a different mod, differs
+        // and shows. Errors/success/info untouched.
+        if kind == ToastKind::Warning && !self.seen_warnings.insert(text.clone()) {
+            return;
+        }
         // Mirror every toast into the bug-report log.
         self.log.append(
             match kind {
@@ -645,6 +665,8 @@ impl App {
         if page == self.page {
             return;
         }
+        // New page visit: warnings may show again.
+        self.seen_warnings.clear();
         self.source_page = self.page;
         self.page = page;
         self.record_nav();
@@ -663,6 +685,7 @@ impl App {
         self.nav_suppress = suppress;
         if self.page == Page::Browser {
             if self.nav_snapshot() != before {
+                self.seen_warnings.clear();
                 self.record_nav();
             }
             return;
@@ -1931,6 +1954,101 @@ impl App {
         )
     }
 
+    /// Over-1 GiB metadata mods among `ids` not yet
+    /// confirmed this session at their current size.
+    pub fn large_mods_needing_confirm(&self, ids: &[String]) -> Vec<LargeModInfo> {
+        let Some(forge) = &self.forge else {
+            return Vec::new();
+        };
+        ids.iter()
+            .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
+            .filter(|m| {
+                m.is_metadata()
+                    && m.pak_bytes > modforge_core::services::HUGE_MOD_BYTES
+                    && self.large_load_confirmed.get(&m.id) != Some(&m.pak_bytes)
+                    && !m.allow_large_load
+            })
+            .map(|m| LargeModInfo {
+                id: m.id.clone(),
+                title: m.title().to_owned(),
+                pak_bytes: m.pak_bytes,
+                largest_pak: m.largest_pak.clone(),
+            })
+            .collect()
+    }
+
+    /// Size-guard pre-check before a full-load job: true
+    /// = proceed; false = popup opened (confirm runs
+    /// `action`, cancel does nothing — the triggering
+    /// action never proceeds on an empty pool).
+    pub fn gate_large_load(&mut self, ids: &[String], action: LargeLoadAction) -> bool {
+        let large = self.large_mods_needing_confirm(ids);
+        if large.is_empty() {
+            return true;
+        }
+        let mut body = String::new();
+        for LargeModInfo {
+            id,
+            title,
+            pak_bytes,
+            largest_pak: largest,
+        } in &large
+        {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                body,
+                "'{title}' ({id}) has {} of pak files{}.",
+                modforge_core::services::format_bytes(*pak_bytes),
+                largest.as_ref().map_or_else(String::new, |(name, size)| {
+                    format!(
+                        ", largest {name} at {}",
+                        modforge_core::services::format_bytes(*size)
+                    )
+                })
+            );
+        }
+        body.push_str(
+            "\nLoading a mod holds its pak content in RAM. Over 1.00 GiB needs your explicit go-ahead; cancelling leaves the mod unloaded (metadata only).",
+        );
+        self.modal = Some(Modal::LargeModLoad {
+            body,
+            mods: large
+                .into_iter()
+                .map(|info| (info.id, info.pak_bytes))
+                .collect(),
+            action,
+        });
+        false
+    }
+
+    /// Popup confirmed: remember per mod+size for the
+    /// session, mark the mods allowed, run the action.
+    pub fn confirm_large_load(&mut self, mods: &[(String, u64)], action: LargeLoadAction) {
+        for (id, pak_bytes) in mods {
+            self.large_load_confirmed.insert(id.clone(), *pak_bytes);
+        }
+        if let Some(forge) = &mut self.forge {
+            for m in &mut forge.mods {
+                if mods
+                    .iter()
+                    .any(|(id, bytes)| id == &m.id && *bytes == m.pak_bytes)
+                {
+                    m.allow_large_load = true;
+                }
+            }
+        }
+        match action {
+            LargeLoadAction::EnsureMod { index, then } => {
+                self.ensure_mod_loaded_async(index, then);
+            }
+            LargeLoadAction::MergeAnalyze => self.merge_mods_analyze(),
+            LargeLoadAction::LoadAllKinds => self.load_all_kinds(),
+            LargeLoadAction::LoadOnly { index } => {
+                self.ensure_mod_loaded_async(index, None);
+            }
+        }
+    }
+
     /// Full-load one metadata-only mod on a worker (the
     /// deliberate Load / export / open-editor trigger);
     /// `then` runs when it lands. The clone sent carries
@@ -1947,8 +2065,22 @@ impl App {
         if !m.is_metadata() {
             return ModLoadStart::AlreadyFull;
         }
-        let mut m = m.clone();
         let id = m.id.clone();
+        if !self.gate_large_load(
+            std::slice::from_ref(&id),
+            LargeLoadAction::EnsureMod {
+                index,
+                then: then.clone(),
+            },
+        ) {
+            return ModLoadStart::Refused;
+        }
+        let Some(mut m) = self.forge.as_ref().and_then(|f| f.mods.get(index)).cloned() else {
+            return ModLoadStart::Refused;
+        };
+        if self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes) {
+            m.allow_large_load = true;
+        }
         let icon_loading = self.icon_loading();
         self.mod_content_loading.insert(id.clone());
         let spawned = self.spawn_job("ui_loading", move |tx| {
@@ -1972,20 +2104,45 @@ impl App {
     /// shape would be disproportionate, and mutating a
     /// metadata pool into an authoritative partial pool
     /// is the loss this prevents. No-op when already full.
-    pub fn ensure_mod_loaded_sync(&mut self, index: usize) {
+    /// False = not loaded (over-limit popup opened, or
+    /// folder gone): the caller must not mutate.
+    pub fn ensure_mod_loaded_sync(&mut self, index: usize) -> bool {
+        let Some(m) = self.forge.as_ref().and_then(|f| f.mods.get(index)) else {
+            return false;
+        };
+        if !m.is_metadata() {
+            return true;
+        }
+        let id = m.id.clone();
+        if !self.gate_large_load(
+            std::slice::from_ref(&id),
+            LargeLoadAction::LoadOnly { index },
+        ) {
+            return false;
+        }
+        let confirmed = self.large_load_confirmed.get(&id).copied();
         let icon_loading = self.icon_loading();
+        let mut warnings = Vec::new();
         let loaded = self
             .forge
             .as_mut()
             .and_then(|f| f.mods.get_mut(index))
             .is_some_and(|m| {
-                let was_metadata = m.is_metadata();
+                if confirmed == Some(m.pak_bytes) {
+                    m.allow_large_load = true;
+                }
+                let before = m.load_warnings.len();
                 m.ensure_content_loaded(icon_loading);
-                was_metadata
+                warnings = m.load_warnings[before..].to_vec();
+                !m.is_metadata()
             });
+        for warning in warnings {
+            self.warn(warning);
+        }
         if loaded {
             self.invalidate_pool_caches();
         }
+        loaded
     }
 
     /// Caches keyed on pool contents (items, localization,
@@ -3022,10 +3179,9 @@ impl App {
                     .forge
                     .as_ref()
                     .and_then(|f| f.mods.iter().position(|m| m.id == mod_id));
-                if let Some(mod_index) = found {
-                    self.ensure_mod_loaded_sync(mod_index);
-                }
-                if let Some(mod_index) = found
+                let loaded = found.is_some_and(|i| self.ensure_mod_loaded_sync(i));
+                if loaded
+                    && let Some(mod_index) = found
                     && let Some(m) = self.forge.as_mut().and_then(|f| f.mods.get_mut(mod_index))
                 {
                     let path = modforge_core::model::ItemPath::new(
@@ -3342,7 +3498,9 @@ impl App {
 impl App {
     pub fn add_bundle_to_mod(&mut self, items: &[ModItem], mod_index: usize, ids: BundleIds) {
         // Never mutate a metadata pool into a partial one.
-        self.ensure_mod_loaded_sync(mod_index);
+        if !self.ensure_mod_loaded_sync(mod_index) {
+            return;
+        }
         let Some(forge) = &self.forge else { return };
         let Some(target) = forge.mods.get(mod_index) else {
             self.warn_key("ui_select_mod_first", &[]);
@@ -3380,7 +3538,9 @@ impl App {
     }
 
     pub fn add_item_to_mod(&mut self, item: &ModItem, mod_index: usize) {
-        self.ensure_mod_loaded_sync(mod_index);
+        if !self.ensure_mod_loaded_sync(mod_index) {
+            return;
+        }
         let Some(forge) = &mut self.forge else { return };
         let Some(target) = forge.mods.get(mod_index) else {
             self.warn_key("ui_select_mod_first", &[]);

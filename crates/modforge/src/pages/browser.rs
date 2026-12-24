@@ -824,7 +824,7 @@ impl App {
     /// selections are cleared. Dirty editors are kept: their
     /// kind's landing warns and keeps the edits (existing
     /// landing guards).
-    pub(super) fn load_all_kinds(&mut self) {
+    pub(crate) fn load_all_kinds(&mut self) {
         if self.busy.is_some() {
             self.warn_key("ui_busy", &[]);
             return;
@@ -844,6 +844,14 @@ impl App {
             .and_then(|i| forge.mods.get(i))
             .map(|m| m.id.clone())
             .unwrap_or_default();
+        if !mod_id.is_empty()
+            && !self.gate_large_load(
+                std::slice::from_ref(&mod_id),
+                crate::app::LargeLoadAction::LoadAllKinds,
+            )
+        {
+            return;
+        }
         let scripts_folder = match &source {
             super::PageSource::Custom(path) => Some(path.clone()),
             super::PageSource::BaseGame => Some(std::path::PathBuf::from(&game_dir)),
@@ -937,6 +945,11 @@ impl App {
             .and_then(|i| self.forge.as_ref().and_then(|f| f.mods.get(i)))
             .filter(|m| m.is_metadata())
             .cloned();
+        if let Some(m) = &mut mod_to_load
+            && self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes)
+        {
+            m.allow_large_load = true;
+        }
         if let Some(m) = &mod_to_load {
             self.mod_content_loading.insert(m.id.clone());
         }

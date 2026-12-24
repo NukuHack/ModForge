@@ -833,11 +833,15 @@ impl App {
     /// preserved over disk), the plan computes there, and
     /// the loaded mods swap back in so badges/plan/run
     /// all see the same pools. The UI stays usable.
-    fn merge_mods_analyze(&mut self) {
+    pub(crate) fn merge_mods_analyze(&mut self) {
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
         let ids = self.selected_mod_ids();
+        // One popup listing every over-limit selected mod.
+        if !self.gate_large_load(&ids, crate::app::LargeLoadAction::MergeAnalyze) {
+            return;
+        }
         let mut sel: Vec<ModData> = {
             let forge = self.forge();
             ids.iter()
@@ -847,6 +851,11 @@ impl App {
         if sel.len() != ids.len() {
             self.warn("A selected mod is no longer loaded. Pick mods again.".to_owned());
             return;
+        }
+        for m in &mut sel {
+            if self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes) {
+                m.allow_large_load = true;
+            }
         }
         let strategy = self.merge.loose_strategy;
         let icon_loading = self.icon_loading();

@@ -274,7 +274,11 @@ fn resolve_mod_folder(
 /// files an export would write and prune, writing nothing.
 /// Only the target mod is full-loaded (like --export);
 /// no game data load, so it stays fast for scripts/CI.
-pub fn export_plan_cli(mod_id: &str, single_data_pak: bool) -> std::process::ExitCode {
+pub fn export_plan_cli(
+    mod_id: &str,
+    single_data_pak: bool,
+    allow_large_mod: bool,
+) -> std::process::ExitCode {
     let config_dir = modforge_core::paths::config_dir();
     let (_, config) = load_config();
     if config.game_dir.trim().is_empty() {
@@ -285,10 +289,21 @@ pub fn export_plan_cli(mod_id: &str, single_data_pak: bool) -> std::process::Exi
         Ok(folder) => folder,
         Err(code) => return code,
     };
-    let m = modforge_core::services::load_mod_with_icon_loading(
+    let m = match modforge_core::services::load_mod_checked(
         &folder,
         modforge_core::services::IconLoading::from_bool(config.load_all_icons),
-    );
+        if allow_large_mod {
+            modforge_core::services::LargeModLoad::Allow
+        } else {
+            modforge_core::services::LargeModLoad::Refuse
+        },
+    ) {
+        Ok(m) => m,
+        Err(e) => return runtime_error(&format!("{e}; pass --allow-large-mod to load it anyway")),
+    };
+    for warning in &m.load_warnings {
+        eprintln!("warning: {warning}");
+    }
     let m = &m;
     let plan = modforge_core::services::export_plan_with_options(
         m,
@@ -331,6 +346,7 @@ pub fn export_cli(
     mod_id: &str,
     json: bool,
     allow_game_running: bool,
+    allow_large_mod: bool,
     options: modforge_core::services::ExportOptions,
 ) -> std::process::ExitCode {
     let config_dir = modforge_core::paths::config_dir();
@@ -348,10 +364,18 @@ pub fn export_cli(
         Ok(folder) => folder,
         Err(code) => return code,
     };
-    let mut m = modforge_core::services::load_mod_with_icon_loading(
+    let mut m = match modforge_core::services::load_mod_checked(
         &folder,
         modforge_core::services::IconLoading::from_bool(config.load_all_icons),
-    );
+        if allow_large_mod {
+            modforge_core::services::LargeModLoad::Allow
+        } else {
+            modforge_core::services::LargeModLoad::Refuse
+        },
+    ) {
+        Ok(m) => m,
+        Err(e) => return runtime_error(&format!("{e}; pass --allow-large-mod to load it anyway")),
+    };
     // Load warnings to stderr so --json stdout stays clean.
     for warning in &m.load_warnings {
         eprintln!("warning: {warning}");
@@ -440,6 +464,9 @@ pub fn export_preset_cli(name: &str, json: bool) -> std::process::ExitCode {
         &preset.mod_id,
         json,
         preset.allow_game_running,
+        // Presets store no large-mod confirmation: an
+        // over-limit mod refuses with the flag named.
+        false,
         modforge_core::services::ExportOptions {
             allow_incomplete_load: preset.allow_incomplete_load,
             single_data_pak: false,

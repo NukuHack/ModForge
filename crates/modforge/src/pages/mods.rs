@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use super::{
     card, cfg, check_mod_items, danger_button, dropped_files, export_as_plan, export_mod_as,
-    filled_frame, form_row, generate_mod_id, is_user_mod, load_mod, load_prompt, loading_prompt,
-    manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label, muted_small,
+    filled_frame, form_row, generate_mod_id, is_user_mod, load_mod_metadata, load_prompt,
+    loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label, muted_small,
     open_in_file_manager, page_header, primary_button, search_field, section_label, trash_list,
     trash_move, trash_restore, write_manifest, App, ConfirmAction, ExportOptions, GameRunningGate,
     IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR,
@@ -288,7 +288,9 @@ impl App {
         else {
             return;
         };
-        let m = load_mod(&folder);
+        // Metadata-first like the scan: full load (and
+        // its size guard) happens on the deliberate Load.
+        let m = load_mod_metadata(&folder);
         for warning in &m.load_warnings {
             self.warn(warning.clone());
         }
@@ -797,10 +799,9 @@ impl App {
                 if m.skipped_pak_entries == 1 { "y" } else { "ies" }
             );
         }
-        for warning in plan
-            .lossy_warnings
-            .iter()
-            .chain(manifest_lossy_warnings(&forge.user_config.game_dir, m).iter())
+        let manifest_warnings = manifest_lossy_warnings(&forge.user_config.game_dir, m);
+        for warning in
+            crate::app::dedupe_lines(plan.lossy_warnings.iter().chain(manifest_warnings.iter()))
         {
             let _ = writeln!(body, "⚠ {warning}");
         }
@@ -957,7 +958,9 @@ impl App {
                         }
                     );
                 }
-                for warning in plan.warnings.iter().chain(plan.lossy_warnings.iter()) {
+                for warning in
+                    crate::app::dedupe_lines(plan.warnings.iter().chain(plan.lossy_warnings.iter()))
+                {
                     let _ = writeln!(body, "⚠ {warning}");
                 }
                 for path in &plan.writes {

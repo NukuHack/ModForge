@@ -2329,3 +2329,267 @@ fn export_single_data_pak_consolidates_and_prunes() {
     assert_eq!(paks, ["my_mod.pak"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Pak entry snapshot of a mod folder: relative pak path
+/// -> (inner path -> bytes), for byte-identical compares.
+fn pak_snapshot(
+    root: &Path,
+) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<u8>>> {
+    let mut files = Vec::new();
+    crate::pak::collect_files(root, &mut files);
+    files.sort();
+    let mut snapshot = std::collections::BTreeMap::new();
+    for file in files {
+        if !file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pak"))
+        {
+            continue;
+        }
+        let rel = file
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let entries = read_entries(&file)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.name.to_lowercase(), e.data))
+            .collect();
+        snapshot.insert(rel, entries);
+    }
+    snapshot
+}
+
+fn rich_mod(folder: &Path) {
+    std::fs::create_dir_all(folder.join("Data")).unwrap();
+    std::fs::create_dir_all(folder.join("Localization")).unwrap();
+    std::fs::write(
+        folder.join("mod.manifest"),
+        "<mod><modid>rich_mod</modid><name>Rich Mod</name><version>1.0</version></mod>",
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &folder.join("Data/Tables.pak"),
+        &[
+            (
+                "Libs/Tables/perk__rich_mod.xml".into(),
+                br#"<database><perks><perk perk_id="p1" perk_name="P"/></perks></database>"#
+                    .to_vec(),
+            ),
+            (
+                "Libs/UI/Textures/Icons/p1.dds".into(),
+                b"DDS-icon-bytes".to_vec(),
+            ),
+            (
+                "Libs/Tables/perk__rich_mod.tbl".into(),
+                b"TBLPATCH".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &folder.join("Data/rich_mod.pak"),
+        &[
+            ("Scripts/Mods/rich.lua".into(), b"-- rich lua".to_vec()),
+            ("Animations/rich.adb".into(), b"<adb/>".to_vec()),
+            ("Objects/rich.mtl".into(), b"<Material/>".to_vec()),
+            ("Objects/rich.ent".into(), b"<Entity/>".to_vec()),
+            ("Sounds/rich.ogg".into(), b"OggS-rich".to_vec()),
+            ("Sounds/rich.bank".into(), b"BANK".to_vec()),
+            (
+                "Libs/Config/profile.xml".into(),
+                b"<profile><actionmap name=\"x\"/></profile>".to_vec(),
+            ),
+            ("Textures/rich.dds".into(), b"DDS-texture".to_vec()),
+            ("Textures/rich.dds.1".into(), b"DDS-part1".to_vec()),
+            ("Textures/rich.dds.2".into(), b"DDS-part2".to_vec()),
+            ("Misc/blob.bin".into(), vec![0u8, 1, 2, 3, 255]),
+        ],
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &folder.join("Localization/English_xml.pak"),
+        &[
+            (
+                "text_rich.xml".into(),
+                b"<Table><Row><Cell>ui_rich</Cell><Cell>Rich</Cell><Cell>Rich</Cell></Row></Table>"
+                    .to_vec(),
+            ),
+            ("notes.bin".into(), b"loc-notes".to_vec()),
+        ],
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &folder.join("Localization/English.pak"),
+        &[("Dialog/voice.ogg".into(), b"OggS-voice".to_vec())],
+    )
+    .unwrap();
+}
+
+#[test]
+fn full_load_holds_carried_metadata_holds_nothing() {
+    let (dir, game) = game_fixture("carried-load-levels");
+    let folder = game.join("Mods/rich_mod");
+    rich_mod(&folder);
+    let meta = load_mod_metadata(&folder);
+    assert!(meta.carried.is_empty(), "metadata scan must not hold bytes");
+    assert!(meta.pak_bytes > 0 && meta.largest_pak.is_some());
+    let full = load_mod(&folder);
+    let dests: Vec<&str> = full.carried.iter().map(|e| e.dest.as_str()).collect();
+    for want in [
+        "Data/Scripts/Mods/rich.lua",
+        "Data/Animations/rich.adb",
+        "Data/Textures/rich.dds",
+        "Data/Textures/rich.dds.1",
+        "Data/Sounds/rich.bank",
+        "Data/Libs/Tables/perk__rich_mod.tbl",
+        "Localization/notes.bin",
+        "Localization/Dialog/voice.ogg",
+    ] {
+        assert!(dests.contains(&want), "missing carried {want}: {dests:?}");
+    }
+    // Pool-represented entries are not held twice.
+    assert!(
+        !dests.iter().any(|d| d.contains("perk__rich_mod.xml")),
+        "{dests:?}"
+    );
+    assert!(
+        !dests.iter().any(|d| d.contains("text_rich.xml")),
+        "{dests:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_as_after_source_deleted_matches_pre_delete() {
+    let (dir, game) = game_fixture("carried-export-deleted");
+    let config = dir.join("config");
+    let folder = game.join("Mods/rich_mod");
+    rich_mod(&folder);
+    let m = load_mod(&folder);
+    let before_dest = dir.join("before/rich_mod");
+    export_mod_as(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &before_dest,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    let before = pak_snapshot(&before_dest);
+    assert!(!before.is_empty());
+
+    // The reported shape: folder deleted while loaded.
+    std::fs::remove_dir_all(&folder).unwrap();
+    let after_dest = dir.join("after/rich_mod");
+    let outcome = export_mod_as(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &after_dest,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("exporting the mod from memory")),
+        "{:?}",
+        outcome.warnings
+    );
+    assert_eq!(pak_snapshot(&after_dest), before);
+
+    // Single-Data-pak variant from memory too.
+    let single = ExportOptions {
+        allow_incomplete_load: false,
+        single_data_pak: true,
+    };
+    let single_dest = dir.join("single/rich_mod");
+    export_mod_as(&m, game.to_str().unwrap(), &config, &single_dest, single).unwrap();
+    let snapshot = pak_snapshot(&single_dest);
+    let data_paks: Vec<&String> = snapshot
+        .keys()
+        .filter(|k| k.to_lowercase().starts_with("data/"))
+        .collect();
+    assert_eq!(data_paks, ["Data/rich_mod.pak"]);
+    let entries = &snapshot["Data/rich_mod.pak"];
+    for want in [
+        "textures/rich.dds",
+        "scripts/mods/rich.lua",
+        "animations/rich.adb",
+        "misc/blob.bin",
+    ] {
+        assert!(
+            entries.contains_key(want),
+            "missing {want}: {:?}",
+            entries.keys().collect::<Vec<_>>()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ensure_metadata_with_deleted_folder_warns_and_export_refuses() {
+    let (dir, game) = game_fixture("carried-ensure-deleted");
+    let config = dir.join("config");
+    let folder = game.join("Mods/rich_mod");
+    rich_mod(&folder);
+    let mut m = load_mod_metadata(&folder);
+    std::fs::remove_dir_all(&folder).unwrap();
+    m.ensure_content_loaded(IconLoading::All);
+    assert!(m.is_metadata(), "must not silently mark Full");
+    assert!(
+        m.load_warnings
+            .iter()
+            .any(|w| w.contains("no longer exists")),
+        "{:?}",
+        m.load_warnings
+    );
+    let err = export_mod(&m, game.to_str().unwrap(), &config).unwrap_err();
+    assert!(err.to_string().contains("not loaded into memory"), "{err}");
+    let plan = export_plan(&m, game.to_str().unwrap(), &config);
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("export will refuse")),
+        "{:?}",
+        plan.warnings
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn size_guards_thresholds_and_checked_load() {
+    // Warning boundary: exactly 100 MiB silent, one byte over warns.
+    let at = Some(("big.pak".to_owned(), LARGE_PAK_BYTES));
+    assert!(large_pak_warning(&at).is_none());
+    let over = Some(("big.pak".to_owned(), LARGE_PAK_BYTES + 1));
+    let warning = large_pak_warning(&over).unwrap();
+    assert!(
+        warning.contains("big.pak") && warning.contains("100.0 MiB"),
+        "{warning}"
+    );
+    assert_eq!(format_bytes(HUGE_MOD_BYTES), "1.00 GiB");
+
+    // Over-limit refusal without creating a 1 GiB fixture:
+    // a metadata mod with recorded totals over the limit.
+    let (dir, game) = game_fixture("carried-size-guard");
+    let folder = game.join("Mods/rich_mod");
+    rich_mod(&folder);
+    let mut m = load_mod_metadata(&folder);
+    m.pak_bytes = HUGE_MOD_BYTES + 1;
+    m.largest_pak = Some(("rich_mod.pak".into(), HUGE_MOD_BYTES + 1));
+    let err = m
+        .ensure_content_loaded_checked(IconLoading::All)
+        .unwrap_err();
+    assert_eq!(err.pak_bytes, HUGE_MOD_BYTES + 1);
+    assert!(m.is_metadata() && m.carried.is_empty());
+    assert!(err.to_string().contains("rich_mod.pak"), "{err}");
+    // Confirmed: loads.
+    m.allow_large_load = true;
+    m.ensure_content_loaded_checked(IconLoading::All).unwrap();
+    assert!(!m.is_metadata() && !m.carried.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

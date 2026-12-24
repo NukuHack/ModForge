@@ -92,6 +92,23 @@ first too. Nothing that reads the pools ever sees an unloaded pool as an
 empty one: export and merge full-load metadata mods themselves as a
 backstop, preserving unsaved form/config edits.
 
+A full load holds the mod's **whole pak content in RAM**: the parsed
+pools plus every pak entry no pool represents (textures incl. split-DDS
+parts, Lua, `.adb`, `.mtl`, `.ent`, audio/`.bank`, generic XML, patch
+`.tbl`, unknown binary), each with the pak it came from. So after a mod
+is full-loaded you can delete its folder and still export, export-as,
+merge it, or pak-merge it (pak sources reconstruct from memory) to the
+pre-delete state. **Loose files are not held** — a loose-only file
+deleted with the folder is gone; pack it first if it must survive. The
+metadata scan holds no content bytes, only counts and pak sizes.
+Size guards: a single pak over **100 MiB** warns on load (naming the
+pak); a mod whose paks total over **1 GiB** asks first — popup with
+exact sizes and an *I know what I'm doing* confirm (remembered for
+that mod at that size this session), cancel leaves it metadata-only
+and the action does not proceed. CLI spelling: `--allow-large-mod`.
+Identical warning toasts show once per page visit; leaving and
+returning shows them again.
+
 ### Mod edit (opened from Mods)
 
 One mod's metadata (name, id, author, version, supported game versions — with an
@@ -1050,10 +1067,10 @@ ModForge --scan-paks [game-or-Data-dir]  # load every .pak under Data/ (recursiv
                                          # filters: --summary --failed-only
                                          # --hide-skipped --grep TEXT --ext EXT --skip-ext EXT
                                          # --limit N (see --scan-paks --help)
-ModForge --export-plan <mod-id> [--single-data-pak]
+ModForge --export-plan <mod-id> [--single-data-pak] [--allow-large-mod]
                                          # dry-run: what exporting would write/prune
                                          # (full-loads only that mod)
-ModForge --export <mod-id> [--json] [--single-data-pak]
+ModForge --export <mod-id> [--json] [--single-data-pak] [--allow-large-mod]
                                          # silent pack: exactly the GUI Export
                                          # (manifest/mod.cfg/paks/version bump);
                                          # refuses while the game runs or the

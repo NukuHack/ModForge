@@ -766,7 +766,9 @@ impl App {
         }
         let diff = modforge_core::services::diff_table_rows(&modified, &forge.game.items);
         let count = diff.len();
-        self.ensure_mod_loaded_sync(index);
+        if !self.ensure_mod_loaded_sync(index) {
+            return;
+        }
         let forge = self.forge_mut();
         if let Some(m) = forge.mods.get_mut(index) {
             m.add_items(diff);
