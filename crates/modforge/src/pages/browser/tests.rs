@@ -29,7 +29,26 @@ fn editor_kind_classification() {
         ("readme.txt", None),
     ];
     for (path, want) in cases {
-        assert_eq!(editor_kind_for(path), want, "{path}");
+        assert_eq!(editor_kind_for(path, "loose"), want, "{path}");
+    }
+    // Bare inners of a localization pak (any casing) are
+    // localization by source, vanilla names included.
+    for source in [
+        "Localization/english_xml.pak",
+        "localization/ENGLISH_XML.PAK",
+        "english_xml.pak",
+        "Czech.pak",
+    ] {
+        assert_eq!(
+            editor_kind_for("text_ui.xml", source),
+            Some(BrowserKind::Localization),
+            "{source}"
+        );
+        assert_eq!(
+            editor_kind_for("TEXT__My_Mod.XML", source),
+            Some(BrowserKind::Localization),
+            "{source}"
+        );
     }
 }
 #[test]

@@ -8,6 +8,15 @@ fn classify_covers_every_kind() {
         ("Data/Libs/Storm/storm.xml", ContentKind::Storm),
         ("Localization/English_xml.pak", ContentKind::Other),
         ("Localization/text_ui.xml", ContentKind::Localization),
+        ("localization/TEXT__My_Mod.XML", ContentKind::Localization),
+        // Bare pak-inner shapes (no folder context): the
+        // patch-table filename itself is the identity.
+        ("TEXT__My_Mod.XML", ContentKind::Localization),
+        ("english_xml__my_mod.xml", ContentKind::Localization),
+        ("LANG/text.xml", ContentKind::Localization),
+        ("Data/LANG/text.xml", ContentKind::Localization),
+        // …but a text__ table under Libs/Tables is a table.
+        ("Libs/Tables/text__my_mod.xml", ContentKind::TableXml),
         ("Data/Localization/lang/text.xml", ContentKind::Localization),
         (
             "Data/Scripts/Entities/Others/Ladder.lua",

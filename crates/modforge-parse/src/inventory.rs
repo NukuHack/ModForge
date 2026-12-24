@@ -256,21 +256,28 @@ pub fn classify_content(dest: &str) -> ContentKind {
         };
     }
     if ext_is(".xml") || ext_is(".tbl") {
+        if starts_with_path_ci(inner, "libs/tables/") {
+            return ContentKind::TableXml;
+        }
+        // Folder context (any casing/separator), a leading
+        // `lang/` folder, or the patch-table filename shape
+        // itself — a bare pak inner `TEXT__My_Mod.XML` has
+        // no folder to judge by, and the name is the
+        // identity the game loads it by.
+        let file = inner.rsplit(['/', '\\']).next().unwrap_or(inner);
         if starts_with_path_ci(dest, "localization/")
-            || starts_with_path_ci(dest, "localization\\")
             || contains_ignore_case(inner, "localization/")
             || contains_ignore_case(inner, "localization\\")
+            || starts_with_path_ci(inner, "lang/")
             || contains_ignore_case(inner, "/lang/")
             || contains_ignore_case(inner, "\\lang\\")
+            || (ext_is(".xml")
+                && (starts_with_path_ci(file, "text__") || contains_ignore_case(file, "_xml__")))
         {
             return ContentKind::Localization;
         }
         if contains_ignore_case(inner, "storm") {
             return ContentKind::Storm;
-        }
-        if starts_with_path_ci(inner, "libs/tables/") || starts_with_path_ci(inner, "libs/tables\\")
-        {
-            return ContentKind::TableXml;
         }
         return ContentKind::Xml;
     }

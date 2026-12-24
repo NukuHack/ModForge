@@ -322,7 +322,7 @@ impl App {
             // Enter: Open in … editor where one exists
             // (Files), else toggle the raw section
             // (Textures is already its editor).
-            if !textures && super::browser::editor_kind_for(&entry.inner).is_some() {
+            if !textures && super::browser::editor_kind_for(&entry.inner, &entry.source).is_some() {
                 self.open_in_editor(&entry);
             } else {
                 let expanded = self.browser.kinds[kind].raw_expanded;
@@ -1034,7 +1034,7 @@ impl App {
     /// Summaries derive from the loaded detail each frame,
     /// so raw XML edits update them live.
     fn typed_preview_ui(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
-        let Some(kind) = super::browser::editor_kind_for(&entry.inner) else {
+        let Some(kind) = super::browser::editor_kind_for(&entry.inner, &entry.source) else {
             return;
         };
         match kind {
@@ -1148,7 +1148,7 @@ impl App {
             {
                 action = Some(FileAction::CopyXml);
             }
-            if let Some(kind) = super::browser::editor_kind_for(&entry.inner)
+            if let Some(kind) = super::browser::editor_kind_for(&entry.inner, &entry.source)
                 && kind != self.browser.kind
                 && ui
                     .button(format!("Open in {} editor", self.t(kind.title_key())))
@@ -1849,7 +1849,7 @@ impl App {
     /// Never loads an unloaded kind.
     fn after_raw_save(&mut self, entry: &IndexedFile) {
         self.invalidate_previews();
-        match super::browser::editor_kind_for(&entry.inner) {
+        match super::browser::editor_kind_for(&entry.inner, &entry.source) {
             Some(BrowserKind::Materials)
                 if !self.materials.dirty
                     && self.materials.loaded_source.is_some()
