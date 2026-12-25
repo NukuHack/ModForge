@@ -874,6 +874,7 @@ fn const_enum_names_are_byte_identical() {
             "binary-tbl",
             "vanilla-table-override",
             "dummy-empty-id-row",
+            "missing-lua-entry-point",
             "malformed-table-xml",
             "foreign-table-row",
             "missing-manifest",
@@ -1339,4 +1340,83 @@ fn patch_tbl_rename_and_suffix_mismatch() {
         report.findings
     );
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[test]
+fn template_rows_and_missing_lua_entry_point() {
+    // nukuhack's merged_perks: template rows with empty
+    // perk_id (not literal id="") and Scripts/Mods/*.lua
+    // with no merged_perks.lua entry point.
+    let dir = temp("validate-template-lua").join("merged_perks");
+    manifest(&dir, "merged_perks");
+    write_pak(
+        &dir.join("Data/merged_perks.pak"),
+        &[
+            (
+                "Libs/Tables/rpg/perk__merged_perks.xml".to_owned(),
+                b"<database><perks><perk perk_id=\"a\"/><perk perk_id=\"\" perk_name=\"\"/>\
+                  <perk perk_id=\"\"/></perks></database>"
+                    .to_vec(),
+            ),
+            (
+                "Libs/Tables/rpg/perk_companion__merged_perks.xml".to_owned(),
+                b"<database><perk_companions>\
+                  <perk_companion companion_type_id=\"\" forward_perk_id=\"\" perk_id=\"\"/>\
+                  <perk_companion companion_type_id=\"0\" forward_perk_id=\"f\" perk_id=\"\"/>\
+                  </perk_companions></database>"
+                    .to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    write_pak(
+        &dir.join("Data/data.pak"),
+        &[
+            (
+                "Scripts/Mods/armdayperk.lua".to_owned(),
+                b"-- armday".to_vec(),
+            ),
+            ("Scripts/Mods/elp.lua".to_owned(), b"-- elp".to_vec()),
+            (
+                "Scripts/Mods/elp_weapons.lua".to_owned(),
+                b"-- weapons".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let dummies: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::DummyEmptyIdRow)
+        .collect();
+    assert_eq!(dummies.len(), 2, "{:?}", report.findings);
+    assert!(
+        dummies.iter().all(|f| f.detail == "2 row(s)"),
+        "{dummies:?}"
+    );
+    let missing: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::MissingLuaEntryPoint)
+        .collect();
+    assert_eq!(missing.len(), 1, "{:?}", report.findings);
+    assert_eq!(missing[0].severity(), Severity::Warning);
+    assert!(
+        missing[0].detail.contains("armdayperk.lua"),
+        "{}",
+        missing[0].detail
+    );
+
+    // Entry point present (loose): no finding.
+    write(
+        &dir.join("Data/Scripts/Mods/merged_perks.lua"),
+        b"Script.LoadScript(\"Scripts/Mods/armdayperk.lua\")",
+    );
+    let report = validate_mod_folder(&dir).unwrap();
+    assert!(
+        !kinds(&report).contains(&FindingKind::MissingLuaEntryPoint),
+        "{:?}",
+        report.findings
+    );
 }

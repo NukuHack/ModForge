@@ -321,8 +321,13 @@ pub enum FindingKind {
     BinaryTbl,
     /// Vanilla-named table XML: whole-table override.
     VanillaTableOverride,
-    /// Table XML row(s) with an empty `id` attribute.
+    /// Table XML row(s) with an empty identity id
+    /// (official-tool template placeholders).
     DummyEmptyIdRow,
+    /// Scripts under `Scripts/Mods/` but no entry point
+    /// `Scripts/Mods/<modid>.lua`: the game auto-runs
+    /// only that file, so no Lua in the mod runs.
+    MissingLuaEntryPoint,
     /// Table XML that does not parse as one XML document.
     MalformedTableXml,
     /// Row tag(s) belonging to another table class inside
@@ -430,6 +435,7 @@ impl FindingKind {
             | Self::StormSuffixMismatch
             | Self::LocalizationPatchMismatch
             | Self::ShadowedPakEntry
+            | Self::MissingLuaEntryPoint
             | Self::InvalidCfgComment => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
@@ -448,7 +454,10 @@ impl FindingKind {
                 "vanilla-named table XML overrides the whole vanilla table (not a __<mod> patch)"
             }
             Self::DummyEmptyIdRow => {
-                "dummy row(s) with empty id; whether they alone break loading is untested, clean them up"
+                "empty-id template row(s) (official-tool placeholders): ModForge ignores them on load, merge and export — clean them up so other tools do not ship them"
+            }
+            Self::MissingLuaEntryPoint => {
+                "no Lua entry point: the game auto-runs only Scripts/Mods/<modid>.lua, so none of this mod's scripts run — add that file (merge generates a loader; renaming a mod renames its entry script on export)"
             }
             Self::MalformedTableXml => "table XML does not parse as one XML document",
             Self::ForeignTableRow => {
@@ -988,19 +997,33 @@ fn collect_lang_refs(node: &XmlNode, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Rows below the root carrying an empty `id` attribute (the
-/// anyperk dummy-row shape). Cheap tree walk over an already
-/// parsed document.
+/// Empty-identity template rows: a registered row whose
+/// identity id (or a composite part) is empty — the
+/// official-tool `<perk perk_id=""/>` placeholder every
+/// perk mod ships — plus the legacy anyperk shape (empty
+/// literal `id` attribute anywhere below the root).
 fn dummy_empty_id_rows(root: &XmlNode) -> usize {
-    fn walk(node: &XmlNode) -> usize {
+    fn legacy(node: &XmlNode) -> usize {
         let own = usize::from(
             node.attrs
                 .iter()
                 .any(|(n, v)| n.eq_ignore_ascii_case("id") && v.trim().is_empty()),
         );
-        own + node.children.iter().map(walk).sum::<usize>()
+        own + node.children.iter().map(legacy).sum::<usize>()
     }
-    root.children.iter().map(walk).sum()
+    let registered: usize = root
+        .children
+        .iter()
+        .flat_map(|group| &group.children)
+        .filter(|row| {
+            crate::model::ItemEntry::by_xml_obj_name(&row.tag)
+                .is_some_and(|entry| crate::model::empty_identity_id(&entry.id_of(row)))
+        })
+        .count();
+    // A row matching both shapes counts once: legacy
+    // `id=""` rows are rarely registered rows too, and
+    // the finding is aggregated per file either way.
+    registered.max(root.children.iter().map(legacy).sum())
 }
 
 /// Row tags belonging to another table class: a registered
@@ -1194,6 +1217,22 @@ fn check_localization_file(
 struct ScanState {
     frameworks: BTreeMap<Framework, BTreeSet<String>>,
     pak_inner_paths: BTreeMap<String, (String, BTreeSet<String>)>,
+    /// Shipped `Scripts/Mods/*.lua` inner paths (loose +
+    /// pak), for the missing-entry-point finding.
+    lua_scripts: BTreeSet<String>,
+}
+
+impl ScanState {
+    fn observe_lua(&mut self, inner: &str) {
+        let inner = inner.replace('\\', "/");
+        if inner
+            .get(.."Scripts/Mods/".len())
+            .is_some_and(|p| p.eq_ignore_ascii_case("Scripts/Mods/"))
+            && ends_with_ignore_case(&inner, ".lua")
+        {
+            self.lua_scripts.insert(inner);
+        }
+    }
 }
 
 /// Validate one mod folder. `Err` only when the folder itself
@@ -1340,6 +1379,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             continue;
         }
         report.loose_files += 1;
+        scan.observe_lua(inner);
         // Unknown size is not zero size: a metadata failure
         // (file vanished mid-scan) must not classify as an
         // empty .tbl / truncated .dds.
@@ -1443,6 +1483,28 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 ),
             );
         }
+    }
+    if let Some(mod_id) = &report.mod_id
+        && !scan.lua_scripts.is_empty()
+        && !scan
+            .lua_scripts
+            .iter()
+            .any(|inner| inner.eq_ignore_ascii_case(&format!("Scripts/Mods/{mod_id}.lua")))
+    {
+        let shown: Vec<&String> = scan.lua_scripts.iter().take(4).collect();
+        collector.push(
+            FindingKind::MissingLuaEntryPoint,
+            format!("Scripts/Mods/{mod_id}.lua"),
+            Origin::Loose,
+            format!(
+                "ships {} but no entry point for modid {mod_id}",
+                shown
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
     }
     report.frameworks = scan
         .frameworks
@@ -1634,6 +1696,7 @@ fn check_pak(
             Origin::Pak(pak_rel.to_owned()),
             report.mod_id.as_deref(),
         );
+        scan.observe_lua(inner);
         scan.pak_inner_paths
             .entry(inner.replace('\\', "/").to_lowercase())
             .or_insert_with(|| (inner.clone(), BTreeSet::new()))

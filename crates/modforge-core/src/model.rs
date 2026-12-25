@@ -602,6 +602,14 @@ macro_rules! item_path_from {
 }
 item_path_from!(&str, String, &String);
 
+/// True when an item identity is empty, or a composite
+/// identity (`perk_id+forward_perk_id`) has an empty part.
+/// See [`ModItem::has_empty_identity`].
+#[must_use]
+pub fn empty_identity_id(id: &str) -> bool {
+    id.split('+').any(|part| part.trim().is_empty())
+}
+
 #[derive(Debug, Clone)]
 pub struct ModItem {
     /// Pointer into the static registry (or a leaked generic entry).
@@ -626,6 +634,19 @@ impl ModItem {
     #[must_use]
     pub fn same_content(&self, other: &Self) -> bool {
         self == other && self.body == other.body
+    }
+    /// Official-tool template placeholder: a table row whose
+    /// identity id (or any part of a composite id) is empty.
+    /// Such rows are not data — every perk mod shipping the
+    /// same empty `<perk perk_id=""/>` template merged into
+    /// duplicate-id keep-both `_dup` paks whose tiny template
+    /// tables shadowed the real ones in game (lexicographic
+    /// pak order, last copy wins). They never load as items,
+    /// never merge, never export. File-handler documents
+    /// (storm, weapon classes) are whole files, not rows.
+    #[must_use]
+    pub fn has_empty_identity(&self) -> bool {
+        !self.entry.is_file_handler() && empty_identity_id(&self.id)
     }
     pub fn new(
         entry: &'static ItemEntry,

@@ -438,21 +438,39 @@ fn generic_entry(
     entry
 }
 
+/// Counted warning for dropped empty-id template rows:
+/// one wording for load, merge and export, so the drop is
+/// never silent and never spams per row.
+#[must_use]
+pub fn template_rows_warning(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "{count} empty-id template row{} ignored (official-tool placeholders with no identity; not merged or exported)",
+            if count == 1 { "" } else { "s" }
+        )
+    })
+}
+
 /// Parse one XML table document into items. Unknown table element types
 /// become generic items under [`GenericItems::Include`] (mod data; base-game load
-/// skips them to keep startup/memory bounded).
-pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModItem>) {
+/// skips them to keep startup/memory bounded). Returns how
+/// many empty-id template placeholder rows were dropped
+/// (see [`ModItem::has_empty_identity`]) so callers can
+/// warn counted instead of dropping silently.
+pub fn read_items_from_xml(bytes: &[u8], source_path: &str, sink: &mut Vec<ModItem>) -> usize {
     if let Some(root) = parse(bytes) {
         // No dedupe: duplicate class+id rows in a mod table
         // are data (export keeps them in _dup paks), not
-        // noise to drop on load.
-        read_items_from_root(
+        // noise to drop on load. Empty-id template rows are
+        // the exception: placeholders, never data.
+        return read_items_from_root(
             &root,
             &ItemPath::parse(source_path),
             sink,
             GenericItems::Include,
         );
     }
+    0
 }
 
 /// Drop exact duplicates (class, id, path), first occurrence
@@ -473,12 +491,14 @@ pub(super) fn dedupe_items(items: Vec<ModItem>) -> Vec<ModItem> {
         .collect()
 }
 
+/// Returns the empty-id template rows dropped.
 pub(super) fn read_items_from_root(
     root: &XmlNode,
     source_path: &ItemPath,
     sink: &mut Vec<ModItem>,
     generic: GenericItems,
-) {
+) -> usize {
+    let mut templates = 0usize;
     if let Some(entry) = ItemEntry::by_xml_obj_name(&root.tag) {
         // whole file is one item
         let mut item = if entry.is_storm() {
@@ -504,8 +524,11 @@ pub(super) fn read_items_from_root(
             item_from_element(root, entry, source_path, generic == GenericItems::Include)
         };
         item.path = *source_path;
+        if item.has_empty_identity() {
+            return 1;
+        }
         sink.push(item);
-        return;
+        return 0;
     }
     // Only table-shaped documents become rows on the mod
     // load: a `database` root, or XML under Libs/Tables /
@@ -526,7 +549,7 @@ pub(super) fn read_items_from_root(
         && !crate::util::contains_ignore_case(source_path.inner(), "libs/tables/")
         && !crate::util::contains_ignore_case(source_path.inner(), "libs/storm/")
     {
-        return;
+        return 0;
     }
     let file_stem = source_path
         .inner()
@@ -553,9 +576,14 @@ pub(super) fn read_items_from_root(
                 source_path,
                 generic == GenericItems::Include,
             );
-            sink.push(item);
+            if item.has_empty_identity() {
+                templates += 1;
+            } else {
+                sink.push(item);
+            }
         }
     }
+    templates
 }
 
 /// Streaming base-game table parse: quick-xml events straight
@@ -626,6 +654,7 @@ fn read_table_items_streaming(bytes: &[u8], source_path: &ItemPath) -> Option<Ve
                 }
                 if depth == 2
                     && let Some((entry, id, attrs, _)) = start_row(&e)?
+                    && !crate::model::empty_identity_id(&id)
                 {
                     items.push(ModItem::with_attributes(entry, id, *source_path, attrs));
                 }
@@ -652,7 +681,9 @@ fn read_table_items_streaming(bytes: &[u8], source_path: &ItemPath) -> Option<Ve
                     let entry = *entry;
                     let id = std::mem::take(id);
                     row = None;
-                    items.push(ModItem::with_attributes(entry, id, *source_path, attrs));
+                    if !crate::model::empty_identity_id(&id) {
+                        items.push(ModItem::with_attributes(entry, id, *source_path, attrs));
+                    }
                 }
                 depth -= 1;
             }
@@ -776,9 +807,10 @@ pub fn load_items(data_dir: &Path) -> Vec<ModItem> {
 
 /// [`load_items`] plus how many pak entries were skipped
 /// unreadable/oversized — an incomplete mod load must be
-/// visible before export prunes the previously-good pak.
+/// visible before export prunes the previously-good pak —
+/// and how many empty-id template rows were dropped.
 #[must_use]
-pub fn load_items_counted(data_dir: &Path) -> (Vec<ModItem>, usize) {
+pub fn load_items_counted(data_dir: &Path) -> (Vec<ModItem>, usize, usize) {
     load_items_inner(data_dir, GenericItems::Include)
 }
 
@@ -791,7 +823,10 @@ pub(super) fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> (Vec<ModItem>, usize) {
+pub(super) fn load_items_inner(
+    data_dir: &Path,
+    generic: GenericItems,
+) -> (Vec<ModItem>, usize, usize) {
     let paks: Vec<PathBuf> = sorted_dir_entries(data_dir)
         .into_iter()
         .filter(|p| {
@@ -824,7 +859,7 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> (Vec<M
     let inner_budget = (cores / outer.max(1)).max(1);
     // Panic policy Resume: a parser panic is a bug to
     // surface, as the hand-rolled pool did via join_worker.
-    let parts: Vec<(Vec<ModItem>, usize)> = crate::util::parallel_slots(
+    let parts: Vec<(Vec<ModItem>, usize, usize)> = crate::util::parallel_slots(
         &order,
         outer,
         crate::util::PanicPolicy::Resume,
@@ -836,11 +871,13 @@ pub(super) fn load_items_inner(data_dir: &Path, generic: GenericItems) -> (Vec<M
     .into_iter()
     .map(|part| part.expect("Resume policy: no slot is dropped"))
     .collect();
-    let skipped = parts.iter().map(|(_, n)| n).sum();
-    let parts = parts.into_iter().map(|(items, _)| items).collect();
+    let skipped = parts.iter().map(|(_, n, _)| n).sum();
+    let templates = parts.iter().map(|(_, _, n)| n).sum();
+    let parts = parts.into_iter().map(|(items, _, _)| items).collect();
     (
         merge_item_parts(parts, generic == GenericItems::Skip),
         skipped,
+        templates,
     )
 }
 
@@ -896,16 +933,21 @@ fn base_game_table_entry(name: &str) -> bool {
 }
 
 /// Items from one pak only (pak merge's per-pak source
-/// pool), plus skipped unreadable/oversized entries.
+/// pool), plus skipped unreadable/oversized entries and
+/// dropped empty-id template rows.
 #[must_use]
-pub fn load_pak_items_counted(pak: &Path) -> (Vec<ModItem>, usize) {
+pub fn load_pak_items_counted(pak: &Path) -> (Vec<ModItem>, usize, usize) {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     load_pak_items(pak, GenericItems::Include, cores)
 }
 
 /// Parse one pak's XML tables: decompress+parse fused in parallel
 /// across cores, merged in entry order.
-fn load_pak_items(pak: &Path, generic: GenericItems, budget: usize) -> (Vec<ModItem>, usize) {
+fn load_pak_items(
+    pak: &Path,
+    generic: GenericItems,
+    budget: usize,
+) -> (Vec<ModItem>, usize, usize) {
     let pak_name = os_string(pak.file_name());
     let (parts, skipped) = map_entries_parallel_budget(
         pak,
@@ -925,19 +967,25 @@ fn load_pak_items(pak: &Path, generic: GenericItems, budget: usize) -> (Vec<ModI
                     || crate::util::contains_ignore_case(name, "libs/storm/"))
                 && let Some(items) = read_table_items_streaming(data, &source)
             {
-                return items;
+                // Streaming drops template rows uncounted:
+                // base-game load, no warning surface.
+                return (items, 0);
             }
             let mut items = Vec::new();
-            if let Some(root) = parse(data) {
-                read_items_from_root(&root, &source, &mut items, generic);
-            }
-            items
+            let templates = match parse(data) {
+                Some(root) => read_items_from_root(&root, &source, &mut items, generic),
+                None => 0,
+            };
+            (items, templates)
         },
         budget,
     );
+    let templates = parts.iter().map(|(_, n)| n).sum();
+    let parts = parts.into_iter().map(|(items, _)| items).collect();
     (
         merge_item_parts(parts, generic == GenericItems::Skip),
         skipped,
+        templates,
     )
 }
 
@@ -1372,7 +1420,16 @@ pub(super) fn remap_stage_path(
 }
 
 pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
-    let mut items: Vec<&ModItem> = mod_data.items.iter().collect();
+    // Empty-id template placeholders never stage: in
+    // memory they can only come from an editor/manual path
+    // (load drops them), and staging duplicates of them
+    // made the `_dup` paks that shadowed real tables.
+    // Export warns counted (see export discovery).
+    let mut items: Vec<&ModItem> = mod_data
+        .items
+        .iter()
+        .filter(|item| !item.has_empty_identity())
+        .collect();
     items.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
     // group table rows by staging file (IndexMap: deterministic order)
     let mut by_file: IndexMap<PathBuf, Vec<&ModItem>> = IndexMap::new();
@@ -1392,7 +1449,8 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
     let olds = storm_rename_olds(mod_data.items.iter(), &mod_data.id);
     let mut storm_groups: IndexMap<PathBuf, (usize, Vec<Storm>)> = IndexMap::new();
     let mut file_handlers: Vec<&ModItem> = Vec::new();
-    for item in items {
+    for item in &items {
+        let item = *item;
         if item.entry.is_file_handler() {
             if item.entry.is_storm() {
                 let base = output_file_in(&mod_data.folder_in(game_dir), &item.path, &mod_data.id);
@@ -1424,8 +1482,7 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
     // Preserved source dup stems (merge keeping small_perks_dup2
     // ..dup27 verbatim) pad like generated ones past 9.
     let remap = dup_stem_remap(
-        mod_data
-            .items
+        items
             .iter()
             .map(|i| export_stem(&i.path, &mod_data.id))
             .chain(
