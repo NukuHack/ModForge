@@ -27,10 +27,16 @@ Every page goes through it, so install/export/loadouts/conflicts all agree.
 ### Home
 
 Shortcuts to Mods, Browser (Items kind) and Settings, recently opened mods, launch the game via Steam (disabled while KCD2 is already running),
-open the game folder. Nothing else — it is a landing pad, not a dashboard. Launch output (Steam, Proton, Fossilize, ld.so) is redirected to
-`kcd-launch.log` in the config dir, beside `modforge.log`, with a timestamped header per launch instead of spamming the terminal ModForge was
-started from; the launch toast names the path. If Steam was already running it keeps its original output destination, so only a Steam started
-by the launch is captured.
+open the game folder. Nothing else — it is a landing pad, not a dashboard. On Linux, if Steam is not running, ModForge starts Steam itself
+(detached, in its own process group) with stdout/stderr redirected to `kcd-launch.log` in the config dir, beside `modforge.log`, waits until
+Steam is ready, then asks it to run KCD2 — so Steam, Proton, Fossilize and ld.so output lands in the log (timestamped header per launch)
+instead of spamming the terminal ModForge was started from, and the launch toast names the path. If Steam was already running, the game
+inherits that Steam's original output destination and ModForge cannot redirect it after the fact: a forwarded launch request
+(`steam -applaunch`, a rungameid URL, env vars) does not change the running client's descriptors, and the only supported redirect is a Steam
+launch option, which ModForge never edits for you. The toast then does not promise the log, and the log header notes the launch was not
+captured. To capture that case too, set KCD2's launch options in Steam yourself to `%command% > "/path/to/kcd-launch.log" 2>&1` (with the
+real config-dir path; it truncates the log each launch, and a wrong path can stop the game starting). On Windows/macOS the launch goes
+through the OS handler with its output on the log, as before.
 
 ### Mods
 
@@ -38,8 +44,11 @@ The list of everything in the mods folder, alphabetical by mod name
 (folder name when a mod has no name, case-insensitive; `--list-mods`
 uses the same order): search, create, import, install from
 archive (button or drag & drop `.zip/.7z/.rar/.tar/.tar.gz`), delete, restore from
-Trash, export. Each card has **Edit** (double-clicking the name works too)
-and **Copy ID** buttons. This is where a mod's life starts and ends.
+Trash, export. **Open mod folder** at the top opens the Mods root in your
+file manager (disabled, with a hint, until a game directory is set in
+Settings; a mods-only workspace opens itself). Each card has **Open** and
+**Edit** (both open the mod in the Mod Editor, as does double-clicking the
+name) and **Copy ID** buttons. This is where a mod's life starts and ends.
 Top-right, a small game-version input + **Check versions** checks every
 loaded mod's declared `supports` versions against it (`*`, `1.*`, `1.5*`,
 `1.5.*`, exact, comparators and ranges all parse): a popup lists how many
@@ -563,8 +572,11 @@ only under Language All. A chosen language the next load lacks resets to
 All; unloading resets both pickers. Voiceover rows carry their
 `Localization/` prefix. The detail pane is a player:
 play/pause (Space toggles the selected track when no field is
-focused), restart, stop, elapsed/total time and a waveform of peak
-bars (decoded in the background, played part highlighted) you can
+focused), restart, stop, elapsed/total time with hundredths
+(`0:00.25 / 0:00.46`, so sub-second sounds do not read `0:00 / 0:00`)
+and a waveform of peak bars (decoded in the background, played part
+highlighted; bar resolution adapts to the clip length, so a short
+sound fills the width with as many bars as a long track) you can
 click or drag to seek to an exact position (seeking a file that is not
 playing starts it there; Vorbis reports no length and cannot seek in
 the decoder, so length comes from the Ogg container and seeking
@@ -726,13 +738,39 @@ official ScriptBind docs ship only with the Modding Tools, and a TSV derived
 from them can merge through the same generator. Parameter names are inferred
 hints, not documentation.
 
-### Archive (Pack / Unpack)
+### Archive (Pack / Unpack / Re-pack)
 
 Pack a folder into a `.pak`/`.zip`, unpack one back. The escape hatch for when you
 want to look inside a pak yourself.
 
-*Technical:* paks are ZIP; writing is deflate level 9, sorted entries, timestamps
-clamped to the ZIP epoch — deterministic output, same input → same bytes.
+The **Re-pack** tab rewrites any supported archive — `.pak`, `.zip`, `.7z`, `.rar`,
+`.tar`, `.tar.gz`/`.tgz`, plain `.gz` (format sniffed by magic bytes, not extension)
+— as a `.pak` beside the input, with ModForge compression guidelines. Inner paths
+(casing included; only `\` becomes `/`) and file contents are preserved exactly;
+entries come out sorted. A non-`.pak` input writes `<stem>.pak`; when that already
+exists — and always for a `.pak` input, whose output is itself — a popup asks:
+rename the existing file to `<name>.pak.bak` and write the new pak, replace it in
+place, or write `<stem>_repacked.pak` instead. An existing `.pak.bak` or
+`_repacked.pak` is never overwritten; that choice is disabled (CLI: refused) until
+you move it away. The result reports entry count and sizes before/after.
+Headless spelling: `ModForge --repack <archive> [--backup|--replace|--suffixed]`
+(the flag is required exactly when the popup would appear).
+
+*Why:* mods shipped as `.zip`/`.7z`/`.rar`, or paks compressed with settings the
+game streams badly from, become a proper pak without an unpack/repack round trip
+through a folder — and without silently renaming inner paths to canonical casing.
+
+*Technical:* paks are ZIP; writing is deflate level 9, streaming media
+(`.ogg`/`.bk2`/`.mp3`) stored uncompressed like the official tool, sorted entries,
+timestamps clamped to the ZIP epoch — deterministic output, same input → same
+bytes. Re-pack extracts through the same guarded readers as mod install (unsafe
+paths, duplicate/case-colliding entries and zip bombs rejected before anything is
+written; size/entry caps apply), writes and read-back-verifies the new pak beside
+the output, and only then swaps it into place, so a failure leaves the original
+untouched. Directory entries (incl. empty folders), symlinks and non-regular
+entries are not carried; skipped symlinks/non-regular entries are named in the
+result, never silently dropped. Encrypted archives are not supported (no password
+prompt), and zip entries compressed with anything but deflate/store cannot be read.
 
 ### KCD Texture Exporter / Importer
 
@@ -884,8 +922,13 @@ decoded/re-encoded, pak deflate only — into the merged mod's
 source, or the icon pool. Merge always loads every icon into memory
 for this (whatever the icon-preview setting says; the large-mod
 confirmation still gates the memory), so icon counts and provenance
-reflect the inventory instead of reading "0 icons loaded". Scripts
-and other files keep their merge semantics and land loose for export
+reflect the inventory instead of reading "0 icons loaded". Icons are
+keyed by their inner mount path alone (case-insensitive, source pak
+ignored), so two mods shipping different bytes at the same icon path
+get the same manual texture conflict as any other DDS — never two
+packed copies racing for one inner path; identical icons dedupe to
+one packed copy. Scripts and other files keep their merge semantics
+and land loose for export
 to pack as usual. Identical checks compare size then a
 streamed hash, so large files are never held in memory to prove they
 match. Only
@@ -959,8 +1002,20 @@ source mods ship entry scripts (`armdayperk.lua`,
 `Script.LoadScript`s each shipped source entry in merge
 order (originals byte-identical; siblings load via their
 own entry, `.luaBACKUP` stays inert; provenance lists the
-loader). A script hardcoding its old `mods/<old_modid>/`
-path is warned about, never rewritten. Pak merge of one
+loader). Shipped Lua scripts are scanned for references
+to a source mod id in string literals: an exact
+`mods/<old_modid>/` path warns with a per-warning
+**Force override to mods/<merged_modid>/** button
+(replacement count shown; opt-in for that warning only,
+string literals only, provenance notes the override),
+while other mentions of the id and possible references
+built from concatenated fragments (`"mods/".."armdayperk"`)
+warn only and ship unchanged — they may be harmless log
+tags or table names, so check them by hand. Comments and
+code outside literals are never scanned or rewritten, and
+`<old_modid>.lua` filename references do not warn (that
+script ships at the same inner path). Without the
+override a script ships byte-identical. Pak merge of one
 mod generates no loader — its entry already has the right
 name — and renaming a mod renames its entry script on
 export/export-as. Manual
@@ -1235,6 +1290,12 @@ ModForge --list-mods [--json]            # mods in the configured game dir
                                          # (metadata + content inventory)
 ModForge --conflicts [--json]            # files shipped by >1 mod (exit 1 if any)
 ModForge --validate <mod-folder> [--json]  # manifest + PTF/table checks (exit 1 on errors)
+ModForge --repack <archive> [--backup|--replace|--suffixed]
+                                         # rewrite .pak/.zip/.7z/.rar/.tar/.tar.gz
+                                         # as a .pak beside it (ModForge
+                                         # compression, inner paths verbatim);
+                                         # choice flag required when the
+                                         # output .pak already exists
 ModForge --fix-ptf <mod-folder> [--apply] [--json]
                                          # exact fixable entries (0-byte
                                          # vanilla .tbl drop, empty-id
@@ -1316,12 +1377,13 @@ tried by hand; the logic underneath is tested.
 | Create / edit / import / delete mods, `mod.manifest`, export `.pak` | Tested (services), Manual (pages) |
 | Install from `.zip .tar .tar.gz .tgz .gz` | Tested (incl. real GNU tar output, path traversal, truncated files, zip-bomb ratio, symlink-dir containment, atomic entry writes) |
 | Install from `.7z` / `.rar` | Tested (7z archives, RAR caps/symlink rules; extraction caps, collisions, symlink skips) |
+| Archive Re-pack tab + `--repack` (zip/7z/tar.gz → pak, pak backup/replace/suffixed, stored `.ogg`, unsafe/colliding/unsupported rejected) | Tested (core + CLI parsing), Manual (tab/popup) |
 | Drag & drop archives onto the mod list | Manual |
 | Delete → Trash, restore from Trash | Tested (logic), Manual (pages) |
 | Rollback copy of `.pak` files before every export (newest 5) | Tested |
 | Mod-id rule (lowercase letters + `_`), generated ids are valid | Tested |
 | Install folder always equals manifest `modid` (stage + swap, no stale merge) | Tested |
-| Recently opened mods, mod search, copy-id, Ctrl+F / Esc | Manual |
+| Recently opened mods, mod search, copy-id, per-mod Open, Open mod folder, Ctrl+F / Esc | Manual |
 | Unsaved/unexported changes guard on close (one dirty-source table drives quit guard, recovery dump and editor discard; matrix-tested per source); rescan/trash remap state by mod id (incl. modals) and preserve unexported mods; worker results verify their target mod by id before any success toast | Tested (dirty matrix, remap), Manual (close) |
 
 ### Data editing

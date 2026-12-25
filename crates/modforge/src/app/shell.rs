@@ -199,6 +199,187 @@ pub fn kcd_launch_log_path(config_dir: &Path) -> PathBuf {
     config_dir.join("kcd-launch.log")
 }
 
+/// Outcome of a launch click, for the toast.
+#[derive(Debug)]
+pub struct GameLaunch {
+    pub log_path: PathBuf,
+    /// Whether Steam/Proton output actually lands in
+    /// `log_path`. False when Steam was already running on
+    /// Linux: the game then inherits that Steam's original
+    /// stdout/stderr, which nothing ModForge spawns can
+    /// redirect after the fact (see `launch_game_steam`).
+    pub output_to_log: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchStrategy {
+    /// Linux, Steam not running: start Steam ourselves with
+    /// stdout/stderr on the log, wait until it is ready,
+    /// then ask it to run the game. The whole tree (Steam,
+    /// Proton, Fossilize, ld.so, the game) inherits the log.
+    ColdStartSteam,
+    /// Linux, Steam already running: hand the URL to the OS
+    /// handler; game output goes wherever that Steam's
+    /// output already goes, not to the log.
+    SteamAlreadyRunning,
+    /// Windows/macOS (unchanged), and the Linux fallback
+    /// when no `steam` binary is on PATH (e.g. a
+    /// Flatpak-only install): OS handler, its own output on
+    /// the log.
+    OsHandler,
+}
+
+#[must_use]
+const fn launch_strategy(linux: bool, steam_running: bool) -> LaunchStrategy {
+    match (linux, steam_running) {
+        (true, false) => LaunchStrategy::ColdStartSteam,
+        (true, true) => LaunchStrategy::SteamAlreadyRunning,
+        (false, _) => LaunchStrategy::OsHandler,
+    }
+}
+
+/// The Steam client's `comm` is exactly `steam`; helpers
+/// (`steamwebhelper`, `steam-runtime…`) are not the client
+/// a rungameid request forwards to.
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+fn is_steam_client_comm(comm: &str) -> bool {
+    comm.trim() == "steam"
+}
+
+/// `steamwebhelper` (14 chars, fits `comm`) only runs once
+/// the client UI is up — a readiness signal for cold start.
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+fn is_steam_webhelper_comm(comm: &str) -> bool {
+    comm.trim() == "steamwebhelper"
+}
+
+/// Whether one of *our* processes has a matching `comm`.
+/// Best-effort: any `/proc` error means "not running" — a
+/// false negative cold-starts a second `steam`, which just
+/// forwards to the running client (today's behaviour), and
+/// a false positive takes the handler path (also today's).
+#[cfg(target_os = "linux")]
+#[must_use]
+fn linux_process_running(comm_matches: fn(&str) -> bool) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(our_uid) = std::fs::metadata("/proc/self").map(|m| m.uid()) else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.filter_map(Result::ok).any(|entry| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        // Another user's Steam is not ours to forward to.
+        if entry.metadata().map_or(true, |m| m.uid() != our_uid) {
+            return false;
+        }
+        if !std::fs::read_to_string(entry.path().join("comm")).is_ok_and(|comm| comm_matches(&comm))
+        {
+            return false;
+        }
+        // A zombie keeps its `comm` but has an empty cmdline.
+        std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| !cmdline.is_empty())
+    })
+}
+
+/// Where the client listens for forwarded commands. A pipe
+/// appearing (or being recreated) after we spawn Steam is
+/// the other readiness signal; a stale pipe left by a
+/// crashed Steam must not count, hence the before/after
+/// snapshot comparison in the poll loop.
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+fn steam_pipe_candidates(home: &Path) -> Vec<PathBuf> {
+    [
+        ".steam/steam.pipe",
+        ".local/share/Steam/steam.pipe",
+        ".var/app/com.valvesoftware.Steam/.steam/steam.pipe",
+    ]
+    .iter()
+    .map(|rel| home.join(rel))
+    .collect()
+}
+
+#[cfg(target_os = "linux")]
+type PipeSnapshot = Vec<Option<(u64, std::time::SystemTime)>>;
+
+#[cfg(target_os = "linux")]
+fn pipe_snapshot(candidates: &[PathBuf]) -> PipeSnapshot {
+    use std::os::unix::fs::MetadataExt as _;
+    candidates
+        .iter()
+        .map(|path| {
+            std::fs::metadata(path).ok().map(|m| {
+                (
+                    m.ino(),
+                    m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                )
+            })
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+fn any_changed<T: PartialEq>(before: &[T], after: &[T]) -> bool {
+    before.len() != after.len() || before.iter().zip(after).any(|(b, a)| b != a)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(target_os = "linux", test))]
+enum PollAction {
+    Wait,
+    SendRungame,
+    /// Steam went away before it was ready (user quit at
+    /// the login window, bootstrap failed): sending
+    /// rungameid now would cold-start Steam again against
+    /// the user's action, so don't.
+    Abort,
+}
+
+/// One observation of the cold-start poll loop.
+#[derive(Debug, Clone, Copy, Default)]
+#[cfg(any(target_os = "linux", test))]
+struct PollState {
+    /// Steam looks ready to take a rungameid (webhelper
+    /// up, or a fresh `steam.pipe` appeared).
+    ready: bool,
+    /// The `steam` process ModForge spawned has exited.
+    child_exited: bool,
+    /// A Steam client is running (only checked once the
+    /// spawned child has exited).
+    steam_running: bool,
+    /// The readiness wait has run its full course.
+    timed_out: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+const fn poll_action(state: PollState) -> PollAction {
+    if state.child_exited && !state.steam_running {
+        // Our Steam is gone and no client replaced it
+        // (bootstrap restart leaves a client behind).
+        PollAction::Abort
+    } else if state.ready || state.child_exited || state.timed_out {
+        // Ready, or the bootstrap handed over to a running
+        // client, or we waited long enough: a forwarded
+        // rungameid is queued/handled by Steam itself from
+        // here, so sending beats waiting forever.
+        PollAction::SendRungame
+    } else {
+        PollAction::Wait
+    }
+}
+
 fn launch_program(url: &str) -> (&'static str, Vec<String>) {
     #[cfg(target_os = "windows")]
     {
@@ -243,29 +424,35 @@ fn open_launch_log(path: &Path) -> Option<std::fs::File> {
     Some(file)
 }
 
-/// Launch KCD2 through Steam with the handler's stdout and
-/// stderr redirected to `kcd-launch.log` in the config dir.
-/// Steam (auto-started if needed), Proton, Fossilize and
-/// ld.so all inherit those descriptors, so their spam lands
-/// in the log instead of ModForge's terminal. If Steam is
-/// already running it keeps its original descriptors; only
-/// the handler's own output is captured then. Detached as
-/// before; returns the log path for the toast.
-pub fn launch_game_steam(config_dir: &Path) -> PathBuf {
-    let log_path = kcd_launch_log_path(config_dir);
-    let url = format!("steam://rungameid/{}", modforge_core::steam::KCD2_APP_ID);
-    let (program, args) = launch_program(&url);
+fn note_launch_log(log: Option<&std::fs::File>, note: &str) {
+    use std::io::Write as _;
+    if let Some(file) = log {
+        let _ = writeln!(&*file, "{note}");
+    }
+}
+
+/// Spawn detached with stdin closed and stdout/stderr on
+/// the launch log (null when there is no log — never
+/// ModForge's terminal).
+fn spawn_detached(
+    program: &str,
+    args: &[String],
+    log: Option<&std::fs::File>,
+) -> std::io::Result<std::process::Child> {
     let mut command = std::process::Command::new(program);
-    command.args(&args).stdin(std::process::Stdio::null());
-    match open_launch_log(&log_path) {
+    command.args(args).stdin(std::process::Stdio::null());
+    match log {
         Some(file) => {
-            // stdout and stderr share the file (one clone);
-            // a failed clone falls back to null, never the
-            // terminal.
+            // stdout and stderr share the file (clones of
+            // one append-mode handle); a failed clone falls
+            // back to null, never the terminal.
+            let stdout = file
+                .try_clone()
+                .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);
             let stderr = file
                 .try_clone()
                 .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);
-            command.stdout(file).stderr(stderr);
+            command.stdout(stdout).stderr(stderr);
         }
         None => {
             command
@@ -273,8 +460,154 @@ pub fn launch_game_steam(config_dir: &Path) -> PathBuf {
                 .stderr(std::process::Stdio::null());
         }
     }
-    let _ = command.spawn();
-    log_path
+    // Own process group on Linux: Ctrl-C in, or closing,
+    // the terminal ModForge was started from must not
+    // SIGINT/SIGHUP Steam and the game with it.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    };
+    command.spawn()
+}
+
+/// Cold-start poll (background thread, so the UI never
+/// blocks on Steam's startup/update/login): wait until the
+/// Steam we spawned is ready to take a rungameid, then
+/// deliver it. Delivering only after readiness also keeps
+/// the request alive across Steam's self-update restart,
+/// which a rungameid passed on the cold-start command line
+/// might not survive.
+#[cfg(target_os = "linux")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "owned: moved into the poll thread, outlives the click"
+)]
+fn deliver_rungame_when_ready(
+    mut steam: std::process::Child,
+    url: String,
+    log: Option<std::fs::File>,
+    pipes: Vec<PathBuf>,
+    pipes_before: PipeSnapshot,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let child_exited = !matches!(steam.try_wait(), Ok(None));
+        let ready = linux_process_running(is_steam_webhelper_comm)
+            || any_changed(&pipes_before, &pipe_snapshot(&pipes));
+        let steam_running = child_exited && linux_process_running(is_steam_client_comm);
+        match poll_action(PollState {
+            ready,
+            child_exited,
+            steam_running,
+            timed_out: std::time::Instant::now() >= deadline,
+        }) {
+            PollAction::Wait => {}
+            PollAction::Abort => {
+                note_launch_log(
+                    log.as_ref(),
+                    "Steam exited before it was ready; not asking it to run KCD2.",
+                );
+                return;
+            }
+            PollAction::SendRungame => {
+                // The same binary that just started Steam
+                // forwards the URL to it; the OS handler is
+                // the fallback if that spawn fails.
+                if spawn_detached("steam", std::slice::from_ref(&url), log.as_ref()).is_err() {
+                    let _ = spawn_detached("xdg-open", std::slice::from_ref(&url), log.as_ref());
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Launch KCD2 through Steam, keeping Steam/Proton output
+/// out of ModForge's terminal where that is possible.
+///
+/// Linux, Steam not running: ModForge starts Steam itself,
+/// detached, with stdout/stderr on `kcd-launch.log`, waits
+/// (in a background thread) until it is ready, then asks
+/// it to run the game — the whole tree inherits the log.
+///
+/// Linux, Steam already running: capture is impossible
+/// without the user's own Steam launch options.
+/// `steam -applaunch …`, a forwarded rungameid and env vars
+/// on either only send a request to the running client;
+/// the game is spawned by that client and inherits *its*
+/// stdout/stderr. The one supported redirect is a launch
+/// option (`%command% > … 2>&1`) in the user's
+/// `localconfig.vdf`, which ModForge must never edit
+/// silently, and rewriting a running process's descriptors
+/// would need ptrace injection. So the warm case is left
+/// exactly as Steam was started, and the toast and the log
+/// header say output is not captured instead of promising
+/// the log.
+///
+/// Windows/macOS keep the previous behaviour: OS handler
+/// with its own output on the log.
+#[must_use]
+pub fn launch_game_steam(config_dir: &Path) -> GameLaunch {
+    let log_path = kcd_launch_log_path(config_dir);
+    let url = format!("steam://rungameid/{}", modforge_core::steam::KCD2_APP_ID);
+    #[cfg(target_os = "linux")]
+    let steam_running = linux_process_running(is_steam_client_comm);
+    #[cfg(not(target_os = "linux"))]
+    let steam_running = false;
+    let strategy = launch_strategy(cfg!(target_os = "linux"), steam_running);
+
+    #[cfg(target_os = "linux")]
+    if strategy == LaunchStrategy::ColdStartSteam {
+        let log = open_launch_log(&log_path);
+        let pipes = std::env::var_os("HOME")
+            .map(|home| steam_pipe_candidates(Path::new(&home)))
+            .unwrap_or_default();
+        let pipes_before = pipe_snapshot(&pipes);
+        if let Ok(steam) = spawn_detached("steam", &[], log.as_ref()) {
+            note_launch_log(
+                log.as_ref(),
+                "ModForge started Steam; Steam, Proton and game output go to this log.",
+            );
+            let thread_log = log.as_ref().and_then(|file| file.try_clone().ok());
+            drop(std::thread::spawn(move || {
+                deliver_rungame_when_ready(steam, url, thread_log, pipes, pipes_before);
+            }));
+            return GameLaunch {
+                log_path,
+                output_to_log: true,
+            };
+        }
+        // No `steam` on PATH (Flatpak-only install, …): fall
+        // through to the OS handler, which knows where
+        // Steam lives; a Steam it starts inherits the log.
+        note_launch_log(
+            log.as_ref(),
+            "No steam binary on PATH; handing the launch to the OS handler.",
+        );
+        let (program, args) = launch_program(&url);
+        let _ = spawn_detached(program, &args, log.as_ref());
+        return GameLaunch {
+            log_path,
+            output_to_log: true,
+        };
+    }
+
+    let log = open_launch_log(&log_path);
+    if strategy == LaunchStrategy::SteamAlreadyRunning {
+        note_launch_log(
+            log.as_ref(),
+            "Steam was already running; game output goes to Steam's original \
+             stdout/stderr, not this log.",
+        );
+    }
+    let (program, args) = launch_program(&url);
+    let _ = spawn_detached(program, &args, log.as_ref());
+    GameLaunch {
+        log_path,
+        output_to_log: strategy != LaunchStrategy::SteamAlreadyRunning,
+    }
 }
 
 #[cfg(test)]
@@ -316,5 +649,77 @@ mod tests {
         assert_eq!(text.matches("KCD2 launch via Steam").count(), 1);
         assert!(text.len() < 200);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launch_strategy_matrix() {
+        // Linux cold start is the only fully captured path;
+        // Linux warm cannot be captured; other OSes keep
+        // the handler behaviour whatever Steam is doing.
+        assert_eq!(launch_strategy(true, false), LaunchStrategy::ColdStartSteam);
+        assert_eq!(
+            launch_strategy(true, true),
+            LaunchStrategy::SteamAlreadyRunning
+        );
+        assert_eq!(launch_strategy(false, false), LaunchStrategy::OsHandler);
+        assert_eq!(launch_strategy(false, true), LaunchStrategy::OsHandler);
+    }
+
+    #[test]
+    fn steam_comm_matchers_are_exact() {
+        assert!(is_steam_client_comm("steam"));
+        assert!(is_steam_client_comm("steam\n"));
+        assert!(!is_steam_client_comm("steamwebhelper"));
+        assert!(!is_steam_client_comm("steam-runtime"));
+        assert!(!is_steam_client_comm("ModForge"));
+        assert!(is_steam_webhelper_comm("steamwebhelper\n"));
+        assert!(!is_steam_webhelper_comm("steam"));
+    }
+
+    #[test]
+    fn poll_action_matrix() {
+        use PollAction::{Abort, SendRungame, Wait};
+        let state = |ready, child_exited, steam_running, timed_out| PollState {
+            ready,
+            child_exited,
+            steam_running,
+            timed_out,
+        };
+        // Still starting: wait.
+        assert_eq!(poll_action(state(false, false, false, false)), Wait);
+        // Ready (webhelper up / fresh pipe): send, whether
+        // or not the bootstrap child is still around.
+        assert_eq!(poll_action(state(true, false, false, false)), SendRungame);
+        assert_eq!(poll_action(state(true, true, true, false)), SendRungame);
+        // Bootstrap handed over to a running client: send.
+        assert_eq!(poll_action(state(false, true, true, false)), SendRungame);
+        // Steam quit before ready: never resurrect it, even
+        // if a readiness signal fired on the way out.
+        assert_eq!(poll_action(state(false, true, false, false)), Abort);
+        assert_eq!(poll_action(state(true, true, false, false)), Abort);
+        assert_eq!(poll_action(state(false, true, false, true)), Abort);
+        // Waited long enough with Steam still alive: send
+        // anyway, Steam queues/handles the request itself.
+        assert_eq!(poll_action(state(false, false, false, true)), SendRungame);
+    }
+
+    #[test]
+    fn pipe_snapshot_change_detection() {
+        let none: Vec<Option<u64>> = vec![None, None];
+        assert!(!any_changed(&none, &none.clone()));
+        // A pipe appearing counts; a stale pipe that was
+        // already there unchanged does not.
+        assert!(any_changed(&none, &[Some(7), None]));
+        assert!(!any_changed(&[Some(7), None], &[Some(7), None]));
+        assert!(any_changed(&[Some(7), None], &[Some(8), None]));
+        assert!(any_changed(&none, &[None]));
+    }
+
+    #[test]
+    fn steam_pipe_candidates_live_under_home() {
+        let pipes = steam_pipe_candidates(Path::new("/home/u"));
+        assert_eq!(pipes.len(), 3);
+        assert!(pipes.iter().all(|p| p.starts_with("/home/u")));
+        assert!(pipes.iter().all(|p| p.ends_with("steam.pipe")));
     }
 }
