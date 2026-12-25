@@ -746,15 +746,19 @@ mod smoke_tests {
             hex_only: false,
         };
         type MakeDirty = Box<dyn Fn(&mut App)>;
-        let cases: Vec<(DirtySource, MakeDirty)> = vec![
+        let cases: Vec<(DirtySource, &str, &str, MakeDirty)> = vec![
             (
                 DirtySource::Unexported,
+                "Mods",
+                "not exported to disk for mod(s) 'my_mod'",
                 Box::new(|app| {
                     app.unexported.insert("my_mod".to_owned(), 1);
                 }),
             ),
             (
                 DirtySource::ItemEditor,
+                "Item Edit",
+                "Perk 'p1'",
                 Box::new(|app| {
                     let entry = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
                     app.open_item_editor(
@@ -766,6 +770,8 @@ mod smoke_tests {
             ),
             (
                 DirtySource::LangEditor,
+                "Localization Edit",
+                "'k'",
                 Box::new(|app| {
                     app.open_lang_editor_standalone("k".to_owned(), "v".to_owned());
                     app.lang_editor.as_mut().unwrap().dirty = true;
@@ -773,6 +779,8 @@ mod smoke_tests {
             ),
             (
                 DirtySource::StormEditor,
+                "Storm",
+                "STORM 'my_storm'",
                 Box::new(|app| {
                     let mut items = Vec::new();
                     modforge_core::services::read_items_from_xml(
@@ -781,35 +789,81 @@ mod smoke_tests {
                         &mut items,
                     );
                     app.open_item_editor(items.remove(0), None);
+                    app.storm_editor.as_mut().unwrap().item.id = "my_storm".to_owned();
                     app.storm_editor.as_mut().unwrap().dirty = true;
                 }),
             ),
             (
                 DirtySource::Scripts,
-                Box::new(|app| app.scripts.dirty = true),
+                "Browser / Scripts (Lua)",
+                "'Scripts/Mods/my_mod.lua' (mod 'my_mod')",
+                Box::new(|app| {
+                    app.scripts.mod_id = "my_mod".to_owned();
+                    app.scripts.scripts = vec![modforge_core::lua::LuaScript {
+                        inner: "Scripts/Mods/my_mod.lua".to_owned(),
+                        loose: None,
+                        pak: None,
+                    }];
+                    app.browser.kinds[BrowserKind::Scripts].list.selected_index = Some(0);
+                    app.scripts.dirty = true;
+                }),
             ),
             (
                 DirtySource::Materials,
+                "Browser / Materials",
+                "no dirty entry recorded",
                 Box::new(|app| app.materials.dirty = true),
             ),
             (
                 DirtySource::Files,
-                Box::new(move |app| app.files.detail = Some(dirty_detail())),
+                "Browser / Files",
+                "'Libs/Tables/perk.xml' (loose)",
+                Box::new(move |app| {
+                    app.files.detail_entry = Some(IndexedFile::from_parts(
+                        None,
+                        "loose".to_owned(),
+                        "Libs/Tables/perk.xml".to_owned(),
+                        1,
+                        None,
+                    ));
+                    app.files.detail = Some(dirty_detail());
+                }),
             ),
             (
                 DirtySource::Textures,
-                Box::new(move |app| app.textures.detail = Some(dirty_detail())),
+                "Browser / Textures",
+                "'Libs/UI/Textures/Icons/perk.dds' (Icons.pak)",
+                Box::new(move |app| {
+                    app.textures.detail_entry = Some(IndexedFile::from_parts(
+                        None,
+                        "Icons.pak".to_owned(),
+                        "Libs/UI/Textures/Icons/perk.dds".to_owned(),
+                        1,
+                        None,
+                    ));
+                    app.textures.detail = Some(dirty_detail());
+                }),
             ),
-            (DirtySource::Adb, Box::new(|app| app.adb.dirty = true)),
+            (
+                DirtySource::Adb,
+                "Browser / ADB",
+                "no dirty entry recorded",
+                Box::new(|app| app.adb.dirty = true),
+            ),
             (
                 DirtySource::Config,
+                "Config (.cfg)",
+                "'/tmp/user.cfg'",
                 Box::new(|app| {
                     app.config_doc = Some(modforge_core::cfg::CfgDocument::parse("a=1\n"));
+                    app.config_path = Some(PathBuf::from("/tmp/user.cfg"));
                     app.config_dirty = true;
                 }),
             ),
             (
                 DirtySource::ModForm,
+                "Edit Mods",
+                "mod 'my_mod' (My): name changed",
                 Box::new(|app| {
                     app.forge.as_mut().unwrap().mods =
                         vec![ModData::new("my_mod", "My", "", "", "1.0", "")];
@@ -821,6 +875,8 @@ mod smoke_tests {
             ),
             (
                 DirtySource::Loadouts,
+                "Loadouts",
+                "Savefile 1 — not saved (Save)",
                 Box::new(|app| {
                     app.loadouts
                         .add(modforge_core::mods::LoadoutSlot::Save1, "my_mod");
@@ -828,6 +884,8 @@ mod smoke_tests {
             ),
             (
                 DirtySource::Settings,
+                "Settings",
+                "user name changed",
                 Box::new(|app| {
                     app.settings = app.forge.as_ref().unwrap().user_config.clone();
                     app.settings.user_name = "someone".to_owned();
@@ -835,13 +893,18 @@ mod smoke_tests {
             ),
         ];
         assert_eq!(cases.len(), DirtySource::ALL.len(), "matrix covers ALL");
-        for (source, make_dirty) in cases {
+        for (source, page_label, detail, make_dirty) in cases {
             let mut app = test_app();
             // Settings form starts as a clone in a real session;
             // test_app's default may differ from forge config.
             app.settings = app.forge.as_ref().unwrap().user_config.clone();
             assert!(app.dirty_sources().is_empty(), "clean baseline: {source:?}");
             assert!(!app.has_unsaved());
+            assert!(app.dirty_reasons().is_empty(), "clean = no reasons");
+            assert!(
+                !app.unsaved_confirm_body(false).contains('•'),
+                "clean popup body has no reason lines"
+            );
             make_dirty(&mut app);
             let dirty = app.dirty_sources();
             assert_eq!(
@@ -851,10 +914,29 @@ mod smoke_tests {
             );
             assert!(app.has_unsaved(), "quit guard: {source:?}");
             assert_eq!(app.editors_dirty(), source.is_editor(), "{source:?}");
+            // Exact reason: page label + specific detail,
+            // verbatim in both popup body and recovery dump.
+            let reasons = app.dirty_reasons();
+            assert_eq!(reasons.len(), 1, "one reason line: {source:?}");
+            assert_eq!(reasons[0].0, source);
+            let reason = &reasons[0].1;
+            assert!(
+                reason.contains(page_label) && reason.contains(detail),
+                "reason names page + detail for {source:?}: {reason}"
+            );
+            assert!(
+                app.unsaved_confirm_body(false).contains(reason.as_str()),
+                "quit popup lists the reason: {source:?}"
+            );
+            assert_eq!(
+                app.unsaved_confirm_body(true).contains(reason.as_str()),
+                source.is_editor(),
+                "navigate-back body lists editor reasons only: {source:?}"
+            );
             let dump = app.recovery_snapshot_text();
             assert!(
-                dump.contains(source.name()),
-                "recovery dump names {source:?}: {dump}"
+                dump.contains(reason.as_str()),
+                "recovery dump reuses the popup wording for {source:?}: {dump}"
             );
             // Discard clearing touches editors only.
             app.discard_editor_sources();
@@ -864,6 +946,46 @@ mod smoke_tests {
                 assert!(app.dirty_sources().contains(source), "kept: {source:?}");
             }
         }
+    }
+
+    #[test]
+    fn dirty_reasons_name_loadout_slot_and_half_and_stack() {
+        use modforge_core::mods::LoadoutSlot;
+        let mut app = test_app();
+        app.settings = app.forge.as_ref().unwrap().user_config.clone();
+        assert!(app.dirty_reasons().is_empty(), "clean = no reasons");
+        // Both halves outstanding on Savefile 1: changed since
+        // the applied baseline and not saved either.
+        app.loadout_order_baselines
+            .push((LoadoutSlot::Save1, Vec::new()));
+        app.loadouts.add(LoadoutSlot::Save1, "my_mod");
+        // Saved but not applied on Savefile 2.
+        app.loadouts.add(LoadoutSlot::Save2, "other_mod");
+        let mut saved = Loadouts::default();
+        saved.add(LoadoutSlot::Save2, "other_mod");
+        app.loadouts_saved = saved;
+        app.loadout_order_baselines
+            .push((LoadoutSlot::Save2, Vec::new()));
+        // An unrelated source stacks as its own line.
+        app.unexported.insert("my_mod".to_owned(), 1);
+        let body = app.unsaved_confirm_body(false);
+        assert!(
+            body.contains("Savefile 1 — not saved (Save) and load order not applied (Apply)"),
+            "{body}"
+        );
+        assert!(
+            body.contains("Savefile 2 — saved, but load order not applied (Apply)"),
+            "{body}"
+        );
+        assert!(
+            body.contains("not exported to disk for mod(s) 'my_mod'"),
+            "{body}"
+        );
+        assert_eq!(
+            app.dirty_reasons().len(),
+            3,
+            "one line per slot + unexported"
+        );
     }
 
     #[test]

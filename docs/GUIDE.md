@@ -219,7 +219,8 @@ loadout order (in the available list it just selects), Ctrl+S saves the slots
 (same as the Save button; Apply still writes `mod_order.txt`). Changing a
 loadout makes it dirty until both writes are done — Save for the slots,
 Apply for the game's load order — so quitting with either outstanding shows
-the usual unsaved-changes popup; reverting a change exactly clears it.
+the unsaved-changes popup naming the slot and which of Save/Apply is still
+outstanding; reverting a change exactly clears it.
 
 *Why:* the game reads `Mods/mod_order.txt`; load order decides whose files win.
 Different saves often want different mod sets.
@@ -852,7 +853,27 @@ mod-root extras) merges on its own; disagreements are conflicts you resolve
 per key/attribute/file — nothing is silently dropped. The same item id under
 different paths in several mods is a duplicate-id conflict: keep both paths
 (both load in game, as before) or keep one mod's version; identical rows
-dedupe. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
+dedupe. Item collisions also offer **Bundle picks**: take one mod's whole
+row (instead of picking attribute by attribute) and, with the per-pick
+*take connected bundle* toggle — or the merge-wide default next to the
+loose-file strategy, off unless you turn it on — its connected parts
+default to that mod as one pick: localization keys in every language,
+the icon as a whole split-DDS set, related rows (buffs, recipes,
+presets, join rows) and referenced files, keeping the original ids (an
+override, not a fresh-id clone). Before anything applies, the preview
+lists every part winner vs loser with counts (follows / carried / only
+in a loser / separate / missing), and each part is individually
+uncheckable. A bundle pick only *defaults* the connected conflicts, so
+it is always manually back-trackable: pick any connected conflict below
+the other way and the explicit pick wins over the bundle; unchecking a
+part leaves it manual; changing the base mod re-derives the defaults
+without clobbering explicit picks or unchecked parts. A part a third mod
+also changes is never swept along — it surfaces as its own conflict,
+marked *separate* in the preview. Parts only in the winner are carried,
+parts only in a loser are listed and kept (never silently deleted), and
+referenced text/icons no source ships are noted as missing. Bundle
+picks, unchecked/separate parts and explicit overrides are recorded in
+`merge-provenance.txt`. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
 startup). Patch `.tbl` shadows/binary patch tables rename onto the merged
 modid (`perk__big_perks.tbl` → `perk__all_perks.tbl`): identical shadows
 from several sources dedupe at the renamed destination, differing binary
@@ -1384,7 +1405,7 @@ tried by hand; the logic underneath is tested.
 | Mod-id rule (lowercase letters + `_`), generated ids are valid | Tested |
 | Install folder always equals manifest `modid` (stage + swap, no stale merge) | Tested |
 | Recently opened mods, mod search, copy-id, per-mod Open, Open mod folder, Ctrl+F / Esc | Manual |
-| Unsaved/unexported changes guard on close (one dirty-source table drives quit guard, recovery dump and editor discard; matrix-tested per source); rescan/trash remap state by mod id (incl. modals) and preserve unexported mods; worker results verify their target mod by id before any success toast | Tested (dirty matrix, remap), Manual (close) |
+| Unsaved/unexported changes guard on close, and the popup lists the exact reason per dirty source (page + mod/item/file/cfg, loadout slot with Save-vs-Apply half) instead of a generic "unsaved changes" — one dirty-source table + one reason-string home drive quit guard, popup, recovery dump (same wording) and editor discard; matrix-tested per source; rescan/trash remap state by mod id (incl. modals) and preserve unexported mods; worker results verify their target mod by id before any success toast | Tested (dirty matrix, remap), Manual (close) |
 
 ### Data editing
 

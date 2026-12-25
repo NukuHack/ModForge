@@ -97,7 +97,12 @@ impl App {
                     } => {
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
-                        ui.label(body.as_str());
+                        // Scrollable: the unsaved-changes body
+                        // lists one exact reason per dirty
+                        // source and can outgrow the window.
+                        Self::modal_scroll(ui, "modal_confirm", 300.0, |ui| {
+                            ui.label(body.as_str());
+                        });
                         close = self.modal_action(ui, "OK", || confirmed = true);
                     }
                     Modal::Message { title, body } => {

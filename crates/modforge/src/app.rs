@@ -1397,7 +1397,7 @@ impl App {
         let dirty = self.editors_dirty();
         if dirty {
             let title = self.t("ui_unsaved_changes_title");
-            let body = self.t("ui_discard_changes_confirm");
+            let body = self.unsaved_confirm_body(true);
             let action = ConfirmAction::DiscardAndGo(self.source_page);
             self.confirm(title, body, action);
         } else if self.can_nav_back()
@@ -1452,6 +1452,291 @@ impl App {
         self.dirty_sources().any_editor()
     }
 
+    /// The exact reason closing is blocked, one line per
+    /// dirty source (loadouts: one per dirty slot), each
+    /// naming its page and the specific thing unsaved:
+    /// mod, item, file, cfg, slot + which of Save/Apply is
+    /// outstanding. Single home for the wording: the quit
+    /// popup lists these lines and the recovery snapshot
+    /// header/sections reuse them verbatim, so the two can
+    /// never disagree about why. Empty when clean. Derived
+    /// from `dirty_sources`, so a new source guarded there
+    /// must add its line here (the dirty-matrix test fails
+    /// until it does).
+    pub fn dirty_reasons(&self) -> Vec<(DirtySource, String)> {
+        // Cap long identity lists; the count stays exact.
+        fn capped(items: &[String]) -> String {
+            const MAX: usize = 5;
+            let mut out = items[..items.len().min(MAX)].join(", ");
+            if items.len() > MAX {
+                let _ = write!(out, ", +{} more", items.len() - MAX);
+            }
+            out
+        }
+        let page = |p: Page| self.t(p.name());
+        let browser = |kind: BrowserKind| {
+            format!(
+                "{} / {}",
+                self.t(Page::Browser.name()),
+                self.t(kind.title_key())
+            )
+        };
+        let mod_label = |index: Option<usize>| -> String {
+            match index.and_then(|i| self.forge.as_ref().and_then(|f| f.mods.get(i))) {
+                Some(m) if m.name != m.id => format!("target mod '{}' ({})", m.id, m.name),
+                Some(m) => format!("target mod '{}'", m.id),
+                None => "no target mod chosen yet".to_owned(),
+            }
+        };
+        let mut out: Vec<(DirtySource, String)> = Vec::new();
+        for source in self.dirty_sources().iter() {
+            match source {
+                DirtySource::Unexported => {
+                    let mut ids: Vec<String> =
+                        self.unexported.keys().map(|id| format!("'{id}'")).collect();
+                    ids.sort_unstable();
+                    out.push((
+                        source,
+                        format!(
+                            "{}: edits not exported to disk for mod(s) {}",
+                            page(Page::Mods),
+                            capped(&ids)
+                        ),
+                    ));
+                }
+                DirtySource::ItemEditor => {
+                    if let Some(editor) = &self.item_editor {
+                        out.push((
+                            source,
+                            format!(
+                                "{}: {} '{}' ({})",
+                                page(Page::ItemEdit),
+                                editor.item.entry.class,
+                                editor.item.id,
+                                mod_label(editor.target_mod)
+                            ),
+                        ));
+                    }
+                }
+                DirtySource::LangEditor => {
+                    if let Some(editor) = &self.lang_editor {
+                        let keys: Vec<String> = editor
+                            .entries
+                            .iter()
+                            .map(|e| format!("'{}'", e.key))
+                            .collect();
+                        out.push((
+                            source,
+                            format!(
+                                "{}: {} entr{} ({}, {}): {}",
+                                page(Page::LangEdit),
+                                keys.len(),
+                                if keys.len() == 1 { "y" } else { "ies" },
+                                editor.language.name(),
+                                mod_label(editor.target_mod),
+                                capped(&keys)
+                            ),
+                        ));
+                    }
+                }
+                DirtySource::StormEditor => {
+                    if let Some(editor) = &self.storm_editor {
+                        out.push((
+                            source,
+                            format!(
+                                "{}: STORM '{}' ({})",
+                                page(Page::Storm),
+                                editor.item.id,
+                                mod_label(editor.target_mod)
+                            ),
+                        ));
+                    }
+                }
+                DirtySource::Scripts => {
+                    let inner = self
+                        .selected_index(BrowserKind::Scripts)
+                        .and_then(|i| self.scripts.scripts.get(i))
+                        .map_or("<unknown script>", |s| s.inner.as_str());
+                    let owner = if self.scripts.mod_id.is_empty() {
+                        "base game".to_owned()
+                    } else {
+                        format!("mod '{}'", self.scripts.mod_id)
+                    };
+                    out.push((
+                        source,
+                        format!("{}: '{inner}' ({owner})", browser(BrowserKind::Scripts)),
+                    ));
+                }
+                DirtySource::Materials | DirtySource::Adb => {
+                    let (kind, entries): (BrowserKind, Vec<String>) = match source {
+                        DirtySource::Materials => (
+                            BrowserKind::Materials,
+                            self.materials
+                                .entries
+                                .iter()
+                                .filter(|e| e.cached_dirty)
+                                .map(|e| format!("'{}:{}'", e.collected.source, e.collected.inner))
+                                .collect(),
+                        ),
+                        _ => (
+                            BrowserKind::Adb,
+                            self.adb
+                                .entries
+                                .iter()
+                                .filter(|e| e.cached_dirty)
+                                .map(|e| format!("'{}:{}'", e.collected.source, e.collected.inner))
+                                .collect(),
+                        ),
+                    };
+                    let detail = if entries.is_empty() {
+                        // Flag set without a dirty entry (defensive:
+                        // refresh_dirty normally keeps them in sync).
+                        "unsaved edits (no dirty entry recorded)".to_owned()
+                    } else {
+                        format!(
+                            "{} unsaved entr{}: {}",
+                            entries.len(),
+                            if entries.len() == 1 { "y" } else { "ies" },
+                            capped(&entries)
+                        )
+                    };
+                    out.push((source, format!("{}: {detail}", browser(kind))));
+                }
+                DirtySource::Files | DirtySource::Textures => {
+                    let (kind, state) = match source {
+                        DirtySource::Files => (BrowserKind::Files, &self.files),
+                        _ => (BrowserKind::Textures, &self.textures),
+                    };
+                    let detail = state.detail_entry.as_ref().map_or_else(
+                        || "<unknown file>".to_owned(),
+                        |e| format!("'{}' ({})", e.inner, e.source),
+                    );
+                    out.push((source, format!("{}: {detail}", browser(kind))));
+                }
+                DirtySource::Config => {
+                    let path = self
+                        .config_path
+                        .as_ref()
+                        .map_or_else(|| "<unknown cfg>".to_owned(), |p| p.display().to_string());
+                    out.push((source, format!("{}: '{path}'", page(Page::Config))));
+                }
+                DirtySource::ModForm => {
+                    let detail = self
+                        .edit_mod
+                        .and_then(|i| self.forge.as_ref().and_then(|f| f.mods.get(i)))
+                        .map_or_else(
+                            || "mod form differs from the saved manifest".to_owned(),
+                            |m| {
+                                let f = &self.mod_form;
+                                let mut fields = Vec::new();
+                                if f.id != m.id {
+                                    fields.push("id");
+                                }
+                                if f.name != m.name {
+                                    fields.push("name");
+                                }
+                                if f.author != m.author {
+                                    fields.push("author");
+                                }
+                                if f.version != m.mod_version {
+                                    fields.push("version");
+                                }
+                                if f.created_on != m.created_on {
+                                    fields.push("created");
+                                }
+                                if f.description != m.description {
+                                    fields.push("description");
+                                }
+                                if f.modifies_level != m.modifies_level {
+                                    fields.push("modifies level");
+                                }
+                                if f.supported != m.supports_game_versions {
+                                    fields.push("supported versions");
+                                }
+                                format!(
+                                    "mod '{}' ({}): {} changed",
+                                    m.id,
+                                    m.name,
+                                    fields.join(", ")
+                                )
+                            },
+                        );
+                    out.push((source, format!("{}: {detail}", page(Page::ModEdit))));
+                }
+                DirtySource::Settings => {
+                    let mut fields = Vec::new();
+                    if let Some(saved) = self.forge.as_ref().map(|f| &f.user_config) {
+                        if self.settings.game_dir != saved.game_dir {
+                            fields.push("game dir");
+                        }
+                        if self.settings.user_name != saved.user_name {
+                            fields.push("user name");
+                        }
+                        if self.settings.nexus_mods_dir != saved.nexus_mods_dir {
+                            fields.push("Nexus mods dir");
+                        }
+                        if self.settings.language != saved.language {
+                            fields.push("language");
+                        }
+                    }
+                    let detail = if fields.is_empty() {
+                        "settings form differs from the saved config (toggles)".to_owned()
+                    } else {
+                        format!("{} changed", fields.join(", "))
+                    };
+                    out.push((source, format!("{}: {detail}", page(Page::Settings))));
+                }
+                DirtySource::Loadouts => {
+                    let before = out.len();
+                    for slot in modforge_core::mods::LoadoutSlot::ALL {
+                        let current = self.loadouts.get(slot);
+                        let unsaved = current != self.loadouts_saved.get(slot);
+                        let unapplied = self
+                            .loadout_order_baselines
+                            .iter()
+                            .any(|(s, list)| *s == slot && current != list.as_slice());
+                        if !unsaved && !unapplied {
+                            continue;
+                        }
+                        let halves = match (unsaved, unapplied) {
+                            (true, true) => "not saved (Save) and load order not applied (Apply)",
+                            (true, false) => "not saved (Save)",
+                            _ => "saved, but load order not applied (Apply)",
+                        };
+                        out.push((
+                            source,
+                            format!("{}: {} — {halves}", page(Page::Loadouts), slot.name()),
+                        ));
+                    }
+                    if out.len() == before {
+                        // Defensive: dirty flag without a slot
+                        // half to blame must still say something.
+                        out.push((
+                            source,
+                            format!("{}: unsaved/unapplied changes", page(Page::Loadouts)),
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Body of the unsaved-changes confirm: the localized
+    /// discard question plus the exact `dirty_reasons`
+    /// lines (editors only for the navigate-back discard,
+    /// which clears nothing else).
+    pub fn unsaved_confirm_body(&self, editors_only: bool) -> String {
+        let mut body = self.t("ui_discard_changes_confirm");
+        for (source, reason) in self.dirty_reasons() {
+            if editors_only && !source.is_editor() {
+                continue;
+            }
+            let _ = write!(body, "\n• {reason}");
+        }
+        body
+    }
+
     /// Discard exactly the modal-editor sources (the
     /// `DiscardAndGo` confirm): driven by the same table, so
     /// a fourth editor cannot be guarded but not cleared.
@@ -1498,25 +1783,36 @@ impl App {
         use crate::pages::EntryDoc as _;
         use std::fmt::Write as _;
         let dirty = self.dirty_sources();
+        // Same reason lines the quit popup lists (one home:
+        // dirty_reasons), so snapshot and popup wording match.
+        let reasons = self.dirty_reasons();
+        let reason_for = |source: DirtySource| -> String {
+            let lines: Vec<&str> = reasons
+                .iter()
+                .filter(|(s, _)| *s == source)
+                .map(|(_, r)| r.as_str())
+                .collect();
+            if lines.is_empty() {
+                source.name().to_owned()
+            } else {
+                lines.join("; ")
+            }
+        };
         let mut out = String::new();
         // Header from the single table: every dirty source is
         // named even where no content section follows.
-        let _ = writeln!(
-            out,
-            "dirty sources: {}",
-            dirty
-                .iter()
-                .map(|source| source.name())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let _ = writeln!(out, "dirty sources:");
+        for (_, reason) in &reasons {
+            let _ = writeln!(out, "• {reason}");
+        }
+        out.push('\n');
         if let Some(editor) = &self.item_editor
             && editor.dirty
         {
             let _ = writeln!(
                 out,
-                "== item editor (target mod index: {:?}) ==\n{}\npath prefix draft: {}\n",
-                editor.target_mod,
+                "== {} ==\n{}\npath prefix draft: {}\n",
+                reason_for(DirtySource::ItemEditor),
                 editor.item.details(),
                 editor.prefix_draft
             );
@@ -1524,11 +1820,7 @@ impl App {
         if let Some(editor) = &self.lang_editor
             && editor.dirty
         {
-            let _ = writeln!(
-                out,
-                "== localization editor ({}) ==",
-                editor.language.name()
-            );
+            let _ = writeln!(out, "== {} ==", reason_for(DirtySource::LangEditor));
             for entry in &editor.entries {
                 let _ = writeln!(out, "{} = {}", entry.key, entry.value);
             }
@@ -1539,36 +1831,34 @@ impl App {
         {
             let _ = writeln!(
                 out,
-                "== STORM editor ({}) ==\n{}\n",
-                editor.item.id,
+                "== {} ==\n{}\n",
+                reason_for(DirtySource::StormEditor),
                 editor.storm().serialize()
             );
         }
         if self.scripts.dirty {
-            let inner = self
-                .selected_index(BrowserKind::Scripts)
-                .and_then(|i| self.scripts.scripts.get(i))
-                .map_or("<unknown script>", |s| s.inner.as_str());
             let _ = writeln!(
                 out,
-                "== Lua script ({inner}, mod: {}) ==\n{}\n",
-                self.scripts.mod_id, self.scripts.text
+                "== {} ==\n{}\n",
+                reason_for(DirtySource::Scripts),
+                self.scripts.text
             );
         }
         if self.config_dirty
             && let Some(doc) = &self.config_doc
         {
-            let path = self
-                .config_path
-                .as_ref()
-                .map_or_else(|| "<unknown cfg>".to_owned(), |p| p.display().to_string());
-            let _ = writeln!(out, "== config ({path}) ==\n{doc}\n");
+            let _ = writeln!(out, "== {} ==\n{doc}\n", reason_for(DirtySource::Config));
         }
         // Sources the old recovery dump omitted entirely.
         if dirty.contains(DirtySource::Unexported) {
             let mut ids: Vec<&str> = self.unexported.keys().map(String::as_str).collect();
             ids.sort_unstable();
-            let _ = writeln!(out, "== unexported mods ==\n{}\n", ids.join(", "));
+            let _ = writeln!(
+                out,
+                "== {} ==\n{}\n",
+                reason_for(DirtySource::Unexported),
+                ids.join(", ")
+            );
         }
         for (source, entries) in [
             (
@@ -1603,7 +1893,7 @@ impl App {
             ),
         ] {
             if dirty.contains(source) {
-                let _ = writeln!(out, "== {} ==", source.name());
+                let _ = writeln!(out, "== {} ==", reason_for(source));
                 if entries.is_empty() {
                     // Flag set without a dirty entry (defensive:
                     // refresh_dirty normally keeps them in sync).
@@ -1622,14 +1912,10 @@ impl App {
             if dirty.contains(source)
                 && let Some(fingerprint) = state.dirty_fingerprint()
             {
-                let entry = state
-                    .detail_entry
-                    .as_ref()
-                    .map_or("<unknown file>", |e| e.inner.as_str());
                 let _ = writeln!(
                     out,
-                    "== {} ({entry}) ==\n{}\n",
-                    source.name(),
+                    "== {} ==\n{}\n",
+                    reason_for(source),
                     fingerprint
                         .strip_prefix("detail:\0")
                         .unwrap_or(&fingerprint)
@@ -1640,16 +1926,22 @@ impl App {
             let f = &self.mod_form;
             let _ = writeln!(
                 out,
-                "== mod form ==\nid={} name={} author={} version={} created={} modifies_level={} supported={:?}\n{}\n",
+                "== {} ==\nid={} name={} author={} version={} created={} modifies_level={} supported={:?}\n{}\n",
+                reason_for(DirtySource::ModForm),
                 f.id, f.name, f.author, f.version, f.created_on, f.modifies_level, f.supported,
                 f.description
             );
         }
         if dirty.contains(DirtySource::Settings) {
-            let _ = writeln!(out, "== settings ==\n{}\n", self.settings.to_json());
+            let _ = writeln!(
+                out,
+                "== {} ==\n{}\n",
+                reason_for(DirtySource::Settings),
+                self.settings.to_json()
+            );
         }
         if dirty.contains(DirtySource::Loadouts) {
-            let _ = writeln!(out, "== loadout ==");
+            let _ = writeln!(out, "== {} ==", reason_for(DirtySource::Loadouts));
             for slot in modforge_core::mods::LoadoutSlot::ALL {
                 let ids = self.loadouts.get(slot);
                 if !ids.is_empty() {
@@ -3423,7 +3715,9 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.modal.is_none() {
                 let title = self.t("ui_unsaved_changes_title");
-                let body = self.t("ui_discard_changes_confirm");
+                // Exact reasons, not just "unsaved changes":
+                // which page holds what (see dirty_reasons).
+                let body = self.unsaved_confirm_body(false);
                 self.confirm(title, body, ConfirmAction::QuitAnyway);
             }
         }
