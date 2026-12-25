@@ -362,6 +362,38 @@ pub fn parse_str_detailed(text: &str) -> Result<XmlNode, XmlParseError> {
     parse_str_impl(text, true)
 }
 
+/// Parse an XML fragment: a sequence of sibling elements
+/// with no single root (two table rows pasted into the
+/// merge editor). A lone element parses as a one-element
+/// fragment too. Bare text between elements is an error
+/// naming itself, never silently dropped.
+pub fn parse_fragment(text: &str) -> Result<Vec<XmlNode>, XmlParseError> {
+    const OPEN: &str = "<modforge-fragment>";
+    let wrapped = format!("{OPEN}{text}</modforge-fragment>");
+    let root = parse_str_detailed(&wrapped).map_err(|mut e| {
+        if e.line == 1 {
+            e.column = e.column.saturating_sub(OPEN.len()).max(1);
+        }
+        e
+    })?;
+    if !root.text.trim().is_empty() {
+        return Err(XmlParseError::at_root(
+            text,
+            format!(
+                "text {:?} outside any element: expected sibling elements only",
+                root.text.trim()
+            ),
+        ));
+    }
+    if root.children.is_empty() {
+        return Err(XmlParseError::at_root(
+            text,
+            "no elements: expected at least one row element".to_owned(),
+        ));
+    }
+    Ok(root.children)
+}
+
 fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(text);

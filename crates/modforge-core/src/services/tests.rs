@@ -2190,12 +2190,14 @@ fn item_xml_text_errors_and_warnings() {
     for (text, needle) in [
         ("", "empty document"),
         ("<perk perk_id=\"p1\"><unclosed>", "unclosed"),
+        // Two sibling rows are a fragment: the single-row
+        // editor rejects by count, the merge editor ships both.
         (
             "<perk perk_id=\"p1\"/><perk perk_id=\"p2\"/>",
-            "second root",
+            "expected one <perk> row, found 2 rows",
         ),
-        ("<perk perk_id=\"p1\"/> junk", "outside the root"),
-        ("<buff buff_id=\"b1\"/>", "expected root element <perk>"),
+        ("<perk perk_id=\"p1\"/> junk", "outside any element"),
+        ("<buff buff_id=\"b1\"/>", "expected <perk> row(s)"),
         ("<perk/>", "missing id attribute `perk_id`"),
         ("<perk perk_id=\"\"/>", "must not be empty"),
         (

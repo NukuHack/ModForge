@@ -90,6 +90,14 @@ impl std::fmt::Display for ItemTextError {
 
 impl std::error::Error for ItemTextError {}
 
+/// Successful multi-row parse (merge manual editor):
+/// every row the text held, plus lossy-shape warnings.
+#[derive(Debug)]
+pub struct ItemsTextParse {
+    pub items: Vec<ModItem>,
+    pub warnings: Vec<String>,
+}
+
 /// Parse text-mode XML back into an item of `template`'s
 /// kind, keeping its entry and path (prefix included).
 /// The id comes from the XML id attribute(s) — editing it
@@ -100,12 +108,44 @@ pub fn item_from_xml_text(
     text: &str,
     template: &ModItem,
 ) -> std::result::Result<ItemTextParse, ItemTextError> {
-    let root = crate::xml::parse_str_detailed(text).map_err(|e| ItemTextError(e.to_string()))?;
-    let mut warnings = crate::xml::text_edit_warnings(text);
-    if let Some(warning) = crate::xml::root_text_warning(&root) {
-        warnings.push(warning);
+    let parsed = items_from_xml_text(text, template)?;
+    if parsed.items.len() != 1 {
+        return Err(ItemTextError(format!(
+            "expected one <{}> row, found {} rows",
+            template.entry.xml_obj_name,
+            parsed.items.len()
+        )));
     }
+    let item = parsed
+        .items
+        .into_iter()
+        .next()
+        .expect("one item checked above");
+    Ok(ItemTextParse {
+        item,
+        warnings: parsed.warnings,
+    })
+}
+
+/// Parse manual merged-result text into rows of
+/// `template`'s kind. Accepted shapes, all meaning "these
+/// rows ship": one row element, a fragment of sibling
+/// rows (no single root — mod a's row plus mod b's row),
+/// the table group (`<perks>…</perks>`), or a whole
+/// `<database>` document holding that group. Every row
+/// must carry the entry's tag and id attribute(s); the
+/// error names the offending row instead of a bare reject.
+pub fn items_from_xml_text(
+    text: &str,
+    template: &ModItem,
+) -> std::result::Result<ItemsTextParse, ItemTextError> {
+    let mut warnings = crate::xml::text_edit_warnings(text);
     if template.is_storm() {
+        let root =
+            crate::xml::parse_str_detailed(text).map_err(|e| ItemTextError(e.to_string()))?;
+        if let Some(warning) = crate::xml::root_text_warning(&root) {
+            warnings.push(warning);
+        }
         if !root.tag.eq_ignore_ascii_case("storm") {
             return Err(ItemTextError(
                 crate::xml::XmlParseError::at_root(
@@ -117,27 +157,95 @@ pub fn item_from_xml_text(
         }
         let mut item = template.clone();
         item.body = crate::model::ItemBody::Storm(Storm::from_root(&root));
-        return Ok(ItemTextParse { item, warnings });
+        return Ok(ItemsTextParse {
+            items: vec![item],
+            warnings,
+        });
     }
-    if root.tag != template.entry.xml_obj_name {
-        return Err(ItemTextError(
-            crate::xml::XmlParseError::at_root(
-                text,
-                format!(
-                    "expected root element <{}>, found <{}>",
-                    template.entry.xml_obj_name, root.tag
-                ),
-            )
-            .to_string(),
-        ));
+    let entry = template.entry;
+    let rows: Vec<XmlNode> = match crate::xml::parse_str_detailed(text) {
+        Ok(root) => {
+            if let Some(warning) = crate::xml::root_text_warning(&root) {
+                warnings.push(warning);
+            }
+            if root.tag == entry.xml_obj_name {
+                vec![root]
+            } else if root.tag == entry.parent_name {
+                root.children
+            } else if root.tag.eq_ignore_ascii_case("database") {
+                let groups: Vec<&XmlNode> = root
+                    .children
+                    .iter()
+                    .filter(|c| c.tag == entry.parent_name)
+                    .collect();
+                if groups.is_empty() {
+                    return Err(ItemTextError(format!(
+                        "no <{}> group in the <database> document: expected <{}> rows",
+                        entry.parent_name, entry.xml_obj_name
+                    )));
+                }
+                groups.iter().flat_map(|g| g.children.clone()).collect()
+            } else {
+                return Err(ItemTextError(
+                    crate::xml::XmlParseError::at_root(
+                        text,
+                        format!(
+                            "expected <{}> row(s), a <{}> group, or <database>, found <{}>",
+                            entry.xml_obj_name, entry.parent_name, root.tag
+                        ),
+                    )
+                    .to_string(),
+                ));
+            }
+        }
+        // Not one document: a sibling-row fragment, or a
+        // genuine typo — parse_fragment tells them apart.
+        Err(single) => crate::xml::parse_fragment(text).map_err(|fragment| {
+            ItemTextError(format!(
+                "not a <{}> row, <{}> group, or sibling-row fragment: {fragment} (as one document: {single})",
+                entry.xml_obj_name, entry.parent_name
+            ))
+        })?,
+    };
+    if rows.is_empty() {
+        return Err(ItemTextError(format!(
+            "no <{}> rows in the manual text",
+            entry.xml_obj_name
+        )));
     }
-    for key in template.entry.id_keys() {
-        match root.attr(key) {
+    let mut items = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        items.push(row_from_element(text, row, i + 1, template)?);
+    }
+    Ok(ItemsTextParse { items, warnings })
+}
+
+/// One validated row element -> item (tag + id checked,
+/// id recomputed from the typed attributes so item.id
+/// and the XML id cannot desync).
+fn row_from_element(
+    text: &str,
+    row: &XmlNode,
+    position: usize,
+    template: &ModItem,
+) -> std::result::Result<ModItem, ItemTextError> {
+    let entry = template.entry;
+    if row.tag != entry.xml_obj_name {
+        return Err(ItemTextError(format!(
+            "row {position}: expected <{}>, found <{}>",
+            entry.xml_obj_name, row.tag
+        )));
+    }
+    for key in entry.id_keys() {
+        match row.attr(key) {
             None => {
                 return Err(ItemTextError(
                     crate::xml::XmlParseError::at_root(
                         text,
-                        format!("missing id attribute `{key}` on <{}>", root.tag),
+                        format!(
+                            "row {position}: missing id attribute `{key}` on <{}>",
+                            row.tag
+                        ),
                     )
                     .to_string(),
                 ));
@@ -146,7 +254,7 @@ pub fn item_from_xml_text(
                 return Err(ItemTextError(
                     crate::xml::XmlParseError::at_root(
                         text,
-                        format!("id attribute `{key}` must not be empty"),
+                        format!("row {position}: id attribute `{key}` must not be empty"),
                     )
                     .to_string(),
                 ));
@@ -157,16 +265,12 @@ pub fn item_from_xml_text(
     // Trim layout whitespace from text nodes like the
     // streaming load does, or every indented child would
     // read as changed (same_content) after a mode switch.
-    let root = crate::xml::clean_node(&root);
+    let row = crate::xml::clean_node(row);
     // preserve_children: unknown children of a flat row are
     // data the user just typed — carry them like the mod
     // load does, never drop them at the mode switch.
-    let mut item = item_from_element(&root, template.entry, &template.path, true);
-    // Id from the typed attributes (trimmed/re-typed like
-    // every other value), so item.id and the XML id cannot
-    // desync on whitespace or numeric spelling.
-    item.id = template
-        .entry
+    let mut item = item_from_element(&row, entry, &template.path, true);
+    item.id = entry
         .id_keys()
         .map(|key| {
             item.find_attr_exact(key)
@@ -174,7 +278,7 @@ pub fn item_from_xml_text(
         })
         .collect::<Vec<_>>()
         .join("+");
-    Ok(ItemTextParse { item, warnings })
+    Ok(item)
 }
 
 /// Child names with `[i]` suffixes on duplicate sibling tags.
