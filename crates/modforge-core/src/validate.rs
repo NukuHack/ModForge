@@ -295,6 +295,13 @@ pub enum FindingKind {
     DummyEmptyIdRow,
     /// Table XML that does not parse as one XML document.
     MalformedTableXml,
+    /// Row tag(s) belonging to another table class inside
+    /// this table XML (`<perk>` rows inside `<buffs>` in
+    /// `buff__<mod>.xml`): the game database loader rejects
+    /// the whole table ("Database system error — File
+    /// already exists", seen 2026-12-25 after manual pak
+    /// surgery merged two paks by hand).
+    ForeignTableRow,
     /// No `mod.manifest` in the mod folder.
     MissingManifest,
     /// `mod.manifest` unreadable, unparseable, or blank modid.
@@ -374,6 +381,7 @@ impl FindingKind {
         match self {
             Self::EmptyVanillaTbl
             | Self::MalformedTableXml
+            | Self::ForeignTableRow
             | Self::MissingManifest
             | Self::MalformedManifest
             | Self::UnreadablePak => Severity::Error,
@@ -413,6 +421,11 @@ impl FindingKind {
                 "dummy row(s) with empty id; whether they alone break loading is untested, clean them up"
             }
             Self::MalformedTableXml => "table XML does not parse as one XML document",
+            Self::ForeignTableRow => {
+                "row tag(s) from another table class inside this table XML; \
+                 the game database loader rejects the table — move those rows \
+                 to their own table file"
+            }
             Self::MissingManifest => "no mod.manifest; the game will not load this mod",
             Self::MalformedManifest => "mod.manifest does not parse or has a blank modid",
             Self::InvalidModId => {
@@ -959,6 +972,53 @@ fn dummy_empty_id_rows(root: &XmlNode) -> usize {
     root.children.iter().map(walk).sum()
 }
 
+/// Row tags belonging to another table class: a registered
+/// row (`<perk>`) sitting in a group that is some other
+/// class's parent (`<buffs>`), or in a file whose stem is
+/// some other class's table (`buff__<mod>.xml`). Legitimately
+/// mixed tables pass: every item class shares `ItemClasses`
+/// / `item`, cutscenes and tutorials likewise, and unknown
+/// (generic) row tags are not judged. Aggregated per
+/// (group, tag) so a hand-merged pak reports once per kind.
+fn foreign_table_rows(path: &str, root: &XmlNode) -> Vec<String> {
+    let stem = path
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .trim_end_matches(".xml")
+        .trim_end_matches(".XML")
+        .split("__")
+        .next()
+        .unwrap_or_default();
+    let stem_known = crate::model::ItemEntry::all()
+        .iter()
+        .any(|e| e.file_name.eq_ignore_ascii_case(stem));
+    let mut counts: BTreeMap<(String, &'static str, &'static str), usize> = BTreeMap::new();
+    for group in &root.children {
+        let group_known = crate::model::ItemEntry::all()
+            .iter()
+            .any(|e| e.parent_name == group.tag);
+        for row in &group.children {
+            let Some(entry) = crate::model::ItemEntry::by_xml_obj_name(&row.tag) else {
+                continue;
+            };
+            let wrong_group = group_known && entry.parent_name != group.tag;
+            let wrong_file = stem_known && !entry.file_name.eq_ignore_ascii_case(stem);
+            if wrong_group || wrong_file {
+                *counts
+                    .entry((group.tag.clone(), entry.xml_obj_name, entry.file_name))
+                    .or_default() += 1;
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .map(|((group, tag, file), n)| {
+            format!("{n} <{tag}> row(s) in <{group}> (belongs in {file} table)")
+        })
+        .collect()
+}
+
 fn check_table_xml(
     collector: &mut Collector,
     report: &mut ValidationReport,
@@ -971,6 +1031,14 @@ fn check_table_xml(
     match crate::xml::parse(bytes) {
         None => collector.push(FindingKind::MalformedTableXml, path, origin, String::new()),
         Some(root) => {
+            for detail in foreign_table_rows(&path, &root) {
+                collector.push(
+                    FindingKind::ForeignTableRow,
+                    path.clone(),
+                    origin.clone(),
+                    detail,
+                );
+            }
             let dummies = dummy_empty_id_rows(&root);
             if dummies > 0 {
                 collector.push(

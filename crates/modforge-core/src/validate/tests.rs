@@ -875,6 +875,7 @@ fn const_enum_names_are_byte_identical() {
             "vanilla-table-override",
             "dummy-empty-id-row",
             "malformed-table-xml",
+            "foreign-table-row",
             "missing-manifest",
             "malformed-manifest",
             "invalid-mod-id",
@@ -1213,4 +1214,68 @@ fn storm_suffix_must_match_modid() {
         mismatches.iter().all(|f| f.severity() == Severity::Warning),
         "{mismatches:?}"
     );
+}
+
+#[test]
+fn foreign_table_rows_are_an_error() {
+    // Hand-merged pak shape (2026-12-25): perk rows appended
+    // inside <buffs> in buff__<mod>.xml; the game database
+    // loader rejects the table.
+    let dir = temp("validate-foreign-rows").join("all_perks");
+    manifest(&dir, "all_perks");
+    let pak = dir.join("Data/all_perks.pak");
+    std::fs::create_dir_all(pak.parent().unwrap()).unwrap();
+    write_pak(
+        &pak,
+        &[
+            (
+                "Libs/Tables/rpg/buff__all_perks.xml".into(),
+                b"<database><buffs version=\"1\">\
+                  <buff buff_id=\"b1\"/><perk perk_id=\"p1\"/><perk perk_id=\"p2\"/>\
+                  </buffs></database>"
+                    .to_vec(),
+            ),
+            (
+                "Libs/Tables/rpg/perk__all_perks.xml".into(),
+                b"<database><perks version=\"1\"><perk perk_id=\"p3\"/></perks></database>"
+                    .to_vec(),
+            ),
+            // Legitimately mixed table: item classes share
+            // ItemClasses/item. Generic unknown rows unjudged.
+            (
+                "Libs/Tables/item__all_perks.xml".into(),
+                b"<database><ItemClasses version=\"8\">\
+                  <MeleeWeapon Id=\"w1\"/><Armor Id=\"a1\"/><custom_row id=\"c1\"/>\
+                  </ItemClasses></database>"
+                    .to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    // Loose: right group, wrong file.
+    write(
+        &dir.join("Data/Libs/Tables/rpg/buff__loose.xml"),
+        b"<database><perks version=\"1\"><perk perk_id=\"p4\"/></perks></database>",
+    );
+    let report = validate_mod_folder(&dir).unwrap();
+    let foreign: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::ForeignTableRow)
+        .collect();
+    assert_eq!(foreign.len(), 2, "{:?}", report.findings);
+    assert!(foreign.iter().all(|f| f.kind.severity() == Severity::Error));
+    assert!(
+        foreign
+            .iter()
+            .any(|f| f.detail.contains("2 <perk> row(s) in <buffs>")),
+        "{foreign:?}"
+    );
+    assert!(
+        foreign
+            .iter()
+            .any(|f| f.detail.contains("1 <perk> row(s) in <perks>")),
+        "{foreign:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
