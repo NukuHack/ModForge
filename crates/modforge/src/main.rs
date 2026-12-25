@@ -45,7 +45,7 @@ mod tex_cli;
 use cli_cmds::{
     conflicts_cli, delete_export_preset_cli, export_cli, export_plan_cli, export_preset_cli,
     fix_ptf_cli, list_export_presets_cli, list_mods_cli, log_cli_error, print_scan_help,
-    save_export_preset_cli, scan_paks, set_setting, show_settings, validate_cli,
+    repack_cli, save_export_preset_cli, scan_paks, set_setting, show_settings, validate_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -112,7 +112,14 @@ fn main() -> std::process::ExitCode {
             std::path::Path::new(archive),
             std::path::Path::new(staging),
         ) {
-            Ok(()) => std::process::ExitCode::SUCCESS,
+            Ok(warnings) => {
+                // Parent collects these (re-pack report);
+                // one line each, names debug-escaped upstream.
+                for warning in warnings {
+                    eprintln!("warning: {warning}");
+                }
+                std::process::ExitCode::SUCCESS
+            }
             Err(e) => {
                 eprintln!("{e}");
                 std::process::ExitCode::FAILURE
@@ -186,6 +193,7 @@ fn main() -> std::process::ExitCode {
         Ok(Command::ListMods { json }) => return list_mods_cli(json),
         Ok(Command::Conflicts { json }) => return conflicts_cli(json),
         Ok(Command::Validate { folder, json }) => return validate_cli(&folder, json),
+        Ok(Command::Repack { input, choice }) => return repack_cli(&input, choice),
         Ok(Command::Set { key, value }) => return set_setting(&key, &value),
         Ok(Command::Settings) => return show_settings(),
         Ok(Command::Help) => {
@@ -211,6 +219,15 @@ fn main() -> std::process::ExitCode {
                                (0-byte vanilla .tbl crash risk, whole-table\n                               \
                                overrides), table XML well-formedness; exit 1\n                               \
                                on errors, 0 when clean or warnings only\n                               \
+                 ModForge --repack <archive> [--backup|--replace|--suffixed]\n                               \
+                               rewrite a .pak/.zip/.7z/.rar/.tar/.tar.gz archive\n                               \
+                               as a .pak beside it with ModForge compression\n                               \
+                               (deflate 9, streaming media stored); when the\n                               \
+                               output .pak already exists -- always for a .pak\n                               \
+                               input -- one choice flag is required: --backup\n                               \
+                               renames it to <name>.pak.bak first, --replace\n                               \
+                               overwrites it, --suffixed writes\n                               \
+                               <stem>_repacked.pak instead\n  \
                  ModForge --set KEY=VALUE     update one setting (see --settings)\n  \
                  ModForge --settings          show current settings and keys\n  \
                  ModForge --version           print version",

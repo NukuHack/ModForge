@@ -768,7 +768,7 @@
 	<Row>
 		<Cell>ui_archive_description</Cell>
 		<Cell/>
-		<Cell>Упакуйте папку в архив .pak / .zip или распакуйте существующий архив в папку.</Cell>
+		<Cell>Упакуйте папку в архив .pak / .zip, распакуйте существующий архив в папку или переупакуйте архив как .pak.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_mode_decompress</Cell>
@@ -799,6 +799,56 @@
 		<Cell>ui_archive_output_hint_compress</Cell>
 		<Cell/>
 		<Cell>Выберите, куда сохранить выходной файл .pak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_repack</Cell>
+		<Cell/>
+		<Cell>Переупаковать</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_repack</Cell>
+		<Cell/>
+		<Cell>Выберите архив (.pak / .zip / .7z / .rar / .tar / .tar.gz), чтобы переупаковать его как .pak со сжатием ModForge. Внутренние пути и содержимое сохраняются.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_repack</Cell>
+		<Cell/>
+		<Cell>Вывод: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_will_ask</Cell>
+		<Cell/>
+		<Cell>Этот вывод уже существует (для входа .pak это сам вход) — вас спросят, что с ним сделать.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_title</Cell>
+		<Cell/>
+		<Cell>Переупаковать архив</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_body</Cell>
+		<Cell/>
+		<Cell>{0} уже существует. Что с ним сделать?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_backup</Cell>
+		<Cell/>
+		<Cell>Переименовать в {0} и записать новый .pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_replace</Cell>
+		<Cell/>
+		<Cell>Заменить на месте</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_suffixed</Cell>
+		<Cell/>
+		<Cell>Вместо этого записать {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_done</Cell>
+		<Cell/>
+		<Cell>Переупаковано записей: {0}: {1} → {2}.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_not_archive</Cell>

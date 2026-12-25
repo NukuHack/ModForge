@@ -768,7 +768,7 @@
 	<Row>
 		<Cell>ui_archive_description</Cell>
 		<Cell/>
-		<Cell>Packen Sie einen Ordner in ein .pak- / .zip-Archiv oder entpacken Sie ein vorhandenes Archiv in einen Ordner.</Cell>
+		<Cell>Packen Sie einen Ordner in ein .pak- / .zip-Archiv, entpacken Sie ein vorhandenes Archiv in einen Ordner oder packen Sie ein Archiv als .pak neu.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_mode_decompress</Cell>
@@ -799,6 +799,56 @@
 		<Cell>ui_archive_output_hint_compress</Cell>
 		<Cell/>
 		<Cell>Wählen Sie den Speicherort für die Ausgabe-.pak-Datei.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_repack</Cell>
+		<Cell/>
+		<Cell>Neu packen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_repack</Cell>
+		<Cell/>
+		<Cell>Wählen Sie ein Archiv (.pak / .zip / .7z / .rar / .tar / .tar.gz), das mit ModForge-Komprimierung als .pak neu gepackt wird. Innere Pfade und Inhalte bleiben erhalten.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_repack</Cell>
+		<Cell/>
+		<Cell>Ausgabe: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_will_ask</Cell>
+		<Cell/>
+		<Cell>Diese Ausgabe existiert bereits (bei einer .pak-Eingabe ist es die Eingabe selbst) — Sie werden gefragt, was damit geschehen soll.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_title</Cell>
+		<Cell/>
+		<Cell>Archiv neu packen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_body</Cell>
+		<Cell/>
+		<Cell>{0} existiert bereits. Was soll damit geschehen?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_backup</Cell>
+		<Cell/>
+		<Cell>In {0} umbenennen und die neue .pak schreiben</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_replace</Cell>
+		<Cell/>
+		<Cell>An Ort und Stelle ersetzen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_suffixed</Cell>
+		<Cell/>
+		<Cell>Stattdessen {0} schreiben</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_done</Cell>
+		<Cell/>
+		<Cell>{0} Einträge neu gepackt: {1} → {2}.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_not_archive</Cell>

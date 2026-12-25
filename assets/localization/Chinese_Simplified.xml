@@ -768,7 +768,7 @@
 	<Row>
 		<Cell>ui_archive_description</Cell>
 		<Cell/>
-		<Cell>将文件夹打包为 .pak / .zip 压缩包，或将现有压缩包解压到文件夹。</Cell>
+		<Cell>将文件夹打包为 .pak / .zip 归档、将现有归档解包到文件夹，或将归档重新打包为 .pak。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_mode_decompress</Cell>
@@ -799,6 +799,56 @@
 		<Cell>ui_archive_output_hint_compress</Cell>
 		<Cell/>
 		<Cell>选择输出 .pak 文件的保存位置。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_repack</Cell>
+		<Cell/>
+		<Cell>重新打包</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_repack</Cell>
+		<Cell/>
+		<Cell>选择要使用 ModForge 压缩重新打包为 .pak 的归档 (.pak / .zip / .7z / .rar / .tar / .tar.gz)。内部路径和内容将保留。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_repack</Cell>
+		<Cell/>
+		<Cell>输出：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_will_ask</Cell>
+		<Cell/>
+		<Cell>该输出已存在（对于 .pak 输入，它就是输入本身）——系统会询问如何处理。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_title</Cell>
+		<Cell/>
+		<Cell>重新打包归档</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_body</Cell>
+		<Cell/>
+		<Cell>{0} 已存在。应如何处理？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_backup</Cell>
+		<Cell/>
+		<Cell>将其重命名为 {0} 并写入新的 .pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_replace</Cell>
+		<Cell/>
+		<Cell>就地替换</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_suffixed</Cell>
+		<Cell/>
+		<Cell>改为写入 {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_done</Cell>
+		<Cell/>
+		<Cell>已重新打包 {0} 个条目：{1} → {2}。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_not_archive</Cell>

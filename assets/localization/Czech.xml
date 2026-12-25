@@ -768,7 +768,7 @@
 	<Row>
 		<Cell>ui_archive_description</Cell>
 		<Cell/>
-		<Cell>Zabalte složku do archivu .pak / .zip nebo rozbalte existující archiv do složky.</Cell>
+		<Cell>Zabalte složku do archivu .pak / .zip, rozbalte existující archiv do složky nebo přebalte archiv jako .pak.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_mode_decompress</Cell>
@@ -799,6 +799,56 @@
 		<Cell>ui_archive_output_hint_compress</Cell>
 		<Cell/>
 		<Cell>Vyberte, kam uložit výstupní soubor .pak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_repack</Cell>
+		<Cell/>
+		<Cell>Přebalit</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_repack</Cell>
+		<Cell/>
+		<Cell>Vyberte archiv (.pak / .zip / .7z / .rar / .tar / .tar.gz), který se přebalí jako .pak s kompresí ModForge. Vnitřní cesty a obsah zůstanou zachovány.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_repack</Cell>
+		<Cell/>
+		<Cell>Výstup: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_will_ask</Cell>
+		<Cell/>
+		<Cell>Tento výstup už existuje (u vstupu .pak je to samotný vstup) — budete dotázáni, co s ním.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_title</Cell>
+		<Cell/>
+		<Cell>Přebalit archiv</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_body</Cell>
+		<Cell/>
+		<Cell>{0} už existuje. Co se s ním má stát?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_backup</Cell>
+		<Cell/>
+		<Cell>Přejmenovat na {0} a zapsat nový .pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_replace</Cell>
+		<Cell/>
+		<Cell>Nahradit na místě</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_suffixed</Cell>
+		<Cell/>
+		<Cell>Místo toho zapsat {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_done</Cell>
+		<Cell/>
+		<Cell>Přebaleno {0} položek: {1} → {2}.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_not_archive</Cell>

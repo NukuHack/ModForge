@@ -5,7 +5,7 @@
 
 use crate::error::{Error, Result};
 use crate::util::{fnv1a, fnv1a_update};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 #[must_use]
@@ -599,14 +599,75 @@ pub fn ensure_parent(path: &Path) -> Result<()> {
     }
 }
 
-/// Entries in canonical write order: normalized (`/`
-/// separators, known KCD2 directory segments in vanilla
-/// casing) names, sorted. Shared by the writer and read-back
-/// verification so both agree on what a correct pak contains.
-fn canonical_entries(entries: &[(String, Vec<u8>)]) -> Vec<(String, &[u8])> {
-    let mut sorted: Vec<(String, &[u8])> = entries
+/// One entry's bytes for the pak writer: in RAM (the usual
+/// staged-entries path) or a file streamed from disk
+/// (re-pack: a multi-GB archive must not be held in RAM to
+/// rewrite it).
+enum PakWriteData<'a> {
+    Bytes(&'a [u8]),
+    File(&'a Path),
+}
+
+impl PakWriteData<'_> {
+    fn len(&self) -> Result<u64> {
+        match self {
+            PakWriteData::Bytes(data) => Ok(data.len() as u64),
+            PakWriteData::File(path) => Ok(std::fs::metadata(path)?.len()),
+        }
+    }
+
+    fn write_to(&self, writer: &mut impl std::io::Write) -> Result<()> {
+        match self {
+            PakWriteData::Bytes(data) => Ok(writer.write_all(data)?),
+            PakWriteData::File(path) => {
+                let mut file = std::fs::File::open(path)?;
+                std::io::copy(&mut file, writer)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// FNV-1a of the contents, streamed for files.
+    fn hash(&self) -> Result<u64> {
+        match self {
+            PakWriteData::Bytes(data) => Ok(fnv1a(data)),
+            PakWriteData::File(path) => {
+                let mut file = std::fs::File::open(path)?;
+                let mut hash = fnv1a(&[]);
+                let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+                loop {
+                    let read = file.read(&mut buf)?;
+                    if read == 0 {
+                        break;
+                    }
+                    hash = fnv1a_update(hash, &buf[..read]);
+                }
+                Ok(hash)
+            }
+        }
+    }
+}
+
+/// Entries in write order: names normalized (`/` separators;
+/// known KCD2 directory segments in vanilla casing unless
+/// `verbatim` — re-pack preserves the source archive's inner
+/// paths exactly, casing included), sorted. Shared by the
+/// writer and read-back verification so both agree on what a
+/// correct pak contains.
+fn write_order<'a>(
+    entries: &'a [(String, PakWriteData<'a>)],
+    verbatim: bool,
+) -> Vec<(String, &'a PakWriteData<'a>)> {
+    let mut sorted: Vec<(String, &PakWriteData<'_>)> = entries
         .iter()
-        .map(|(name, data)| (crate::paths::canonical_inner_path(name), data.as_slice()))
+        .map(|(name, data)| {
+            let name = if verbatim {
+                normalized(name).into_owned()
+            } else {
+                crate::paths::canonical_inner_path(name)
+            };
+            (name, data)
+        })
         .collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     sorted
@@ -619,7 +680,19 @@ fn canonical_entries(entries: &[(String, Vec<u8>)]) -> Vec<(String, &[u8])> {
 /// before it replaces the previous pak or reaches the game.
 /// Decompression also validates each entry's CRC.
 pub fn verify_pak(path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
-    let expected = canonical_entries(entries);
+    let staged: Vec<(String, PakWriteData<'_>)> = entries
+        .iter()
+        .map(|(name, data)| (name.clone(), PakWriteData::Bytes(data)))
+        .collect();
+    verify_pak_inner(path, &staged, false)
+}
+
+fn verify_pak_inner(
+    path: &Path,
+    entries: &[(String, PakWriteData<'_>)],
+    verbatim: bool,
+) -> Result<()> {
+    let expected = write_order(entries, verbatim);
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)
         .map_err(|e| Error::msg(format!("pak verification failed: cannot reopen: {e}")))?;
     if zip.len() != expected.len() {
@@ -642,11 +715,11 @@ pub fn verify_pak(path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
                 "pak verification failed: entry {i} is {raw_name}, expected {name}"
             )));
         }
-        if entry.size() != data.len() as u64 {
+        let staged_len = data.len()?;
+        if entry.size() != staged_len {
             return Err(Error::msg(format!(
-                "pak verification failed: {name} is {} bytes, staged {}",
-                entry.size(),
-                data.len()
+                "pak verification failed: {name} is {} bytes, staged {staged_len}",
+                entry.size()
             )));
         }
         let mut hash = fnv1a(&[]);
@@ -659,7 +732,7 @@ pub fn verify_pak(path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
             }
             hash = fnv1a_update(hash, &buf[..read]);
         }
-        if hash != fnv1a(data) {
+        if hash != data.hash()? {
             return Err(Error::msg(format!(
                 "pak verification failed: {name} content hash mismatch"
             )));
@@ -669,6 +742,34 @@ pub fn verify_pak(path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
 }
 
 pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
+    let staged: Vec<(String, PakWriteData<'_>)> = entries
+        .iter()
+        .map(|(name, data)| (name.clone(), PakWriteData::Bytes(data)))
+        .collect();
+    write_pak_inner(dest, &staged, false)
+}
+
+/// Write a pak from files on disk, entry names verbatim
+/// (only `\\` -> `/`; no canonical-casing rewrite), streamed
+/// so a large archive is never held in RAM. Same compression
+/// guidelines as [`write_pak`] (deflate level 9, streaming
+/// media stored, ZIP-epoch timestamps, sorted entries) and
+/// the same atomic temp + read-back verification. This is
+/// the re-pack writer: the output carries exactly the source
+/// archive's inner paths and contents.
+pub fn write_pak_verbatim_files(dest: &Path, entries: &[(String, PathBuf)]) -> Result<()> {
+    let staged: Vec<(String, PakWriteData<'_>)> = entries
+        .iter()
+        .map(|(name, path)| (name.clone(), PakWriteData::File(path)))
+        .collect();
+    write_pak_inner(dest, &staged, true)
+}
+
+fn write_pak_inner(
+    dest: &Path,
+    entries: &[(String, PakWriteData<'_>)],
+    verbatim: bool,
+) -> Result<()> {
     // validate + dedupe (case-insensitive: the game FS is too)
     let mut seen = std::collections::BTreeSet::new();
     for (name, _) in entries {
@@ -688,11 +789,10 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     // pak (stored entries equal it, deflated are smaller), plus
     // per-entry zip overhead. Fail before writing the temp file,
     // not halfway through it.
-    let needed = entries
-        .iter()
-        .map(|(_, data)| data.len() as u64)
-        .sum::<u64>()
-        .saturating_add((entries.len() as u64).saturating_mul(256));
+    let mut needed = (entries.len() as u64).saturating_mul(256);
+    for (_, data) in entries {
+        needed = needed.saturating_add(data.len()?);
+    }
     crate::util::ensure_disk_space(dest.parent().unwrap_or(dest), needed, "writing this pak")?;
     // Atomic: a failed pack must not destroy the previous pak.
     // Unique temp name, never a fixed path a planted symlink
@@ -703,16 +803,16 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     let result = (|| -> Result<()> {
         let file = std::fs::File::create(&tmp)?;
         let mut zip = zip::ZipWriter::new(file);
-        for (name, data) in canonical_entries(entries) {
+        for (name, data) in write_order(entries, verbatim) {
             zip.start_file(&name, zip_options_for(&name))?;
-            zip.write_all(data)?;
+            data.write_to(&mut zip)?;
         }
         let file = zip.finish()?;
         file.sync_all()?;
         // Read back and verify before the atomic replace: a
         // truncated/corrupt pak must never become the final file
         // (the previous pak stays untouched on failure).
-        verify_pak(&tmp, entries)?;
+        verify_pak_inner(&tmp, entries, verbatim)?;
         crate::props::replace_file(&tmp, dest)
     })();
     result.inspect_err(|_| {

@@ -67,6 +67,10 @@ pub enum Command {
         folder: PathBuf,
         json: bool,
     },
+    Repack {
+        input: PathBuf,
+        choice: Option<crate::archive::RepackChoice>,
+    },
 }
 
 #[derive(Debug)]
@@ -252,6 +256,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
             json_flag(&args[1..], "--conflicts").map(|json| Command::Conflicts { json })
         }
         Some("--fix-ptf") => parse_fix_ptf(&args[1..]),
+        Some("--repack") => parse_repack(&args[1..]),
         Some("--validate") => crate::validate::parse_validate_args(&args[1..])
             .map(|(folder, json)| Command::Validate { folder, json })
             .ok_or_else(|| "usage: ModForge --validate <mod-folder> [--json]".to_owned()),
@@ -366,6 +371,39 @@ fn parse_fix_ptf(args: &[String]) -> Result<Command, String> {
             json: flags[1],
         }),
         _ => Err(usage.into()),
+    }
+}
+
+/// `--repack <archive> [--backup|--replace|--suffixed]`:
+/// the choice flags are the headless spelling of the GUI's
+/// output-exists popup — required exactly when the output
+/// `.pak` already exists (always, for a `.pak` input),
+/// never implied. At most one may be given.
+fn parse_repack(args: &[String]) -> Result<Command, String> {
+    let usage = "usage: ModForge --repack <archive> [--backup|--replace|--suffixed]";
+    let (positional, flags) = parse_flags(
+        args,
+        "--repack",
+        usage,
+        &["--backup", "--replace", "--suffixed"],
+    )?;
+    let choice = match flags.as_slice() {
+        [false, false, false] => None,
+        [true, false, false] => Some(crate::archive::RepackChoice::BackupExisting),
+        [false, true, false] => Some(crate::archive::RepackChoice::ReplaceExisting),
+        [false, false, true] => Some(crate::archive::RepackChoice::Suffixed),
+        _ => {
+            return Err(format!(
+                "error: --backup/--replace/--suffixed are mutually exclusive\n{usage}"
+            ));
+        }
+    };
+    match positional.as_slice() {
+        [input] => Ok(Command::Repack {
+            input: PathBuf::from(input),
+            choice,
+        }),
+        _ => Err(usage.to_owned()),
     }
 }
 

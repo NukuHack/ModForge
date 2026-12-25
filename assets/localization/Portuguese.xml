@@ -768,7 +768,7 @@
 	<Row>
 		<Cell>ui_archive_description</Cell>
 		<Cell/>
-		<Cell>Empacote uma pasta num arquivo .pak / .zip ou desempacote um arquivo existente para uma pasta.</Cell>
+		<Cell>Empacote uma pasta num arquivo .pak / .zip, descompacte um arquivo existente para uma pasta ou reempacote um arquivo como .pak.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_mode_decompress</Cell>
@@ -799,6 +799,56 @@
 		<Cell>ui_archive_output_hint_compress</Cell>
 		<Cell/>
 		<Cell>Selecione onde guardar o ficheiro .pak de saída.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_repack</Cell>
+		<Cell/>
+		<Cell>Reempacotar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_repack</Cell>
+		<Cell/>
+		<Cell>Selecione um arquivo (.pak / .zip / .7z / .rar / .tar / .tar.gz) para reempacotar como .pak com a compressão do ModForge. Os caminhos internos e o conteúdo são preservados.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_repack</Cell>
+		<Cell/>
+		<Cell>Saída: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_will_ask</Cell>
+		<Cell/>
+		<Cell>Essa saída já existe (com uma entrada .pak é a própria entrada) — será perguntado o que fazer com ela.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_title</Cell>
+		<Cell/>
+		<Cell>Reempacotar arquivo</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_body</Cell>
+		<Cell/>
+		<Cell>{0} já existe. O que deve acontecer com ele?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_backup</Cell>
+		<Cell/>
+		<Cell>Renomeá-lo para {0} e escrever o novo .pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_replace</Cell>
+		<Cell/>
+		<Cell>Substituí-lo no local</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_suffixed</Cell>
+		<Cell/>
+		<Cell>Escrever {0} em vez disso</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_done</Cell>
+		<Cell/>
+		<Cell>{0} entradas reempacotadas: {1} → {2}.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_not_archive</Cell>

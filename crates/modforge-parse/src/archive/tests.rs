@@ -818,3 +818,288 @@ fn stale_install_dirs_cleaned_backups_kept() {
     assert!(!mode_is_nonregular(0), "unknown stays regular");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `(inner path, contents)` of a written pak, in pak order.
+fn pak_contents(path: &Path) -> Vec<(String, Vec<u8>)> {
+    crate::pak::read_entries(path)
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.name, e.data))
+        .collect()
+}
+
+fn no_repack_leftovers(dir: &Path) {
+    assert!(
+        !std::fs::read_dir(dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".modforge-repack")),
+        "staging/temp left behind in {}",
+        dir.display()
+    );
+}
+
+#[test]
+fn repack_zip_to_pak_verbatim_paths_and_stored_ogg() {
+    let dir = temp("repack-zip");
+    let zip = dir.join("mod.zip");
+    // Lowercase libs/tables: canonical pak writing would
+    // rewrite the casing, re-pack must preserve it exactly.
+    make_zip(
+        &zip,
+        &[
+            ("libs/tables/item__x.xml", "<x>1</x>"),
+            ("Sounds/voice.ogg", "OggS-fake-audio"),
+            ("readme.txt", "hi"),
+        ],
+    );
+    let input_before = std::fs::read(&zip).unwrap();
+    let plan = repack_plan(&zip).unwrap();
+    assert!(!plan.input_is_pak && !plan.needs_choice);
+    assert_eq!(plan.output, dir.join("mod.pak"));
+
+    let report = repack_archive(&zip, None, &RarExtractor::InProcess).unwrap();
+    assert_eq!(report.output, dir.join("mod.pak"));
+    assert_eq!(report.backup, None);
+    assert_eq!(report.entries, 3);
+    assert_eq!(report.input_bytes, input_before.len() as u64);
+    assert_eq!(
+        report.output_bytes,
+        std::fs::metadata(&report.output).unwrap().len()
+    );
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(
+        std::fs::read(&zip).unwrap(),
+        input_before,
+        "input untouched"
+    );
+    assert_eq!(
+        pak_contents(&report.output),
+        [
+            ("Sounds/voice.ogg".to_owned(), b"OggS-fake-audio".to_vec()),
+            ("libs/tables/item__x.xml".to_owned(), b"<x>1</x>".to_vec()),
+            ("readme.txt".to_owned(), b"hi".to_vec()),
+        ],
+        "sorted, inner paths and contents byte-identical"
+    );
+    // Compression guidelines: streaming media stored, the
+    // rest deflated.
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&report.output).unwrap()).unwrap();
+    assert_eq!(
+        archive.by_name("Sounds/voice.ogg").unwrap().compression(),
+        zip::CompressionMethod::Stored
+    );
+    assert_eq!(
+        archive
+            .by_name("libs/tables/item__x.xml")
+            .unwrap()
+            .compression(),
+        zip::CompressionMethod::Deflated
+    );
+    no_repack_leftovers(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repack_pak_backup_replace_and_suffixed_flows() {
+    let dir = temp("repack-pak");
+    let pak = dir.join("x.pak");
+    make_zip(&pak, &[("Libs/Tables/a.xml", "<a/>"), ("b.txt", "b")]);
+    let original = std::fs::read(&pak).unwrap();
+
+    let plan = repack_plan(&pak).unwrap();
+    assert!(plan.input_is_pak && plan.needs_choice);
+    assert_eq!(plan.output, pak);
+    assert_eq!(plan.backup, dir.join("x.pak.bak"));
+    assert_eq!(plan.suffixed_output, dir.join("x_repacked.pak"));
+
+    // No choice: refused, original untouched.
+    let err = repack_archive(&pak, None, &RarExtractor::InProcess)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(std::fs::read(&pak).unwrap(), original);
+
+    // Backup: old pak renamed to .pak.bak byte-identically,
+    // new pak in its place with the same contents.
+    let report = repack_archive(
+        &pak,
+        Some(RepackChoice::BackupExisting),
+        &RarExtractor::InProcess,
+    )
+    .unwrap();
+    assert_eq!(report.output, pak);
+    assert_eq!(report.backup, Some(dir.join("x.pak.bak")));
+    assert_eq!(std::fs::read(dir.join("x.pak.bak")).unwrap(), original);
+    assert_eq!(
+        pak_contents(&pak),
+        [
+            ("Libs/Tables/a.xml".to_owned(), b"<a/>".to_vec()),
+            ("b.txt".to_owned(), b"b".to_vec()),
+        ]
+    );
+    let repacked = std::fs::read(&pak).unwrap();
+
+    // Backup again would overwrite the .bak: refused.
+    let err = repack_archive(
+        &pak,
+        Some(RepackChoice::BackupExisting),
+        &RarExtractor::InProcess,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(std::fs::read(&pak).unwrap(), repacked);
+    assert_eq!(std::fs::read(dir.join("x.pak.bak")).unwrap(), original);
+
+    // Replace in place: .bak untouched.
+    let report = repack_archive(
+        &pak,
+        Some(RepackChoice::ReplaceExisting),
+        &RarExtractor::InProcess,
+    )
+    .unwrap();
+    assert_eq!(report.backup, None);
+    assert_eq!(std::fs::read(dir.join("x.pak.bak")).unwrap(), original);
+
+    // Suffixed: original left alone, _repacked written;
+    // a second suffixed run refuses to overwrite it.
+    let before = std::fs::read(&pak).unwrap();
+    let report =
+        repack_archive(&pak, Some(RepackChoice::Suffixed), &RarExtractor::InProcess).unwrap();
+    assert_eq!(report.output, dir.join("x_repacked.pak"));
+    assert_eq!(std::fs::read(&pak).unwrap(), before);
+    assert_eq!(pak_contents(&report.output).len(), 2);
+    repack_archive(&pak, Some(RepackChoice::Suffixed), &RarExtractor::InProcess).unwrap_err();
+    no_repack_leftovers(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repack_nonpak_collision_and_suffixed_without_collision() {
+    let dir = temp("repack-collision");
+    let zip = dir.join("a.zip");
+    make_zip(&zip, &[("f.txt", "new")]);
+    std::fs::write(dir.join("a.pak"), b"old-pak").unwrap();
+
+    let plan = repack_plan(&zip).unwrap();
+    assert!(!plan.input_is_pak && plan.needs_choice);
+    repack_archive(&zip, None, &RarExtractor::InProcess).unwrap_err();
+    assert_eq!(std::fs::read(dir.join("a.pak")).unwrap(), b"old-pak");
+
+    // Backup renames the colliding pak, not the input.
+    let report = repack_archive(
+        &zip,
+        Some(RepackChoice::BackupExisting),
+        &RarExtractor::InProcess,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(dir.join("a.pak.bak")).unwrap(), b"old-pak");
+    assert_eq!(
+        pak_contents(&report.output),
+        [("f.txt".to_owned(), b"new".to_vec())]
+    );
+    assert!(zip.exists(), "input zip kept");
+
+    // Suffixed is honored even without a collision.
+    let zip2 = dir.join("b.zip");
+    make_zip(&zip2, &[("g.txt", "g")]);
+    let report = repack_archive(
+        &zip2,
+        Some(RepackChoice::Suffixed),
+        &RarExtractor::InProcess,
+    )
+    .unwrap();
+    assert_eq!(report.output, dir.join("b_repacked.pak"));
+    assert!(!dir.join("b.pak").exists());
+    no_repack_leftovers(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repack_unsafe_unsupported_and_colliding_rejected() {
+    let dir = temp("repack-reject");
+    // Zip-slip: rejected by the archive guard, nothing written.
+    let slip = dir.join("slip.zip");
+    make_zip(&slip, &[("../evil.txt", "x"), ("ok.txt", "y")]);
+    let err = repack_archive(&slip, None, &RarExtractor::InProcess)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("unsafe"), "{err}");
+    assert!(!dir.join("slip.pak").exists());
+    assert!(!dir.join("evil.txt").exists());
+
+    // Case-colliding entries would overwrite each other on
+    // Windows/macOS: rejected, not silently merged.
+    let collide = dir.join("collide.zip");
+    make_zip(&collide, &[("A.txt", "a"), ("a.txt", "b")]);
+    let err = repack_archive(&collide, None, &RarExtractor::InProcess)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("colliding"), "{err}");
+    assert!(!dir.join("collide.pak").exists());
+
+    // Unsupported/corrupt, including a .pak that is not a zip.
+    for name in ["junk.7z", "fake.pak", "notes.txt"] {
+        let path = dir.join(name);
+        std::fs::write(&path, b"not an archive").unwrap();
+        let err = repack_plan(&path).unwrap_err().to_string();
+        assert!(err.contains("Unsupported"), "{name}: {err}");
+    }
+    let err = repack_plan(&dir.join("missing.zip"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not found"), "{err}");
+    no_repack_leftovers(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repack_7z_and_tar_gz_and_symlink_warning() {
+    let dir = temp("repack-formats");
+    let seven = dir.join("mod.7z");
+    make_7z(
+        &seven,
+        &[
+            ("Data/x.xml", "<x/>", None),
+            ("Data/evil", "/etc/passwd", Some((0o120_777 << 16) | 0x8000)),
+        ],
+    );
+    let report = repack_archive(&seven, None, &RarExtractor::InProcess).unwrap();
+    assert_eq!(report.output, dir.join("mod.pak"));
+    assert_eq!(
+        pak_contents(&report.output),
+        [("Data/x.xml".to_owned(), b"<x/>".to_vec())],
+        "symlink entry not carried"
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("skipped") && w.contains("evil")),
+        "skipped symlink reported, not silent: {:?}",
+        report.warnings
+    );
+
+    let targz = dir.join("bundle.tar.gz");
+    {
+        let file = std::fs::File::create(&targz).unwrap();
+        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut tar = tar::Builder::new(gz);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(2);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, "inner/y.txt", &b"yy"[..])
+            .unwrap();
+        tar.into_inner().unwrap().finish().unwrap()
+    };
+    let report = repack_archive(&targz, None, &RarExtractor::InProcess).unwrap();
+    assert_eq!(report.output, dir.join("bundle.pak"));
+    assert_eq!(
+        pak_contents(&report.output),
+        [("inner/y.txt".to_owned(), b"yy".to_vec())]
+    );
+    no_repack_leftovers(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}

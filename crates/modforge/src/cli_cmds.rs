@@ -823,3 +823,39 @@ pub fn set_setting(key: &str, value: &str) -> std::process::ExitCode {
         Err(e) => usage_error(&e.to_string()),
     }
 }
+
+/// `--repack <archive> [--backup|--replace|--suffixed]`:
+/// rewrite any supported archive (`.pak`/`.zip`/`.7z`/`.rar`/
+/// `.tar`/`.tar.gz`) as a `.pak` beside it with ModForge
+/// compression. Without a choice flag it refuses when the
+/// output already exists — the headless spelling of the
+/// GUI's popup, never an implied overwrite.
+pub fn repack_cli(
+    input: &std::path::Path,
+    choice: Option<modforge_core::archive::RepackChoice>,
+) -> std::process::ExitCode {
+    match modforge_core::archive::repack_archive(
+        input,
+        choice,
+        &modforge_core::archive::RarExtractor::InProcess,
+    ) {
+        Ok(report) => {
+            for warning in &report.warnings {
+                eprintln!("warning: {warning}");
+            }
+            println!(
+                "re-packed {} entries: {} ({}) -> {} ({})",
+                report.entries,
+                report.input.display(),
+                modforge_core::util::human_bytes(report.input_bytes),
+                report.output.display(),
+                modforge_core::util::human_bytes(report.output_bytes),
+            );
+            if let Some(backup) = &report.backup {
+                println!("previous output backed up to {}", backup.display());
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}

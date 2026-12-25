@@ -768,7 +768,7 @@
 	<Row>
 		<Cell>ui_archive_description</Cell>
 		<Cell/>
-		<Cell>Csomagolj egy mappát .pak / .zip archívumba, vagy csomagolj ki egy meglévő archívumot egy mappába.</Cell>
+		<Cell>Csomagolj egy mappát .pak / .zip archívumba, csomagolj ki egy meglévő archívumot egy mappába, vagy csomagolj újra egy archívumot .pak fájlként.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_mode_decompress</Cell>
@@ -799,6 +799,56 @@
 		<Cell>ui_archive_output_hint_compress</Cell>
 		<Cell/>
 		<Cell>Válaszd ki, hova mentsük a kimeneti .pak fájlt.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_repack</Cell>
+		<Cell/>
+		<Cell>Újracsomagolás</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_repack</Cell>
+		<Cell/>
+		<Cell>Válassz egy archívumot (.pak / .zip / .7z / .rar / .tar / .tar.gz), amelyet ModForge tömörítéssel .pak fájlként újracsomagolsz. A belső útvonalak és a tartalom megmaradnak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_repack</Cell>
+		<Cell/>
+		<Cell>Kimenet: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_will_ask</Cell>
+		<Cell/>
+		<Cell>Ez a kimenet már létezik (.pak bemenetnél maga a bemenet) — megkérdezzük, mi történjen vele.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_title</Cell>
+		<Cell/>
+		<Cell>Archívum újracsomagolása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_body</Cell>
+		<Cell/>
+		<Cell>{0} már létezik. Mi történjen vele?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_backup</Cell>
+		<Cell/>
+		<Cell>Nevezd át erre: {0}, és írd meg az új .pak fájlt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_replace</Cell>
+		<Cell/>
+		<Cell>Cseréld le helyben</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_suffixed</Cell>
+		<Cell/>
+		<Cell>Írd inkább ezt: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_done</Cell>
+		<Cell/>
+		<Cell>Újracsomagolva {0} bejegyzés: {1} → {2}.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_not_archive</Cell>

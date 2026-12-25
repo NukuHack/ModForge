@@ -1458,6 +1458,7 @@ pub enum ArchiveMode {
     #[default]
     Decompress,
     Compress,
+    Repack,
 }
 
 #[derive(Default, Clone)]
@@ -1466,6 +1467,13 @@ pub struct ArchiveState {
     pub input: String,
     pub output: String,
     pub done_output: Option<PathBuf>,
+    /// Re-pack plan resolved when the input was picked
+    /// (output preview + whether the choice popup is
+    /// needed); recomputed on Go so a stale plan cannot
+    /// overwrite something that appeared since.
+    pub repack_plan: Option<modforge_core::archive::RepackPlan>,
+    /// The output-exists choice popup is open.
+    pub repack_choice_open: bool,
 }
 
 /// Pre-rendered item-detail rows, computed once per selection.
@@ -1686,11 +1694,19 @@ impl App {
             });
             if launch.inner {
                 let config_dir = self.forge().config_dir.clone();
-                let log_path = crate::app::launch_game_steam(&config_dir);
-                self.info(format!(
-                    "Launching KCD2 via Steam — output goes to {}",
-                    log_path.display()
-                ));
+                let launch = crate::app::launch_game_steam(&config_dir);
+                // Only promise the log when output really
+                // lands there: with Steam already running
+                // (Linux) the game inherits that Steam's
+                // original stdout/stderr instead.
+                if launch.output_to_log {
+                    self.info(format!(
+                        "Launching KCD2 via Steam — output goes to {}",
+                        launch.log_path.display()
+                    ));
+                } else {
+                    self.info("Launching KCD2 via Steam".to_owned());
+                }
             }
             if sized_button(ui, btn, self.t("ui_open_game_dir")) {
                 if self.forge().user_config.game_dir.trim().is_empty() {

@@ -768,7 +768,7 @@
 	<Row>
 		<Cell>ui_archive_description</Cell>
 		<Cell/>
-		<Cell>Bir klasörü .pak / .zip arşivine paketleyin veya mevcut bir arşivi bir klasöre çıkarın.</Cell>
+		<Cell>Bir klasörü .pak / .zip arşivine paketleyin, mevcut bir arşivi bir klasöre çıkarın veya bir arşivi .pak olarak yeniden paketleyin.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_mode_decompress</Cell>
@@ -799,6 +799,56 @@
 		<Cell>ui_archive_output_hint_compress</Cell>
 		<Cell/>
 		<Cell>Çıktı .pak dosyasının kaydedileceği yeri seçin.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_repack</Cell>
+		<Cell/>
+		<Cell>Yeniden paketle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_repack</Cell>
+		<Cell/>
+		<Cell>ModForge sıkıştırmasıyla .pak olarak yeniden paketlenecek bir arşiv (.pak / .zip / .7z / .rar / .tar / .tar.gz) seçin. İç yollar ve içerik korunur.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_repack</Cell>
+		<Cell/>
+		<Cell>Çıktı: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_will_ask</Cell>
+		<Cell/>
+		<Cell>Bu çıktı zaten var (.pak girdisinde girdinin kendisidir) — ne yapılacağı size sorulacak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_title</Cell>
+		<Cell/>
+		<Cell>Arşivi yeniden paketle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_body</Cell>
+		<Cell/>
+		<Cell>{0} zaten var. Ona ne olmalı?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_backup</Cell>
+		<Cell/>
+		<Cell>{0} olarak yeniden adlandır ve yeni .pak dosyasını yaz</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_replace</Cell>
+		<Cell/>
+		<Cell>Yerinde değiştir</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_suffixed</Cell>
+		<Cell/>
+		<Cell>Bunun yerine {0} yaz</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_done</Cell>
+		<Cell/>
+		<Cell>{0} giriş yeniden paketlendi: {1} → {2}.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_not_archive</Cell>

@@ -768,7 +768,7 @@
 	<Row>
 		<Cell>ui_archive_description</Cell>
 		<Cell/>
-		<Cell>폴더를 .pak / .zip 아카이브로 묶거나 기존 아카이브를 폴더에 풉니다.</Cell>
+		<Cell>폴더를 .pak / .zip 아카이브로 패키징하거나, 기존 아카이브를 폴더로 풀거나, 아카이브를 .pak으로 다시 패키징합니다.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_mode_decompress</Cell>
@@ -799,6 +799,56 @@
 		<Cell>ui_archive_output_hint_compress</Cell>
 		<Cell/>
 		<Cell>출력 .pak 파일을 저장할 위치를 선택하세요.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_repack</Cell>
+		<Cell/>
+		<Cell>다시 패키징</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_repack</Cell>
+		<Cell/>
+		<Cell>ModForge 압축으로 .pak으로 다시 패키징할 아카이브(.pak / .zip / .7z / .rar / .tar / .tar.gz)를 선택하세요. 내부 경로와 내용이 보존됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_repack</Cell>
+		<Cell/>
+		<Cell>출력: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_will_ask</Cell>
+		<Cell/>
+		<Cell>해당 출력이 이미 존재합니다(.pak 입력인 경우 입력 자체입니다). 어떻게 할지 묻습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_title</Cell>
+		<Cell/>
+		<Cell>아카이브 다시 패키징</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_body</Cell>
+		<Cell/>
+		<Cell>{0}이(가) 이미 존재합니다. 어떻게 할까요?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_backup</Cell>
+		<Cell/>
+		<Cell>{0}(으)로 이름을 바꾸고 새 .pak 쓰기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_replace</Cell>
+		<Cell/>
+		<Cell>제자리에서 교체</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_suffixed</Cell>
+		<Cell/>
+		<Cell>대신 {0} 쓰기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_done</Cell>
+		<Cell/>
+		<Cell>{0}개 항목을 다시 패키징했습니다: {1} → {2}.</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_not_archive</Cell>

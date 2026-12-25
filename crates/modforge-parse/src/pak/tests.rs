@@ -319,3 +319,49 @@ fn verify_pak_catches_mismatch_and_corruption() {
     assert_eq!(std::fs::read(&pak).unwrap(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn write_pak_verbatim_files_preserves_names_and_stores_ogg() {
+    let dir = crate::util::temp_dir("pak-verbatim");
+    let xml = dir.join("item.xml");
+    let ogg = dir.join("voice.ogg");
+    std::fs::write(&xml, "<x/>").unwrap();
+    std::fs::write(&ogg, "OggS").unwrap();
+    let pak = dir.join("out.pak");
+    // Lowercase libs/tables stays lowercase (write_pak would
+    // canonicalize it to Libs/Tables); entries come out sorted.
+    write_pak_verbatim_files(
+        &pak,
+        &[
+            ("libs/tables/item__x.xml".to_owned(), xml),
+            ("Sounds/voice.ogg".to_owned(), ogg),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        entry_names(&pak).unwrap(),
+        ["Sounds/voice.ogg", "libs/tables/item__x.xml"]
+    );
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&pak).unwrap()).unwrap();
+    assert_eq!(
+        archive.by_name("Sounds/voice.ogg").unwrap().compression(),
+        zip::CompressionMethod::Stored
+    );
+    assert_eq!(
+        archive
+            .by_name("libs/tables/item__x.xml")
+            .unwrap()
+            .compression(),
+        zip::CompressionMethod::Deflated
+    );
+    // Unsafe and case-duplicate names are still rejected.
+    let src = dir.join("src.txt");
+    std::fs::write(&src, "s").unwrap();
+    assert!(write_pak_verbatim_files(&pak, &[("../evil.txt".to_owned(), src.clone())]).is_err());
+    assert!(write_pak_verbatim_files(
+        &pak,
+        &[("A.txt".to_owned(), src.clone()), ("a.txt".to_owned(), src),],
+    )
+    .is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

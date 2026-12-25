@@ -768,7 +768,7 @@
 	<Row>
 		<Cell>ui_archive_description</Cell>
 		<Cell/>
-		<Cell>フォルダを .pak / .zip アーカイブにパックするか、既存のアーカイブをフォルダに展開します。</Cell>
+		<Cell>フォルダを .pak / .zip アーカイブにパックするか、既存のアーカイブをフォルダに展開するか、アーカイブを .pak として再パックします。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_mode_decompress</Cell>
@@ -799,6 +799,56 @@
 		<Cell>ui_archive_output_hint_compress</Cell>
 		<Cell/>
 		<Cell>出力 .pak ファイルの保存先を選択してください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_mode_repack</Cell>
+		<Cell/>
+		<Cell>再パック</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_input_hint_repack</Cell>
+		<Cell/>
+		<Cell>ModForge の圧縮で .pak として再パックするアーカイブ (.pak / .zip / .7z / .rar / .tar / .tar.gz) を選択してください。内部パスと内容は保持されます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_output_hint_repack</Cell>
+		<Cell/>
+		<Cell>出力: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_will_ask</Cell>
+		<Cell/>
+		<Cell>その出力は既に存在します (.pak 入力の場合は入力自体です) — どうするか確認されます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_title</Cell>
+		<Cell/>
+		<Cell>アーカイブを再パック</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_choice_body</Cell>
+		<Cell/>
+		<Cell>{0} は既に存在します。どうしますか？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_backup</Cell>
+		<Cell/>
+		<Cell>{0} に名前を変更して新しい .pak を書き込む</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_replace</Cell>
+		<Cell/>
+		<Cell>その場で置き換える</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_suffixed</Cell>
+		<Cell/>
+		<Cell>代わりに {0} を書き込む</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_archive_repack_done</Cell>
+		<Cell/>
+		<Cell>{0} 件のエントリを再パックしました: {1} → {2}。</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_archive_not_archive</Cell>

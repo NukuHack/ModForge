@@ -124,6 +124,28 @@ fn top_level_shapes() {
             ..
         })
     ));
+    assert!(matches!(
+        parse_args(&argv(&["--repack", "mod.zip"])),
+        Ok(Command::Repack { choice: None, .. })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--repack", "--backup", "Data/x.pak"])),
+        Ok(Command::Repack {
+            choice: Some(crate::archive::RepackChoice::BackupExisting),
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--repack", "x.7z", "--suffixed"])),
+        Ok(Command::Repack {
+            choice: Some(crate::archive::RepackChoice::Suffixed),
+            ..
+        })
+    ));
+    parse_args(&argv(&["--repack"])).unwrap_err();
+    parse_args(&argv(&["--repack", "a.zip", "b.zip"])).unwrap_err();
+    parse_args(&argv(&["--repack", "a.pak", "--backup", "--replace"])).unwrap_err();
+    parse_args(&argv(&["--repack", "a.pak", "--force"])).unwrap_err();
     parse_args(&argv(&["--fix-ptf"])).unwrap_err();
     parse_args(&argv(&["--export-preset"])).unwrap_err();
     parse_args(&argv(&["--save-export-preset", "only-name"])).unwrap_err();

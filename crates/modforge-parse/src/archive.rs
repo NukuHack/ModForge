@@ -2,6 +2,8 @@
 //! by magic bytes — zip, tar, tar.gz/gz, 7z, rar — extracted to a staging
 //! folder inside Mods/, guarded against zip-slip and zip bombs, then every
 //! folder containing `mod.manifest` (depth ≤ 3) is placed into Mods/.
+//! The same guarded readers power re-pack (`repack_archive`):
+//! any supported archive rewritten as a `.pak` beside it.
 
 use crate::error::{Error, Result};
 use crate::pak::{copy_tree, delete_tree_quiet, safe_join};
@@ -716,9 +718,11 @@ pub fn safe_name(name: &str) -> String {
 #[must_use]
 pub fn archive_stem(archive: &Path) -> String {
     let name = os_string(archive.file_name());
-    match [".tar.gz", ".tgz", ".tar", ".zip", ".7z", ".rar", ".gz"]
-        .iter()
-        .find(|ext| crate::util::ends_with_ignore_case(&name, ext))
+    match [
+        ".tar.gz", ".tgz", ".tar", ".zip", ".pak", ".7z", ".rar", ".gz",
+    ]
+    .iter()
+    .find(|ext| crate::util::ends_with_ignore_case(&name, ext))
     {
         Some(ext) => name[..name.len() - ext.len()].to_owned(),
         None => name,
@@ -753,23 +757,67 @@ impl ArchiveFormat {
     }
 }
 
+/// Entries an extractor skipped (symlinks, non-regular
+/// files): never materialized, and for re-pack never silent
+/// either — the caller reports them. Capped so a hostile
+/// archive cannot flood the report (or the RAR child's
+/// stderr pipe) with a warning per entry.
+#[derive(Default)]
+struct Skipped {
+    warnings: Vec<String>,
+    suppressed: usize,
+}
+
+impl Skipped {
+    fn push(&mut self, warning: String) {
+        if self.warnings.len() < 50 {
+            self.warnings.push(warning);
+        } else {
+            self.suppressed += 1;
+        }
+    }
+
+    fn finish(mut self) -> Vec<String> {
+        if self.suppressed > 0 {
+            self.warnings.push(format!(
+                "\u{2026}and {} more skipped entries",
+                self.suppressed
+            ));
+        }
+        self.warnings
+    }
+}
+
 fn extract(archive: &Path, staging: &Path, rar: &RarExtractor) -> Result<()> {
+    extract_reporting(archive, staging, rar).map(|_| ())
+}
+
+/// [`extract`], returning the skipped-entry warnings
+/// (install discards them as before; re-pack reports them).
+fn extract_reporting(archive: &Path, staging: &Path, rar: &RarExtractor) -> Result<Vec<String>> {
     let (head, head_len) = read_head(&mut std::fs::File::open(archive)?)?;
     let mut guard = Guard {
         staging: staging.to_path_buf(),
         ..Guard::default()
     };
+    let mut skipped = Skipped::default();
     let result = match ArchiveFormat::sniff(&head[..head_len]) {
-        Some(ArchiveFormat::Zip) => extract_zip(archive, staging, &mut guard),
-        Some(ArchiveFormat::Gzip) => extract_gzip(archive, staging, &mut guard),
-        Some(ArchiveFormat::SevenZip) => extract_7z(archive, staging, &mut guard),
+        Some(ArchiveFormat::Zip) => extract_zip(archive, staging, &mut guard, &mut skipped),
+        Some(ArchiveFormat::Gzip) => extract_gzip(archive, staging, &mut guard, &mut skipped),
+        Some(ArchiveFormat::SevenZip) => extract_7z(archive, staging, &mut guard, &mut skipped),
         Some(ArchiveFormat::Rar) => match rar {
-            RarExtractor::InProcess => extract_rar(archive, staging, &mut guard),
-            RarExtractor::Subprocess(exe) => extract_rar_subprocess(exe, archive, staging),
+            RarExtractor::InProcess => extract_rar(archive, staging, &mut guard, &mut skipped),
+            RarExtractor::Subprocess(exe) => {
+                extract_rar_subprocess(exe, archive, staging).map(|warnings| {
+                    for warning in warnings {
+                        skipped.push(warning);
+                    }
+                })
+            }
         },
         Some(ArchiveFormat::Tar) => {
             let file = std::fs::File::open(archive)?;
-            extract_tar(file, staging, &mut guard)
+            extract_tar(file, staging, &mut guard, &mut skipped)
         }
         None => Err(Error::msg(format!(
             "Unsupported or corrupt archive (not zip/tar/gz/7z/rar): {}",
@@ -798,10 +846,15 @@ fn extract(archive: &Path, staging: &Path, rar: &RarExtractor) -> Result<()> {
             detail: "Archive expands at a zip-bomb compression ratio".to_owned(),
         });
     }
-    Ok(())
+    Ok(skipped.finish())
 }
 
-fn extract_zip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
+fn extract_zip(
+    archive: &Path,
+    staging: &Path,
+    guard: &mut Guard,
+    skipped: &mut Skipped,
+) -> Result<()> {
     let file = std::fs::File::open(archive)?;
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| Error::msg(format!("Cannot read zip archive: {e}")))?;
@@ -813,10 +866,11 @@ fn extract_zip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         // Symlink entries are skipped, never materialized as links
         // (write_reader would have made a regular file of the
         // target path text; skipping is the honest behavior).
-        if entry.is_symlink() {
-            continue;
-        }
-        if entry.unix_mode().is_some_and(mode_is_nonregular) {
+        if entry.is_symlink() || entry.unix_mode().is_some_and(mode_is_nonregular) {
+            let name = entry
+                .name()
+                .unwrap_or(std::borrow::Cow::Borrowed("<unreadable name>"));
+            skipped.push(format!("skipped symlink/non-regular entry {name:?}"));
             continue;
         }
         guard.check_declared(entry.size())?;
@@ -829,7 +883,12 @@ fn extract_zip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
     Ok(())
 }
 
-fn extract_tar<R: Read>(reader: R, staging: &Path, guard: &mut Guard) -> Result<()> {
+fn extract_tar<R: Read>(
+    reader: R,
+    staging: &Path,
+    guard: &mut Guard,
+    skipped: &mut Skipped,
+) -> Result<()> {
     let mut tar = tar::Archive::new(reader);
     let entries = tar
         .entries()
@@ -837,14 +896,19 @@ fn extract_tar<R: Read>(reader: R, staging: &Path, guard: &mut Guard) -> Result<
     for entry in entries {
         let mut entry = entry.map_err(|e| Error::msg(format!("truncated tar entry: {e}")))?;
         let kind = entry.header().entry_type();
-        if kind != tar::EntryType::Regular && kind != tar::EntryType::Continuous {
-            continue; // dirs, links, devices skipped like Java
-        }
-        guard.check_declared(entry.header().size().unwrap_or(0))?;
         let name = entry
             .path()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if kind != tar::EntryType::Regular && kind != tar::EntryType::Continuous {
+            // Dirs are structural; links/devices are content
+            // the caller must hear about (re-pack report).
+            if kind != tar::EntryType::Directory {
+                skipped.push(format!("skipped non-regular tar entry {name:?}"));
+            }
+            continue;
+        }
+        guard.check_declared(entry.header().size().unwrap_or(0))?;
         if let Some(target) = guard.entry(&name, staging)? {
             guard.write_reader(&target, &mut entry)?;
         }
@@ -852,14 +916,19 @@ fn extract_tar<R: Read>(reader: R, staging: &Path, guard: &mut Guard) -> Result<
     Ok(())
 }
 
-fn extract_gzip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
+fn extract_gzip(
+    archive: &Path,
+    staging: &Path,
+    guard: &mut Guard,
+    skipped: &mut Skipped,
+) -> Result<()> {
     let file = std::fs::File::open(archive)?;
     let mut decoder = flate2::read::GzDecoder::new(file);
     let (head, n) = read_head(&mut decoder)?;
     let is_tar = n > 262 && &head[257..262] == b"ustar";
     let chained = std::io::Cursor::new(head).take(n as u64).chain(decoder);
     if is_tar {
-        extract_tar(chained, staging, guard)
+        extract_tar(chained, staging, guard, skipped)
     } else {
         // Single file named like the archive minus .gz. Expanded
         // size is unknown up front; the compressed size is a floor
@@ -874,7 +943,12 @@ fn extract_gzip(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()>
     }
 }
 
-fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
+fn extract_7z(
+    archive: &Path,
+    staging: &Path,
+    guard: &mut Guard,
+    skipped: &mut Skipped,
+) -> Result<()> {
     let mut reader = sevenz_rust2::ArchiveReader::open(archive, sevenz_rust2::Password::empty())
         .map_err(|e| Error::msg(format!("Cannot read 7z archive: {e}")))?;
     let mut failure: Option<Error> = None;
@@ -883,10 +957,13 @@ fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
             return Ok(true);
         }
         // Symlink entries are skipped, never materialized as links.
-        if sevenz_is_symlink(entry.windows_attributes) {
-            return Ok(true);
-        }
-        if mode_is_nonregular(entry.windows_attributes >> 16) {
+        if sevenz_is_symlink(entry.windows_attributes)
+            || mode_is_nonregular(entry.windows_attributes >> 16)
+        {
+            skipped.push(format!(
+                "skipped symlink/non-regular entry {:?}",
+                entry.name
+            ));
             return Ok(true);
         }
         if let Err(e) = guard.check_declared(entry.size) {
@@ -915,15 +992,19 @@ fn extract_7z(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
 
 /// Child-process entry point (`--extract-rar`): extract one RAR
 /// archive into an existing staging dir with the same guards.
-pub fn extract_rar_to_staging(archive: &Path, staging: &Path) -> Result<()> {
+/// Returns skipped-entry warnings; the child prints them for
+/// the parent to collect (see `extract_rar_subprocess`).
+pub fn extract_rar_to_staging(archive: &Path, staging: &Path) -> Result<Vec<String>> {
     let mut guard = Guard {
         staging: staging.to_path_buf(),
         ..Guard::default()
     };
-    extract_rar(archive, staging, &mut guard)
+    let mut skipped = Skipped::default();
+    extract_rar(archive, staging, &mut guard, &mut skipped)?;
+    Ok(skipped.finish())
 }
 
-fn extract_rar_subprocess(exe: &Path, archive: &Path, staging: &Path) -> Result<()> {
+fn extract_rar_subprocess(exe: &Path, archive: &Path, staging: &Path) -> Result<Vec<String>> {
     let mut command = std::process::Command::new(exe);
     command
         .arg("--extract-rar")
@@ -957,13 +1038,20 @@ fn extract_rar_subprocess(exe: &Path, archive: &Path, staging: &Path) -> Result<
             None => std::thread::sleep(std::time::Duration::from_millis(50)),
         }
     };
-    if status.success() {
-        return Ok(());
-    }
     let mut detail = String::new();
     if let Some(mut stderr) = child.stderr.take() {
         use std::io::Read as _;
         let _ = stderr.read_to_string(&mut detail);
+    }
+    if status.success() {
+        // The child prints one `warning: …` line per skipped
+        // entry (capped in Skipped, so this cannot fill the
+        // pipe and deadlock the wait above).
+        return Ok(detail
+            .lines()
+            .filter_map(|line| line.strip_prefix("warning: "))
+            .map(str::to_owned)
+            .collect());
     }
     let detail = detail.trim();
     Err(Error::msg(if detail.is_empty() {
@@ -973,7 +1061,12 @@ fn extract_rar_subprocess(exe: &Path, archive: &Path, staging: &Path) -> Result<
     }))
 }
 
-fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> {
+fn extract_rar(
+    archive: &Path,
+    staging: &Path,
+    guard: &mut Guard,
+    skipped: &mut Skipped,
+) -> Result<()> {
     let rar_err = |e| Error::msg(format!("Cannot read RAR archive: {e}"));
     let mut open = unrar::Archive::new(archive)
         .open_for_processing()
@@ -988,10 +1081,14 @@ fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         let entry = header.entry();
         let name = entry.filename.to_string_lossy().into_owned();
         // Symlink entries are skipped, never materialized as links.
-        if entry.is_directory()
-            || rar_is_symlink(entry.file_attr)
-            || mode_is_nonregular(entry.file_attr)
+        if !entry.is_directory()
+            && (rar_is_symlink(entry.file_attr) || mode_is_nonregular(entry.file_attr))
         {
+            skipped.push(format!("skipped symlink/non-regular entry {name:?}"));
+            open = header.skip().map_err(rar_err)?;
+            continue;
+        }
+        if entry.is_directory() {
             open = header.skip().map_err(rar_err)?;
             continue;
         }
@@ -1020,6 +1117,306 @@ fn extract_rar(archive: &Path, staging: &Path, guard: &mut Guard) -> Result<()> 
         guard.record_actual(&target, actual)?;
     }
     Ok(())
+}
+
+/// What to do when re-pack's output `.pak` already exists —
+/// always the case for a `.pak` input, where the output is
+/// the input itself. The GUI asks in a popup; the CLI spells
+/// it `--backup` / `--replace` / `--suffixed`. Never implied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepackChoice {
+    /// Rename the existing output to `<name>.pak.bak`
+    /// (refusing if that backup already exists), then write
+    /// the new pak in its place.
+    BackupExisting,
+    /// Overwrite the existing output in place.
+    ReplaceExisting,
+    /// Leave the existing output alone; write
+    /// `<stem>_repacked.pak` beside it (refusing if that
+    /// already exists).
+    Suffixed,
+}
+
+/// Where a re-pack would write, resolved before anything is
+/// extracted: the GUI shows this and asks the
+/// [`RepackChoice`] question exactly when `needs_choice`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepackPlan {
+    pub input: PathBuf,
+    /// `<stem>.pak` beside the input — or the input itself
+    /// when the input already is a `.pak`.
+    pub output: PathBuf,
+    /// `<stem>_repacked.pak` beside the input.
+    pub suffixed_output: PathBuf,
+    /// `<output>.bak`: where [`RepackChoice::BackupExisting`]
+    /// renames the existing output.
+    pub backup: PathBuf,
+    pub input_is_pak: bool,
+    /// The output already exists (or is the input): a
+    /// [`RepackChoice`] is required before writing.
+    pub needs_choice: bool,
+}
+
+/// Outcome of a successful re-pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepackReport {
+    pub input: PathBuf,
+    /// The pak actually written (the suffixed name when
+    /// [`RepackChoice::Suffixed`] was chosen).
+    pub output: PathBuf,
+    /// Where the previous output was renamed, when
+    /// [`RepackChoice::BackupExisting`] backed one up.
+    pub backup: Option<PathBuf>,
+    pub entries: usize,
+    pub input_bytes: u64,
+    pub output_bytes: u64,
+    /// Skipped entries (symlinks/non-regular files) and
+    /// other non-fatal losses, named individually.
+    pub warnings: Vec<String>,
+}
+
+/// Resolve a re-pack of `input` without writing anything.
+/// Format is sniffed by magic bytes (the same readers as
+/// mod install): zip/`.pak`, 7z, rar, tar, tar.gz/gz.
+/// Anything else — including a `.pak` that is not really a
+/// zip — is a clear unsupported-archive error.
+pub fn repack_plan(input: &Path) -> Result<RepackPlan> {
+    let meta = input
+        .symlink_metadata()
+        .map_err(|_| Error::msg(format!("Archive not found: {}", input.display())))?;
+    if meta.file_type().is_symlink() {
+        // Backup/replace would act on the link, not its
+        // target — surprising either way, so refuse.
+        return Err(Error::msg(format!(
+            "Refusing to re-pack a symlink: {}",
+            input.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(Error::msg(format!(
+            "Not an archive file: {}",
+            input.display()
+        )));
+    }
+    let (head, head_len) = read_head(&mut std::fs::File::open(input)?)?;
+    let format = ArchiveFormat::sniff(&head[..head_len]);
+    if format.is_none() {
+        return Err(Error::msg(format!(
+            "Unsupported or corrupt archive (not .pak/.zip/.7z/.rar/.tar/.tar.gz): {}",
+            os_string(input.file_name())
+        )));
+    }
+    let name = os_string(input.file_name());
+    let input_is_pak =
+        format == Some(ArchiveFormat::Zip) && crate::util::ends_with_ignore_case(&name, ".pak");
+    let stem = archive_stem(input);
+    if stem.is_empty() || stem == "." || stem == ".." {
+        return Err(Error::msg(format!(
+            "Cannot derive an output .pak name from {name:?}"
+        )));
+    }
+    // Beside the input; a bare relative input stays bare
+    // (`x.zip` -> `x.pak`, not `./x.pak`).
+    let dir = input.parent().filter(|p| !p.as_os_str().is_empty());
+    let beside = |name: String| match dir {
+        Some(dir) => dir.join(name),
+        None => PathBuf::from(name),
+    };
+    let output = if input_is_pak {
+        input.to_path_buf()
+    } else {
+        beside(format!("{stem}.pak"))
+    };
+    if output != input
+        && output
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    {
+        return Err(Error::msg(format!(
+            "Cannot write {}: a folder is in the way",
+            output.display()
+        )));
+    }
+    let mut backup = output.clone().into_os_string();
+    backup.push(".bak");
+    Ok(RepackPlan {
+        needs_choice: input_is_pak || output.symlink_metadata().is_ok(),
+        suffixed_output: beside(format!("{stem}_repacked.pak")),
+        backup: PathBuf::from(backup),
+        input: input.to_path_buf(),
+        output,
+        input_is_pak,
+    })
+}
+
+/// Re-pack `input` into a `.pak` beside it with ModForge
+/// compression guidelines (deflate level 9, streaming media
+/// stored uncompressed, ZIP-epoch timestamps, sorted
+/// entries — see `pak::write_pak_verbatim_files`). Inner
+/// paths (casing included; only `\` becomes `/`) and file
+/// contents are preserved exactly; directory entries,
+/// symlinks and non-regular entries are not carried
+/// (symlinks/non-regular are reported in
+/// [`RepackReport::warnings`], never silently dropped).
+/// Extraction goes through the same guarded readers as mod
+/// install, so unsafe paths, duplicates/case collisions and
+/// zip bombs are rejected before anything is written, and
+/// the original is only touched after the new pak is fully
+/// written and verified beside it.
+///
+/// `choice` is required when [`RepackPlan::needs_choice`];
+/// given without a collision it is still honored
+/// (`Suffixed` writes the suffixed name, `BackupExisting`
+/// simply has nothing to back up).
+pub fn repack_archive(
+    input: &Path,
+    choice: Option<RepackChoice>,
+    rar: &RarExtractor,
+) -> Result<RepackReport> {
+    let plan = repack_plan(input)?;
+    if plan.needs_choice && choice.is_none() {
+        return Err(Error::msg(format!(
+            "{} already exists; choose whether to back it up to {}, replace it, or write {} instead",
+            plan.output.display(),
+            plan.backup.display(),
+            plan.suffixed_output.display()
+        )));
+    }
+    // Fail fast on a doomed choice, before extracting.
+    match choice {
+        Some(RepackChoice::Suffixed) if plan.suffixed_output.symlink_metadata().is_ok() => {
+            return Err(Error::msg(format!(
+                "{} already exists; refusing to overwrite it",
+                plan.suffixed_output.display()
+            )));
+        }
+        Some(RepackChoice::BackupExisting)
+            if plan.output.symlink_metadata().is_ok() && plan.backup.symlink_metadata().is_ok() =>
+        {
+            return Err(Error::msg(format!(
+                "Backup {} already exists; refusing to overwrite it",
+                plan.backup.display()
+            )));
+        }
+        _ => {}
+    }
+    let input_bytes = std::fs::metadata(input).map_or(0, |m| m.len());
+    let dir = plan
+        .output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    // Staging beside the input: same filesystem as the
+    // output, and the input's folder must be writable for
+    // the output anyway.
+    let staging = dir.join(format!(".modforge-repack-{}", random_string(12)));
+    std::fs::create_dir_all(&staging)?;
+    let result = repack_inner(&plan, choice, rar, &staging, &dir, input_bytes);
+    delete_tree_quiet(&staging);
+    result
+}
+
+fn repack_inner(
+    plan: &RepackPlan,
+    choice: Option<RepackChoice>,
+    rar: &RarExtractor,
+    staging: &Path,
+    dir: &Path,
+    input_bytes: u64,
+) -> Result<RepackReport> {
+    let mut warnings = extract_reporting(&plan.input, staging, rar)?;
+    let mut files = Vec::new();
+    crate::pak::collect_files(staging, &mut files);
+    let mut entries: Vec<(String, PathBuf)> = Vec::with_capacity(files.len());
+    for file in files {
+        let rel = file
+            .strip_prefix(staging)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        entries.push((rel, file));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    if entries.is_empty() {
+        warnings.push("archive contained no files; wrote an empty .pak".to_owned());
+    }
+    // Write + verify the new pak beside the output first;
+    // the existing output/input is touched only in the swap.
+    let temp = dir.join(format!(".modforge-repack-out-{}.pak", random_string(12)));
+    if let Err(e) = crate::pak::write_pak_verbatim_files(&temp, &entries) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
+    let swap = repack_swap(plan, choice, &temp);
+    let (output, backup) = match swap {
+        Ok(done) => done,
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
+        }
+    };
+    Ok(RepackReport {
+        input: plan.input.clone(),
+        output_bytes: std::fs::metadata(&output).map_or(0, |m| m.len()),
+        output,
+        backup,
+        entries: entries.len(),
+        input_bytes,
+        warnings,
+    })
+}
+
+/// Move the verified temp pak into place per `choice`,
+/// re-checking existence at swap time (the plan may be
+/// stale). Returns the written path and any backup made.
+fn repack_swap(
+    plan: &RepackPlan,
+    choice: Option<RepackChoice>,
+    temp: &Path,
+) -> Result<(PathBuf, Option<PathBuf>)> {
+    match choice {
+        Some(RepackChoice::Suffixed) => {
+            if plan.suffixed_output.symlink_metadata().is_ok() {
+                return Err(Error::msg(format!(
+                    "{} already exists; refusing to overwrite it",
+                    plan.suffixed_output.display()
+                )));
+            }
+            std::fs::rename(temp, &plan.suffixed_output)?;
+            Ok((plan.suffixed_output.clone(), None))
+        }
+        Some(RepackChoice::BackupExisting) if plan.output.symlink_metadata().is_ok() => {
+            if plan.backup.symlink_metadata().is_ok() {
+                return Err(Error::msg(format!(
+                    "Backup {} already exists; refusing to overwrite it",
+                    plan.backup.display()
+                )));
+            }
+            std::fs::rename(&plan.output, &plan.backup)?;
+            match std::fs::rename(temp, &plan.output) {
+                Ok(()) => Ok((plan.output.clone(), Some(plan.backup.clone()))),
+                Err(e) => {
+                    // Restore the original; the temp pak is
+                    // removed by the caller.
+                    let _ = std::fs::rename(&plan.backup, &plan.output);
+                    Err(e.into())
+                }
+            }
+        }
+        _ => {
+            if choice.is_none() && plan.output.symlink_metadata().is_ok() {
+                // Appeared since the plan: never overwrite
+                // a file the user was not asked about.
+                return Err(Error::msg(format!(
+                    "{} already exists; choose whether to back it up, replace it, or write {} instead",
+                    plan.output.display(),
+                    plan.suffixed_output.display()
+                )));
+            }
+            crate::props::replace_file(temp, &plan.output)?;
+            Ok((plan.output.clone(), None))
+        }
+    }
 }
 
 #[cfg(test)]
