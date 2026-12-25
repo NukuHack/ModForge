@@ -31,9 +31,11 @@ impl App {
                 self.audio.position_offset = std::time::Duration::ZERO;
                 self.audio.scrub = None;
             } else if self.audio.sink.as_ref().is_some_and(|s| !s.is_paused()) {
-                // Tight enough for a smooth progress bar.
+                // Tight enough for a smooth progress bar and
+                // for the hundredths in the time readout to
+                // move in small steps.
                 ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(100));
+                    .request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
         // Space toggles pause/continue for the selected (or
@@ -432,7 +434,7 @@ impl App {
             ui.label(format!(
                 "{} / {}",
                 format_time(shown),
-                duration.map_or_else(|| "--:--".to_owned(), format_time)
+                duration.map_or_else(|| "--:--.--".to_owned(), format_time)
             ));
             if is_current && paused {
                 muted_small(ui, "paused");
@@ -853,14 +855,23 @@ enum AudioAction {
     Extract,
 }
 
-/// `m:ss`, or `h:mm:ss` past an hour.
+/// `m:ss.cc`, or `h:mm:ss.cc` past an hour. Hundredths
+/// always: short sounds (a UI click, a 0.4 s voice line)
+/// otherwise read `0:00 / 0:00` for their whole life.
+/// Rounded to the nearest hundredth, carry included, so
+/// the total shown is the track length, not its floor.
 fn format_time(duration: std::time::Duration) -> String {
-    let secs = duration.as_secs();
-    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    let hundredths = (duration.as_micros() + 5_000) / 10_000;
+    let (h, m, s, cs) = (
+        hundredths / 360_000,
+        (hundredths % 360_000) / 6_000,
+        (hundredths % 6_000) / 100,
+        hundredths % 100,
+    );
     if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
+        format!("{h}:{m:02}:{s:02}.{cs:02}")
     } else {
-        format!("{m}:{s:02}")
+        format!("{m}:{s:02}.{cs:02}")
     }
 }
 
@@ -871,12 +882,75 @@ fn seek_target(total: std::time::Duration, frac: f32) -> std::time::Duration {
 
 /// Peak bars for the waveform: stream-decode the file,
 /// keep the max amplitude per chunk of frames, then fold
-/// chunks into at most `WAVEFORM_BARS` normalized bars.
-/// Bounded: decoding stops at `MAX_WAVEFORM_FRAMES` (about
-/// 35 minutes at 48 kHz), so a huge file cannot pin the
-/// worker; bars then cover the decoded prefix.
+/// chunks into `WAVEFORM_BARS` normalized bars. Chunk
+/// size adapts to the decoded length (`PeakChunks`), so
+/// a short sound gets as many bars as a long track
+/// instead of one bar per 2048 frames. Bounded: decoding
+/// stops at `MAX_WAVEFORM_FRAMES` (about 35 minutes at
+/// 48 kHz), so a huge file cannot pin the worker; bars
+/// then cover the decoded prefix.
 const WAVEFORM_BARS: usize = 320;
 const MAX_WAVEFORM_FRAMES: u64 = 100_000_000;
+/// Chunk peaks kept while decoding. At the cap, pairs
+/// merge (max wins) and the chunk size doubles, so a
+/// long track ends up chunked exactly as the old fixed
+/// 2048-frame scheme did (100M frames / 2048 < cap),
+/// while anything under ~1.4 s at 48 kHz keeps one chunk
+/// per frame and buckets into the full bar count.
+const MAX_PEAK_CHUNKS: usize = 65_536;
+
+/// Streaming peak chunks with adaptive resolution: one
+/// frame per chunk at first, doubling the chunk size
+/// (merging pairs, max preserved) whenever the chunk
+/// count hits `MAX_PEAK_CHUNKS`. Memory stays bounded
+/// however long the track, and short clips keep fine
+/// enough peaks to fill the waveform width.
+struct PeakChunks {
+    chunks: Vec<f32>,
+    chunk_frames: u64,
+    in_chunk: u64,
+    chunk_peak: f32,
+}
+
+impl PeakChunks {
+    const fn new() -> Self {
+        Self {
+            chunks: Vec::new(),
+            chunk_frames: 1,
+            in_chunk: 0,
+            chunk_peak: 0.0,
+        }
+    }
+
+    fn push_frame(&mut self, peak: f32) {
+        self.chunk_peak = self.chunk_peak.max(peak);
+        self.in_chunk += 1;
+        if self.in_chunk >= self.chunk_frames {
+            self.chunks.push(self.chunk_peak);
+            self.chunk_peak = 0.0;
+            self.in_chunk = 0;
+            if self.chunks.len() >= MAX_PEAK_CHUNKS {
+                let merged: Vec<f32> = self
+                    .chunks
+                    .chunks(2)
+                    .map(|pair| pair.iter().copied().fold(0.0f32, f32::max))
+                    .collect();
+                self.chunks = merged;
+                self.chunk_frames *= 2;
+            }
+        }
+    }
+
+    /// Flush the trailing partial chunk (a short clip's
+    /// tail is real audio, silence included). No frames
+    /// at all stays empty: no waveform, plain track.
+    fn finish(mut self) -> Vec<f32> {
+        if self.in_chunk > 0 {
+            self.chunks.push(self.chunk_peak);
+        }
+        self.chunks
+    }
+}
 
 fn compute_waveform(entry: &CollectedAudio) -> Option<(Vec<f32>, Option<std::time::Duration>)> {
     if let Some(path) = &entry.loose {
@@ -895,30 +969,23 @@ fn peaks_from<R: std::io::Read + std::io::Seek + Send + Sync + 'static>(
     let decoder = rodio::Decoder::new(reader).ok()?;
     let channels = usize::from(decoder.channels()).max(1);
     let sample_rate = decoder.sample_rate();
-    let mut chunks: Vec<f32> = Vec::new();
+    let mut peaks = PeakChunks::new();
     let mut frame_peak = 0.0f32;
-    let mut chunk_peak = 0.0f32;
     let mut frames = 0u64;
     let mut capped = false;
     for (i, sample) in decoder.convert_samples::<f32>().enumerate() {
         frame_peak = frame_peak.max(sample.abs());
         if (i + 1) % channels == 0 {
-            chunk_peak = chunk_peak.max(frame_peak);
+            peaks.push_frame(frame_peak);
             frame_peak = 0.0;
             frames += 1;
-            if frames.is_multiple_of(2048) {
-                chunks.push(chunk_peak);
-                chunk_peak = 0.0;
-            }
             if frames >= MAX_WAVEFORM_FRAMES {
                 capped = true;
                 break;
             }
         }
     }
-    if chunk_peak > 0.0 || chunks.is_empty() {
-        chunks.push(chunk_peak);
-    }
+    let chunks = peaks.finish();
     // Duration from decoded frames: the Vorbis decoder
     // reports none. Capped decode covers only a prefix, so
     // its length is not the track length.
@@ -927,17 +994,27 @@ fn peaks_from<R: std::io::Read + std::io::Seek + Send + Sync + 'static>(
     Some((bucket_peaks(&chunks, WAVEFORM_BARS), duration))
 }
 
-/// Fold chunk peaks into at most `bars` bars (max per
-/// bucket), normalized so the loudest bar is 1.0. Silence
-/// stays silence (no divide-by-zero blowup).
+/// Fold chunk peaks into exactly `bars` bars, normalized
+/// so the loudest bar is 1.0. More chunks than bars: max
+/// per bucket, as before. Fewer chunks than bars (a clip
+/// shorter than the bar count in frames): each chunk
+/// repeats across its share of bars — the same stepwise
+/// shape a wide bar would draw, subdivided to fill the
+/// width. Silence stays silence (no divide-by-zero).
 fn bucket_peaks(chunks: &[f32], bars: usize) -> Vec<f32> {
     if chunks.is_empty() || bars == 0 {
         return Vec::new();
     }
-    let mut out = vec![0.0f32; bars.min(chunks.len())];
-    for (i, peak) in chunks.iter().enumerate() {
-        let bucket = i * out.len() / chunks.len();
-        out[bucket] = out[bucket].max(*peak);
+    let mut out = vec![0.0f32; bars];
+    if chunks.len() >= bars {
+        for (i, peak) in chunks.iter().enumerate() {
+            let bucket = i * bars / chunks.len();
+            out[bucket] = out[bucket].max(*peak);
+        }
+    } else {
+        for (bar, slot) in out.iter_mut().enumerate() {
+            *slot = chunks[bar * chunks.len() / bars];
+        }
     }
     let loudest = out.iter().copied().fold(0.0f32, f32::max);
     if loudest > 0.0 {

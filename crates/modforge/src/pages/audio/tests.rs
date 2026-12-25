@@ -17,7 +17,7 @@ fn vorbis_ogg_decodes() {
 fn waveform_peaks_bucket_and_normalize() {
     use super::bucket_peaks;
     assert!(bucket_peaks(&[], 320).is_empty());
-    assert_eq!(bucket_peaks(&[0.0, 0.0], 320), [0.0, 0.0]);
+    assert_eq!(bucket_peaks(&[0.0, 0.0], 320), vec![0.0; 320]);
     let peaks = bucket_peaks(&[0.25, 0.5, 1.0, 0.125], 2);
     assert_eq!(peaks, [0.5, 1.0]);
     // Fixture decodes to non-silent normalized bars.
@@ -32,6 +32,36 @@ fn waveform_peaks_bucket_and_normalize() {
     };
     // No loose/pak source: compute_waveform must fail soft.
     assert!(super::compute_waveform(&entry).is_none());
+}
+
+#[test]
+fn short_clip_waveform_fills_width() {
+    // Regression: fixed 2048-frame chunks gave a short
+    // sound ~12 bars (0.5 s at 48 kHz) and the 0.2 s
+    // fixture a single bar. Adaptive chunking keeps one
+    // chunk per frame at that length, so bucketing fills
+    // the full bar count; even fewer chunks than bars
+    // repeat stepwise to the full count.
+    use super::{bucket_peaks, PeakChunks, MAX_PEAK_CHUNKS, WAVEFORM_BARS};
+    let bytes = include_bytes!("../../../tests/fixtures/tone.ogg");
+    let (peaks, _) = super::peaks_from(std::io::Cursor::new(bytes.to_vec())).expect("peaks decode");
+    assert_eq!(peaks.len(), WAVEFORM_BARS);
+    assert_eq!(bucket_peaks(&[0.5; 12], WAVEFORM_BARS).len(), WAVEFORM_BARS);
+    let halves = bucket_peaks(&[1.0, 0.0], WAVEFORM_BARS);
+    assert_eq!(halves[0], 1.0);
+    assert_eq!(halves[WAVEFORM_BARS / 2 - 1], 1.0);
+    assert_eq!(halves[WAVEFORM_BARS / 2], 0.0);
+    // Long audio: merging bounds the chunk count and
+    // preserves the loudest peak, bars unchanged.
+    let mut long = PeakChunks::new();
+    for frame in 0..1_000_000u64 {
+        long.push_frame(if frame == 777_777 { 0.9 } else { 0.1 });
+    }
+    let chunks = long.finish();
+    assert!(chunks.len() <= MAX_PEAK_CHUNKS, "{} chunks", chunks.len());
+    let bars = bucket_peaks(&chunks, WAVEFORM_BARS);
+    assert_eq!(bars.len(), WAVEFORM_BARS);
+    assert_eq!(bars.iter().copied().fold(0.0f32, f32::max), 1.0);
 }
 
 #[test]
@@ -87,9 +117,15 @@ fn ogg_seek_slice_decodes_from_mid_stream() {
 fn time_format_and_seek_clamp() {
     use super::{format_time, seek_target};
     use std::time::Duration;
-    assert_eq!(format_time(Duration::ZERO), "0:00");
-    assert_eq!(format_time(Duration::from_secs(65)), "1:05");
-    assert_eq!(format_time(Duration::from_secs(3661)), "1:01:01");
+    assert_eq!(format_time(Duration::ZERO), "0:00.00");
+    assert_eq!(format_time(Duration::from_secs(65)), "1:05.00");
+    assert_eq!(format_time(Duration::from_secs(3661)), "1:01:01.00");
+    // Hundredths, rounded to nearest with carry: a
+    // sub-second sound no longer reads 0:00 / 0:00.
+    assert_eq!(format_time(Duration::from_millis(250)), "0:00.25");
+    assert_eq!(format_time(Duration::from_millis(454)), "0:00.45");
+    assert_eq!(format_time(Duration::from_millis(456)), "0:00.46");
+    assert_eq!(format_time(Duration::from_millis(59_999)), "1:00.00");
     let total = Duration::from_secs(100);
     assert_eq!(seek_target(total, 0.5), Duration::from_secs(50));
     assert_eq!(seek_target(total, -1.0), Duration::ZERO);
