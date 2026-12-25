@@ -382,8 +382,8 @@ fn provenance_dumps_conflicts_duplicates_loose_and_warnings() {
         "2. b (b) version 1.0 — 1 items, 1 config, 1 text, 0 icons loaded; \
          inventory: 2 scripts; contributed 2 loose files",
         "Of those: 0 auto-merged items; loose files include 4 scripts.",
-        "Result: 2 items, 1 config, 1 text, 0 icons, 4 loose files, \
-         1 identical duplicates, 1 duplicate ids.",
+        "Result: 2 items, 1 config, 1 text, 0 icons, 0 packed textures, \
+         4 loose files, 1 identical duplicates, 1 duplicate ids.",
         "Loose-file strategy: Manual pick (per-file picks override; DDS textures are always picked manually).",
         "Conflicts resolved (3):",
         "[Config] x (mod.cfg): #1 a = \"3\"; #2 b = \"4\" -> custom value \"5\"",
@@ -401,7 +401,7 @@ fn provenance_dumps_conflicts_duplicates_loose_and_warnings() {
         "Data/Scripts/only_a.lua <- #1 a: Mods/a/Data/Scripts/only_a.lua (4 bytes)",
         "Data/Scripts/from_pak.lua <- #1 a: \
          Mods/a/Data/data.pak:Scripts/from_pak.lua (10 bytes)",
-        "Identical loose files deduped (1):",
+        "Identical files deduped (1):",
         "Data/Scripts/shared.lua: identical in #1 a, #2 b; copied once (from #1 a)",
         "Loose-file collisions and generated files (0):",
         "Detailed merges (0 files):",
@@ -968,16 +968,162 @@ fn dds_collision_is_a_texture_pick_not_a_loose_file() {
     let folder = dir.join("Mods/merged");
     std::fs::create_dir_all(&folder).unwrap();
     apply_copies(&folder, &out.copies, &out.provenance).unwrap();
-    assert_eq!(
-        std::fs::read(folder.join("Data/Objects/tex.dds")).unwrap(),
-        b"\x00tex-bb"
-    );
+    // Packed raw into the merged Data pak, never loose:
+    // the pick winner byte-identical, the loser absent.
+    assert!(!folder.join("Data/Objects/tex.dds").exists());
+    let entries = crate::pak::read_entries(&folder.join("Data/merged.pak")).unwrap();
+    let tex = entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case("Objects/tex.dds"))
+        .expect("tex.dds packed");
+    assert_eq!(tex.data, b"\x00tex-bb");
+    assert_eq!(out.stats.files, 0, "no loose files");
+    assert_eq!(out.stats.packed, 2, "tex + identical same.dds");
     assert!(out.provenance.contains("(texture)"), "{}", out.provenance);
     assert!(
         !out.provenance.contains("tex.dds (loose file)"),
         "{}",
         out.provenance
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn perk_icons_pack_into_merged_pak_not_loose() {
+    // nukuhack's 63-perk merge: every source "0 icons
+    // loaded" (fallback-only preview setting) over a
+    // 5-icon inventory, 293 DDS dumped loose. Merge must
+    // load icons raw, pack them into Data/<modid>.pak,
+    // and count them as packed, not loose.
+    let dir = crate::util::temp_dir("merge-perk-icons");
+    let game = dir.to_string_lossy().into_owned();
+    let mut mods: Vec<ModData> = Vec::new();
+    for i in 0..6 {
+        let id = format!("perk{i}");
+        let folder = dir.join(format!("Mods/{id}"));
+        std::fs::create_dir_all(folder.join("Data")).unwrap();
+        std::fs::write(
+            folder.join("mod.manifest"),
+            format!("<mod><modid>{id}</modid><name>{id}</name><version>1.0</version></mod>"),
+        )
+        .unwrap();
+        let entries: Vec<(String, Vec<u8>)> = (0..5)
+            .map(|j| {
+                (
+                    format!("Libs/UI/Textures/Icons/Perks/perk{i}_{j}.dds"),
+                    vec![i as u8; 4096],
+                )
+            })
+            .collect();
+        crate::pak::write_pak(&folder.join(format!("Data/{id}.pak")), &entries).unwrap();
+        // Fallback-only full load, as the GUI held them.
+        let m = crate::services::load_mod_with_icon_loading(
+            &folder,
+            crate::services::IconLoading::FallbackOnly,
+        );
+        assert_eq!(m.icons().len(), 0, "fallback-only pool empty");
+        assert_eq!(m.content.icons, 5, "inventory sees the icons");
+        mods.push(m);
+    }
+    let refs: Vec<&ModData> = mods.iter().collect();
+    let p = plan(&refs, &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    assert_eq!(p.stats.icons, 30);
+    assert_eq!(p.stats.packed, 30);
+    assert_eq!(p.stats.files, 0, "nothing loose");
+    let mut meta = meta();
+    meta.id = "merged_perks".into();
+    let out = build(&refs, &game, &HashMap::new(), &meta).unwrap();
+    assert!(
+        out.provenance.contains("5 icons loaded"),
+        "{}",
+        out.provenance
+    );
+    assert!(
+        out.provenance
+            .contains("30 icons, 30 packed textures, 0 loose files"),
+        "{}",
+        out.provenance
+    );
+    assert!(
+        out.provenance.contains("Packed textures (30):"),
+        "{}",
+        out.provenance
+    );
+    assert!(
+        out.provenance
+            .contains("contributed 0 loose files, contributed 5 packed textures"),
+        "{}",
+        out.provenance
+    );
+    // Apply alone (pre-export): one pak, zero loose DDS,
+    // byte-identical entries, smaller than the loose dump.
+    let folder = dir.join("Mods/merged_perks");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    let pak = folder.join("Data/merged_perks.pak");
+    let entries = crate::pak::read_entries(&pak).unwrap();
+    assert_eq!(entries.len(), 30);
+    for entry in &entries {
+        assert_eq!(entry.data.len(), 4096, "{}", entry.name);
+    }
+    let mut loose_dds = Vec::new();
+    crate::pak::collect_files(&folder, &mut loose_dds);
+    assert!(
+        !loose_dds
+            .iter()
+            .any(|f| f.to_string_lossy().to_ascii_lowercase().ends_with(".dds")),
+        "no loose DDS: {loose_dds:?}"
+    );
+    let pak_bytes = std::fs::metadata(&pak).unwrap().len();
+    assert!(
+        pak_bytes < 30 * 4096 / 2,
+        "pak {pak_bytes} vs loose {}",
+        30 * 4096
+    );
+    // Export the merged mod: still exactly one Data pak,
+    // icons reopen, no loose+pak duplication, validate clean.
+    let mut data = out.data;
+    let config = dir.join("config");
+    crate::services::export_mod_full(
+        &mut data,
+        &game,
+        &config,
+        crate::services::ExportOptions::default(),
+        Some(crate::services::MergePrefiles {
+            copies: &out.copies,
+            provenance: &out.provenance,
+        }),
+    )
+    .unwrap();
+    let data_dir = folder.join("Data");
+    let paks: Vec<String> = std::fs::read_dir(&data_dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.to_ascii_lowercase().ends_with(".pak"))
+        .collect();
+    assert_eq!(paks, ["merged_perks.pak"], "single Data pak");
+    let reopened = crate::services::load_mod(&folder);
+    assert_eq!(reopened.icons().len(), 30, "icons visible on reopen");
+    assert_eq!(reopened.content.icons, 30);
+    let report = crate::validate::validate_mod_folder(&folder).unwrap();
+    assert_eq!(
+        report.counts().0,
+        0,
+        "validate errors: {:?}",
+        report.findings
+    );
+    // Re-export: no duplication growth.
+    let before = crate::pak::read_entries(&pak).unwrap().len();
+    crate::services::export_mod_full(
+        &mut data,
+        &game,
+        &config,
+        crate::services::ExportOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(crate::pak::read_entries(&pak).unwrap().len(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2485,10 +2631,14 @@ fn merge_after_source_deleted_uses_memory_and_output_survives() {
     let folder = dir.join("Mods/merged");
     std::fs::create_dir_all(&folder).unwrap();
     apply_copies(&folder, &out.copies, &out.provenance).unwrap();
-    assert_eq!(
-        std::fs::read(folder.join("Data/Textures/a.dds")).unwrap(),
-        b"DDS-a"
-    );
+    // Textures packed raw from memory, not loose.
+    assert!(!folder.join("Data/Textures/a.dds").exists());
+    let entries = crate::pak::read_entries(&folder.join("Data/merged.pak")).unwrap();
+    let tex = entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case("Textures/a.dds"))
+        .expect("a.dds packed");
+    assert_eq!(tex.data, b"DDS-a");
     let config = dir.join("config");
     let dest = dir.join("elsewhere/merged");
     crate::services::export_mod_as(

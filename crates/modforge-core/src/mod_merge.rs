@@ -280,11 +280,17 @@ pub enum LooseStrategy {
     SumBy,
 }
 
-/// One loose file to write into the merged folder.
+/// One file to write into the merged folder: loose at
+/// `dest`, or packed raw into the pak at `pack_into`
+/// (texture/icon entries — never decoded/re-encoded,
+/// pak deflate is lossless container compression).
 #[derive(Debug, Clone)]
 pub struct LooseCopy {
     pub dest: PathBuf,
     pub kind: LooseCopyKind,
+    /// Mod-relative pak (`Data/<modid>.pak`) this entry
+    /// packs into instead of landing loose at `dest`.
+    pub pack_into: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -308,18 +314,21 @@ impl LooseCopy {
         Self {
             dest,
             kind: LooseCopyKind::File(source),
+            pack_into: None,
         }
     }
     const fn pak(pak: PathBuf, inner: String, dest: PathBuf) -> Self {
         Self {
             dest,
             kind: LooseCopyKind::PakEntry(pak, inner),
+            pack_into: None,
         }
     }
     const fn generated(dest: PathBuf, content: Vec<u8>) -> Self {
         Self {
             dest,
             kind: LooseCopyKind::Generated(content),
+            pack_into: None,
         }
     }
     /// Bytes when the copy is held in memory (generated
@@ -396,6 +405,7 @@ impl FileSrc {
             FileSrcKind::Memory(data, _) => LooseCopy {
                 dest,
                 kind: LooseCopyKind::Memory(data.clone()),
+                pack_into: None,
             },
         }
     }
@@ -407,8 +417,12 @@ pub struct MergeStats {
     pub config: usize,
     pub localization: usize,
     pub icons: usize,
+    /// true loose files only (textures pack, see `packed`)
     pub files: usize,
-    /// subset of `files`: textures (.dds incl. split parts, .png, …)
+    /// texture/icon entries packed raw into the merged
+    /// mod's Data pak (pool icons included)
+    pub packed: usize,
+    /// packed texture entries (.dds incl. split parts, .png, …)
     pub textures: usize,
     /// subset of `files`: audio (.ogg/.wav/.bank/…)
     pub audio: usize,
@@ -553,6 +567,13 @@ struct Run {
     /// selection index: provenance + the empty-mod warning
     /// derive from this, never from pool counts alone
     loose_contributed: Vec<usize>,
+    /// packed texture entries each source contributed
+    packed_contributed: Vec<usize>,
+    /// every packed texture entry, dest pak + source,
+    /// for the provenance file
+    packed_copies: Vec<String>,
+    /// output modid (packed textures land in its Data pak)
+    out_id: String,
 }
 
 /// Credit `n` contributed loose files to source `mi`.
@@ -560,6 +581,42 @@ fn credit(r: &mut Run, mi: usize, n: usize) {
     if let Some(slot) = r.loose_contributed.get_mut(mi) {
         *slot += n;
     }
+}
+
+/// Credit `n` contributed packed textures to source `mi`.
+fn credit_packed(r: &mut Run, mi: usize, n: usize) {
+    if let Some(slot) = r.packed_contributed.get_mut(mi) {
+        *slot += n;
+    }
+}
+
+/// Pak file name for the merged mod's Data pak, sanitized
+/// the way export sanitizes stems (illegal chars only —
+/// a modid is otherwise verbatim).
+fn merged_pak_rel(out_id: &str) -> PathBuf {
+    let stem: String = out_id
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    PathBuf::from("Data").join(format!("{stem}.pak"))
+}
+
+/// Texture/icon entries under `Data/` pack raw into the
+/// merged mod's Data pak instead of dumping loose (the
+/// merged folder then matches what export would produce,
+/// at pak-deflated size). Everything else stays loose:
+/// scripts keep their merge/conflict semantics and land
+/// as files export packs later.
+fn packed_dest(dest: &std::path::Path) -> bool {
+    use crate::inventory::ContentKind as Kind;
+    let slash = crate::util::slash_path(dest);
+    slash
+        .get(..5)
+        .is_some_and(|top| top.eq_ignore_ascii_case("Data/"))
+        && matches!(
+            crate::inventory::classify_content(&slash),
+            Kind::Texture | Kind::Icon
+        )
 }
 
 fn item_key(class: &str, id: &str, path: &ItemPath) -> String {
@@ -847,8 +904,12 @@ fn dds_base(dest: &std::path::Path) -> PathBuf {
     }
 }
 
-fn count_file(stats: &mut MergeStats, dest: &std::path::Path) {
-    stats.files += 1;
+fn count_emitted(stats: &mut MergeStats, dest: &std::path::Path, packed: bool) {
+    if packed {
+        stats.packed += 1;
+    } else {
+        stats.files += 1;
+    }
     // One classification home (inventory): a script/adb/
     // material/entity in the result is counted as itself,
     // not as an anonymous loose file. Split-DDS parts
@@ -890,6 +951,8 @@ fn run<S: std::hash::BuildHasher>(
     let mods = &mods[..];
     let mut r = Run {
         loose_contributed: vec![0; mods.len()],
+        packed_contributed: vec![0; mods.len()],
+        out_id: out.id.clone(),
         warnings: sources.iter().flat_map(|s| s.warnings.clone()).collect(),
         ..Run::default()
     };
@@ -909,10 +972,11 @@ fn run<S: std::hash::BuildHasher>(
     let ctx = MergeCtx { mods, choices };
     merge_config(&ctx, &mut r, out);
     merge_localization(&ctx, &mut r, out);
-    merge_icons(&ctx, &mut r, out);
+    let mut copies: Vec<LooseCopy> = Vec::new();
+    merge_icons(&ctx, &mut r, out, &mut copies);
     let by_id = merge_items(&ctx, &mut r, out);
     resolve_duplicate_ids(&ctx, &mut r, out, &by_id);
-    let copies = merge_loose_files(
+    copies.extend(merge_loose_files(
         sources,
         mods,
         game_dir,
@@ -920,7 +984,7 @@ fn run<S: std::hash::BuildHasher>(
         loose,
         &out.id.clone(),
         &mut r,
-    );
+    ));
     (r, copies)
 }
 
@@ -1004,7 +1068,12 @@ fn merge_localization<S: std::hash::BuildHasher>(
 }
 
 /// Icons phase: identical icons dedupe, differing ones conflict.
-fn merge_icons<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, out: &mut ModData) {
+fn merge_icons<S: std::hash::BuildHasher>(
+    ctx: &MergeCtx<'_, S>,
+    r: &mut Run,
+    out: &mut ModData,
+    copies: &mut Vec<LooseCopy>,
+) {
     let mut icon_order: Vec<ItemPath> = Vec::new();
     let mut icons: HashMap<ItemPath, Vec<(usize, usize)>> = HashMap::new();
     for (mi, m) in ctx.mods.iter().enumerate() {
@@ -1025,11 +1094,11 @@ fn merge_icons<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, ou
         let same = refs
             .iter()
             .all(|(m, i)| fingerprint(&ctx.mods[*m].icons()[*i].data) == fp);
-        let chosen = if same {
+        let (chosen, chosen_ref) = if same {
             if refs.len() > 1 {
                 r.stats.identical += 1;
             }
-            first
+            (first, (fm, fi))
         } else {
             let key = ConflictKey::Icon(path.to_string());
             let candidates = dedupe_candidates(
@@ -1060,7 +1129,7 @@ fn merge_icons<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, ou
                         false,
                         &format!("took {}", mod_ref(ctx.mods, *want)),
                     ));
-                    &ctx.mods[m].icons()[i]
+                    (&ctx.mods[m].icons()[i], (m, i))
                 }
                 _ => {
                     r.conflicts.push(Conflict {
@@ -1071,12 +1140,40 @@ fn merge_icons<S: std::hash::BuildHasher>(ctx: &MergeCtx<'_, S>, r: &mut Run, ou
                         editable: false,
                         variants: Vec::new(),
                     });
-                    first
+                    (first, (fm, fi))
                 }
             }
         };
         out.push_icon(chosen.clone());
         r.stats.icons += 1;
+        // The pool icon also ships as a packed copy, so
+        // the merged folder holds it in the Data pak even
+        // before export (export stages the same inner from
+        // the pool and dedupes identical). Raw bytes only.
+        let inner = crate::paths::canonical_inner_path(chosen.path.inner());
+        let dest = PathBuf::from("Data").join(&inner);
+        let pak_rel = merged_pak_rel(&r.out_id);
+        r.packed_copies.push(format!(
+            "{}:{} <- {}: {} ({} bytes)",
+            crate::util::slash_path(&pak_rel),
+            inner,
+            mod_ref(ctx.mods, chosen_ref.0),
+            chosen.path,
+            chosen.data.len()
+        ));
+        count_emitted(&mut r.stats, &dest, true);
+        if same {
+            for (m, _) in refs {
+                credit_packed(r, *m, 1);
+            }
+        } else {
+            credit_packed(r, chosen_ref.0, 1);
+        }
+        copies.push(LooseCopy {
+            dest,
+            kind: LooseCopyKind::Memory(chosen.data.clone().into()),
+            pack_into: Some(pak_rel),
+        });
     }
 }
 
@@ -1914,6 +2011,19 @@ fn classify_loose_candidates(
         {
             continue;
         }
+        if !m.is_metadata()
+            && top == "Data"
+            && low.starts_with("libs/ui/textures")
+            && crate::util::ends_with_ignore_case(&low, ".dds")
+            && m.icons()
+                .iter()
+                .any(|i| i.path.inner().eq_ignore_ascii_case(&rel_s))
+        {
+            // Pool icon (pak or loose origin): merge_icons
+            // ships it packed; a file candidate would
+            // duplicate the same inner path.
+            continue;
+        }
         if is_pak && !m.is_metadata() {
             // Already represented in ModData: table/storm XML
             // parsed into items, localization text into text,
@@ -2184,14 +2294,36 @@ fn emit_parts(
             }
             None => src.dest.clone(),
         };
-        r.loose_copies.push(format!(
-            "{} <- {}",
-            crate::util::slash_path(&dest),
-            source_desc(mods, game_dir, src)
-        ));
-        count_file(&mut r.stats, &dest);
-        credit(r, src.mod_index, 1);
-        copies.push(src.to_copy(dest));
+        let packed = packed_dest(&dest);
+        if packed {
+            let pak_rel = merged_pak_rel(&r.out_id);
+            let inner = crate::util::slash_path(&dest)
+                .strip_prefix("Data/")
+                .map_or_else(
+                    || crate::util::slash_path(&dest),
+                    crate::paths::canonical_inner_path,
+                );
+            r.packed_copies.push(format!(
+                "{}:{} <- {}",
+                crate::util::slash_path(&pak_rel),
+                inner,
+                source_desc(mods, game_dir, src)
+            ));
+            count_emitted(&mut r.stats, &dest, true);
+            credit_packed(r, src.mod_index, 1);
+            let mut copy = src.to_copy(PathBuf::from("Data").join(inner));
+            copy.pack_into = Some(pak_rel);
+            copies.push(copy);
+        } else {
+            r.loose_copies.push(format!(
+                "{} <- {}",
+                crate::util::slash_path(&dest),
+                source_desc(mods, game_dir, src)
+            ));
+            count_emitted(&mut r.stats, &dest, false);
+            credit(r, src.mod_index, 1);
+            copies.push(src.to_copy(dest));
+        }
     }
 }
 
@@ -2205,16 +2337,41 @@ fn emit_generated(
     origin: &str,
     contributors: &[usize],
 ) {
+    let packed = packed_dest(dest);
     for &mi in contributors {
-        credit(r, mi, 1);
+        if packed {
+            credit_packed(r, mi, 1);
+        } else {
+            credit(r, mi, 1);
+        }
     }
-    r.loose_copies.push(format!(
-        "{} <- generated: {origin} ({} bytes)",
-        crate::util::slash_path(dest),
-        content.len()
-    ));
-    count_file(&mut r.stats, dest);
-    copies.push(LooseCopy::generated(dest.to_path_buf(), content));
+    if packed {
+        let pak_rel = merged_pak_rel(&r.out_id);
+        let inner = crate::util::slash_path(dest)
+            .strip_prefix("Data/")
+            .map_or_else(
+                || crate::util::slash_path(dest),
+                crate::paths::canonical_inner_path,
+            );
+        r.packed_copies.push(format!(
+            "{}:{} <- generated: {origin} ({} bytes)",
+            crate::util::slash_path(&pak_rel),
+            inner,
+            content.len()
+        ));
+        count_emitted(&mut r.stats, dest, true);
+        let mut copy = LooseCopy::generated(PathBuf::from("Data").join(inner), content);
+        copy.pack_into = Some(pak_rel);
+        copies.push(copy);
+    } else {
+        r.loose_copies.push(format!(
+            "{} <- generated: {origin} ({} bytes)",
+            crate::util::slash_path(dest),
+            content.len()
+        ));
+        count_emitted(&mut r.stats, dest, false);
+        copies.push(LooseCopy::generated(dest.to_path_buf(), content));
+    }
 }
 
 /// Candidate list of a colliding loose unit for the
@@ -2531,8 +2688,13 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 .map(|(m, _)| mod_ref(self.mods, *m))
                 .collect();
             r.identical_loose.push(format!(
-                "{dest_s}: identical in {}; copied once (from {})",
+                "{dest_s}: identical in {}; {} once (from {})",
                 who.join(", "),
+                if packed_dest(&unit.base_dest) {
+                    "packed"
+                } else {
+                    "copied"
+                },
                 mod_ref(self.mods, unit.variants[0].0)
             ));
         }
@@ -2569,7 +2731,11 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         // Identical dedupe: every shipping mod contributed
         // this unit, not just the one copied from.
         for (mi, parts) in &unit.variants[1..] {
-            credit(r, *mi, parts.len());
+            if packed_dest(&unit.base_dest) {
+                credit_packed(r, *mi, parts.len());
+            } else {
+                credit(r, *mi, parts.len());
+            }
         }
         emit_parts(
             self.mods,
@@ -2989,7 +3155,11 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 }
             ));
             for (other, other_parts) in &g.1[1..] {
-                credit(r, *other, other_parts.len());
+                if packed_dest(&unit.base_dest) {
+                    credit_packed(r, *other, other_parts.len());
+                } else {
+                    credit(r, *other, other_parts.len());
+                }
             }
             emit_parts(self.mods, self.game_dir, r, copies, parts, Some(&base));
         }
@@ -3108,14 +3278,16 @@ fn base_output(mods: &[&ModData], meta: &MergeMeta) -> ModData {
 /// Warnings about the source selection itself (empty mod,
 /// self-merge, differing supported versions, level flag):
 /// shown in the plan and recorded in the provenance dump.
-fn source_warnings(mods: &[&ModData], loose_contributed: &[usize]) -> Vec<String> {
+fn source_warnings(mods: &[&ModData], r: &Run) -> Vec<String> {
     let mut warnings = Vec::new();
     // Empty means empty: no parsed pools, no inventoried
     // files, and nothing contributed loose. A Lua/.adb-only
     // mod used to warn "nothing to merge" on the same page
     // that listed its copied files.
     for (i, m) in mods.iter().enumerate() {
-        if !m.has_any_content() && loose_contributed.get(i).copied().unwrap_or(0) == 0 {
+        let contributed = r.loose_contributed.get(i).copied().unwrap_or(0)
+            + r.packed_contributed.get(i).copied().unwrap_or(0);
+        if !m.has_any_content() && contributed == 0 {
             warnings.push(format!(
                 "'{}' has no content (nothing to merge from it).",
                 mod_label(m)
@@ -3214,19 +3386,30 @@ fn provenance<S: std::hash::BuildHasher>(
                 ""
             } else {
                 "s"
-            }
+            },
         );
+        let packed = r.packed_contributed.get(i).copied().unwrap_or(0);
+        if packed > 0 {
+            // Append to the source line just written.
+            text.pop();
+            let _ = writeln!(
+                text,
+                ", contributed {packed} packed texture{}",
+                if packed == 1 { "" } else { "s" }
+            );
+        }
     }
     if let Some(note) = base_note {
         let _ = writeln!(text, "{note}");
     }
     let _ = writeln!(
         text,
-        "Result: {} items, {} config, {} text, {} icons, {} loose files, {} identical duplicates, {} duplicate ids.",
+        "Result: {} items, {} config, {} text, {} icons, {} packed textures, {} loose files, {} identical duplicates, {} duplicate ids.",
         r.stats.items,
         r.stats.config,
         r.stats.localization,
         r.stats.icons,
+        r.stats.packed,
         r.stats.files,
         r.stats.identical,
         r.stats.duplicate_ids
@@ -3237,7 +3420,6 @@ fn provenance<S: std::hash::BuildHasher>(
             (r.stats.adb, "adb"),
             (r.stats.materials, "materials"),
             (r.stats.entities, "entities"),
-            (r.stats.textures, "textures"),
             (r.stats.audio, "audio"),
         ]
         .into_iter()
@@ -3250,7 +3432,7 @@ fn provenance<S: std::hash::BuildHasher>(
                 "Of those: {} auto-merged items; loose files include {}.",
                 r.stats.auto_merged_items,
                 if subsets.is_empty() {
-                    "no scripts/adb/materials/entities/textures/audio".to_owned()
+                    "no scripts/adb/materials/entities/audio".to_owned()
                 } else {
                     subsets.join(", ")
                 }
@@ -3290,12 +3472,9 @@ fn provenance<S: std::hash::BuildHasher>(
 
     provenance_section(&mut text, "Conflicts resolved", &r.resolved);
     provenance_section(&mut text, "Duplicate ids", &r.duplicate_notes);
+    provenance_section(&mut text, "Packed textures", &r.packed_copies);
     provenance_section(&mut text, "Loose files copied", &r.loose_copies);
-    provenance_section(
-        &mut text,
-        "Identical loose files deduped",
-        &r.identical_loose,
-    );
+    provenance_section(&mut text, "Identical files deduped", &r.identical_loose);
     provenance_section(
         &mut text,
         "Loose-file collisions and generated files",
@@ -3402,11 +3581,7 @@ fn provenance<S: std::hash::BuildHasher>(
     }
 
     let mut warnings: Vec<String> = Vec::new();
-    for warning in r
-        .warnings
-        .iter()
-        .chain(source_warnings(mods, &r.loose_contributed).iter())
-    {
+    for warning in r.warnings.iter().chain(source_warnings(mods, r).iter()) {
         if !warnings.contains(warning) {
             warnings.push(warning.clone());
         }
@@ -3435,6 +3610,104 @@ fn ensured_sources(mods: &[&ModData], game_dir: &str) -> Vec<ModData> {
                     let resolved = mod_folder(game_dir, &full.id);
                     resolved.is_dir().then_some(resolved)
                 });
+            // Icon top-up: a mod full-loaded with
+            // fallback-only icons (the preview setting)
+            // has an empty icon pool, so its icons merged
+            // as anonymous loose files and provenance said
+            // "0 icons loaded" over a 5-icon inventory.
+            // Merge always loads every icon raw (no decode)
+            // — from disk paks, loose icon files, and
+            // in-memory carried entries alike.
+            {
+                let mut have: HashMap<String, Vec<u8>> = full
+                    .icons()
+                    .iter()
+                    .map(|i| (i.path.inner().to_ascii_lowercase(), i.data.clone()))
+                    .collect();
+                let mut add_icon = |full: &mut ModData, icon: crate::model::Icon| {
+                    let key = icon.path.inner().to_ascii_lowercase();
+                    match have.get(&key) {
+                        None => {
+                            have.insert(key, icon.data.clone());
+                            full.push_icon(icon);
+                        }
+                        // Same inner path, different bytes
+                        // (two paks / loose vs pak): the game
+                        // resolves one mount path, so the
+                        // first wins — named, never silent.
+                        Some(existing) if *existing != icon.data => {
+                            let warning = format!(
+                                "icon {} ships with different content in more than one place in mod {}; the first copy wins in the merge",
+                                icon.path.inner(),
+                                full.id
+                            );
+                            if !full.load_warnings.contains(&warning) {
+                                full.load_warnings.push(warning);
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                };
+                if let Some(folder) = &folder {
+                    for dir in child_dirs_ci(folder, "Data") {
+                        for icon in crate::services::load_mod_icons_mode(
+                            &dir,
+                            crate::services::IconLoading::All,
+                        ) {
+                            add_icon(&mut full, icon);
+                        }
+                        // Loose icon DDS under Libs/UI/Textures.
+                        let mut files = Vec::new();
+                        crate::pak::collect_files(&dir, &mut files);
+                        files.sort();
+                        for file in files {
+                            let Ok(rel) = file.strip_prefix(&dir) else {
+                                continue;
+                            };
+                            let rel_s = crate::util::slash_path(rel);
+                            if rel_s
+                                .get(.."libs/ui/textures".len())
+                                .is_some_and(|p| p.eq_ignore_ascii_case("libs/ui/textures"))
+                                && crate::util::ends_with_ignore_case(&rel_s, ".dds")
+                                && let Ok(data) = std::fs::read(&file)
+                            {
+                                add_icon(
+                                    &mut full,
+                                    crate::model::Icon {
+                                        path: ItemPath::new(None, &rel_s),
+                                        data,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                // Carried icon entries (folder deleted after
+                // a fallback-only load): bytes already held.
+                let carried_icons: Vec<crate::model::Icon> = full
+                    .carried
+                    .iter()
+                    .filter(|e| {
+                        e.top() == "Data"
+                            && e.inner()
+                                .get(.."libs/ui/textures".len())
+                                .is_some_and(|p| p.eq_ignore_ascii_case("libs/ui/textures"))
+                            && crate::util::ends_with_ignore_case(e.inner(), ".dds")
+                    })
+                    .map(|e| crate::model::Icon {
+                        path: ItemPath::new(
+                            e.origin
+                                .as_deref()
+                                .map(|origin| origin.rsplit('/').next().unwrap_or(origin)),
+                            e.inner(),
+                        ),
+                        data: e.data.to_vec(),
+                    })
+                    .collect();
+                for icon in carried_icons {
+                    add_icon(&mut full, icon);
+                }
+            }
             if let Some(folder) = folder {
                 let inventory = crate::inventory::collect_mod_inventory(&folder);
                 full.content = inventory.counts;
@@ -3487,7 +3760,7 @@ pub fn plan_sources(
     let mut out = base_output(&mods, &meta);
     let (r, _) = run(sources, game_dir, &HashMap::new(), loose, base, &mut out);
     let mut warnings = r.warnings.clone();
-    warnings.extend(source_warnings(&mods, &r.loose_contributed));
+    warnings.extend(source_warnings(&mods, &r));
     let mut seen: HashSet<String> = HashSet::new();
     warnings.retain(|w| seen.insert(w.clone()));
     ModMergePlan {
@@ -3580,7 +3853,13 @@ pub fn build_sources<S: std::hash::BuildHasher>(
                 let data: std::sync::Arc<[u8]> = bytes.into();
                 out.carried.push(crate::model::CarriedEntry {
                     dest: crate::util::slash_path(&copy.dest),
-                    origin: None,
+                    // Packed textures keep their pak origin
+                    // so export groups them into the merged
+                    // mod's Data pak, not data.pak.
+                    origin: copy
+                        .pack_into
+                        .as_ref()
+                        .map(crate::util::slash_path),
                     data: data.clone(),
                 });
                 copy.kind = LooseCopyKind::Memory(data);
@@ -3599,7 +3878,9 @@ pub fn build_sources<S: std::hash::BuildHasher>(
             &crate::util::slash_path(&copy.dest),
         ));
     }
-    out.content.icons = out.icons().len();
+    if !out.icons().is_empty() {
+        out.content.icons = out.icons().len();
+    }
     let provenance = provenance(&mods, meta, loose, choices, &out, &r, base_note);
     Ok(MergeOutput {
         data: out,
@@ -3609,23 +3890,45 @@ pub fn build_sources<S: std::hash::BuildHasher>(
     })
 }
 
-/// Copy merged loose files + provenance into the new mod folder.
-/// Preflight first (every source readable, every dest inside the
-/// folder); on any failure, files already copied by this call are
-/// removed again so no half-merged output is left behind.
+/// Copy merged files + provenance into the new mod folder:
+/// loose copies land at their dest, packed texture copies
+/// are written raw into their Data pak (merged with any
+/// entries already there, packed copy wins its inner path).
+/// Preflight first (every source readable, every dest inside
+/// the folder); on any failure, files already copied by this
+/// call are removed again so no half-merged output is left
+/// behind (a pre-existing pak is only replaced atomically
+/// by `write_pak`, after the loose copies succeed).
 pub fn apply_copies(
     folder: &std::path::Path,
     copies: &[LooseCopy],
     provenance: &str,
 ) -> Result<(), String> {
+    let read_copy = |copy: &LooseCopy| -> Result<Vec<u8>, String> {
+        match &copy.kind {
+            LooseCopyKind::Generated(content) => Ok(content.clone()),
+            LooseCopyKind::Memory(data) => Ok(data.to_vec()),
+            LooseCopyKind::File(src) => {
+                std::fs::read(src).map_err(|e| format!("cannot read {}: {e}", src.display()))
+            }
+            LooseCopyKind::PakEntry(pak, inner) => crate::pak::read_entry(pak, inner)
+                .map_err(|e| format!("cannot read {}:{inner}: {e}", pak.display()))?
+                .ok_or_else(|| format!("missing pak entry {}:{inner}", pak.display())),
+        }
+    };
+    // Packed entries grouped by destination pak, bytes read
+    // up front so a bad source fails before anything writes.
+    type PackedPak = (PathBuf, Vec<(String, Vec<u8>)>);
+    let mut packed: Vec<PackedPak> = Vec::new();
     for copy in copies {
-        let rel = &copy.dest;
-        if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            return Err(format!("unsafe merge destination: {}", rel.display()));
+        for rel in [&copy.dest, copy.pack_into.as_ref().unwrap_or(&copy.dest)] {
+            if rel.is_absolute()
+                || rel
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(format!("unsafe merge destination: {}", rel.display()));
+            }
         }
         match &copy.kind {
             LooseCopyKind::File(src) | LooseCopyKind::PakEntry(src, _) => {
@@ -3634,10 +3937,37 @@ pub fn apply_copies(
             }
             LooseCopyKind::Generated(_) | LooseCopyKind::Memory(_) => {}
         }
+        if let Some(pak_rel) = &copy.pack_into {
+            let inner = crate::util::slash_path(&copy.dest)
+                .strip_prefix("Data/")
+                .map_or_else(
+                    || crate::util::slash_path(&copy.dest),
+                    crate::paths::canonical_inner_path,
+                );
+            let bytes = read_copy(copy)?;
+            match packed.iter_mut().find(|(rel, _)| rel == pak_rel) {
+                Some((_, entries)) => {
+                    match entries
+                        .iter_mut()
+                        .find(|(name, _)| name.eq_ignore_ascii_case(&inner))
+                    {
+                        Some((_, existing)) if *existing == bytes => {}
+                        Some(_) => {
+                            return Err(format!(
+                                "packed merge destination collision: {}:{inner} has different content from two sources",
+                                pak_rel.display()
+                            ));
+                        }
+                        None => entries.push((inner, bytes)),
+                    }
+                }
+                None => packed.push((pak_rel.clone(), vec![(inner, bytes)])),
+            }
+        }
     }
     let mut done: Vec<PathBuf> = Vec::new();
     let attempt = |done: &mut Vec<PathBuf>| -> Result<(), String> {
-        for copy in copies {
+        for copy in copies.iter().filter(|c| c.pack_into.is_none()) {
             let dest = folder.join(&copy.dest);
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)
@@ -3669,6 +3999,48 @@ pub fn apply_copies(
         crate::util::write_atomic(&prov, provenance.as_bytes())
             .map_err(|e| format!("cannot write provenance: {e}"))?;
         done.push(prov);
+        // Packed paks last: write_pak replaces atomically,
+        // so a failure here leaves any pre-existing pak
+        // untouched and the loose rollback above applies.
+        for (pak_rel, entries) in &packed {
+            let dest = folder.join(pak_rel);
+            let mut combined: Vec<(String, Vec<u8>)> = Vec::new();
+            if dest.is_file() {
+                let (existing, failures) =
+                    crate::pak::read_entries_filtered_partial(&dest, |_| true, |_| None)
+                        .map_err(|e| format!("cannot read {}: {e}", dest.display()))?;
+                if let Some((name, detail)) = failures.first() {
+                    return Err(format!(
+                        "cannot read {}:{name} ({detail}); packed textures not written",
+                        dest.display()
+                    ));
+                }
+                for entry in existing {
+                    let inner = entry.name.replace('\\', "/");
+                    if !inner.is_empty() && !inner.ends_with('/') {
+                        combined.push((inner, entry.data));
+                    }
+                }
+            }
+            for (inner, bytes) in entries {
+                match combined
+                    .iter_mut()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(inner))
+                {
+                    Some((name, existing)) => {
+                        name.clone_from(inner);
+                        existing.clone_from(bytes);
+                    }
+                    None => combined.push((inner.clone(), bytes.clone())),
+                }
+            }
+            let existed = dest.is_file();
+            crate::pak::write_pak(&dest, &combined)
+                .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+            if !existed {
+                done.push(dest);
+            }
+        }
         Ok(())
     };
     if let Err(e) = attempt(&mut done) {

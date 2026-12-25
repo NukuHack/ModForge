@@ -860,7 +860,12 @@ impl App {
             }
         }
         let strategy = self.merge.loose_strategy;
-        let icon_loading = self.icon_loading();
+        // Merge always loads every icon raw, whatever the
+        // preview setting says: fallback-only left the icon
+        // pool empty, so icons merged as loose files and
+        // counts said "0 icons loaded". The large-mod gate
+        // above already covers the memory cost.
+        let icon_loading = modforge_core::services::IconLoading::All;
         // Exactly one mod selected: pak merge — its paks
         // are the sources, same plan/conflict UI.
         let kind = if ids.len() == 1 {
@@ -1449,7 +1454,7 @@ impl App {
             cfg_badge(ui, &format!("{} config", st.config), MUTED);
             cfg_badge(ui, &format!("{} text", st.localization), MUTED);
             cfg_badge(ui, &format!("{} icons", st.icons), MUTED);
-            cfg_badge(ui, &format!("{} files", st.files), MUTED);
+            cfg_badge(ui, &format!("{} loose files", st.files), MUTED);
             for (n, label) in [
                 (st.scripts, "scripts"),
                 (st.adb, "adb"),
@@ -1460,8 +1465,8 @@ impl App {
                     cfg_badge(ui, &format!("{n} {label}"), MUTED);
                 }
             }
-            if st.textures > 0 {
-                cfg_badge(ui, &format!("{} textures", st.textures), MUTED);
+            if st.packed > 0 {
+                cfg_badge(ui, &format!("{} packed textures", st.packed), MUTED);
             }
             if st.audio > 0 {
                 cfg_badge(ui, &format!("{} audio", st.audio), MUTED);

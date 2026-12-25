@@ -594,6 +594,7 @@ fn export_full_merge_prefiles_and_post_merge_check() {
     let copies = vec![crate::mod_merge::LooseCopy {
         dest: PathBuf::from("Data/Scripts/merged.lua"),
         kind: crate::mod_merge::LooseCopyKind::Generated(b"print(2)\n".to_vec()),
+        pack_into: None,
     }];
     let done = export_mod_full(
         &mut m,

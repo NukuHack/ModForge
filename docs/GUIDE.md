@@ -876,7 +876,17 @@ merge unit) — is always a manual texture conflict where you pick the
 superior version, whatever the loose-file strategy says; identical
 textures dedupe, and a texture is never half one mod's and half
 another's. (An explicit per-file strategy pick on the card still
-applies, e.g. keep-all renaming every part together.) Identical checks compare size then a
+applies, e.g. keep-all renaming every part together.) Texture and
+icon entries (DDS incl. split parts, PNG/TIF/…) are never dumped
+loose into the merged folder: they pack raw — byte-identical, never
+decoded/re-encoded, pak deflate only — into the merged mod's
+`Data/<modid>.pak`, whether they came from a source pak, loose in a
+source, or the icon pool. Merge always loads every icon into memory
+for this (whatever the icon-preview setting says; the large-mod
+confirmation still gates the memory), so icon counts and provenance
+reflect the inventory instead of reading "0 icons loaded". Scripts
+and other files keep their merge semantics and land loose for export
+to pack as usual. Identical checks compare size then a
 streamed hash, so large files are never held in memory to prove they
 match. Only
 genuinely unmergeable entries (unsafe inner paths, unreadable paks,
@@ -944,19 +954,21 @@ description) are editable before merging; empty author/version/
 description keep the defaults (config user name, `1.0`, an auto
 "Merged from: …" source listing). Supported game versions keep
 only what every source claims. The merged mod
-is a normal mod folder (manifest, patch tables, localization, loose files,
-plus a `merge-provenance.txt` the game ignores): it reopens in the editor,
+is a normal mod folder (manifest, patch tables, localization, packed
+textures in its Data pak, loose files, plus a `merge-provenance.txt`
+the game ignores): it reopens in the editor,
 edits and exports like any mod, duplicate-id rows included. The provenance
 file is the detailed merge result: sources in selection order with their
 loaded item/config/text/icon counts, their all-kinds inventory and how
-many loose files each contributed, result totals (loose files broken
-down into scripts/adb/materials/entities/textures/audio), every resolved
+many loose files and packed textures each contributed, result totals
+(packed textures counted apart from loose files, the latter broken
+down into scripts/adb/materials/entities/audio), every resolved
 conflict with its candidates and the pick/custom value that won, every
 duplicate-id group (who ships it at which path, kept all / took one /
-identical dedupe), every loose file copied or generated with its source
+identical dedupe), every packed texture and loose file copied or generated with its source
 (`Mods/<folder>/…`, or `<pak>:<inner path>` for pak entries; generated
 files name the smart/detailed/sum-by/manual merge behind them), identical
-loose files deduped and from whom they were copied, loose-file collision
+files deduped and from whom they were copied/packed, loose-file collision
 handling, the detailed `.adb`/XML/Lua entries (picked vs auto-took, real
 deletions listed, absences counted), and every warning, skipped/dropped
 entries included. Empty sections say `none`, so a missing section never
