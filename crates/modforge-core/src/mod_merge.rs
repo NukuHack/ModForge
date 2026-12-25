@@ -985,7 +985,144 @@ fn run<S: std::hash::BuildHasher>(
         &out.id.clone(),
         &mut r,
     ));
+    add_lua_loader(mods, &out.id.clone(), &mut r, &mut copies);
     (r, copies)
+}
+
+/// The game auto-runs only `Scripts/Mods/<modid>.lua`.
+/// Merging armdayperk + elp shipped both entry scripts
+/// verbatim but no `merged_perks.lua`, so no Lua ran at
+/// all. Generate the merged entry point: it
+/// `Script.LoadScript`s each source mod's shipped entry
+/// script (`<source_modid>.lua` at its shipped dest, so
+/// conflict picks / strategies are reflected) in
+/// selection order. Originals stay byte-identical;
+/// siblings (`elp_weapons.lua`) keep loading via their
+/// own entry, `.luaBACKUP` stays inert. Pak merge (one
+/// mod, entry already `<modid>.lua`) generates nothing.
+fn add_lua_loader(mods: &[&ModData], out_id: &str, r: &mut Run, copies: &mut Vec<LooseCopy>) {
+    let dest_of = |copy: &LooseCopy| crate::util::slash_path(&copy.dest);
+    let entry_dest = format!("Data/Scripts/Mods/{out_id}.lua");
+    // Shipped source entry scripts, selection order.
+    let mut load: Vec<(usize, String)> = Vec::new(); // (mod, inner)
+    for (mi, m) in mods.iter().enumerate() {
+        if m.id.eq_ignore_ascii_case(out_id) {
+            continue;
+        }
+        let want = format!("Data/Scripts/Mods/{}.lua", m.id);
+        if let Some(copy) = copies
+            .iter()
+            .find(|c| c.pack_into.is_none() && dest_of(c).eq_ignore_ascii_case(&want))
+        {
+            let inner = dest_of(copy)
+                .strip_prefix("Data/")
+                .unwrap_or(&want)
+                .to_owned();
+            if !load.iter().any(|(_, i)| i.eq_ignore_ascii_case(&inner)) {
+                load.push((mi, inner));
+            }
+        }
+    }
+    if load.is_empty() {
+        return;
+    }
+    // Hardcoded old mod folder (`mods/armdayperk/...`):
+    // the merged folder breaks it; warn, never rewrite
+    // the script.
+    for (mi, inner) in &load {
+        let Some(copy) = copies.iter().find(|c| {
+            c.pack_into.is_none() && dest_of(c).eq_ignore_ascii_case(&format!("Data/{inner}"))
+        }) else {
+            continue;
+        };
+        let bytes = match &copy.kind {
+            LooseCopyKind::Generated(content) => Some(content.clone()),
+            LooseCopyKind::Memory(data) => Some(data.to_vec()),
+            LooseCopyKind::File(src) => std::fs::read(src).ok(),
+            LooseCopyKind::PakEntry(pak, name) => crate::pak::read_entry(pak, name).ok().flatten(),
+        };
+        if let Some(bytes) = bytes {
+            let text = String::from_utf8_lossy(&bytes)
+                .replace('\\', "/")
+                .to_lowercase();
+            let needle = format!("mods/{}/", mods[*mi].id.to_lowercase());
+            if text.contains(&needle) {
+                r.warnings.push(format!(
+                    "'{}' entry script {inner} hardcodes its old mod path '{needle}…' — that folder is not the merged mod, so paths built from it (e.g. modsettings.cfg) will not resolve; the script is shipped unchanged",
+                    mod_label(mods[*mi])
+                ));
+            }
+        }
+    }
+    // An entry point already ships at the merged name.
+    if let Some(existing) = copies
+        .iter()
+        .position(|c| c.pack_into.is_none() && dest_of(c).eq_ignore_ascii_case(&entry_dest))
+    {
+        // It is a source mod's own entry (merged id kept
+        // that mod's id): rename that copy aside (content
+        // byte-identical) and load it in selection order,
+        // instead of the loader overwriting it or
+        // LoadScript-ing itself.
+        let owner = mods.iter().position(|m| m.id.eq_ignore_ascii_case(out_id));
+        let Some(owner) = owner else {
+            r.warnings.push(format!(
+                "Scripts/Mods/{out_id}.lua already ships in the merge, so no generated entry-point loader was added; the merged mods' entry scripts ({}) will only run if that file loads them",
+                load.iter()
+                    .map(|(_, inner)| inner.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            return;
+        };
+        let taken: HashSet<String> = copies.iter().map(|c| dest_of(c).to_lowercase()).collect();
+        let mut renamed = format!("Scripts/Mods/{out_id}_merged_entry.lua");
+        let mut n = 2;
+        while taken.contains(&format!("data/{}", renamed.to_lowercase())) {
+            renamed = format!("Scripts/Mods/{out_id}_merged_entry{n}.lua");
+            n += 1;
+        }
+        copies[existing].dest = PathBuf::from("Data").join(&renamed);
+        r.loose_notes.push(format!(
+            "entry script Scripts/Mods/{out_id}.lua (from {}) renamed to {renamed} so the generated loader can take the entry-point name; content unchanged",
+            mod_ref(mods, owner)
+        ));
+        load.push((owner, renamed));
+        load.sort_by_key(|(mi, _)| *mi);
+    }
+    let mut content = format!(
+        "-- Generated by ModForge merge: entry point for '{out_id}'.\n\
+         -- The game auto-runs only Scripts/Mods/{out_id}.lua, so this\n\
+         -- loads each merged mod's entry script in merge order.\n\
+         -- Original scripts are unchanged.\n"
+    );
+    for (_, inner) in &load {
+        let escaped = inner.replace('\\', "\\\\").replace('"', "\\\"");
+        use std::fmt::Write as _;
+        let _ = writeln!(content, "Script.LoadScript(\"{escaped}\")");
+    }
+    let origin = format!(
+        "entry-point loader for {}",
+        load.iter()
+            .map(|(mi, inner)| format!("{}: {inner}", mod_ref(mods, *mi)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    r.loose_notes.push(format!(
+        "generated entry-point loader Scripts/Mods/{out_id}.lua loads {}",
+        load.iter()
+            .map(|(_, inner)| inner.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    emit_generated(
+        r,
+        copies,
+        &PathBuf::from(&entry_dest),
+        content.into_bytes(),
+        &origin,
+        &[],
+    );
 }
 
 /// Config phase (cvar names are case-insensitive).
@@ -1190,8 +1327,17 @@ fn merge_items<'a, S: std::hash::BuildHasher>(
     let mut items: crate::util::FastMap<ItemKey<'_>, Vec<(usize, usize)>> =
         crate::util::FastMap::default();
     let mut by_id: ItemsById<'_> = crate::util::FastMap::default();
+    // Empty-id template placeholders never merge (load
+    // drops them; this is the defense for in-memory rows):
+    // identical templates from dozens of mods kept-both
+    // into `_dup` paks that shadowed the real tables.
+    let mut templates = 0usize;
     for (mi, m) in ctx.mods.iter().enumerate() {
         for (ii, item) in m.items.iter().enumerate() {
+            if item.has_empty_identity() {
+                templates += 1;
+                continue;
+            }
             let key = (item.entry.class, item.id.as_str(), item.path);
             if !items.contains_key(&key) {
                 item_order.push(key);
@@ -1202,6 +1348,9 @@ fn merge_items<'a, S: std::hash::BuildHasher>(
                 .or_default()
                 .push((mi, item.path));
         }
+    }
+    if let Some(warning) = crate::services::template_rows_warning(templates) {
+        r.warnings.push(warning);
     }
     for key in &item_order {
         let Some(refs) = items.get(key) else {

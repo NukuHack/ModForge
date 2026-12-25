@@ -944,7 +944,26 @@ a duplicate-id conflict to resolve or keep both).
 Duplicate-row `_dup<N>` paks zero-pad
 past 9 (`dup02`…`dup27`) whether newly generated or
 preserved from a source mod, so lexicographic pak load
-order stays numeric. Manual
+order stays numeric. Empty-id template rows (the
+official tool's `<perk perk_id=""/>` placeholders, composite
+ids with an empty part included) are not data: they never
+load as items, never merge, and never export — counted in
+a load/merge/export warning instead — so they cannot
+keep-both into `_dup` paks whose template tables would
+shadow the real ones, and a table holding only template
+rows exports no file. Lua entry points merge too: the
+game auto-runs only `Scripts/Mods/<modid>.lua`, so when
+source mods ship entry scripts (`armdayperk.lua`,
+`elp.lua`) the merged mod gets a generated
+`Scripts/Mods/<merged_modid>.lua` loader that
+`Script.LoadScript`s each shipped source entry in merge
+order (originals byte-identical; siblings load via their
+own entry, `.luaBACKUP` stays inert; provenance lists the
+loader). A script hardcoding its old `mods/<old_modid>/`
+path is warned about, never rewritten. Pak merge of one
+mod generates no loader — its entry already has the right
+name — and renaming a mod renames its entry script on
+export/export-as. Manual
 text is keyed by file path and survives re-analyze/reorder
 (mod-index picks do not). The merged mod's name/id fields
 only reset to defaults when they lose focus empty — deleting
@@ -1128,8 +1147,13 @@ game database loader rejects the table; legitimately mixed tables like
 `item` pass) and unreadable `Data/*.pak` files (errors), and as
 warnings a non-empty `.tbl` (export does not pack loose binary
 tables), a vanilla-named table XML that overrides the whole vanilla
-table instead of patching it (`__<mod>` suffix), dummy rows with an
-empty `id`, more than one top-level `Data/*.pak` (the game loads them
+table instead of patching it (`__<mod>` suffix), empty-id
+template rows (registered identity empty, composite part
+included — ModForge ignores them on load/merge/export),
+scripts under `Scripts/Mods/` with no
+`Scripts/Mods/<modid>.lua` entry point (no Lua in the mod
+runs; merge generates a loader, export renames the entry
+on a modid rename), more than one top-level `Data/*.pak` (the game loads them
 all, Steam Workshop allows a single Data pak — the finding points at
 Pak merge on the Merge page), a patch table (XML or its `.tbl` shadow)
 whose `__<suffix>` is not the manifest modid (merge/export rename the
@@ -1327,7 +1351,7 @@ tried by hand; the logic underneath is tested.
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
 | Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |
 | Headless `--export <mod-id>` / `--export-preset <name>` (`--json` report; presets in config-dir `export-presets.json` via `--save/--list/--delete-export-preset`, unknown keys preserved, malformed file errors naming it): same core `export_mod_full` as the GUI Export button (byte-identical folder vs the manual manifest/config/packing sequence, test-pinned), version bump only when exported paks changed and never on first export, game-running/incomplete-load refusals unless explicitly allowed, duplicate-modid folders refuse naming both | Tested (core + CLI parse + synthetic end-to-end) |
-| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id rows, foreign row tags in table XML (perk rows in buffs), table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding), truncated main `.dds` (<128 B header), invalid main-`.dds` headers (magic/sizes/dimensions/mip count/DX10, 148-byte prefix read) and split-DDS set inconsistency (main payload not a mip-chain tail, mis-sized/extra/inert parts, gated missing parts, broken/mismatched alpha companion; main-only, parts-only, absent alpha and NPOT pass) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries, worker thread) + import summary toast; `--fix-ptf` plan/apply (dry-run default, backups, changed-precondition skips reported) and the same fix offer in the Check-mod-folder modal (exact entries, Fix/Cancel) | Tested (fixture folders/paks per class); GUI not screenshot-verified |
+| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id template rows, missing Lua entry point, foreign row tags in table XML (perk rows in buffs), table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding), truncated main `.dds` (<128 B header), invalid main-`.dds` headers (magic/sizes/dimensions/mip count/DX10, 148-byte prefix read) and split-DDS set inconsistency (main payload not a mip-chain tail, mis-sized/extra/inert parts, gated missing parts, broken/mismatched alpha companion; main-only, parts-only, absent alpha and NPOT pass) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries, worker thread) + import summary toast; `--fix-ptf` plan/apply (dry-run default, backups, changed-precondition skips reported) and the same fix offer in the Check-mod-folder modal (exact entries, Fix/Cancel) | Tested (fixture folders/paks per class); GUI not screenshot-verified |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
 | `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |

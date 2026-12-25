@@ -72,7 +72,13 @@ pub(super) fn carry_nonloadable_loose(
                 .and_then(|inner| patch_tbl_renamed(inner, &mod_data.id))
                 .map(|renamed| PathBuf::from(format!("Data/{renamed}")));
             let dest_rel = renamed_rel.as_deref().unwrap_or(rel);
-            warnings.extend(copy_export_as_file(file, dest_rel, dest, &mod_data.id)?);
+            warnings.extend(copy_export_as_file(
+                file,
+                dest_rel,
+                dest,
+                &mod_data.id,
+                &super::renamed_stems(mod_data),
+            )?);
         }
     }
     Ok(warnings)
@@ -436,7 +442,13 @@ pub(super) fn unique_sibling(path: &Path) -> PathBuf {
 
 /// Copy one source file to its destination, resolving
 /// collisions without silent loss. Returns warnings.
-fn copy_export_as_file(file: &Path, rel: &Path, dest: &Path, mod_id: &str) -> Result<Vec<String>> {
+fn copy_export_as_file(
+    file: &Path,
+    rel: &Path,
+    dest: &Path,
+    mod_id: &str,
+    old_ids: &[String],
+) -> Result<Vec<String>> {
     let target = dest.join(rel);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
@@ -472,11 +484,11 @@ fn copy_export_as_file(file: &Path, rel: &Path, dest: &Path, mod_id: &str) -> Re
         {
             let mut merged: PakEntries = dest_entries
                 .into_iter()
-                .map(|e| (super::renamed_entry_name(&e.name, mod_id), e.data))
+                .map(|e| (super::renamed_entry_name(&e.name, mod_id, old_ids), e.data))
                 .collect();
             let mut differing = 0usize;
             for entry in source_entries {
-                let name = super::renamed_entry_name(&entry.name, mod_id);
+                let name = super::renamed_entry_name(&entry.name, mod_id, old_ids);
                 match merged
                     .iter_mut()
                     .find(|(n, _)| n.eq_ignore_ascii_case(&name))

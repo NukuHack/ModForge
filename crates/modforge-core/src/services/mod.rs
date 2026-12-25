@@ -24,12 +24,12 @@ pub use forge::{mod_name_sort_key, sort_mods_by_name, Forge, GameData};
 pub use icons::{
     icon_rgba_by_id, index_icons_from_pak_mode, load_mod_icons_mode, IconLoading, FALLBACK_ICON_ID,
 };
-pub(crate) use items::storm_patch_suffix;
 pub use items::{
     deep_copy_item, item_from_xml_text, item_to_xml_text, items_from_xml_text, load_items,
     load_items_counted, load_pak_items_counted, read_items_from_xml, write_mod_items,
     ItemTextError, ItemTextParse, ItemsTextParse,
 };
+pub(crate) use items::{storm_patch_suffix, template_rows_warning};
 pub(crate) use manifest::collect_carried_from_paks;
 pub use manifest::{
     format_bytes, large_pak_warning, load_mod, load_mod_checked, load_mod_manifest,

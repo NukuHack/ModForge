@@ -75,7 +75,10 @@ fn perk_mod(id: &str, path: &str, name: &str) -> ModData {
         entry,
         "eee4fd1d-461d-4915-997c-1d6d4ba67f5f",
         path,
-        vec![Attribute::string("Name", name)],
+        vec![
+            Attribute::string("Name", name),
+            Attribute::string("perk_id", "eee4fd1d-461d-4915-997c-1d6d4ba67f5f"),
+        ],
     ));
     m
 }
@@ -2838,6 +2841,212 @@ fn patch_tbl_shadows_rename_to_merged_modid() {
         out.provenance.contains("patch .tbl renamed"),
         "{}",
         out.provenance
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn template_rows_never_dup_and_lua_loader_generated() {
+    // nukuhack's 63-perk merge: official-tool template rows
+    // (`<perk perk_id=""/>` in every mod) kept-both into
+    // merged_perks_dup02..dup27.pak, whose template tables
+    // shadowed the real ones (lexicographic pak order);
+    // and no merged_perks.lua entry point, so the shipped
+    // armdayperk.lua/elp.lua never ran.
+    let dir = crate::util::temp_dir("merge-template-lua");
+    let game = dir.to_string_lossy().into_owned();
+    let template_perk = "<perk autolearnable=\"false\" icon_id=\"\" level=\"\" \
+        perk_id=\"\" perk_name=\"\" perk_ui_desc=\"\" perk_ui_lore_desc=\"\" \
+        perk_ui_name=\"\" stat_selector=\"\" visibility=\"\"/>";
+    let template_companion = "<perk_companion companion_type_id=\"\" \
+        forward_perk_id=\"\" perk_id=\"\"/>";
+    let mut mods: Vec<ModData> = Vec::new();
+    for (id, perk_id, scripts) in [
+        (
+            "armdayperk",
+            "11111111-1111-4111-8111-111111111111",
+            vec![
+                (
+                    "Scripts/Mods/armdayperk.lua",
+                    "local SS_ModPath = \"mods/armdayperk/\"\n-- armday\n",
+                ),
+                ("Scripts/Mods/armdayperk.luaBACKUP", "-- backup\n"),
+            ],
+        ),
+        (
+            "elp",
+            "22222222-2222-4222-8222-222222222222",
+            vec![
+                (
+                    "Scripts/Mods/elp.lua",
+                    "Script.ReloadScript('Scripts/Mods/elp_weapons.lua')\n",
+                ),
+                ("Scripts/Mods/elp_weapons.lua", "-- weapons\n"),
+            ],
+        ),
+        (
+            "mounted_knight",
+            "33333333-3333-4333-8333-333333333333",
+            vec![],
+        ),
+    ] {
+        let folder = dir.join(format!("Mods/{id}"));
+        std::fs::create_dir_all(folder.join("Data")).unwrap();
+        std::fs::write(
+            folder.join("mod.manifest"),
+            format!("<mod><modid>{id}</modid><name>{id}</name><version>1.0</version></mod>"),
+        )
+        .unwrap();
+        let perk_xml = format!(
+            "<database><perks version=\"1\">\
+             <perk perk_id=\"{perk_id}\" perk_name=\"{id}\"/>{template_perk}{template_perk}\
+             </perks></database>"
+        );
+        let companion_xml = format!(
+            "<database><perk_companions version=\"1\">{template_companion}\
+             </perk_companions></database>"
+        );
+        let mut entries = vec![
+            (
+                format!("Libs/Tables/rpg/perk__{id}.xml"),
+                perk_xml.into_bytes(),
+            ),
+            (
+                format!("Libs/Tables/rpg/perk_companion__{id}.xml"),
+                companion_xml.into_bytes(),
+            ),
+        ];
+        for (inner, body) in scripts {
+            entries.push((inner.to_owned(), body.as_bytes().to_vec()));
+        }
+        crate::pak::write_pak(&folder.join(format!("Data/{id}.pak")), &entries).unwrap();
+        let m = crate::services::load_mod(&folder);
+        assert_eq!(m.items.len(), 1, "{id}: template rows are not items");
+        assert!(
+            m.load_warnings
+                .iter()
+                .any(|w| w.contains("3 empty-id template rows ignored")),
+            "{id} warnings: {:?}",
+            m.load_warnings
+        );
+        mods.push(m);
+    }
+    let refs: Vec<&ModData> = mods.iter().collect();
+    let p = plan(&refs, &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    assert_eq!(p.stats.duplicate_ids, 0);
+    assert_eq!(p.stats.items, 3, "only the real perks");
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("hardcodes its old mod path")),
+        "hardcoded-path warning: {:?}",
+        p.warnings
+    );
+    let mut meta = meta();
+    meta.id = "merged_perks".into();
+    let out = build(&refs, &game, &HashMap::new(), &meta).unwrap();
+    assert_eq!(out.data.items.len(), 3);
+    assert!(
+        out.provenance.contains("empty-id template rows ignored"),
+        "{}",
+        out.provenance
+    );
+    assert!(
+        out.provenance.contains(
+            "generated entry-point loader Scripts/Mods/merged_perks.lua loads \
+                       Scripts/Mods/armdayperk.lua, Scripts/Mods/elp.lua"
+        ),
+        "{}",
+        out.provenance
+    );
+    // Loader copy: ordered LoadScripts, no sibling/backup.
+    let loader = out
+        .copies
+        .iter()
+        .find(|c| c.dest.ends_with("Scripts/Mods/merged_perks.lua"))
+        .expect("loader copy");
+    let loader_text = String::from_utf8(loader.held_bytes().unwrap().to_vec()).unwrap();
+    let arm = loader_text.find("armdayperk.lua").unwrap();
+    let elp = loader_text.find("\"Scripts/Mods/elp.lua\"").unwrap();
+    assert!(arm < elp, "selection order: {loader_text}");
+    assert!(!loader_text.contains("elp_weapons"), "{loader_text}");
+    assert!(!loader_text.contains("BACKUP"), "{loader_text}");
+    // Originals byte-identical.
+    let arm_copy = out
+        .copies
+        .iter()
+        .find(|c| c.dest.ends_with("Scripts/Mods/armdayperk.lua"))
+        .unwrap();
+    assert_eq!(
+        arm_copy.held_bytes().unwrap(),
+        b"local SS_ModPath = \"mods/armdayperk/\"\n-- armday\n"
+    );
+
+    // Export the merged mod: no _dup paks, one real perk
+    // table (no template row), loader + scripts in data.pak,
+    // validate has no missing-entry / dummy-row findings.
+    let folder = dir.join("Mods/merged_perks");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut data = out.data;
+    let config = dir.join("config");
+    crate::services::export_mod_full(
+        &mut data,
+        &game,
+        &config,
+        crate::services::ExportOptions::default(),
+        Some(crate::services::MergePrefiles {
+            copies: &out.copies,
+            provenance: &out.provenance,
+        }),
+    )
+    .unwrap();
+    let mut paks: Vec<String> = std::fs::read_dir(folder.join("Data"))
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.to_ascii_lowercase().ends_with(".pak"))
+        .collect();
+    paks.sort();
+    assert_eq!(
+        paks,
+        ["data.pak", "merged_perks.pak"],
+        "no _dup paks: {paks:?}"
+    );
+    let main = crate::pak::read_entries(&folder.join("Data/merged_perks.pak")).unwrap();
+    let perk_table = main
+        .iter()
+        .find(|e| e.name.ends_with("perk__merged_perks.xml"))
+        .expect("real perk table");
+    let perk_text = String::from_utf8_lossy(&perk_table.data);
+    assert_eq!(perk_text.matches("<perk ").count(), 3, "{perk_text}");
+    assert!(!perk_text.contains("perk_id=\"\""), "{perk_text}");
+    assert!(
+        !main
+            .iter()
+            .any(|e| e.name.contains("perk_companion__merged_perks")),
+        "template-only table exports no file: {:?}",
+        main.iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
+    let data_pak = crate::pak::read_entries(&folder.join("Data/data.pak")).unwrap();
+    let names: Vec<&str> = data_pak.iter().map(|e| e.name.as_str()).collect();
+    for want in [
+        "Scripts/Mods/merged_perks.lua",
+        "Scripts/Mods/armdayperk.lua",
+        "Scripts/Mods/armdayperk.luaBACKUP",
+        "Scripts/Mods/elp.lua",
+        "Scripts/Mods/elp_weapons.lua",
+    ] {
+        assert!(names.contains(&want), "{want} in {names:?}");
+    }
+    let report = crate::validate::validate_mod_folder(&folder).unwrap();
+    assert!(
+        !report.findings.iter().any(|f| matches!(
+            f.kind,
+            crate::validate::FindingKind::MissingLuaEntryPoint
+                | crate::validate::FindingKind::DummyEmptyIdRow
+        )),
+        "findings: {:?}",
+        report.findings
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

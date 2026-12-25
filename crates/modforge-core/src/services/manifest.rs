@@ -719,10 +719,15 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
     }
     let mut items = Vec::new();
     let mut skipped = 0usize;
+    let mut templates = 0usize;
     for dir in &data_dirs {
-        let (mut dir_items, dir_skipped) = load_items_counted(dir);
+        let (mut dir_items, dir_skipped, dir_templates) = load_items_counted(dir);
         items.append(&mut dir_items);
         skipped += dir_skipped;
+        templates += dir_templates;
+    }
+    if let Some(warning) = super::template_rows_warning(templates) {
+        mod_data.load_warnings.push(warning);
     }
     mod_data.items = items;
     mod_data.set_icons(

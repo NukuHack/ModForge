@@ -115,7 +115,7 @@ impl Forge {
     #[must_use]
     pub fn load_game_data_snapshot(user_config: &UserConfig) -> GameData {
         let game_dir = &user_config.game_dir;
-        let (items, skipped) =
+        let (items, skipped, _templates) =
             load_items_inner(&crate::paths::data_dir(game_dir), GenericItems::Skip);
         GameData {
             config: load_game_config(game_dir),

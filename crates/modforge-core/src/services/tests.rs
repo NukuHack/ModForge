@@ -2995,3 +2995,128 @@ fn patch_tbl_shadows_rename_on_export_and_export_as() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn template_rows_and_entry_lua_on_rename_export() {
+    // Single-mod shape of nukuhack's merged_perks bugs:
+    // template rows must not stage `_dup` paks, and a
+    // modid rename must rename the entry Lua (the game
+    // auto-runs only Scripts/Mods/<modid>.lua).
+    let (dir, game) = game_fixture("template-lua-export");
+    let config = dir.join("config");
+    let mod_dir = game.join("Mods/some_folder");
+    std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<mod><modid>old_perks</modid><name>Old</name><version>1.0</version></mod>",
+    )
+    .unwrap();
+    crate::pak::write_pak(
+        &mod_dir.join("Data/old_perks.pak"),
+        &[
+            (
+                "Libs/Tables/rpg/perk__old_perks.xml".into(),
+                b"<database><perks><perk perk_id=\"p1\" perk_name=\"real\"/>\
+                  <perk perk_id=\"\" perk_name=\"\"/><perk perk_id=\"\"/></perks></database>"
+                    .to_vec(),
+            ),
+            (
+                "Libs/Tables/rpg/perk_companion__old_perks.xml".into(),
+                b"<database><perk_companions>\
+                  <perk_companion companion_type_id=\"\" forward_perk_id=\"\" perk_id=\"\"/>\
+                  </perk_companions></database>"
+                    .to_vec(),
+            ),
+            ("Scripts/Mods/old_perks.lua".into(), b"-- entry\n".to_vec()),
+            (
+                "Scripts/Mods/old_perks_extra.lua".into(),
+                b"-- sibling\n".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    let mut m = load_mod(&mod_dir);
+    assert_eq!(m.items.len(), 1, "templates dropped at load");
+    assert!(
+        m.load_warnings
+            .iter()
+            .any(|w| w.contains("3 empty-id template rows ignored")),
+        "{:?}",
+        m.load_warnings
+    );
+    // In-memory template (editor path): export filters it
+    // too, counted in the outcome warnings.
+    let entry = ItemEntry::by_class("Perk").unwrap();
+    for _ in 0..2 {
+        m.items.push(ModItem::with_attributes(
+            entry,
+            "",
+            "old_perks.pak:Libs/Tables/rpg/perk__old_perks.xml",
+            vec![Attribute::string("perk_id", "")],
+        ));
+    }
+    m.id = "new_perks".into();
+    let dest = dir.join("elsewhere/new_perks");
+    let outcome = export_mod_as(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &dest,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("2 empty-id template rows ignored")),
+        "{:?}",
+        outcome.warnings
+    );
+    let mut pak_names: Vec<String> = Vec::new();
+    let mut entry_names: Vec<String> = Vec::new();
+    for pak in std::fs::read_dir(dest.join("Data")).unwrap() {
+        let pak = pak.unwrap().path();
+        if pak.extension().is_some_and(|e| e == "pak") {
+            pak_names.push(pak.file_name().unwrap().to_string_lossy().into_owned());
+            entry_names.extend(read_entries(&pak).unwrap().into_iter().map(|e| e.name));
+        }
+    }
+    assert!(
+        !pak_names.iter().any(|n| n.contains("_dup")),
+        "no _dup paks: {pak_names:?}"
+    );
+    assert!(
+        entry_names
+            .iter()
+            .any(|n| n == "Scripts/Mods/new_perks.lua"),
+        "entry renamed: {entry_names:?}"
+    );
+    assert!(
+        !entry_names
+            .iter()
+            .any(|n| n == "Scripts/Mods/old_perks.lua"),
+        "old entry gone: {entry_names:?}"
+    );
+    assert!(
+        entry_names
+            .iter()
+            .any(|n| n == "Scripts/Mods/old_perks_extra.lua"),
+        "sibling untouched: {entry_names:?}"
+    );
+    assert!(
+        !entry_names.iter().any(|n| n.contains("perk_companion__")),
+        "template-only table absent: {entry_names:?}"
+    );
+    let report = crate::validate::validate_mod_folder(&dest).unwrap();
+    assert!(
+        !report.findings.iter().any(|f| matches!(
+            f.kind,
+            crate::validate::FindingKind::MissingLuaEntryPoint
+                | crate::validate::FindingKind::DummyEmptyIdRow
+        )),
+        "{:?}",
+        report.findings
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -386,7 +386,7 @@ fn sources_from(base: &ModData, game_dir: &str) -> Vec<MergeSource> {
         // provenance refs derive from it): stem, deduped.
         let id = distinct_source_id(&mut used_ids, &stem);
         let mut data = new_source_data(base, &id, &label);
-        let (items, skipped) = crate::services::load_pak_items_counted(pak);
+        let (items, skipped, templates) = crate::services::load_pak_items_counted(pak);
         data.items = items;
         data.set_icons(crate::services::index_icons_from_pak_mode(
             pak,
@@ -405,6 +405,9 @@ fn sources_from(base: &ModData, game_dir: &str) -> Vec<MergeSource> {
         data.largest_pak.clone_from(&inventory.largest_pak);
         data.skipped_pak_entries = skipped.max(inventory.unreadable_paks);
         let mut warnings = inventory.warnings;
+        if let Some(warning) = crate::services::template_rows_warning(templates) {
+            warnings.push(warning);
+        }
         if let Some(warning) = crate::services::large_pak_warning(&inventory.largest_pak) {
             warnings.push(warning);
         }
