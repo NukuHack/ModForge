@@ -32,7 +32,9 @@ mod shell;
 
 use nav::splash;
 use shell::system_cjk_fonts;
-pub use shell::{apply_theme, install_fonts, open_in_browser, open_in_file_manager};
+pub use shell::{
+    apply_theme, install_fonts, launch_game_steam, open_in_browser, open_in_file_manager,
+};
 
 mod state;
 
@@ -245,6 +247,15 @@ pub struct App {
     pub kcd_log: Vec<String>,
     // loadouts / conflicts
     pub loadouts: Loadouts,
+    /// Slots as loaded/last saved (`loadouts.properties`):
+    /// derived dirty, like settings/mod form.
+    pub loadouts_saved: Loadouts,
+    /// Per-slot active list as it was before the first
+    /// change since it was last applied (`mod_order.txt`
+    /// written) or loaded: a slot differing from its
+    /// baseline is a load-order change not yet written to
+    /// the game, even if the slots themselves were saved.
+    pub loadout_order_baselines: Vec<(modforge_core::mods::LoadoutSlot, Vec<String>)>,
     pub loadout_slot: modforge_core::mods::LoadoutSlot,
     pub loadout_available_sel: Option<String>,
     pub loadout_active_sel: Option<String>,
@@ -401,6 +412,8 @@ impl App {
             kcd: KcdPrefs::default(),
             kcd_log: Vec::new(),
             loadouts: Loadouts::new(),
+            loadouts_saved: Loadouts::new(),
+            loadout_order_baselines: Vec::new(),
             loadout_slot: modforge_core::mods::LoadoutSlot::Save1,
             loadout_available_sel: None,
             loadout_active_sel: None,
@@ -1431,6 +1444,7 @@ impl App {
         out.set(DirtySource::Config, self.config_dirty);
         out.set(DirtySource::ModForm, self.mod_form_dirty());
         out.set(DirtySource::Settings, self.settings_dirty());
+        out.set(DirtySource::Loadouts, self.loadouts_dirty());
         out
     }
 
@@ -1633,6 +1647,16 @@ impl App {
         }
         if dirty.contains(DirtySource::Settings) {
             let _ = writeln!(out, "== settings ==\n{}\n", self.settings.to_json());
+        }
+        if dirty.contains(DirtySource::Loadouts) {
+            let _ = writeln!(out, "== loadout ==");
+            for slot in modforge_core::mods::LoadoutSlot::ALL {
+                let ids = self.loadouts.get(slot);
+                if !ids.is_empty() {
+                    let _ = writeln!(out, "{}: {}", slot.name(), ids.join(", "));
+                }
+            }
+            out.push('\n');
         }
         out
     }
@@ -2273,6 +2297,8 @@ impl App {
         let dir = &forge.config_dir;
         self.kcd = KcdPrefs::load(&dir.join("kcd-converter.properties"));
         self.loadouts = Loadouts::load(&dir.join("loadouts.properties"));
+        self.loadouts_saved = self.loadouts.clone();
+        self.loadout_order_baselines.clear();
         self.conflict_prefs = ConflictPrefs::load(&dir.join("conflict-checker.properties"));
         self.ensure_ui_language(forge.user_config.language);
         self.conflict_text = self.ui.as_ref().map_or_else(String::new, |ui| {

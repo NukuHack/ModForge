@@ -27,7 +27,10 @@ Every page goes through it, so install/export/loadouts/conflicts all agree.
 ### Home
 
 Shortcuts to Mods, Browser (Items kind) and Settings, recently opened mods, launch the game via Steam (disabled while KCD2 is already running),
-open the game folder. Nothing else — it is a landing pad, not a dashboard.
+open the game folder. Nothing else — it is a landing pad, not a dashboard. Launch output (Steam, Proton, Fossilize, ld.so) is redirected to
+`kcd-launch.log` in the config dir, beside `modforge.log`, with a timestamped header per launch instead of spamming the terminal ModForge was
+started from; the launch toast names the path. If Steam was already running it keeps its original output destination, so only a Steam started
+by the launch is captured.
 
 ### Mods
 
@@ -204,7 +207,10 @@ about conflicts inside the loadout. Keyboard: ↑/↓ move the highlight in the
 focused list (click a row to focus its list), → adds the highlighted available
 mod, ← removes the highlighted active mod, Shift+↑/↓ moves a mod within the
 loadout order (in the available list it just selects), Ctrl+S saves the slots
-(same as the Save button; Apply still writes `mod_order.txt`).
+(same as the Save button; Apply still writes `mod_order.txt`). Changing a
+loadout makes it dirty until both writes are done — Save for the slots,
+Apply for the game's load order — so quitting with either outstanding shows
+the usual unsaved-changes popup; reverting a change exactly clears it.
 
 *Why:* the game reads `Mods/mod_order.txt`; load order decides whose files win.
 Different saves often want different mod sets.
@@ -421,6 +427,12 @@ Vanilla-named table XML packs XML-only: a 0-byte `.tbl` under a vanilla table
 name crashes startup on game 1.5.6 (verified with `perk2perk_exclusivity` —
 the loader picks the empty `.tbl` over the XML and the database load fails),
 so export also leaves a loose vanilla-named 0-byte `.tbl` out of the pak.
+Carried patch `.tbl` files (0-byte shadows and binary patch tables alike)
+rename onto the current modid on merge and export/export-as —
+`perk__big_perks.tbl` merged into `all_perks` ships as
+`perk__all_perks.tbl`, content untouched, with a warning naming the
+renames; under a source suffix they are inert, exactly like patch XML.
+Vanilla-named `.tbl` never renames.
 
 *Why bundles:* a perk is not one row — `Perk` + `PerkBuff` + `Buff` reference each
 other by id. Copying one without the others (or with colliding ids) is the classic
@@ -803,7 +815,10 @@ per key/attribute/file — nothing is silently dropped. The same item id under
 different paths in several mods is a duplicate-id conflict: keep both paths
 (both load in game, as before) or keep one mod's version; identical rows
 dedupe. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
-startup). Entries inside source `.pak` files merge like loose files:
+startup). Patch `.tbl` shadows/binary patch tables rename onto the merged
+modid (`perk__big_perks.tbl` → `perk__all_perks.tbl`): identical shadows
+from several sources dedupe at the renamed destination, differing binary
+ones collide there like any loose file, and provenance lists the renames. Entries inside source `.pak` files merge like loose files:
 table XML, icons and localization text already loaded merge through
 items/icons/text, everything else (scripts, materials, audio, …) is
 carried at its inner path through the same collision handling. Supported
@@ -1086,8 +1101,9 @@ tables), a vanilla-named table XML that overrides the whole vanilla
 table instead of patching it (`__<mod>` suffix), dummy rows with an
 empty `id`, more than one top-level `Data/*.pak` (the game loads them
 all, Steam Workshop allows a single Data pak — the finding points at
-Pak merge on the Merge page), a patch table whose `__<suffix>` is not the
-manifest modid, a `storm__<suffix>.xml` whose suffix is not the modid
+Pak merge on the Merge page), a patch table (XML or its `.tbl` shadow)
+whose `__<suffix>` is not the manifest modid (merge/export rename the
+`.tbl` suffix automatically), a `storm__<suffix>.xml` whose suffix is not the modid
 (export renames the outer file), and a localisation patch that is not `text*__<modid>.xml`
 (single-underscore `text_<modid>.xml` and non-vanilla `text_*.xml` stems
 included; vanilla-named overrides like `text_ui_items.xml` pass) — the game

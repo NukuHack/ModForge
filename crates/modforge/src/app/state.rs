@@ -1054,6 +1054,8 @@ pub enum DirtySource {
     ModForm,
     #[name = "settings"]
     Settings,
+    #[name = "loadout"]
+    Loadouts,
 }
 
 impl DirtySource {

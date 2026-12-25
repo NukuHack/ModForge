@@ -3,7 +3,7 @@
 use super::{
     card, combo_value, invalid_mod_ids, list_column_ui, list_selectable, mods_dir, muted_label,
     page_header, primary_button, section_label, stepped_pos, vscroll, write_mod_order, App,
-    LoadoutSlot, ModData,
+    LoadoutSlot, Loadouts, ModData,
 };
 
 /// Keyboard actions on the loadouts page (Ctrl+S is the
@@ -158,8 +158,43 @@ fn loadout_rows<'a>(forge_mods: &'a [ModData], active: &'a [String]) -> LoadoutR
     (available, active_rows)
 }
 
+/// Loadout dirty, derived: slots differ from the saved
+/// snapshot, or a slot's active list differs from its
+/// pre-change baseline (changed since last applied/loaded
+/// but not yet written to `mod_order.txt`). Reverting to
+/// the saved/baseline state clears it; Save clears only
+/// the first half, Apply only the second.
+pub(super) fn loadouts_dirty(
+    current: &Loadouts,
+    saved: &Loadouts,
+    baselines: &[(LoadoutSlot, Vec<String>)],
+) -> bool {
+    current != saved
+        || baselines
+            .iter()
+            .any(|(slot, list)| current.get(*slot) != list.as_slice())
+}
+
 impl App {
     // ── Loadouts ──────────────────────────────────────────────────────────
+
+    pub fn loadouts_dirty(&self) -> bool {
+        loadouts_dirty(
+            &self.loadouts,
+            &self.loadouts_saved,
+            &self.loadout_order_baselines,
+        )
+    }
+
+    /// Capture a slot's active list before its first change
+    /// since load/apply, so the change stays dirty until
+    /// Apply writes it (or it is reverted exactly).
+    pub(super) fn note_loadout_order_change(&mut self, slot: LoadoutSlot) {
+        if !self.loadout_order_baselines.iter().any(|(s, _)| *s == slot) {
+            let list = self.loadouts.get(slot).to_vec();
+            self.loadout_order_baselines.push((slot, list));
+        }
+    }
 
     /// One loadout column (available/active): heading + selectable
     /// rows; returns the double-clicked mod id, if any.
@@ -208,6 +243,7 @@ impl App {
         let path = self.forge().config_dir.join("loadouts.properties");
         match self.loadouts.save(&path) {
             Ok(()) => {
+                self.loadouts_saved = self.loadouts.clone();
                 self.success_key("ui_loadout_saved", &[]);
             }
             Err(e) => {
@@ -275,6 +311,7 @@ impl App {
             }
             if ui.button(self.t("ui_loadout_clear")).clicked() {
                 let slot = self.loadout_slot;
+                self.note_loadout_order_change(slot);
                 self.loadouts.clear(slot);
             }
         });
@@ -309,6 +346,15 @@ impl App {
             self.loadout_active_sel = sel.active_sel;
             self.loadout_focus_active = sel.focus_active;
             scroll_focused = true;
+            if op != LoadoutKeyOp::None
+                && !self.loadout_order_baselines.iter().any(|(s, _)| *s == slot)
+            {
+                // Inline note_loadout_order_change: forge_mods
+                // immutably borrows self.forge here, so touch
+                // only the disjoint baseline/loadouts fields.
+                let list = self.loadouts.get(slot).to_vec();
+                self.loadout_order_baselines.push((slot, list));
+            }
             match op {
                 LoadoutKeyOp::None => {}
                 LoadoutKeyOp::Add(id) => {
@@ -390,6 +436,9 @@ impl App {
             }
         });
         // Same focus/highlight landing as Right/Left arrow.
+        if add_id.is_some() || remove_id.is_some() || move_delta != 0 {
+            self.note_loadout_order_change(slot);
+        }
         if let Some(id) = add_id
             && self.loadouts.add(slot, &id)
         {
@@ -514,6 +563,11 @@ impl App {
         }
         match write_mod_order(&mods_dir(&game_dir), &ids) {
             Ok(_) => {
+                // Written to the game: this slot's order is
+                // no longer an unapplied change. Unsaved
+                // slot edits (vs loadouts.properties) stay
+                // dirty until Save.
+                self.loadout_order_baselines.retain(|(s, _)| *s != slot);
                 self.success_key("ui_loadout_applied", &[slot.name()]);
             }
             Err(e) => {
@@ -525,7 +579,48 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{loadout_key_transition, LoadoutKey, LoadoutKeyOp, LoadoutSelection};
+    use super::{
+        loadout_key_transition, loadouts_dirty, LoadoutKey, LoadoutKeyOp, LoadoutSelection,
+        LoadoutSlot, Loadouts,
+    };
+
+    #[test]
+    fn loadout_dirty_until_saved_and_applied() {
+        let slot = LoadoutSlot::Save1;
+        let mut saved = Loadouts::new();
+        saved.add(slot, "a");
+        saved.add(slot, "b");
+        let mut current = saved.clone();
+        assert!(!loadouts_dirty(&current, &saved, &[]), "clean at load");
+        // Reorder: baseline is the pre-change list.
+        let baselines = vec![(slot, current.get(slot).to_vec())];
+        current.move_by(slot, "b", -1);
+        assert!(loadouts_dirty(&current, &saved, &baselines));
+        // Save clears the unsaved half, not the unapplied half.
+        saved = current.clone();
+        assert!(
+            loadouts_dirty(&current, &saved, &baselines),
+            "saved but not written to mod_order.txt"
+        );
+        // Apply drops the baseline: clean.
+        assert!(!loadouts_dirty(&current, &saved, &[]));
+        // Apply without Save: still dirty vs saved snapshot.
+        let mut applied_only = saved.clone();
+        applied_only.add(slot, "c");
+        assert!(loadouts_dirty(&applied_only, &saved, &[]));
+        // Exact revert clears both halves.
+        let mut reverted = saved.clone();
+        let baselines = vec![(slot, reverted.get(slot).to_vec())];
+        reverted.remove(slot, "a");
+        assert!(loadouts_dirty(&reverted, &saved, &baselines));
+        reverted.remove(slot, "b");
+        reverted.add(slot, "b");
+        reverted.add(slot, "a");
+        assert!(!loadouts_dirty(&reverted, &saved, &baselines));
+        // Another slot's baseline does not leak.
+        let other = vec![(LoadoutSlot::Save2, vec!["x".to_owned()])];
+        assert!(loadouts_dirty(&saved, &saved, &other));
+    }
 
     fn sel(avail: Option<&str>, active: Option<&str>, focus_active: bool) -> LoadoutSelection {
         LoadoutSelection {

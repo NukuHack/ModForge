@@ -191,3 +191,130 @@ pub fn open_in_browser(url: &str) {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     spawn("xdg-open", &[url]);
 }
+
+/// Where Steam/Proton launch output goes: beside
+/// `modforge.log` in the config dir, not ModForge's stdout.
+#[must_use]
+pub fn kcd_launch_log_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("kcd-launch.log")
+}
+
+fn launch_program(url: &str) -> (&'static str, Vec<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        (
+            "rundll32",
+            vec!["url.dll,FileProtocolHandler".to_owned(), url.to_owned()],
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        ("open", vec![url.to_owned()])
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        ("xdg-open", vec![url.to_owned()])
+    }
+}
+
+/// Open the launch log for appending, with a timestamped
+/// header per launch. Past the usual log cap it starts
+/// fresh instead of growing forever. `None` on any failure:
+/// launching must never block on logging.
+fn open_launch_log(path: &Path) -> Option<std::fs::File> {
+    use std::io::Write as _;
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let oversized =
+        std::fs::metadata(path).is_ok_and(|m| m.len() > modforge_core::log::MAX_LOG_BYTES);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(!oversized)
+        .write(oversized)
+        .truncate(oversized)
+        .open(path)
+        .ok()?;
+    let _ = writeln!(
+        file,
+        "--- KCD2 launch via Steam {} ---",
+        modforge_core::util::datetime_string()
+    );
+    Some(file)
+}
+
+/// Launch KCD2 through Steam with the handler's stdout and
+/// stderr redirected to `kcd-launch.log` in the config dir.
+/// Steam (auto-started if needed), Proton, Fossilize and
+/// ld.so all inherit those descriptors, so their spam lands
+/// in the log instead of ModForge's terminal. If Steam is
+/// already running it keeps its original descriptors; only
+/// the handler's own output is captured then. Detached as
+/// before; returns the log path for the toast.
+pub fn launch_game_steam(config_dir: &Path) -> PathBuf {
+    let log_path = kcd_launch_log_path(config_dir);
+    let url = format!("steam://rungameid/{}", modforge_core::steam::KCD2_APP_ID);
+    let (program, args) = launch_program(&url);
+    let mut command = std::process::Command::new(program);
+    command.args(&args).stdin(std::process::Stdio::null());
+    match open_launch_log(&log_path) {
+        Some(file) => {
+            // stdout and stderr share the file (one clone);
+            // a failed clone falls back to null, never the
+            // terminal.
+            let stderr = file
+                .try_clone()
+                .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);
+            command.stdout(file).stderr(stderr);
+        }
+        None => {
+            command
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
+    }
+    let _ = command.spawn();
+    log_path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_log_lives_beside_modforge_log() {
+        assert_eq!(
+            kcd_launch_log_path(Path::new("/cfg")),
+            PathBuf::from("/cfg/kcd-launch.log")
+        );
+    }
+
+    #[test]
+    fn launch_program_opens_steam_url() {
+        let (program, args) = launch_program("steam://rungameid/1771300");
+        assert!(!program.is_empty());
+        assert!(args.iter().any(|a| a == "steam://rungameid/1771300"));
+    }
+
+    #[test]
+    fn launch_log_appends_headers_and_caps() {
+        let dir = std::env::temp_dir().join(format!("modforge-launch-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("kcd-launch.log");
+        drop(open_launch_log(&path).expect("open log"));
+        drop(open_launch_log(&path).expect("reopen log"));
+        let text = std::fs::read_to_string(&path).expect("read log");
+        assert_eq!(text.matches("KCD2 launch via Steam").count(), 2);
+        // Oversized: next launch starts fresh, one header.
+        std::fs::write(
+            &path,
+            vec![b'x'; usize::try_from(modforge_core::log::MAX_LOG_BYTES).expect("cap fits") + 1],
+        )
+        .expect("bloat log");
+        drop(open_launch_log(&path).expect("reopen oversized log"));
+        let text = std::fs::read_to_string(&path).expect("read capped log");
+        assert_eq!(text.matches("KCD2 launch via Steam").count(), 1);
+        assert!(text.len() < 200);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

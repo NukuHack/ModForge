@@ -12,7 +12,7 @@ use modforge_core::model::{ItemEntry, ModData, ModItem, LANG_ATTR_HINTS};
 use modforge_core::mods::{
     author_name_problem, game_dir_problems, generate_mod_id, invalid_mod_ids, is_user_mod,
     mod_id_valid, starting_inventory_read, starting_inventory_write, trash_list, trash_move,
-    trash_restore, write_mod_order, LoadoutSlot,
+    trash_restore, write_mod_order, LoadoutSlot, Loadouts,
 };
 use modforge_core::paths::{mod_folder, mods_dir};
 use modforge_core::services::{
@@ -1685,9 +1685,11 @@ impl App {
                 )
             });
             if launch.inner {
-                crate::app::open_in_browser(&format!(
-                    "steam://rungameid/{}",
-                    modforge_core::steam::KCD2_APP_ID
+                let config_dir = self.forge().config_dir.clone();
+                let log_path = crate::app::launch_game_steam(&config_dir);
+                self.info(format!(
+                    "Launching KCD2 via Steam — output goes to {}",
+                    log_path.display()
                 ));
             }
             if sized_button(ui, btn, self.t("ui_open_game_dir")) {

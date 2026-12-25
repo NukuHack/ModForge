@@ -820,6 +820,13 @@ mod smoke_tests {
                 }),
             ),
             (
+                DirtySource::Loadouts,
+                Box::new(|app| {
+                    app.loadouts
+                        .add(modforge_core::mods::LoadoutSlot::Save1, "my_mod");
+                }),
+            ),
+            (
                 DirtySource::Settings,
                 Box::new(|app| {
                     app.settings = app.forge.as_ref().unwrap().user_config.clone();
