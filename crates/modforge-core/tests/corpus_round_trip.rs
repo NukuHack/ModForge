@@ -311,9 +311,7 @@ fn run_corpus(dir: &Path) -> Stats {
 
 #[test]
 fn synthetic_corpus_round_trip() {
-    let dir = std::env::temp_dir().join(format!("modforge-corpus-synth-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("corpus harness setup");
+    let dir = modforge_core::util::temp_dir("corpus-synth");
     // Nested pak inside the outer archive.
     let nested = dir.join("nested.pak");
     modforge_core::pak::write_pak(

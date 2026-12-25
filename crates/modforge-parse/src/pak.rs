@@ -1027,9 +1027,7 @@ pub fn collect_parsed_from_pak<T>(
     out: &mut Vec<T>,
     make: impl Fn(&Path, &str, String, &[u8]) -> Option<T>,
 ) -> usize {
-    let source = pak
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let source = crate::util::os_string(pak.file_name());
     let Ok((entries, failures)) = read_entries_filtered_partial(pak, is_kind, |_| None) else {
         return 1;
     };
@@ -1074,9 +1072,7 @@ pub fn collect_kind<T: Collected + Send>(
     let mut skipped = 0usize;
     if root.is_file() {
         if is_kind(&root.to_string_lossy()) {
-            let inner = root
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let inner = crate::util::os_string(root.file_name());
             if let Some(row) = loose(root, inner) {
                 out.push(row);
             }

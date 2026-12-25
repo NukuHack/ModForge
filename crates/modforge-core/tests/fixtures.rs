@@ -48,8 +48,7 @@ fn item_table_fixture_parses() {
 
 #[test]
 fn perk_pak_loads_items() {
-    let dir = std::env::temp_dir().join(format!("modforge-fixture-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = modforge_core::util::temp_dir("fixture");
     std::fs::copy(fixture("item_xml/perk-data.pak"), dir.join("perk-data.pak")).unwrap();
     // ignored pak name must not be loaded
     std::fs::copy(
@@ -178,8 +177,7 @@ fn export_ignores_stale_stage_and_foreign_loc_folders() {
     use modforge_core::language::Language;
     use modforge_core::model::ModData;
     use modforge_core::services::export_mod;
-    let base = std::env::temp_dir().join(format!("mf-export-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = modforge_core::util::temp_dir("export-test");
     let game = base.join("game");
     let config = base.join("config");
     let stage = game.join("Mods/my_mod/Data/_stage/Stale/Libs/Tables");
@@ -237,8 +235,7 @@ fn diff_and_export_parity() {
     assert_eq!(ids, ["p1", "p3"]);
 
     // export: voiceover ogg + loose data file pack alongside
-    let dir = std::env::temp_dir().join(format!("modforge-parity-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = modforge_core::util::temp_dir("parity");
     let game = dir.join("game");
     let mod_dir = game.join("Mods/my_mod");
     std::fs::create_dir_all(mod_dir.join("Localization/Dialog")).unwrap();
@@ -287,8 +284,7 @@ fn cfg_document_edge_cases() {
         assert!(!info.description.is_empty(), "{}", info.key);
     }
     // save/load round trip
-    let dir = std::env::temp_dir().join(format!("modforge-cfgdoc-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = modforge_core::util::temp_dir("cfgdoc");
     let path = dir.join("sub/user.cfg");
     let mut doc = CfgDocument::parse("; hi\nr_VSync = 1\n");
     doc.set("wh_sys_PreferredDB", "XML", Some("editor tables"));
@@ -323,8 +319,7 @@ fn diff_table_rows_semantics() {
 #[test]
 fn load_modified_tables_folder() {
     use modforge_core::services::load_modified_tables;
-    let dir = std::env::temp_dir().join(format!("modforge-modtables-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = modforge_core::util::temp_dir("modtables");
     std::fs::create_dir_all(dir.join("rpg")).unwrap();
     std::fs::write(
         dir.join("rpg/perk.xml"),
@@ -345,8 +340,7 @@ fn export_parity_exclusions_and_languages() {
     use modforge_core::model::ModData;
     use modforge_core::pak::entry_names;
     use modforge_core::services::export_mod;
-    let dir = std::env::temp_dir().join(format!("modforge-parity2-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = modforge_core::util::temp_dir("parity2");
     let game = dir.join("game");
     let mod_dir = game.join("Mods/my_mod");
     // German voiceover + non-ogg ignored
@@ -399,9 +393,7 @@ fn stored_media_not_deflated() {
     assert!(stored_uncompressed("video/intro.bk2"));
     assert!(!stored_uncompressed("Libs/Tables/perk.xml"));
     assert!(!stored_uncompressed("tex.dds"));
-    let dir = std::env::temp_dir().join(format!("modforge-stored-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = modforge_core::util::temp_dir("stored");
     let pak = dir.join("a.pak");
     write_pak(
         &pak,

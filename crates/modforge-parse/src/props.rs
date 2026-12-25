@@ -197,9 +197,7 @@ fn is_aside_name(target_name: &str, name: &str) -> bool {
 /// (it may be the user's own backup).
 fn recover_stale_asides(target: &Path) {
     let parent = target.parent().filter(|p| !p.as_os_str().is_empty());
-    let target_name = target
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let target_name = crate::util::os_string(target.file_name());
     let mut asides: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(parent.unwrap_or_else(|| Path::new("."))) {
         for entry in rd.filter_map(std::result::Result::ok) {

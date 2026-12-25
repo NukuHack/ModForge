@@ -64,6 +64,12 @@ fn contains_ignore_case_cases() {
     assert!(ends_with_path_suffix_ignore_case("a/b.lua", "b.lua"));
     assert!(!ends_with_path_suffix_ignore_case("a/b.lua", "a\\b.lua"));
     assert!(!ends_with_path_suffix_ignore_case("a.lua", "longer/a.lua"));
+    assert!(starts_with_ignore_case("Libs/Tables/x.xml", "libs/"));
+    assert!(starts_with_ignore_case("data/x.pak", "DATA/"));
+    assert!(!starts_with_ignore_case("Libs", "libs/"));
+    assert!(!starts_with_ignore_case("xlibs/y", "libs/"));
+    // Multi-byte text: byte compare, no char-boundary panic.
+    assert!(!starts_with_ignore_case("Čeština", "c"));
 }
 
 #[test]

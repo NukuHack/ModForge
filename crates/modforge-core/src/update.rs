@@ -164,10 +164,10 @@ fn version_token(text: &str) -> Option<String> {
                 && (1..=3).contains(&v[0])
             {
                 let window_start = start.saturating_sub(40);
-                let before = text[window_start..start].to_ascii_lowercase();
+                let before = &text[window_start..start];
                 if ["patch", "hotfix", "version", "update", "v"]
                     .iter()
-                    .any(|w| before.contains(w))
+                    .any(|w| crate::util::contains_ignore_case(before, w))
                 {
                     return Some(token.to_owned());
                 }
@@ -199,7 +199,7 @@ pub fn parse_steam_news_game_version(json: &str) -> Option<String> {
         tagged
             || ["patch", "hotfix", "update"]
                 .iter()
-                .any(|w| title.to_ascii_lowercase().contains(w))
+                .any(|w| crate::util::contains_ignore_case(title, w))
     };
     for item in items.iter().filter(|i| patchy(i)).chain(items) {
         let title = item.get("title").and_then(|t| t.as_str()).unwrap_or("");

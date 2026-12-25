@@ -4,9 +4,7 @@ use super::Forge;
 
 #[test]
 fn loaded_flags_distinguish_not_loaded_from_loaded_empty() {
-    let dir = std::env::temp_dir().join(format!("modforge-forge-flags-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = crate::util::temp_dir("forge-flags");
     let mut forge = Forge::new(dir.clone());
     forge.user_config.auto_load_game_data = false;
     forge.user_config.load_mods = false;
@@ -27,7 +25,7 @@ fn loaded_flags_distinguish_not_loaded_from_loaded_empty() {
 fn new_creates_no_config_dir() {
     // Headless construction is side-effect free; the first
     // save creates the directory.
-    let dir = std::env::temp_dir().join(format!("modforge-forge-nodir-{}", std::process::id()));
+    let dir = crate::util::temp_dir("forge-nodir");
     let _ = std::fs::remove_dir_all(&dir);
     let forge = Forge::new(dir.clone());
     assert!(!dir.exists(), "Forge::new created {}", dir.display());
@@ -38,8 +36,7 @@ fn new_creates_no_config_dir() {
 
 #[test]
 fn scan_duplicate_modid_warns_instead_of_silent_skip() {
-    let dir = std::env::temp_dir().join(format!("modforge-forge-dup-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::util::temp_dir("forge-dup");
     for folder in ["aaa", "bbb"] {
         let mod_dir = dir.join("Mods").join(folder);
         std::fs::create_dir_all(&mod_dir).expect("mod dir");
@@ -66,8 +63,7 @@ fn scan_duplicate_modid_warns_instead_of_silent_skip() {
 
 #[test]
 fn scan_orders_mods_by_name_with_folder_fallback() {
-    let dir = std::env::temp_dir().join(format!("modforge-forge-order-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::util::temp_dir("forge-order");
     // Folder order (aaa, mmm, zzz) is deliberately not name
     // order; the nameless mod sorts by its folder name.
     for (folder, name, id) in [

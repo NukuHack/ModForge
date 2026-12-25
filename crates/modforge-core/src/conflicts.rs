@@ -390,11 +390,9 @@ impl ConflictReport {
         for (_, files) in &mut groups {
             files.sort();
         }
-        groups.sort_by(|a, b| {
-            b.1.len()
-                .cmp(&a.1.len())
-                .then_with(|| a.0.join(",").cmp(&b.0.join(",")))
-        });
+        // Cached key: the join would otherwise re-allocate
+        // both sides per comparison.
+        groups.sort_by_cached_key(|g| (std::cmp::Reverse(g.1.len()), g.0.join(",")));
         ConflictReport {
             groups,
             mods_scanned: scan.scanned_paks.len(),

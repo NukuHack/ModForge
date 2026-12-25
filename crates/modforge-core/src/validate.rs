@@ -1460,7 +1460,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
     for (inner, paks) in scan.pak_inner_paths.values() {
         if paks.len() > 1 {
             let mut ordered: Vec<&String> = paks.iter().collect();
-            ordered.sort_by_key(|pak| pak.to_ascii_lowercase());
+            ordered.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(a, b));
             let winner = (*ordered.last().expect("more than one pak")).clone();
             let sample = ordered
                 .iter()

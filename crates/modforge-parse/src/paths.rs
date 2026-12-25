@@ -193,20 +193,6 @@ pub fn canonical_pak_stem(stem: &str) -> Option<&'static str> {
         .map(|(_, canonical)| *canonical)
 }
 
-/// `<game>/Localization/<Language>_xml.pak`, resolved
-/// case-insensitively when a variant exists on disk
-/// (`localization/english_xml.pak` is valid input; the
-/// canonical spelling is only the not-yet-created
-/// fallback). Loading merges every variant — see
-/// `localization::loc_paks`; this is the single-path form.
-#[must_use]
-pub fn loc_import(game: &str, lang: Language) -> PathBuf {
-    existing_child_ci(
-        &existing_child_ci(&PathBuf::from(game), "Localization"),
-        &format!("{}_xml.pak", lang.pak_stem()),
-    )
-}
-
 /// Export staging, Data-relative or pak-inner namespace:
 /// `_stage/<pak-stem>/<inner>`. The one home for the staging
 /// decision — substring/component copies of it silently

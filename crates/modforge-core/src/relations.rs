@@ -481,8 +481,11 @@ pub fn clone_bundle<S: std::hash::BuildHasher>(
     for item in items {
         // Composite-key join rows have no id of their own: their
         // identity is the referenced ids, rewritten below.
+        if item.entry.id_key.contains('+') {
+            continue;
+        }
         let key = (item.entry.class, item.id.clone());
-        if remap.contains_key(&key) || item.entry.id_key.contains('+') {
+        if remap.contains_key(&key) {
             continue;
         }
         let class = item.entry.class;
@@ -552,7 +555,7 @@ pub fn clone_bundle<S: std::hash::BuildHasher>(
                         } else {
                             ListSeparator::Space
                         };
-                        attr.value = AttrValue::Str(rewritten.join(&sep.as_char().to_string()));
+                        attr.value = AttrValue::Str(rewritten.join(sep.as_str()));
                     }
                     continue;
                 }

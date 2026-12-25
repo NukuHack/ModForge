@@ -70,7 +70,7 @@ impl Language {
     }
     #[must_use]
     pub fn from_display_name(name: &str) -> Option<Language> {
-        Self::all().find(|l| l.display_name().to_lowercase() == name.trim().to_lowercase())
+        Self::all().find(|l| crate::util::eq_ignore_case(l.display_name(), name.trim()))
     }
     /// Any identity spelling a file/folder/config may carry:
     /// constant, English name, display name, pak stem or ISO

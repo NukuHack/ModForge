@@ -380,9 +380,7 @@ pub fn collect_audio_game(game_dir: &Path) -> (Vec<CollectedAudio>, usize) {
 }
 
 fn collect_audio_from_pak(root: &Path, pak: &Path, out: &mut Vec<CollectedAudio>) -> usize {
-    let source = pak
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let source = crate::util::os_string(pak.file_name());
     // A pak under <root>/Localization/ (any casing), in a
     // root that is the Localization folder, or opened
     // directly from one is voiceover: rows get the

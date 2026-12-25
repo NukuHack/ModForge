@@ -183,8 +183,7 @@ fn forgiving_inside_the_skeleton_strict_about_the_root() {
 }
 #[test]
 fn collect_loose_and_pak_adbs() {
-    let dir = std::env::temp_dir().join(format!("modforge-adb-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::util::temp_dir("adb");
     std::fs::create_dir_all(dir.join("Animations")).unwrap();
     std::fs::write(dir.join("Animations/loose.adb"), SAMPLE).unwrap();
     std::fs::write(dir.join("Animations/bad.adb"), b"not xml").unwrap();

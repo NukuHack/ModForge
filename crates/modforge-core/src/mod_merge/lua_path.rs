@@ -34,6 +34,7 @@
 //! `mods/<old>/` path still warns.
 
 use super::{Choice, ConflictKey, LooseCopy, LooseCopyKind, Run};
+use crate::lua::{long_bracket_close, long_bracket_open};
 use crate::model::ModData;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -97,26 +98,6 @@ enum Tok {
     Lit(Range<usize>, bool),
     Concat,
     Other,
-}
-
-/// If a long bracket (`[[`, `[==[`, ...) opens at `i`,
-/// returns its level and the offset just past it.
-fn long_bracket_open(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
-    if bytes.get(i) != Some(&b'[') {
-        return None;
-    }
-    let mut j = i + 1;
-    while bytes.get(j) == Some(&b'=') {
-        j += 1;
-    }
-    (bytes.get(j) == Some(&b'[')).then(|| (j - i - 1, j + 1))
-}
-
-fn long_bracket_close(source: &str, from: usize, level: usize) -> Option<(usize, usize)> {
-    let close = format!("]{}]", "=".repeat(level));
-    source[from..]
-        .find(&close)
-        .map(|end| (from + end, from + end + close.len()))
 }
 
 fn lua_tokens(source: &str) -> Vec<Tok> {
@@ -188,15 +169,18 @@ fn lua_tokens(source: &str) -> Vec<Tok> {
                     break;
                 }
             }
-            b'[' if long_bracket_open(bytes, i).is_some() => {
-                let (level, open_end) =
-                    long_bracket_open(bytes, i).expect("checked in the match guard");
-                if let Some((content_end, end)) = long_bracket_close(source, open_end, level) {
-                    toks.push(Tok::Lit(open_end..content_end, true));
-                    i = end;
+            b'[' => {
+                if let Some((level, open_end)) = long_bracket_open(bytes, i) {
+                    if let Some((content_end, end)) = long_bracket_close(source, open_end, level) {
+                        toks.push(Tok::Lit(open_end..content_end, true));
+                        i = end;
+                    } else {
+                        push_other(&mut toks);
+                        break;
+                    }
                 } else {
                     push_other(&mut toks);
-                    break;
+                    i += 1;
                 }
             }
             // `..` concat, but not the `...` vararg.

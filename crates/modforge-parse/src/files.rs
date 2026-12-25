@@ -263,19 +263,16 @@ pub fn collect_file_index(root: &Path) -> (Vec<IndexedFile>, usize) {
         return (Vec::new(), 1);
     }
     if root.is_file() {
-        if crate::util::ends_with_ignore_case(&root.to_string_lossy(), ".pak")
-            || crate::util::ends_with_ignore_case(&root.to_string_lossy(), ".zip")
+        let root_name = root.to_string_lossy();
+        if crate::util::ends_with_ignore_case(&root_name, ".pak")
+            || crate::util::ends_with_ignore_case(&root_name, ".zip")
         {
-            let source = root
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let source = crate::util::os_string(root.file_name());
             let (entries, skipped) = index_pak(root, &source);
             return (entries, skipped);
         }
         let size = std::fs::metadata(root).map_or(0, |m| m.len());
-        let inner = root
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let inner = crate::util::os_string(root.file_name());
         return (
             vec![IndexedFile::new(
                 None,

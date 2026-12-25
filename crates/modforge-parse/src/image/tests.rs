@@ -79,9 +79,7 @@ fn import_png_and_garbage() {
 
 #[test]
 fn kcd_prefs_round_trip() {
-    let dir = std::env::temp_dir().join(format!("modforge-kcdprefs-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::util::temp_dir("kcdprefs");
     let path = dir.join("kcd-converter.properties");
     let prefs = KcdPrefs {
         input: "/in".into(),

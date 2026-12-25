@@ -4,8 +4,7 @@ use super::*;
 
 #[test]
 fn collect_loose_and_pak_audio() {
-    let dir = std::env::temp_dir().join(format!("modforge-audio-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::util::temp_dir("audio");
     std::fs::create_dir_all(dir.join("Localization/Dialog")).unwrap();
     std::fs::write(dir.join("Localization/Dialog/loose.ogg"), b"OggS-loose").unwrap();
     std::fs::write(dir.join("Localization/Dialog/notes.txt"), b"nope").unwrap();
@@ -81,8 +80,7 @@ fn collect_loose_and_pak_audio() {
 
 #[test]
 fn collect_game_covers_data_and_localization_not_mods() {
-    let dir = std::env::temp_dir().join(format!("modforge-audio-game-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::util::temp_dir("audio-game");
     std::fs::create_dir_all(dir.join("Data")).unwrap();
     std::fs::create_dir_all(dir.join("Localization")).unwrap();
     std::fs::create_dir_all(dir.join("Mods/some_mod/Data")).unwrap();

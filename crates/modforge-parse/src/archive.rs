@@ -558,9 +558,7 @@ fn install_inner(
             copy_tree(&plan.root, &fresh)?;
             // normalize manifest casing for case-sensitive filesystems
             if let Some(mp) = &plan.manifest_path {
-                let name = mp
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let name = os_string(mp.file_name());
                 if name != "mod.manifest" {
                     let _ = std::fs::rename(fresh.join(&name), fresh.join("mod.manifest"));
                 }

@@ -1,6 +1,5 @@
 use crate::catalog::{validate_item, validate_mod, Check, Issue, ItemCatalog, Severity};
 use crate::model::{AttrValue, ModData, ModItem};
-use crate::util::os_string;
 use indexmap::IndexMap;
 use std::path::Path;
 
@@ -46,16 +45,16 @@ pub fn load_modified_tables(folder: &Path) -> Vec<ModItem> {
     files.sort();
     let mut pak_dirs = std::collections::HashSet::new();
     for file in files {
-        let ext = os_string(file.extension()).to_lowercase();
-        match ext.as_str() {
-            "xml" => {
+        let ext = file.extension();
+        match ext {
+            Some(e) if e.eq_ignore_ascii_case("xml") => {
                 if let Ok(bytes) = std::fs::read(&file) {
                     let rel = file
                         .strip_prefix(folder)
                         .unwrap_or(&file)
                         .to_string_lossy()
                         .replace('\\', "/");
-                    let inner = if rel.to_lowercase().starts_with("libs/") {
+                    let inner = if crate::util::starts_with_ignore_case(&rel, "libs/") {
                         rel
                     } else {
                         format!("Libs/Tables/{rel}")
@@ -63,7 +62,7 @@ pub fn load_modified_tables(folder: &Path) -> Vec<ModItem> {
                     read_items_from_xml(&bytes, &format!("Tables.pak:{inner}"), &mut items);
                 }
             }
-            "pak" => {
+            Some(e) if e.eq_ignore_ascii_case("pak") => {
                 if let Some(parent) = file.parent()
                     && pak_dirs.insert(parent.to_path_buf())
                 {

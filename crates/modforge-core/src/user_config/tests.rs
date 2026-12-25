@@ -4,9 +4,7 @@ use super::*;
 
 #[test]
 fn round_trip_and_legacy() {
-    let dir = std::env::temp_dir().join(format!("modforge-uc-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::util::temp_dir("uc");
     let path = dir.join("userconfig.json");
     let cfg = UserConfig {
         game_dir: "/games/kcd2".into(),
@@ -41,9 +39,7 @@ fn round_trip_and_legacy() {
 
 #[test]
 fn unknown_keys_and_version_survive_save() {
-    let dir = std::env::temp_dir().join(format!("modforge-uc-extra-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::util::temp_dir("uc-extra");
     let path = dir.join("userconfig.json");
     std::fs::write(
         &path,
@@ -66,9 +62,7 @@ fn unknown_keys_and_version_survive_save() {
 
 #[test]
 fn save_backs_up_corrupt_existing_config() {
-    let dir = std::env::temp_dir().join(format!("modforge-uc-bak-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::util::temp_dir("uc-bak");
     let path = dir.join("userconfig.json");
     std::fs::write(&path, "{not json").unwrap();
     UserConfig::default().save(&path).unwrap();

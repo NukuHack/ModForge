@@ -86,7 +86,8 @@ pub fn load_script_refs(source: &str) -> Vec<String> {
         match bytes[i] {
             b'-' if bytes.get(i + 1) == Some(&b'-') => {
                 if let Some((level, open_end)) = long_bracket_open(bytes, i + 2) {
-                    i = long_bracket_close(source, open_end, level).unwrap_or(bytes.len());
+                    i = long_bracket_close(source, open_end, level)
+                        .map_or(bytes.len(), |(_, end)| end);
                 } else {
                     while i < bytes.len() && bytes[i] != b'\n' {
                         i += 1;
@@ -103,9 +104,12 @@ pub fn load_script_refs(source: &str) -> Vec<String> {
                 }
                 i += 1;
             }
-            b'[' if long_bracket_open(bytes, i).is_some() => {
-                let (level, open_end) = long_bracket_open(bytes, i).expect("checked above");
-                i = long_bracket_close(source, open_end, level).unwrap_or(bytes.len());
+            b'[' => {
+                i = match long_bracket_open(bytes, i) {
+                    Some((level, open_end)) => long_bracket_close(source, open_end, level)
+                        .map_or(bytes.len(), |(_, end)| end),
+                    None => i + 1,
+                };
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let start = i;
@@ -286,7 +290,7 @@ pub fn syntax_problem_details(source: &str) -> Vec<SyntaxProblem> {
             b'-' if bytes.get(i + 1) == Some(&b'-') => {
                 if let Some((level, open_end)) = long_bracket_open(bytes, i + 2) {
                     match long_bracket_close(source, open_end, level) {
-                        Some(end) => i = end,
+                        Some((_, end)) => i = end,
                         None => {
                             return vec![problem(
                                 source,
@@ -339,7 +343,7 @@ pub fn syntax_problem_details(source: &str) -> Vec<SyntaxProblem> {
             }
             b'[' => match long_bracket_open(bytes, i) {
                 Some((level, open_end)) => match long_bracket_close(source, open_end, level) {
-                    Some(end) => i = end,
+                    Some((_, end)) => i = end,
                     None => {
                         return vec![problem(source, "unterminated long string", i, bytes.len())];
                     }
@@ -456,8 +460,10 @@ const fn is_ident_byte(c: u8) -> bool {
 }
 
 /// If a long bracket (`[[`, `[==[`, ...) opens at `i`, returns its level
-/// and the offset just past the opening bracket.
-fn long_bracket_open(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
+/// and the offset just past the opening bracket. The one home for
+/// the Lua lexers here and in core's merge path scanner.
+#[must_use]
+pub fn long_bracket_open(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
     if bytes.get(i) != Some(&b'[') {
         return None;
     }
@@ -468,11 +474,22 @@ fn long_bracket_open(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
     (bytes.get(j) == Some(&b'[')).then(|| (j - i - 1, j + 1))
 }
 
-fn long_bracket_close(source: &str, from: usize, level: usize) -> Option<usize> {
-    let close = format!("]{}]", "=".repeat(level));
+/// The matching long-bracket close at or after `from`:
+/// `(content_end, offset just past the close)`.
+#[must_use]
+pub fn long_bracket_close(source: &str, from: usize, level: usize) -> Option<(usize, usize)> {
+    // Static spellings for the levels real scripts use: the
+    // substring search keeps its memchr fast path without a
+    // format! allocation per long string/comment.
+    let close: std::borrow::Cow<'_, str> = match level {
+        0 => std::borrow::Cow::Borrowed("]]"),
+        1 => std::borrow::Cow::Borrowed("]=]"),
+        2 => std::borrow::Cow::Borrowed("]==]"),
+        _ => std::borrow::Cow::Owned(format!("]{}]", "=".repeat(level))),
+    };
     source[from..]
-        .find(&close)
-        .map(|end| from + end + close.len())
+        .find(close.as_ref())
+        .map(|end| (from + end, from + end + close.len()))
 }
 
 /// If a string/comment/long-bracket starts at `i`, skip it within
@@ -486,7 +503,7 @@ fn skip_string_or_comment(source: &str, i: usize, limit: usize) -> Option<Result
         b'-' if bytes.get(i + 1) == Some(&b'-') => {
             if let Some((level, open_end)) = long_bracket_open(bytes, i + 2) {
                 Some(match long_bracket_close(source, open_end, level) {
-                    Some(end) if end <= limit => Ok(end),
+                    Some((_, end)) if end <= limit => Ok(end),
                     _ => Err(limit),
                 })
             } else {
@@ -511,7 +528,7 @@ fn skip_string_or_comment(source: &str, i: usize, limit: usize) -> Option<Result
         }
         b'[' => long_bracket_open(bytes, i).map(|(level, open_end)| {
             match long_bracket_close(source, open_end, level) {
-                Some(end) if end <= limit => Ok(end),
+                Some((_, end)) if end <= limit => Ok(end),
                 _ => Err(limit),
             }
         }),

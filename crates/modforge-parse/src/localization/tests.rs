@@ -41,8 +41,7 @@ fn table_tags_and_file_rank_are_case_insensitive() {
 
 #[test]
 fn load_one_language_merges_case_variant_paks_and_loose_folder() {
-    let dir = std::env::temp_dir().join(format!("modforge-loc-ci-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::util::temp_dir("loc-ci");
     let table = |k: &str, v: &str| {
         format!("<Table><Row><Cell>{k}</Cell><Cell/><Cell>{v}</Cell></Row></Table>").into_bytes()
     };

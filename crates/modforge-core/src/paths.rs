@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 pub use modforge_parse::paths::{
     canonical_inner_path, canonical_pak_stem, child_dirs_ci, existing_child_ci, home_dir,
-    is_stage_inner, is_stage_rel, loc_import,
+    is_stage_inner, is_stage_rel,
 };
 
 #[must_use]
@@ -107,9 +107,7 @@ pub fn mod_folder(game: &str, mod_id: &str) -> PathBuf {
 /// `modid`, else the folder name (missing/unparseable
 /// manifest or blank/invalid modid — see `load_mod_manifest`).
 fn declared_mod_id(dir: &std::path::Path) -> String {
-    let folder_name = dir
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let folder_name = crate::util::os_string(dir.file_name());
     std::fs::read(existing_child_ci(dir, "mod.manifest"))
         .ok()
         .and_then(|bytes| manifest_modid(&bytes))

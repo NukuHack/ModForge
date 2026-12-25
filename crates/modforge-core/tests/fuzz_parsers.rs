@@ -244,9 +244,7 @@ fn lua_random_text_never_panics() {
 #[test]
 fn scan_classify_random_files_never_panics() {
     let mut rng = Rng::new(seed(0xC0FF_EE05));
-    let dir = std::env::temp_dir().join(format!("modforge-fuzz-scan-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = modforge_core::util::temp_dir("fuzz-scan");
     let exts = [
         "xml", "ent", "json", "lua", "cfg", "ini", "txt", "mtl", "ui", "manifest", "dds", "tbl",
         "bin", "XML", "weird", "",
@@ -380,10 +378,7 @@ use std::path::{Path, PathBuf};
 
 /// Fresh sandbox dir per test; caller removes it at the end.
 fn sandbox(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("modforge-fuzz-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    modforge_core::util::temp_dir(&format!("fuzz-{tag}"))
 }
 
 /// Every path under `root` (files and dirs), symlinks not followed.

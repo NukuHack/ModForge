@@ -398,6 +398,15 @@ pub fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
         && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
+/// ASCII case-insensitive prefix check, the mirror of
+/// [`ends_with_ignore_case`]: lowercasing a whole path just
+/// to test `libs/` / `data/` allocates per entry.
+#[must_use]
+pub fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len()
+        && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
 /// [`ends_with_ignore_case`] for paths: `\` in `text` counts
 /// as `/`, so a pak inner path matches a `/`-separated suffix
 /// without allocating a separator-normalized copy per entry
