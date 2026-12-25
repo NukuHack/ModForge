@@ -153,6 +153,7 @@ fn conflict_hunk_height(
     width: f32,
     collapsed: bool,
     editor_open: bool,
+    bundle_note: bool,
 ) -> f32 {
     let inner = (width - 36.0).max(120.0);
     let header_chars = c.kind().name().chars().count()
@@ -166,6 +167,10 @@ fn conflict_hunk_height(
     }
     if editor_open {
         h += 190.0;
+    }
+    if bundle_note {
+        // "Defaulted by the bundle pick…" line.
+        h += 20.0;
     }
     if c.kind() == ConflictKind::DuplicateId {
         // Keep-both radio + muted line + manual-editor button.
@@ -795,22 +800,58 @@ impl App {
     }
 
     /// Pick a conflict winner; bump the choices generation
-    /// only when the picked-key set grows, so custom-value
-    /// keystrokes do not invalidate the unresolved/shown
-    /// caches every frame.
+    /// when the picked-key set grows or a pick changes
+    /// value (a bundle base switch re-derives defaults),
+    /// but not on custom-value keystrokes, so typing does
+    /// not invalidate the unresolved/shown caches.
     fn set_mod_choice(&mut self, key: mm::ConflictKey, choice: Choice) {
-        if self.merge.mod_choices.insert(key, choice).is_none() {
+        let typing = matches!(choice, Choice::Custom(_))
+            && matches!(self.merge.mod_choices.get(&key), Some(Choice::Custom(_)));
+        let bundle_key = matches!(
+            key,
+            mm::ConflictKey::BundleBase(_)
+                | mm::ConflictKey::BundleTake(_)
+                | mm::ConflictKey::BundlePart(..)
+                | mm::ConflictKey::BundleDefault
+        );
+        let changed = !typing
+            && self
+                .merge
+                .mod_choices
+                .get(&key)
+                .is_none_or(|old| *old != choice);
+        self.merge.mod_choices.insert(key, choice);
+        if changed {
             self.merge.choices_gen = self.merge.choices_gen.wrapping_add(1);
+            if bundle_key {
+                // Bundle defaults add/remove note lines in
+                // conflict hunks: offset cache must rebuild.
+                self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
+            }
         }
     }
     fn remove_mod_choice(&mut self, key: &mm::ConflictKey) {
         if self.merge.mod_choices.remove(key).is_some() {
             self.merge.choices_gen = self.merge.choices_gen.wrapping_add(1);
+            if matches!(
+                key,
+                mm::ConflictKey::BundleBase(_)
+                    | mm::ConflictKey::BundleTake(_)
+                    | mm::ConflictKey::BundlePart(..)
+                    | mm::ConflictKey::BundleDefault
+            ) {
+                self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
+            }
         }
     }
     fn clear_mod_choices(&mut self) {
-        if !self.merge.mod_choices.is_empty() {
-            self.merge.mod_choices.clear();
+        // The merge-wide bundle default is a preference,
+        // not a pick: Reset keeps it.
+        let before = self.merge.mod_choices.len();
+        self.merge
+            .mod_choices
+            .retain(|key, _| *key == mm::ConflictKey::BundleDefault);
+        if self.merge.mod_choices.len() != before {
             self.merge.choices_gen = self.merge.choices_gen.wrapping_add(1);
         }
     }
@@ -822,9 +863,9 @@ impl App {
         // Mod-index picks die with the plan (reorder changes
         // what an index means); manual merged text is keyed
         // by file path and survives re-analyze/reorder.
-        self.merge
-            .mod_choices
-            .retain(|_, choice| matches!(choice, Choice::Custom(_)));
+        self.merge.mod_choices.retain(|key, choice| {
+            matches!(choice, Choice::Custom(_)) || *key == mm::ConflictKey::BundleDefault
+        });
         self.merge.choices_gen = self.merge.choices_gen.wrapping_add(1);
         self.merge.adb_show_auto = false;
         self.merge.plan_cache = None;
@@ -1177,6 +1218,7 @@ impl App {
         // ── 2. analyze ──────────────────────────────────────────────
         ui.add_space(8.0);
         self.merge_loose_strategy_row(ui);
+        self.merge_bundle_default_row(ui);
         if ids.len() == 1 {
             self.merge_pak_panel(ui, &ids[0]);
         } else {
@@ -1232,6 +1274,40 @@ impl App {
                     self.merge.loose_strategy = strategy;
                     self.merge_mods_reset_plan();
                 }
+            }
+        });
+    }
+
+    /// Merge-wide bundle default: whole-row picks take
+    /// their connected bundle unless the per-pick toggle
+    /// says otherwise. Off unless turned on — bundle
+    /// select is optional, never always. Stored in the
+    /// choices map so plan/build/GUI read one state; it
+    /// survives re-analyze and Reset (a preference, not a
+    /// pick), and changing it re-derives defaults for
+    /// picks without a per-pick toggle, never touching
+    /// explicit per-conflict picks.
+    fn merge_bundle_default_row(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Bundle picks:");
+            let mut on = mm::bundle_default_on(&self.merge.mod_choices);
+            if ui
+                .checkbox(
+                    &mut on,
+                    egui::RichText::new(
+                        "take the connected bundle by default (text, icon, related rows)",
+                    )
+                    .color(TEXT),
+                )
+                .on_hover_text(
+                    "When you take a whole item row from one mod, its localization keys, \
+                     icon set and related rows default to that mod too. Every part stays \
+                     individually overridable below; a part a third mod also changes \
+                     still asks separately.",
+                )
+                .changed()
+            {
+                self.set_mod_choice(mm::ConflictKey::BundleDefault, Choice::BundleToggle(on));
             }
         });
     }
@@ -1429,6 +1505,14 @@ impl App {
         labels: &[String],
     ) -> bool {
         let st = &plan.stats;
+        // Bundle defaults resolve connected conflicts
+        // without an explicit pick each; explicit picks
+        // override them. Both maps derive from the same
+        // choices the build will read.
+        let bundle_defaults =
+            mm::bundle_resolution(&plan.bundles, &self.merge.mod_choices).defaults;
+        let bundle_resolved =
+            mm::bundle_resolved_keys(&plan.bundles, &self.merge.mod_choices, &plan.conflicts);
         let unresolved = match self.merge.plan_cache.as_mut() {
             Some(cache) => match cache.unresolved {
                 Some((cached_gen, count)) if cached_gen == self.merge.choices_gen => count,
@@ -1436,7 +1520,10 @@ impl App {
                     let count = plan
                         .conflicts
                         .iter()
-                        .filter(|c| !self.merge.mod_choices.contains_key(&c.key))
+                        .filter(|c| {
+                            !self.merge.mod_choices.contains_key(&c.key)
+                                && !bundle_resolved.contains_key(&c.key)
+                        })
                         .count();
                     cache.unresolved = Some((self.merge.choices_gen, count));
                     count
@@ -1445,7 +1532,10 @@ impl App {
             None => plan
                 .conflicts
                 .iter()
-                .filter(|c| !self.merge.mod_choices.contains_key(&c.key))
+                .filter(|c| {
+                    !self.merge.mod_choices.contains_key(&c.key)
+                        && !bundle_resolved.contains_key(&c.key)
+                })
                 .count(),
         };
         ui.add_space(6.0);
@@ -1549,6 +1639,11 @@ impl App {
             });
         }
 
+        // ── bundle picks (whole row + connected parts) ─────────────
+        if !plan.bundles.is_empty() {
+            self.merge_bundles_ui(ui, plan, labels);
+        }
+
         // ── 3. conflicts (git-diff style hunks) ─────────────────────
         if !plan.conflicts.is_empty()
             || !plan.adb_diffs.is_empty()
@@ -1570,6 +1665,7 @@ impl App {
                     ) {
                         for c in &plan.conflicts {
                             if !self.merge.mod_choices.contains_key(&c.key)
+                                && !bundle_resolved.contains_key(&c.key)
                                 && c.candidates.iter().any(|x| x.mod_index == mi)
                             {
                                 self.set_mod_choice(c.key.clone(), Choice::Mod(mi));
@@ -1613,7 +1709,11 @@ impl App {
                     self.merge.collapsed.clear();
                     self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
                 }
-                if special_hover_button(ui, "Reset", "Forget all picks and path overrides") {
+                if special_hover_button(
+                    ui,
+                    "Reset",
+                    "Forget all picks and path overrides (the merge-wide bundle default stays)",
+                ) {
                     self.clear_mod_choices();
                     self.merge.mod_custom.clear();
                 }
@@ -1682,6 +1782,7 @@ impl App {
                                 width,
                                 self.merge.collapsed.contains(&key),
                                 self.merge.editor_open.contains(&key),
+                                bundle_defaults.contains_key(&c.key),
                             ) + 4.0
                         }));
                         let offsets = std::sync::Arc::new(offsets);
@@ -1696,7 +1797,11 @@ impl App {
                     }
                 };
                 flattened_rows(ui, width, &offsets, |ui, index| {
-                    self.merge_conflict_hunk(ui, other[index], labels, &plan.file_texts);
+                    let conflict = other[index];
+                    let bundle = bundle_defaults
+                        .get(&conflict.key)
+                        .map(|base| (*base, bundle_resolved.contains_key(&conflict.key)));
+                    self.merge_conflict_hunk(ui, conflict, labels, &plan.file_texts, bundle);
                     ui.add_space(4.0);
                 });
             }
@@ -1794,6 +1899,183 @@ impl App {
             }
         });
         merged
+    }
+
+    /// Bundle picks: item collisions where taking one
+    /// mod's whole row can also default its connected
+    /// parts (localization, icon set, related rows/files)
+    /// to that mod. The preview lists every part winner
+    /// vs loser before anything applies; parts are
+    /// individually uncheckable, separate (third-mod)
+    /// parts stay manual, and every defaulted conflict
+    /// below can still be picked the other way explicitly
+    /// — explicit picks always win over bundle defaults.
+    fn merge_bundles_ui(&mut self, ui: &mut egui::Ui, plan: &mm::ModMergePlan, labels: &[String]) {
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Bundle picks").strong().color(ACCENT));
+            muted_small(
+                ui,
+                "Take a whole item row from one mod; optionally its connected text, icon \
+                 and related rows follow as defaults. Uncheck a part to leave it manual, \
+                 or pick any conflict below the other way — explicit picks always win.",
+            );
+        });
+        for opp in &plan.bundles {
+            let base = mm::bundle_base(opp, &self.merge.mod_choices);
+            let take = mm::bundle_take(opp, &self.merge.mod_choices);
+            filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    cfg_badge(ui, &opp.class, MUTED);
+                    ui.label(egui::RichText::new(&opp.title).strong().color(ACCENT));
+                    muted_small(ui, format!("{} · {}", opp.id, opp.path));
+                    if let Some(base) = base {
+                        let who = labels.get(base).map_or("?", String::as_str);
+                        cfg_badge(
+                            ui,
+                            &format!(
+                                "row from #{} {who}{}",
+                                base + 1,
+                                if take { " + bundle" } else { " only" }
+                            ),
+                            SUCCESS,
+                        );
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for candidate in &opp.candidates {
+                        let mi = candidate.mod_index;
+                        let who = labels.get(mi).map_or("?", String::as_str);
+                        if ui
+                            .radio(
+                                base == Some(mi),
+                                egui::RichText::new(format!(
+                                    "Take whole row from #{} {who}",
+                                    mi + 1
+                                ))
+                                .color(TEXT),
+                            )
+                            .clicked()
+                            && base != Some(mi)
+                        {
+                            self.set_mod_choice(opp.key.clone(), Choice::Mod(mi));
+                        }
+                    }
+                    if base.is_some()
+                        && small_hover_button(
+                            ui,
+                            "Clear row pick",
+                            "Forget the whole-row pick; per-attribute picks below stay",
+                        )
+                    {
+                        self.remove_mod_choice(&opp.key);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let mut take_now = take;
+                    let per_pick = matches!(
+                        self.merge
+                            .mod_choices
+                            .get(&mm::ConflictKey::BundleTake(match &opp.key {
+                                mm::ConflictKey::BundleBase(ikey) => ikey.clone(),
+                                _ => String::new(),
+                            })),
+                        Some(Choice::BundleToggle(_))
+                    );
+                    if ui
+                        .checkbox(
+                            &mut take_now,
+                            egui::RichText::new("take connected bundle (text, icon, related rows)")
+                                .color(TEXT),
+                        )
+                        .on_hover_text(
+                            "Defaults the connected conflicts to the row's mod. \
+                             Unchecking a part below or picking a conflict explicitly \
+                             overrides the bundle for that part.",
+                        )
+                        .changed()
+                        && let mm::ConflictKey::BundleBase(ikey) = &opp.key
+                    {
+                        self.set_mod_choice(
+                            mm::ConflictKey::BundleTake(ikey.clone()),
+                            Choice::BundleToggle(take_now),
+                        );
+                    }
+                    if !per_pick {
+                        muted_small(ui, "(merge-wide default)");
+                    }
+                });
+                if let Some(candidate) = base.and_then(|b| opp.candidate(b)) {
+                    let counts = |status: mm::BundlePartStatus| {
+                        candidate
+                            .parts
+                            .iter()
+                            .filter(|p| p.kind != mm::BundlePartKind::Row && p.status == status)
+                            .count()
+                    };
+                    muted_small(
+                        ui,
+                        format!(
+                            "Preview: {} part(s) follow, {} carried, {} only in a loser \
+                             (kept), {} separate conflict(s), {} missing.",
+                            counts(mm::BundlePartStatus::Follows),
+                            counts(mm::BundlePartStatus::Carried),
+                            counts(mm::BundlePartStatus::LoserOnly),
+                            counts(mm::BundlePartStatus::Separate),
+                            counts(mm::BundlePartStatus::Missing),
+                        ),
+                    );
+                    for part in &candidate.parts {
+                        ui.horizontal_wrapped(|ui| {
+                            if part.kind == mm::BundlePartKind::Row {
+                                ui.label("•");
+                            } else {
+                                let mut checked =
+                                    mm::bundle_part_checked(opp, part, &self.merge.mod_choices);
+                                if ui
+                                    .checkbox(&mut checked, "")
+                                    .on_hover_text("Unchecked: this part stays a manual conflict")
+                                    .changed()
+                                    && let mm::ConflictKey::BundleBase(ikey) = &opp.key
+                                {
+                                    let key =
+                                        mm::ConflictKey::BundlePart(ikey.clone(), part.id.clone());
+                                    if checked {
+                                        self.remove_mod_choice(&key);
+                                    } else {
+                                        self.set_mod_choice(key, Choice::BundleToggle(false));
+                                    }
+                                }
+                            }
+                            cfg_badge(ui, part.kind.name(), MUTED);
+                            ui.label(egui::RichText::new(&part.label).color(TEXT).monospace());
+                            cfg_badge(
+                                ui,
+                                part.status.name(),
+                                match part.status {
+                                    mm::BundlePartStatus::Follows => SUCCESS,
+                                    mm::BundlePartStatus::Separate => CFG_RED,
+                                    mm::BundlePartStatus::Missing
+                                    | mm::BundlePartStatus::LoserOnly => WARNING,
+                                    mm::BundlePartStatus::Carried => MUTED,
+                                },
+                            );
+                            muted_small(ui, part.detail.clone());
+                        });
+                    }
+                    for missing in &candidate.missing {
+                        muted_small(ui, format!("missing: {missing}"));
+                    }
+                } else {
+                    muted_small(
+                        ui,
+                        "Pick a row to preview its connected parts before applying.",
+                    );
+                }
+            });
+            ui.add_space(4.0);
+        }
     }
 
     /// One hardcoded-path warning: the message, plus the
@@ -2534,23 +2816,58 @@ impl App {
         c: &mm::Conflict,
         labels: &[String],
         file_texts: &[mm::FileText],
+        // (bundle base mod, default currently resolves
+        // this conflict) when a bundle pick defaults it.
+        bundle: Option<(usize, bool)>,
     ) {
         let current = self.merge.mod_choices.get(&c.key).cloned();
+        let bundle_resolved = bundle.is_some_and(|(_, resolved)| resolved);
         filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let collapse_key = format!("{:?}", c.key);
             let mut collapsed = false;
             ui.horizontal_wrapped(|ui| {
-                Self::merge_conflict_header(ui, c, current.is_some());
+                Self::merge_conflict_header(
+                    ui,
+                    c,
+                    current.is_some() || bundle_resolved,
+                    bundle_resolved,
+                );
                 collapsed = self.merge_collapse_button(ui, &collapse_key);
             });
             if collapsed {
                 return;
             }
+            if let Some((base, _)) = bundle {
+                let who = labels.get(base).map_or("?", String::as_str);
+                muted_small(
+                    ui,
+                    if bundle_resolved {
+                        format!(
+                            "Defaulted by the bundle pick from #{} {who} — pick another \
+                             line to override it explicitly.",
+                            base + 1
+                        )
+                    } else {
+                        format!(
+                            "A bundle pick defaults this to #{} {who}; your explicit \
+                             pick overrides it.",
+                            base + 1
+                        )
+                    },
+                );
+            }
             self.merge_conflict_duplicate_id_row(ui, c, current.as_ref());
             self.merge_conflict_file_strategy_row(ui, c, current.as_ref());
             for cand in &c.candidates {
-                self.merge_conflict_candidate_row(ui, c, cand, current.as_ref(), labels);
+                self.merge_conflict_candidate_row(
+                    ui,
+                    c,
+                    cand,
+                    current.as_ref(),
+                    labels,
+                    bundle.filter(|_| bundle_resolved).map(|(base, _)| base),
+                );
             }
             self.merge_conflict_custom_row(ui, c, current.as_ref());
             if c.kind() == ConflictKind::DuplicateId {
@@ -2572,7 +2889,12 @@ impl App {
 
     /// Conflict title row: kind badge, title, context,
     /// resolved / pick-one badge.
-    fn merge_conflict_header(ui: &mut egui::Ui, c: &mm::Conflict, resolved: bool) {
+    fn merge_conflict_header(
+        ui: &mut egui::Ui,
+        c: &mm::Conflict,
+        resolved: bool,
+        bundle_resolved: bool,
+    ) {
         ui.horizontal_wrapped(|ui| {
             cfg_badge(
                 ui,
@@ -2590,7 +2912,9 @@ impl App {
                     .monospace(),
             );
             muted_small(ui, c.context.clone());
-            if resolved {
+            if bundle_resolved {
+                cfg_badge(ui, "resolved by bundle", SUCCESS);
+            } else if resolved {
                 cfg_badge(ui, "resolved", SUCCESS);
             } else {
                 cfg_badge(ui, "pick one", CFG_RED);
@@ -2663,8 +2987,12 @@ impl App {
         cand: &mm::Candidate,
         current: Option<&Choice>,
         labels: &[String],
+        // Bundle base defaulting this conflict, when no
+        // explicit pick overrides it.
+        bundle_base: Option<usize>,
     ) {
-        let selected = current == Some(&Choice::Mod(cand.mod_index));
+        let selected = current == Some(&Choice::Mod(cand.mod_index))
+            || (current.is_none() && bundle_base == Some(cand.mod_index));
         let (sign, color, fill) = if selected {
             (
                 "+",
@@ -2681,7 +3009,12 @@ impl App {
         filled_frame(fill, 4.0, (6, 3)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                if ui.radio(selected, "Keep").clicked() {
+                let keep = if current.is_none() && bundle_base == Some(cand.mod_index) {
+                    "Keep (bundle)"
+                } else {
+                    "Keep"
+                };
+                if ui.radio(selected, keep).clicked() {
                     self.set_mod_choice(c.key.clone(), Choice::Mod(cand.mod_index));
                 }
                 let who = labels.get(cand.mod_index).map_or("?", String::as_str);

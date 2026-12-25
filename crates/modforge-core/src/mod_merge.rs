@@ -43,6 +43,22 @@ pub enum ConflictKey {
     /// the opt-in force override of one hardcoded-path
     /// warning (see `lua_path`)
     LuaPathOverride(String),
+    /// not a conflict: bundle select's whole-row pick for
+    /// one item collision ("class|id|path" of the anchor),
+    /// valued `Choice::Mod(base)` (see `bundle`)
+    BundleBase(String),
+    /// not a conflict: one pick's take-the-bundle toggle,
+    /// keyed like [`ConflictKey::BundleBase`], valued
+    /// `Choice::BundleToggle(on)`; absent = merge-wide
+    /// default
+    BundleTake(String),
+    /// not a conflict: one bundle part's checkbox
+    /// ("class|id|path", part id), valued
+    /// `Choice::BundleToggle(checked)`; absent = checked
+    BundlePart(String, String),
+    /// not a conflict: the merge-wide take-bundle default,
+    /// valued `Choice::BundleToggle(on)`; absent = off
+    BundleDefault,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
@@ -105,7 +121,13 @@ const fn key_kind(key: &ConflictKey) -> ConflictKind {
         ConflictKey::Loc(..) => ConflictKind::Localization,
         ConflictKey::Icon(_) => ConflictKind::Icon,
         ConflictKey::ItemAttr(..) => ConflictKind::ItemAttribute,
-        ConflictKey::ItemBody(_) => ConflictKind::ItemBody,
+        // Bundle keys never surface as conflicts; the row
+        // pick they default is an item-body decision.
+        ConflictKey::ItemBody(_)
+        | ConflictKey::BundleBase(_)
+        | ConflictKey::BundleTake(_)
+        | ConflictKey::BundlePart(..)
+        | ConflictKey::BundleDefault => ConflictKind::ItemBody,
         ConflictKey::DuplicateId(_) => ConflictKind::DuplicateId,
         ConflictKey::File(_) => ConflictKind::File,
         ConflictKey::Adb(_) => ConflictKind::Adb,
@@ -261,6 +283,9 @@ pub enum Choice {
     /// `mods/<old>/` string literals in that one shipped
     /// script to the merged mod's path (opt-in per warning)
     ForceLuaPathOverride,
+    /// bundle keys only: a toggle state (take-bundle
+    /// per-pick / merge-wide default, part checkbox)
+    BundleToggle(bool),
 }
 
 /// Automated handling for loose files several mods ship at the
@@ -467,6 +492,10 @@ pub struct ModMergePlan {
     /// `warnings` as plain strings): counts plus the
     /// per-warning force-override key for the GUI.
     pub lua_path_warnings: Vec<LuaPathWarning>,
+    /// Item collisions offering a whole-row / bundle pick,
+    /// each candidate with its per-part preview (see
+    /// `bundle`).
+    pub bundles: Vec<BundleOpportunity>,
     pub warnings: Vec<String>,
     pub stats: MergeStats,
 }
@@ -589,6 +618,11 @@ struct Run {
     packed_copies: Vec<String>,
     /// output modid (packed textures land in its Data pak)
     out_id: String,
+    /// bundle opportunities computed for this run (plan
+    /// preview; build re-derives the same set)
+    bundles: Vec<BundleOpportunity>,
+    /// bundle pick lines for the provenance file
+    bundle_notes: Vec<String>,
 }
 
 /// Credit `n` contributed loose files to source `mi`.
@@ -775,7 +809,13 @@ fn pick_text<S: std::hash::BuildHasher>(
                 return v.clone();
             }
         }
-        None | Some(Choice::KeepBoth | Choice::Loose(_) | Choice::ForceLuaPathOverride) => {}
+        None
+        | Some(
+            Choice::KeepBoth
+            | Choice::Loose(_)
+            | Choice::ForceLuaPathOverride
+            | Choice::BundleToggle(_),
+        ) => {}
     }
     r.conflicts.push(Conflict {
         key,
@@ -984,6 +1024,28 @@ fn run<S: std::hash::BuildHasher>(
             .map(indexmap::IndexMap::len)
             .sum::<usize>();
     }
+    // Bundle select: whole-row picks default their
+    // connected conflicts to the base mod. Defaults go
+    // *under* the explicit choices — an explicit
+    // per-conflict pick always wins, which is what makes
+    // a bundle pick manually back-trackable part by part
+    // (see `bundle`).
+    let bundles = bundle::opportunities(mods);
+    let resolution = bundle_resolution(&bundles, choices);
+    r.bundle_notes = bundle::notes(mods, &bundles, choices, &resolution);
+    r.bundles = bundles;
+    let mut effective: HashMap<ConflictKey, Choice> = resolution
+        .defaults
+        .iter()
+        .map(|(key, base)| (key.clone(), Choice::Mod(*base)))
+        .collect();
+    let explicit: HashSet<ConflictKey> = choices.keys().cloned().collect();
+    effective.extend(
+        choices
+            .iter()
+            .map(|(key, choice)| (key.clone(), choice.clone())),
+    );
+    let choices = &effective;
     let ctx = MergeCtx { mods, choices };
     merge_config(&ctx, &mut r, out);
     merge_localization(&ctx, &mut r, out);
@@ -996,6 +1058,8 @@ fn run<S: std::hash::BuildHasher>(
         mods,
         game_dir,
         choices,
+        &resolution.conditional,
+        &explicit,
         loose,
         &out.id.clone(),
         &mut r,
@@ -1966,11 +2030,17 @@ type VariantGroups<'a> = Vec<(VariantSig, Vec<&'a LooseVariant>)>;
 /// Only genuinely unmergeable entries (unsafe inner paths,
 /// unreadable paks, 0-byte vanilla .tbl) are skipped, each
 /// warned individually — never a whole pak.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one merge phase's inputs; bundling hides the borrow split"
+)]
 fn merge_loose_files<S: std::hash::BuildHasher>(
     sources: &[MergeSource],
     mods: &[&ModData],
     game_dir: &str,
     choices: &HashMap<ConflictKey, Choice, S>,
+    bundle_conditional: &HashSet<ConflictKey>,
+    explicit: &HashSet<ConflictKey>,
     loose: LooseStrategy,
     out_id: &str,
     r: &mut Run,
@@ -1989,6 +2059,8 @@ fn merge_loose_files<S: std::hash::BuildHasher>(
         mods,
         game_dir,
         choices,
+        bundle_conditional,
+        explicit,
         loose,
         reserved,
         vanilla_cache: HashMap::new(),
@@ -2716,6 +2788,13 @@ struct LooseMerge<'a, S: std::hash::BuildHasher> {
     mods: &'a [&'a ModData],
     game_dir: &'a str,
     choices: &'a HashMap<ConflictKey, Choice, S>,
+    /// Bundle-defaulted file keys whose third-mod
+    /// eligibility only the real variants here can verify
+    /// (split-DDS sets, referenced files).
+    bundle_conditional: &'a HashSet<ConflictKey>,
+    /// Keys the user picked explicitly (bundle defaults
+    /// are in `choices` too, but are not explicit).
+    explicit: &'a HashSet<ConflictKey>,
     loose: LooseStrategy,
     reserved: HashSet<String>,
     vanilla_cache: HashMap<String, Option<AnimDb>>,
@@ -2785,25 +2864,64 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 .map(|renamed| format!("data/{renamed}"))
                 .unwrap_or_else(|| unit.key.to_owned()),
         );
+        // A bundle-defaulted file (split-DDS set or
+        // referenced script) follows the bundle only when
+        // the base ships a variant and at most one
+        // non-base mod ships a differing one. A third mod
+        // also changing it makes it a separate conflict:
+        // the default is blocked and the unit stays manual
+        // whatever the loose strategy says. An explicit
+        // pick is never blocked.
+        let bundle_blocked = self.bundle_conditional.contains(&ckey)
+            && !self.explicit.contains(&ckey)
+            && match self.choices.get(&ckey) {
+                Some(Choice::Mod(base)) => {
+                    let base_group = unit
+                        .groups
+                        .iter()
+                        .position(|(_, variants)| variants.iter().any(|(m, _)| m == base));
+                    match base_group {
+                        None => true,
+                        Some(base_group) => {
+                            unit.groups
+                                .iter()
+                                .enumerate()
+                                .filter(|(gi, _)| *gi != base_group)
+                                .flat_map(|(_, (_, variants))| variants.iter().map(|(m, _)| *m))
+                                .filter(|m| m != base)
+                                .collect::<HashSet<_>>()
+                                .len()
+                                > 1
+                        }
+                    }
+                }
+                _ => false,
+            };
         // Textures are not loose files: the global loose
         // strategy (whatever/keep-all/sum-by) never resolves
         // a DDS collision silently — the user decides which
         // texture is superior. An explicit per-file strategy
         // pick on the conflict card still applies.
         let strategy = match self.choices.get(&ckey) {
-            Some(Choice::Loose(s)) => *s,
-            _ if unit.is_texture => LooseStrategy::Manual,
+            Some(Choice::Loose(s)) if !bundle_blocked => *s,
+            _ if unit.is_texture || bundle_blocked => LooseStrategy::Manual,
             _ => self.loose,
         };
-        if let Some(Choice::Mod(want)) = self.choices.get(&ckey)
+        if !bundle_blocked
+            && let Some(Choice::Mod(want)) = self.choices.get(&ckey)
             && let Some((_, parts)) = unit.variants.iter().find(|(m, _)| m == want)
         {
             r.resolved.push(format!(
-                "[File] {} ({}): {} -> took {}",
+                "[File] {} ({}): {} -> took {}{}",
                 unit.dest_s,
                 unit.label(),
                 file_candidates(self.mods, &unit.groups),
-                mod_ref(self.mods, *want)
+                mod_ref(self.mods, *want),
+                if self.bundle_conditional.contains(&ckey) && !self.explicit.contains(&ckey) {
+                    " (bundle pick)"
+                } else {
+                    ""
+                }
             ));
             emit_parts(self.mods, self.game_dir, r, copies, parts, None);
             return;
@@ -3419,10 +3537,16 @@ fn unique_keep_all_base(
 }
 
 mod adb;
+mod bundle;
 mod detail;
 mod lua_path;
 mod pak_merge;
 
+pub use bundle::{
+    bundle_base, bundle_default_on, bundle_part_checked, bundle_resolution, bundle_resolved_keys,
+    bundle_take, BundleCandidate, BundleOpportunity, BundlePart, BundlePartKind, BundlePartStatus,
+    BundleResolution,
+};
 pub use lua_path::LuaPathWarning;
 
 pub use pak_merge::{
@@ -3670,6 +3794,9 @@ fn provenance<S: std::hash::BuildHasher>(
         "Original mods were not modified. This file is ignored by the game."
     );
 
+    if !r.bundle_notes.is_empty() {
+        provenance_section(&mut text, "Bundle picks", &r.bundle_notes);
+    }
     provenance_section(&mut text, "Conflicts resolved", &r.resolved);
     provenance_section(&mut text, "Duplicate ids", &r.duplicate_notes);
     provenance_section(&mut text, "Packed textures", &r.packed_copies);
@@ -3970,6 +4097,7 @@ pub fn plan_sources(
         lua_diffs: r.lua_diffs,
         file_texts: r.file_texts,
         lua_path_warnings: r.lua_path_warnings,
+        bundles: r.bundles,
         warnings,
         stats: r.stats,
     }

@@ -3164,3 +3164,467 @@ fn template_rows_never_dup_and_lua_loader_generated() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── bundle select ───────────────────────────────────────────
+
+const BUNDLE_PERK: &str = "11111111-1111-4111-8111-111111111111";
+const BUNDLE_BUFF: &str = "22222222-2222-4222-8222-222222222222";
+
+fn german() -> Language {
+    Language::all()
+        .find(|l| l.name() == "German")
+        .expect("German in language table")
+}
+
+/// One mod shipping a perk + its buff (linked by a
+/// PerkBuff row), localization in two languages and an
+/// icon — every connected part differing by `tag`.
+fn bundle_mod(id: &str, tag: &str) -> ModData {
+    let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
+    let perk = crate::model::ItemEntry::by_class("Perk").unwrap();
+    let buff = crate::model::ItemEntry::by_class("Buff").unwrap();
+    let link = crate::model::ItemEntry::by_class("PerkBuff").unwrap();
+    m.items.push(ModItem::with_attributes(
+        perk,
+        BUNDLE_PERK,
+        "Tables.pak:Libs/Tables/rpg/perk.xml",
+        vec![
+            Attribute::string("perk_id", BUNDLE_PERK),
+            Attribute::string("perk_name", tag),
+            Attribute::string("perk_ui_name", "perk_bundle_name"),
+            Attribute::string("icon_id", "perk_bundle"),
+        ],
+    ));
+    m.items.push(ModItem::with_attributes(
+        buff,
+        BUNDLE_BUFF,
+        "Tables.pak:Libs/Tables/rpg/buff.xml",
+        vec![
+            Attribute::string("buff_id", BUNDLE_BUFF),
+            Attribute::string("buff_name", tag),
+            Attribute::string("buff_ui_name", "buff_bundle_name"),
+            Attribute::string("icon_id", "perk_bundle"),
+        ],
+    ));
+    m.items.push(ModItem::with_attributes(
+        link,
+        format!("{BUNDLE_PERK}+{BUNDLE_BUFF}"),
+        "Tables.pak:Libs/Tables/rpg/perk_buff.xml",
+        vec![
+            Attribute::string("perk_id", BUNDLE_PERK),
+            Attribute::string("buff_id", BUNDLE_BUFF),
+        ],
+    ));
+    let mut en = indexmap::IndexMap::new();
+    en.insert("perk_bundle_name".to_owned(), format!("{tag} perk"));
+    en.insert("buff_bundle_name".to_owned(), format!("{tag} buff"));
+    m.localizations.insert(Language::ENGLISH, en);
+    let mut de = indexmap::IndexMap::new();
+    de.insert("perk_bundle_name".to_owned(), format!("{tag} Perk DE"));
+    m.localizations.insert(german(), de);
+    m.push_icon(crate::model::Icon {
+        data: format!("DDS-{tag}").into_bytes(),
+        path: ItemPath::new(
+            Some("Icons.pak"),
+            "Libs/UI/Textures/Icons/Perks/perk_bundle.dds",
+        ),
+    });
+    m
+}
+
+fn bundle_opp<'a>(plan: &'a ModMergePlan, class: &str) -> &'a BundleOpportunity {
+    plan.bundles
+        .iter()
+        .find(|o| o.class == class)
+        .unwrap_or_else(|| panic!("{class} bundle opportunity in {:?}", plan.bundles.len()))
+}
+
+fn bundle_choices(plan: &ModMergePlan, base: usize, take: bool) -> HashMap<ConflictKey, Choice> {
+    let opp = bundle_opp(plan, "Perk");
+    let ConflictKey::BundleBase(ikey) = &opp.key else {
+        panic!("bundle key shape");
+    };
+    let mut ch = HashMap::new();
+    ch.insert(opp.key.clone(), Choice::Mod(base));
+    ch.insert(
+        ConflictKey::BundleTake(ikey.clone()),
+        Choice::BundleToggle(take),
+    );
+    ch
+}
+
+fn attr_of<'a>(out: &'a MergeOutput, class: &str, name: &str) -> &'a str {
+    out.data
+        .items
+        .iter()
+        .find(|i| i.entry.class == class)
+        .and_then(|i| i.attributes().iter().find(|a| a.name == name))
+        .map(|a| match &a.value {
+            AttrValue::Str(v) => v.as_str(),
+            _ => panic!("string attr"),
+        })
+        .expect("attr present")
+}
+
+#[test]
+fn bundle_pick_takes_lang_icon_and_related_row() {
+    let a = bundle_mod("a", "alpha");
+    let b = bundle_mod("b", "beta");
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    let opp = bundle_opp(&p, "Perk");
+    let candidate = opp.candidate(0).expect("candidate a");
+    // Preview: row + related buff + both loc keys + icon.
+    let kinds: Vec<BundlePartKind> = candidate.parts.iter().map(|part| part.kind).collect();
+    assert!(kinds.contains(&BundlePartKind::RelatedRow), "{kinds:?}");
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == BundlePartKind::Localization)
+            .count(),
+        2
+    );
+    assert!(kinds.contains(&BundlePartKind::Icon), "{kinds:?}");
+    assert!(
+        candidate.parts.iter().all(|part| matches!(
+            part.status,
+            BundlePartStatus::Follows | BundlePartStatus::Carried
+        )),
+        "{:?}",
+        candidate
+            .parts
+            .iter()
+            .map(|p| (p.label.clone(), p.status))
+            .collect::<Vec<_>>()
+    );
+    // One bundle pick resolves every connected conflict.
+    let ch = bundle_choices(&p, 0, true);
+    let resolved = bundle_resolved_keys(&p.bundles, &ch, &p.conflicts);
+    assert_eq!(resolved.len(), p.conflicts.len(), "all conflicts defaulted");
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(attr_of(&out, "Perk", "perk_name"), "alpha");
+    assert_eq!(attr_of(&out, "Buff", "buff_name"), "alpha");
+    assert_eq!(
+        out.data.localizations[&Language::ENGLISH]["perk_bundle_name"],
+        "alpha perk"
+    );
+    assert_eq!(
+        out.data.localizations[&german()]["perk_bundle_name"],
+        "alpha Perk DE"
+    );
+    assert_eq!(out.data.icons()[0].data, b"DDS-alpha");
+    assert!(
+        out.provenance.contains("Bundle picks")
+            && out.provenance.contains("whole row from #1 a")
+            && out.provenance.contains("connected bundle follows"),
+        "{}",
+        out.provenance
+    );
+}
+
+#[test]
+fn bundle_explicit_icon_pick_overrides_default() {
+    // Back-track: after a bundle pick, explicitly picking
+    // the connected icon from the other mod wins.
+    let a = bundle_mod("a", "alpha");
+    let b = bundle_mod("b", "beta");
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    let mut ch = bundle_choices(&p, 0, true);
+    let icon_key = p
+        .conflicts
+        .iter()
+        .find(|c| c.kind() == ConflictKind::Icon)
+        .expect("icon conflict")
+        .key
+        .clone();
+    ch.insert(icon_key, Choice::Mod(1));
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(out.data.icons()[0].data, b"DDS-beta", "explicit icon wins");
+    assert_eq!(attr_of(&out, "Buff", "buff_name"), "alpha", "rest follows");
+    assert!(
+        out.provenance
+            .contains("explicit pick overrides bundle default"),
+        "{}",
+        out.provenance
+    );
+}
+
+#[test]
+fn bundle_unchecked_part_stays_manual() {
+    let a = bundle_mod("a", "alpha");
+    let b = bundle_mod("b", "beta");
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    let opp = bundle_opp(&p, "Perk");
+    let ConflictKey::BundleBase(ikey) = &opp.key else {
+        panic!("bundle key shape");
+    };
+    let mut ch = bundle_choices(&p, 0, true);
+    ch.insert(
+        ConflictKey::BundlePart(ikey.clone(), "loc:perk_bundle_name".into()),
+        Choice::BundleToggle(false),
+    );
+    // The unchecked key's conflicts are manual again.
+    let resolved = bundle_resolved_keys(&p.bundles, &ch, &p.conflicts);
+    assert!(
+        !resolved
+            .keys()
+            .any(|k| matches!(k, ConflictKey::Loc(_, key) if key == "perk_bundle_name")),
+        "{resolved:?}"
+    );
+    build(&mods, "", &ch, &meta()).unwrap_err();
+    // Picking them explicitly (from the loser) completes it.
+    for c in &p.conflicts {
+        if matches!(&c.key, ConflictKey::Loc(_, key) if key == "perk_bundle_name") {
+            ch.insert(c.key.clone(), Choice::Mod(1));
+        }
+    }
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(
+        out.data.localizations[&Language::ENGLISH]["perk_bundle_name"],
+        "beta perk"
+    );
+    assert_eq!(
+        out.data.localizations[&Language::ENGLISH]["buff_bundle_name"],
+        "alpha buff",
+        "checked parts still follow"
+    );
+    assert!(
+        out.provenance.contains("unchecked by user, left manual"),
+        "{}",
+        out.provenance
+    );
+}
+
+#[test]
+fn bundle_change_base_rederives_keeps_explicit() {
+    let a = bundle_mod("a", "alpha");
+    let b = bundle_mod("b", "beta");
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    let mut ch = bundle_choices(&p, 0, true);
+    // Explicit English text from a, then change base to b:
+    // defaults re-derive to b, the explicit pick survives.
+    let en_key = p
+        .conflicts
+        .iter()
+        .find(|c| {
+            matches!(&c.key, ConflictKey::Loc(stem, key)
+                if stem == Language::ENGLISH.pak_stem() && key == "perk_bundle_name")
+        })
+        .expect("english loc conflict")
+        .key
+        .clone();
+    ch.insert(en_key, Choice::Mod(0));
+    let opp = bundle_opp(&p, "Perk");
+    ch.insert(opp.key.clone(), Choice::Mod(1));
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(attr_of(&out, "Perk", "perk_name"), "beta");
+    assert_eq!(attr_of(&out, "Buff", "buff_name"), "beta");
+    assert_eq!(
+        out.data.localizations[&Language::ENGLISH]["perk_bundle_name"],
+        "alpha perk",
+        "explicit pick survives base change"
+    );
+    assert_eq!(
+        out.data.localizations[&german()]["perk_bundle_name"],
+        "beta Perk DE",
+        "default re-derived from new base"
+    );
+    assert_eq!(out.data.icons()[0].data, b"DDS-beta");
+}
+
+#[test]
+fn bundle_third_mod_part_is_separate_conflict() {
+    let a = bundle_mod("a", "alpha");
+    let b = bundle_mod("b", "beta");
+    let c = bundle_mod("c", "gamma");
+    let mods = [&a, &b, &c];
+    let p = plan(&mods, "");
+    let opp = bundle_opp(&p, "Perk");
+    let candidate = opp.candidate(0).expect("candidate a");
+    for part in &candidate.parts {
+        if part.kind != BundlePartKind::Row {
+            // Identical join row carries; every differing
+            // part is separate with a third mod.
+            assert!(
+                matches!(
+                    part.status,
+                    BundlePartStatus::Separate | BundlePartStatus::Carried
+                ),
+                "{} should be separate with a third mod, got {:?}",
+                part.label,
+                part.status
+            );
+        }
+    }
+    let mut ch = bundle_choices(&p, 0, true);
+    // Only the row itself defaults; connected parts ask.
+    let resolved = bundle_resolved_keys(&p.bundles, &ch, &p.conflicts);
+    assert!(
+        resolved
+            .keys()
+            .all(|k| matches!(k, ConflictKey::ItemAttr(ikey, _) if ikey.contains("Perk|"))),
+        "{resolved:?}"
+    );
+    build(&mods, "", &ch, &meta()).unwrap_err();
+    for conflict in &p.conflicts {
+        if !resolved.contains_key(&conflict.key) {
+            ch.insert(conflict.key.clone(), Choice::Mod(2));
+        }
+    }
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(attr_of(&out, "Perk", "perk_name"), "alpha", "row from base");
+    assert_eq!(attr_of(&out, "Buff", "buff_name"), "gamma", "part picked");
+    assert!(
+        out.provenance
+            .contains("separate conflict, not swept along"),
+        "{}",
+        out.provenance
+    );
+}
+
+#[test]
+fn bundle_toggle_off_row_only_and_merge_wide_default() {
+    let a = bundle_mod("a", "alpha");
+    let b = bundle_mod("b", "beta");
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    // Toggle off: only the row defaults.
+    build(&mods, "", &bundle_choices(&p, 0, false), &meta()).unwrap_err();
+    // Merge-wide default on, no per-pick toggle: follows.
+    let opp = bundle_opp(&p, "Perk");
+    let mut ch = HashMap::new();
+    ch.insert(opp.key.clone(), Choice::Mod(0));
+    ch.insert(ConflictKey::BundleDefault, Choice::BundleToggle(true));
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(attr_of(&out, "Buff", "buff_name"), "alpha");
+    // Per-pick off beats the merge-wide default.
+    let ConflictKey::BundleBase(ikey) = &opp.key else {
+        panic!("bundle key shape");
+    };
+    ch.insert(
+        ConflictKey::BundleTake(ikey.clone()),
+        Choice::BundleToggle(false),
+    );
+    build(&mods, "", &ch, &meta()).unwrap_err();
+}
+
+#[test]
+fn bundle_loser_only_kept_and_missing_noted() {
+    let a = bundle_mod("a", "alpha");
+    let mut b = bundle_mod("b", "beta");
+    // German buff text only the loser ships: kept, listed.
+    b.localizations
+        .get_mut(&german())
+        .expect("de")
+        .insert("buff_bundle_name".to_owned(), "beta Buff DE".to_owned());
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    let out = build(&mods, "", &bundle_choices(&p, 0, true), &meta()).unwrap();
+    assert_eq!(
+        out.data.localizations[&german()]["buff_bundle_name"],
+        "beta Buff DE",
+        "loser-only text is kept, not deleted"
+    );
+    assert!(
+        out.provenance.contains("beta Buff DE"),
+        "{}",
+        out.provenance
+    );
+
+    // Referenced loc key / icon shipped by nobody: missing
+    // in the preview, not a silent gap.
+    let bare = |id: &str, tag: &str| {
+        let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
+        let perk = crate::model::ItemEntry::by_class("Perk").unwrap();
+        m.items.push(ModItem::with_attributes(
+            perk,
+            BUNDLE_PERK,
+            "Tables.pak:Libs/Tables/rpg/perk.xml",
+            vec![
+                Attribute::string("perk_id", BUNDLE_PERK),
+                Attribute::string("perk_name", tag),
+                Attribute::string("perk_ui_name", "perk_nowhere_name"),
+                Attribute::string("icon_id", "perk_nowhere"),
+            ],
+        ));
+        m
+    };
+    let (x, y) = (bare("x", "one"), bare("y", "two"));
+    let p = plan(&[&x, &y], "");
+    let candidate = bundle_opp(&p, "Perk").candidate(0).expect("candidate");
+    assert!(
+        candidate
+            .parts
+            .iter()
+            .filter(|part| part.status == BundlePartStatus::Missing)
+            .count()
+            >= 2,
+        "{:?}",
+        candidate
+            .parts
+            .iter()
+            .map(|p| (p.label.clone(), p.status))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn bundle_split_dds_set_follows_and_third_mod_blocks() {
+    // Split parts live outside the icon pool (carried pak
+    // entries): the set follows the bundle pick, verified
+    // against the real variants — a third differing set
+    // surfaces as its own file conflict.
+    let dir = crate::util::temp_dir("merge-bundle-split");
+    let game = dir.to_string_lossy().into_owned();
+    let with_split = |id: &str, tag: &str| {
+        let mut m = bundle_mod(id, tag);
+        m.carried.push(crate::model::CarriedEntry::new(
+            "Data/Libs/UI/Textures/Icons/Perks/perk_bundle.dds.1".into(),
+            Some("Data/Icons.pak".into()),
+            format!("MIP-{tag}").into_bytes(),
+        ));
+        m
+    };
+    let a = with_split("a", "alpha");
+    let b = with_split("b", "beta");
+    let p = plan(&[&a, &b], &game);
+    let out = build(&[&a, &b], &game, &bundle_choices(&p, 0, true), &meta()).unwrap();
+    let mip = out
+        .copies
+        .iter()
+        .find(|c| c.dest.to_string_lossy().ends_with("perk_bundle.dds.1"))
+        .expect("split part shipped");
+    assert_eq!(mip.held_bytes(), Some(b"MIP-alpha".as_slice()));
+
+    let c = with_split("c", "gamma");
+    let mods = [&a, &b, &c];
+    let p = plan(&mods, &game);
+    let mut ch = bundle_choices(&p, 0, true);
+    // Resolve everything except the split set explicitly
+    // from a; the set itself must still ask (third mod).
+    for conflict in &p.conflicts {
+        if !matches!(&conflict.key, ConflictKey::File(key) if key.ends_with("perk_bundle.dds")) {
+            ch.insert(conflict.key.clone(), Choice::Mod(0));
+        }
+    }
+    build(&mods, &game, &ch, &meta()).unwrap_err();
+    let file_key = p
+        .conflicts
+        .iter()
+        .find(|c| matches!(&c.key, ConflictKey::File(key) if key.ends_with("perk_bundle.dds")))
+        .expect("split set conflict")
+        .key
+        .clone();
+    ch.insert(file_key, Choice::Mod(2));
+    let out = build(&mods, &game, &ch, &meta()).unwrap();
+    let mip = out
+        .copies
+        .iter()
+        .find(|c| c.dest.to_string_lossy().ends_with("perk_bundle.dds.1"))
+        .expect("split part shipped");
+    assert_eq!(mip.held_bytes(), Some(b"MIP-gamma".as_slice()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
