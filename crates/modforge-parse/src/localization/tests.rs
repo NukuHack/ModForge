@@ -172,3 +172,18 @@ fn table_entries_text_round_trip_and_errors() {
         assert!(err.message.contains(needle), "{bad} -> {err}");
     }
 }
+
+#[test]
+fn legacy_two_cell_rows_parse() {
+    let xml = "<Table><Row><Cell>perk_armday_name</Cell><Cell>Arm Day</Cell></Row>\
+               <Row><Cell>armday</Cell><Cell>Arm Day</Cell></Row>\
+               <Row><Cell>perk_armday_desc</Cell><Cell>Blacksmithing builds real strength ...</Cell></Row>\
+               <Row><Cell>solo</Cell></Row></Table>";
+    let map = parse_table(xml.as_bytes());
+    assert_eq!(map.len(), 3); // one-cell row still skipped
+    assert_eq!(map["perk_armday_name"], "Arm Day");
+    assert_eq!(map["perk_armday_desc"], "Blacksmithing builds real strength ...");
+    let two = "<Table><Row><Cell>k</Cell><Cell>v</Cell></Row></Table>";
+    let (entries, _) = parse_table_entries_detailed(two).unwrap();
+    assert_eq!(entries, vec![("k".to_owned(), "v".to_owned())]);
+}

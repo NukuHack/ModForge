@@ -6,7 +6,7 @@ out/
 .DS_Store
 .idea/
 .vscode/
-
+*.patch
 # Local user/game files, in case ModForge (or a game folder copy) is
 # ever run from the repo root. Root-anchored on purpose: the test
 # fixtures under crates/modforge-core/tests/fixtures/ (userconfig.json,

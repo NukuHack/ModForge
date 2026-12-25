@@ -167,7 +167,7 @@ impl RowAnchor {
                 .iter()
                 .filter(|c| c.tag.eq_ignore_ascii_case("Cell"))
                 .count();
-            if cells < 3 {
+            if cells < 2 {
                 return RowCheck::Missing;
             }
         }

@@ -1,5 +1,5 @@
 //! Localization tables: `<Table><Row><Cell>key</Cell><Cell/><Cell>text</Cell>`
-//! for both game paks and the bundled UI translations.
+//! (or the legacy two-cell `key`, `text` rows) for both game paks and the bundled UI translations.
 
 use crate::language::Language;
 use crate::paths::child_dirs_ci;
@@ -23,17 +23,17 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
         .iter()
         .filter(|r| r.tag.eq_ignore_ascii_case("Row"))
     {
-        // First and third Cell, without collecting a Vec per row
-        // (tens of thousands of rows per language).
+        // Key is the first Cell, value the third; legacy
+        // two-cell rows (`key`, `value`) take the second.
+        // No Vec per row (tens of thousands per language).
         let mut cells = row
             .children
             .iter()
             .filter(|c| c.tag.eq_ignore_ascii_case("Cell"));
-        let (Some(key_cell), Some(_), Some(value_cell)) =
-            (cells.next(), cells.next(), cells.next())
-        else {
+        let (Some(key_cell), Some(second)) = (cells.next(), cells.next()) else {
             continue;
         };
+        let value_cell = cells.next().unwrap_or(second);
         let key = key_cell.text.trim();
         if !key.is_empty() {
             // empty values are kept: a mod may blank a game string
@@ -187,10 +187,11 @@ pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
             .iter()
             .filter(|c| c.tag.eq_ignore_ascii_case("Cell"))
             .collect();
-        if cells.len() != 3 || row.children.len() != 3 {
+        if !matches!(cells.len(), 2 | 3) || row.children.len() != cells.len() {
             return Err(crate::xml::XmlParseError::at_root(
                 text,
-                "each <Row> needs exactly three <Cell> elements (key, key, value)".to_owned(),
+                "each <Row> needs three <Cell> elements (key, key, value) or the legacy two (key, value)"
+                    .to_owned(),
             ));
         }
         let key = cells[0].text.trim().to_owned();
@@ -206,7 +207,7 @@ pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
                 format!("duplicate localization key `{key}`"),
             ));
         }
-        entries.push((key, cells[2].text.clone()));
+        entries.push((key, cells[cells.len() - 1].text.clone()));
     }
     Ok((entries, warnings))
 }

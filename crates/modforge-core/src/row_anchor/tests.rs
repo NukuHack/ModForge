@@ -28,7 +28,7 @@ fn anchor_finds_table_row_by_tag_and_id() {
 fn anchor_lang_key_needs_value_cell() {
     let root = crate::xml::parse_str(
         "<Table><Row><Cell>k1</Cell><Cell>k1</Cell><Cell>v</Cell></Row>\
-         <Row><Cell>k2</Cell><Cell>k2</Cell></Row></Table>",
+         <Row><Cell>k2</Cell></Row></Table>",
     )
     .unwrap();
     let k1 = RowAnchor::for_lang_key("k1");
