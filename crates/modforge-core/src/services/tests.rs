@@ -629,6 +629,172 @@ fn export_full_merge_prefiles_and_post_merge_check() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A merged mod as `build` hands it over: model + loose
+/// copies, no source folder, nothing in the game yet.
+fn merged_fixture() -> (ModData, Vec<crate::mod_merge::LooseCopy>) {
+    let mut m = my_mod();
+    m.items.push(perk_item("p1", "Tables.pak"));
+    let mut lang = IndexMap::new();
+    lang.insert("xx_p1".to_owned(), "Perk One".to_owned());
+    m.localizations.insert(Language::ENGLISH, lang);
+    let copies = vec![crate::mod_merge::LooseCopy {
+        dest: PathBuf::from("Data/Scripts/Mods/my_mod.lua"),
+        kind: crate::mod_merge::LooseCopyKind::Generated(b"print(2)\n".to_vec()),
+        pack_into: None,
+    }];
+    (m, copies)
+}
+
+#[test]
+fn export_merged_to_folder_bundles_outside_the_game() {
+    let (dir, game) = game_fixture("merge-output-folder");
+    let config = dir.join("config");
+    let root = dir.join("bundles");
+    let (m, copies) = merged_fixture();
+    let exported = export_merged_to_folder(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &root,
+        MergePrefiles {
+            copies: &copies,
+            provenance: "merged from a, b\n",
+        },
+        ExportOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(exported.dest, root.join("my_mod"));
+    assert!(
+        !game.join("Mods/my_mod").exists(),
+        "nothing installed into the game"
+    );
+    assert_eq!(
+        std::fs::read_to_string(exported.dest.join("merge-provenance.txt")).unwrap(),
+        "merged from a, b\n"
+    );
+    assert!(
+        exported
+            .outcome
+            .outcome
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("Post-merge check:")),
+        "{:?}",
+        exported.outcome.outcome.warnings
+    );
+    // The bundle reopens as a mod: manifest identity and
+    // packed loose script both there.
+    let reopened = load_mod_metadata(&exported.dest);
+    assert_eq!(reopened.id, "my_mod");
+    let entries = read_entries(&exported.dest.join("Data/data.pak")).unwrap();
+    assert!(
+        entries.iter().any(|e| e.name == "Scripts/Mods/my_mod.lua"),
+        "{:?}",
+        entries.iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
+    let report = crate::validate::validate_mod_folder(&exported.dest).unwrap();
+    assert_eq!(report.mod_id.as_deref(), Some("my_mod"));
+    assert_eq!(report.counts().0, 0, "{:?}", report.findings);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_merged_to_folder_refuses_unsafe_destinations() {
+    let (dir, game) = game_fixture("merge-output-refuse");
+    let config = dir.join("config");
+    let (m, copies) = merged_fixture();
+    let prefiles = MergePrefiles {
+        copies: &copies,
+        provenance: "merged\n",
+    };
+    // Non-empty destination: refused, content untouched.
+    let root = dir.join("bundles");
+    std::fs::create_dir_all(root.join("my_mod")).unwrap();
+    std::fs::write(root.join("my_mod/keep.txt"), "keep\n").unwrap();
+    let err = export_merged_to_folder(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &root,
+        prefiles,
+        ExportOptions::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("not empty"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("my_mod/keep.txt")).unwrap(),
+        "keep\n"
+    );
+    assert!(!root.join("my_mod/mod.manifest").exists());
+    // Inside the game folder is an install, not a bundle.
+    let err = merge_output_dest(game.to_str().unwrap(), &game.join("Mods"), "my_mod")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("inside the game folder"), "{err}");
+    // The modid names the folder, so a path-shaped id refuses.
+    let err = merge_output_dest(game.to_str().unwrap(), &root, "../evil")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not a valid mod id"), "{err}");
+    assert!(!dir.join("evil").exists());
+    // An existing *empty* destination folder is fine.
+    let empty_root = dir.join("empty");
+    std::fs::create_dir_all(empty_root.join("my_mod")).unwrap();
+    let exported = export_merged_to_folder(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &empty_root,
+        prefiles,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(exported.dest.join("mod.manifest").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn validate_merged_output_checks_without_installing() {
+    let (dir, game) = game_fixture("merge-validate");
+    let config = dir.join("config");
+    let (m, _copies) = merged_fixture();
+    // A script under Scripts/Mods/ with no <modid>.lua
+    // entry point: the checker warning must surface
+    // before any export writes the merged mod anywhere.
+    let copies = vec![crate::mod_merge::LooseCopy {
+        dest: PathBuf::from("Data/Scripts/Mods/other.lua"),
+        kind: crate::mod_merge::LooseCopyKind::Generated(b"print(3)\n".to_vec()),
+        pack_into: None,
+    }];
+    let report = validate_merged_output(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        MergePrefiles {
+            copies: &copies,
+            provenance: "merged\n",
+        },
+        ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == crate::validate::FindingKind::MissingLuaEntryPoint),
+        "{:?}",
+        report.findings
+    );
+    assert!(!game.join("Mods/my_mod").exists(), "nothing installed");
+    let scratch = config.join("merge-validate");
+    assert!(
+        !scratch.exists() || std::fs::read_dir(&scratch).is_ok_and(|mut e| e.next().is_none()),
+        "scratch export cleaned up"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn export_warns_lossy_shapes_in_regenerated_entries_once() {
     let (dir, game) = game_fixture("export-lossy");

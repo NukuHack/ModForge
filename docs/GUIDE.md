@@ -1075,7 +1075,26 @@ and rolls back instead of shipping a half-merged mod. The merge
 export then runs the mod checker over the merged folder it wrote
 and summarises it in the export toasts (error/warning/info counts,
 framework dependencies); **Check mod folder** in the Mod Editor
-shows the exact entries.
+shows the exact entries. Before merging, **Check merged result**
+runs that same checker over what export would produce — the
+merged mod is built and exported to a scratch folder under the
+config dir, checked, and the scratch deleted; nothing is
+installed and no output folder is touched — and lists the
+findings in the merge page, where they stay visible until the
+picks, selection or output id change (then the check is marked
+stale, never silently presented as current). It does not cover
+conflicts with mods outside the selection; the Conflict Checker
+scans those. The merge form also takes an **Output folder**:
+empty installs the merged mod into the game's `Mods/` and
+exports it there as before; a chosen folder instead exports the
+bundle to `<folder>/<modid>/` through the same pipeline
+(manifest, paks, provenance, post-merge check) without
+installing it or adding it to the loaded mods, so it can be
+imported or opened later like any mod folder. The destination
+must be absent or empty and outside the game folder — a
+non-empty `<folder>/<modid>/` is refused, never overwritten —
+and a failed folder merge leaves the plan and picks in place
+for a retry (any partial folder is named in the error).
 
 ### Merge Paks
 

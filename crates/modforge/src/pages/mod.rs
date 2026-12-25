@@ -1295,6 +1295,21 @@ pub struct MergeState {
     pub mod_author: String,
     pub mod_version: String,
     pub mod_description: String,
+    /// Chosen merge output root; empty = install into the
+    /// game's `Mods/` and export there (the old flow).
+    /// Non-empty: the merged mod exports to
+    /// `<root>/<modid>/` and is not installed or added to
+    /// the loaded mods.
+    pub mod_output_root: String,
+    /// Bumped on *every* pick mutation, custom-value
+    /// keystrokes included (`choices_gen` deliberately
+    /// skips those): the pre-export validation result is
+    /// keyed by it, so a stale report can never present
+    /// itself as checking the current picks.
+    pub choices_rev: u64,
+    /// Last pre-export check of the merged result, with
+    /// the exact state it checked (see [`MergeValidation`]).
+    pub validation: Option<MergeValidation>,
     /// Loose files the next export of this mod must copy first.
     pub pending_copies: Option<PendingMergeCopies>,
     /// Side-by-side .adb diff: also list auto-merged entries
@@ -1319,6 +1334,35 @@ pub struct MergeState {
     /// Bumped on collapse/editor toggles; keys the
     /// virtualization offset caches.
     pub ui_gen: u64,
+}
+
+/// A pre-export check of the merged result (scratch
+/// export + folder checker, nothing installed), keyed by
+/// the state it checked: selection in merge order, pick
+/// revision, output id and merge kind. Any of those
+/// moving makes the report stale — shown as stale, never
+/// as findings for the current merge.
+pub struct MergeValidation {
+    pub ids: Vec<String>,
+    pub choices_rev: u64,
+    pub mod_id: String,
+    pub kind: MergePlanKind,
+    pub report: modforge_core::validate::ValidationReport,
+}
+
+impl MergeValidation {
+    pub fn is_current(
+        &self,
+        ids: &[String],
+        choices_rev: u64,
+        mod_id: &str,
+        kind: MergePlanKind,
+    ) -> bool {
+        self.ids == ids
+            && self.choices_rev == choices_rev
+            && self.mod_id == mod_id
+            && self.kind == kind
+    }
 }
 
 /// Merged loose files waiting for the merged mod's first export.

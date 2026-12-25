@@ -291,6 +291,25 @@ fn merge_rows_show_inventory_for_loose_only_mod() {
 }
 
 #[test]
+fn merge_validation_keyed_to_checked_state() {
+    let validation = super::super::MergeValidation {
+        ids: vec!["a".into(), "b".into()],
+        choices_rev: 7,
+        mod_id: "merged".into(),
+        kind: MergePlanKind::Mods,
+        report: Default::default(),
+    };
+    let ids = vec!["a".to_owned(), "b".to_owned()];
+    assert!(validation.is_current(&ids, 7, "merged", MergePlanKind::Mods));
+    // Any pick change (rev), reorder, id edit or kind
+    // switch makes the report stale, never current.
+    assert!(!validation.is_current(&ids, 8, "merged", MergePlanKind::Mods));
+    assert!(!validation.is_current(&["b".into(), "a".into()], 7, "merged", MergePlanKind::Mods));
+    assert!(!validation.is_current(&ids, 7, "other", MergePlanKind::Mods));
+    assert!(!validation.is_current(&ids, 7, "merged", MergePlanKind::Pak));
+}
+
+#[test]
 fn pak_merge_panel_gating_by_source_shape() {
     // The panel's Analyze enablement derives from the core
     // summary: two paks consolidate, one pak alone is

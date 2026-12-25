@@ -4,8 +4,8 @@ use super::{
     card, cfg_badge, cumulative_offsets, filled_frame, flattened_rows, generate_mod_id,
     muted_label, muted_small, page_header, pick_folder, primary_button, small_hover_button,
     special_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergePlanCache,
-    MergePlanKind, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR,
-    WARNING,
+    MergePlanKind, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, DANGER, MUTED, SUCCESS, TEXT,
+    TITLEBAR, WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
@@ -814,12 +814,16 @@ impl App {
                 | mm::ConflictKey::BundlePart(..)
                 | mm::ConflictKey::BundleDefault
         );
-        let changed = !typing
-            && self
-                .merge
-                .mod_choices
-                .get(&key)
-                .is_none_or(|old| *old != choice);
+        let differs = self
+            .merge
+            .mod_choices
+            .get(&key)
+            .is_none_or(|old| *old != choice);
+        let changed = !typing && differs;
+        if differs {
+            // Validation keying counts keystrokes too.
+            self.merge.choices_rev = self.merge.choices_rev.wrapping_add(1);
+        }
         self.merge.mod_choices.insert(key, choice);
         if changed {
             self.merge.choices_gen = self.merge.choices_gen.wrapping_add(1);
@@ -833,6 +837,7 @@ impl App {
     fn remove_mod_choice(&mut self, key: &mm::ConflictKey) {
         if self.merge.mod_choices.remove(key).is_some() {
             self.merge.choices_gen = self.merge.choices_gen.wrapping_add(1);
+            self.merge.choices_rev = self.merge.choices_rev.wrapping_add(1);
             if matches!(
                 key,
                 mm::ConflictKey::BundleBase(_)
@@ -853,6 +858,7 @@ impl App {
             .retain(|key, _| *key == mm::ConflictKey::BundleDefault);
         if self.merge.mod_choices.len() != before {
             self.merge.choices_gen = self.merge.choices_gen.wrapping_add(1);
+            self.merge.choices_rev = self.merge.choices_rev.wrapping_add(1);
         }
     }
 
@@ -867,6 +873,8 @@ impl App {
             matches!(choice, Choice::Custom(_)) || *key == mm::ConflictKey::BundleDefault
         });
         self.merge.choices_gen = self.merge.choices_gen.wrapping_add(1);
+        self.merge.choices_rev = self.merge.choices_rev.wrapping_add(1);
+        self.merge.validation = None;
         self.merge.adb_show_auto = false;
         self.merge.plan_cache = None;
     }
@@ -1066,14 +1074,12 @@ impl App {
         self.merge.plan_cache = Some(cache);
     }
 
-    fn merge_mods_run(&mut self) -> bool {
-        let Some(game_dir) = self.game_dir_or_warn() else {
-            return false;
-        };
-        let ids = self.merge.mod_plan_ids.clone();
+    /// Manifest fields for the merged mod from the merge
+    /// form; empty author/version keep their defaults.
+    fn merge_meta(&self) -> MergeMeta {
         let author = self.merge.mod_author.trim();
         let version = self.merge.mod_version.trim();
-        let meta = MergeMeta {
+        MergeMeta {
             id: self.merge.mod_id.trim().to_owned(),
             name: self.merge.mod_name.trim().to_owned(),
             description: self.merge.mod_description.trim().to_owned(),
@@ -1088,7 +1094,29 @@ impl App {
                 version.to_owned()
             },
             created: modforge_core::util::today(),
+        }
+    }
+
+    /// Fresh state after a finished merge: no
+    /// plan/conflicts/picks/selection or name/id may
+    /// linger. The output root stays, like the pak-merge
+    /// output path, for the next bundle.
+    fn clear_finished_merge(&mut self) {
+        self.merge_mods_reset_plan();
+        self.merge.mod_sel.clear();
+        self.merge.mod_id.clear();
+        self.merge.mod_name.clear();
+        self.merge.mod_author.clear();
+        self.merge.mod_version.clear();
+        self.merge.mod_description.clear();
+    }
+
+    fn merge_mods_run(&mut self) -> bool {
+        let Some(game_dir) = self.game_dir_or_warn() else {
+            return false;
         };
+        let ids = self.merge.mod_plan_ids.clone();
+        let meta = self.merge_meta();
         let kind = self.merge.mod_plan_kind;
         let result = {
             let forge = self.forge();
@@ -1120,6 +1148,47 @@ impl App {
         match result {
             Ok(out) => {
                 let id = meta.id;
+                // Chosen output folder: export the bundle
+                // there on a worker, install nothing, add
+                // nothing to the loaded mods. Plan/picks/
+                // form stay until it lands Ok (see
+                // on_merge_folder_exported), so a failure —
+                // non-empty target, full disk — retries
+                // from the same state instead of losing
+                // the merge.
+                let output_root = self.merge.mod_output_root.trim().to_owned();
+                if !output_root.is_empty() {
+                    let root = PathBuf::from(output_root);
+                    let dest = root.join(&id);
+                    let config_dir = self.forge().config_dir.clone();
+                    let single_data_pak = kind == MergePlanKind::Pak;
+                    let choices_rev = self.merge.choices_rev;
+                    let spawned = self.spawn_job("ui_loading", move |tx| {
+                        let result = modforge_core::services::export_merged_to_folder(
+                            &out.data,
+                            &game_dir,
+                            &config_dir,
+                            &root,
+                            modforge_core::services::MergePrefiles {
+                                copies: &out.copies,
+                                provenance: &out.provenance,
+                            },
+                            modforge_core::services::ExportOptions {
+                                allow_incomplete_load: false,
+                                single_data_pak,
+                            },
+                        )
+                        .map(|exported| exported.outcome);
+                        let _ = tx.send(JobMsg::MergeFolderExported {
+                            id,
+                            dest,
+                            ids,
+                            choices_rev,
+                            result,
+                        });
+                    });
+                    return spawned;
+                }
                 let forge = self.forge_mut();
                 forge.mods.push(out.data);
                 let idx = forge.mods.len() - 1;
@@ -1130,16 +1199,8 @@ impl App {
                     provenance: out.provenance,
                     single_data_pak: kind == MergePlanKind::Pak,
                 });
-                // Fresh state: no plan/conflicts/picks/selection
-                // or name/id from the finished merge may linger
-                // (pending_copies stays: the export needs it).
-                self.merge_mods_reset_plan();
-                self.merge.mod_sel.clear();
-                self.merge.mod_id.clear();
-                self.merge.mod_name.clear();
-                self.merge.mod_author.clear();
-                self.merge.mod_version.clear();
-                self.merge.mod_description.clear();
+                // pending_copies stays: the export needs it.
+                self.clear_finished_merge();
                 self.success(if kind == MergePlanKind::Pak {
                     format!(
                         "Consolidated into {id} — exporting as a single Data pak now. The original mod is untouched."
@@ -1161,6 +1222,146 @@ impl App {
                 });
                 false
             }
+        }
+    }
+
+    /// Merge to a chosen folder landed: success clears
+    /// the finished merge like the install flow; failure
+    /// leaves plan/picks/form untouched for a retry.
+    pub(crate) fn on_merge_folder_exported(
+        &mut self,
+        id: &str,
+        dest: &std::path::Path,
+        ids: &[String],
+        choices_rev: u64,
+        result: Result<modforge_core::services::FullExportOutcome, modforge_core::error::Error>,
+    ) {
+        match result {
+            Ok(full) => {
+                // Only clear the form the merge ran from:
+                // a selection/pick/id change while the
+                // export ran is newer work, not leftovers.
+                if self.merge.mod_plan_ids == ids
+                    && self.merge.choices_rev == choices_rev
+                    && self.merge.mod_id.trim() == id
+                {
+                    self.clear_finished_merge();
+                }
+                self.success(format!(
+                    "Merged into {id} at {} — not installed into the game. Import or open that folder to use it.",
+                    dest.display()
+                ));
+                let done = full.outcome;
+                if let Some(warning) = done.backup_warning {
+                    self.warn(warning);
+                }
+                for warning in done
+                    .warnings
+                    .iter()
+                    .chain(done.lossy_warnings.iter())
+                    .take(10)
+                {
+                    self.warn(warning.clone());
+                }
+                let total = done.warnings.len() + done.lossy_warnings.len();
+                if total > 10 {
+                    self.warn(format!("…and {} more merge warnings", total - 10));
+                }
+            }
+            Err(error) => self.error(error.to_string()),
+        }
+    }
+
+    /// Pre-export check: build the merged mod on a worker
+    /// (clones of the selected mods, current picks) and
+    /// validate what export would produce, via a scratch
+    /// export that is deleted afterwards. Nothing is
+    /// installed and no output folder is touched; the
+    /// findings render in the merge page, keyed to the
+    /// state checked.
+    fn merge_validate_run(&mut self) {
+        let Some(game_dir) = self.game_dir_or_warn() else {
+            return;
+        };
+        let ids = self.merge.mod_plan_ids.clone();
+        let meta = self.merge_meta();
+        let kind = self.merge.mod_plan_kind;
+        let choices_rev = self.merge.choices_rev;
+        let choices = self.merge.mod_choices.clone();
+        let strategy = self.merge.loose_strategy;
+        let config_dir = self.forge().config_dir.clone();
+        let sel: Vec<ModData> = {
+            let forge = self.forge();
+            ids.iter()
+                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id).cloned())
+                .collect()
+        };
+        if sel.len() != ids.len() {
+            self.warn("A selected mod is no longer loaded. Analyze again.".to_owned());
+            return;
+        }
+        let mod_id = meta.id.clone();
+        self.spawn_job("ui_loading", move |tx| {
+            let built = match kind {
+                MergePlanKind::Pak => {
+                    mm::build_pak_merge(&sel[0], &game_dir, &choices, strategy, &meta)
+                }
+                MergePlanKind::Mods => {
+                    let refs: Vec<&ModData> = sel.iter().collect();
+                    mm::build_with(&refs, &game_dir, &choices, strategy, &meta)
+                }
+            };
+            let result = built
+                .map_err(modforge_core::error::Error::msg)
+                .and_then(|out| {
+                    modforge_core::services::validate_merged_output(
+                        &out.data,
+                        &game_dir,
+                        &config_dir,
+                        modforge_core::services::MergePrefiles {
+                            copies: &out.copies,
+                            provenance: &out.provenance,
+                        },
+                        modforge_core::services::ExportOptions {
+                            allow_incomplete_load: false,
+                            single_data_pak: kind == MergePlanKind::Pak,
+                        },
+                    )
+                })
+                .map(Box::new);
+            let _ = tx.send(JobMsg::MergeValidated {
+                ids,
+                choices_rev,
+                mod_id,
+                kind,
+                result,
+            });
+        });
+    }
+
+    pub(crate) fn on_merge_validated(
+        &mut self,
+        ids: Vec<String>,
+        choices_rev: u64,
+        mod_id: String,
+        kind: MergePlanKind,
+        result: Result<Box<modforge_core::validate::ValidationReport>, modforge_core::error::Error>,
+    ) {
+        match result {
+            Ok(report) => {
+                let (errors, warnings, infos) = report.counts();
+                self.merge.validation = Some(super::MergeValidation {
+                    ids,
+                    choices_rev,
+                    mod_id,
+                    kind,
+                    report: *report,
+                });
+                self.success(format!(
+                    "Merged-result check: {errors} error(s), {warnings} warning(s), {infos} info — findings in the merge page"
+                ));
+            }
+            Err(error) => self.error(error.to_string()),
         }
     }
 
@@ -1851,19 +2052,54 @@ impl App {
                     .hint_text("Merged from: …"),
             );
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Output folder:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.merge.mod_output_root)
+                    .desired_width(320.0)
+                    .hint_text("empty = install into the game's Mods/"),
+            );
+            if ui.button("Pick…").clicked()
+                && let Some(dir) = pick_folder()
+            {
+                self.merge.mod_output_root = dir.display().to_string();
+            }
+            if !self.merge.mod_output_root.trim().is_empty() && ui.button("Clear").clicked() {
+                self.merge.mod_output_root.clear();
+            }
+            muted_small(
+                ui,
+                "With an output folder the merged mod exports to <folder>/<id>/ and is not installed into the game.",
+            );
+        });
         let id = self.merge.mod_id.trim().to_owned();
-        let problem: Option<String> = if !modforge_core::mods::mod_id_valid(&id) {
-            Some("Id must be lowercase letters and underscores, starting with a letter.".into())
-        } else if self.forge().mods.iter().any(|m| m.id == id) {
-            Some("A loaded mod already uses this id.".into())
-        } else if self
+        let output_root = self.merge.mod_output_root.trim().to_owned();
+        let game_dir = self
             .forge
             .as_ref()
             .map(|f| f.user_config.game_dir.clone())
-            .filter(|g| !g.trim().is_empty())
-            .is_some_and(|g| modforge_core::paths::mod_folder(&g, &id).exists())
+            .unwrap_or_default();
+        // A chosen output folder replaces the install
+        // collisions (loaded id, existing Mods/ folder)
+        // with the destination checks: absent-or-empty,
+        // outside the game.
+        let problem: Option<String> = if !modforge_core::mods::mod_id_valid(&id) {
+            Some("Id must be lowercase letters and underscores, starting with a letter.".into())
+        } else if output_root.is_empty() && self.forge().mods.iter().any(|m| m.id == id) {
+            Some("A loaded mod already uses this id.".into())
+        } else if output_root.is_empty()
+            && !game_dir.trim().is_empty()
+            && modforge_core::paths::mod_folder(&game_dir, &id).exists()
         {
             Some("A mod folder with this id already exists.".into())
+        } else if !output_root.is_empty()
+            && let Err(e) = modforge_core::services::merge_output_dest(
+                &game_dir,
+                std::path::Path::new(&output_root),
+                &id,
+            )
+        {
+            Some(e.to_string())
         } else if self.merge.mod_name.trim().is_empty() {
             Some("Give the merged mod a name.".into())
         } else if unresolved > 0 {
@@ -1872,13 +2108,15 @@ impl App {
             None
         };
         let mut merged = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let can = problem.is_none() && self.busy.is_none();
             if ui
                 .add_enabled_ui(can, |ui| {
                     primary_button(
                         ui,
-                        if self.merge.mod_plan_kind == MergePlanKind::Pak {
+                        if !output_root.is_empty() {
+                            "Merge into folder"
+                        } else if self.merge.mod_plan_kind == MergePlanKind::Pak {
                             "Merge into single-pak mod"
                         } else {
                             "Merge into new mod"
@@ -1890,15 +2128,129 @@ impl App {
             {
                 merged = self.merge_mods_run();
             }
+            // The check needs only a buildable merge: a
+            // colliding id or non-empty output folder is
+            // exactly what you may want findings before
+            // fixing, so it does not share `problem`.
+            let can_check = unresolved == 0
+                && modforge_core::mods::mod_id_valid(&id)
+                && !self.merge.mod_name.trim().is_empty()
+                && self.busy.is_none();
+            if ui
+                .add_enabled(can_check, egui::Button::new("Check merged result"))
+                .on_hover_text(
+                    "Builds the merged mod, exports it to a scratch folder, runs the mod checker over what export would produce, then deletes the scratch. Nothing is installed and the output folder is not touched.",
+                )
+                .clicked()
+            {
+                self.merge_validate_run();
+            }
             if !merged {
                 if let Some(p) = &problem {
                     muted_small(ui, p.clone());
-                } else {
+                } else if output_root.is_empty() {
                     muted_small(ui, "Creates the mod and exports it right away.");
+                } else {
+                    muted_small(
+                        ui,
+                        format!(
+                            "Creates {}/{id}/ and exports there; not installed into the game.",
+                            output_root.trim_end_matches(['/', '\\'])
+                        ),
+                    );
                 }
             }
         });
+        self.merge_validation_ui(ui, &id);
         merged
+    }
+
+    /// Pre-export check findings, in the page where the
+    /// merge happens — not a toast after export. A report
+    /// for moved-on picks/selection/id says it is stale
+    /// instead of showing findings for a merge that no
+    /// longer exists.
+    fn merge_validation_ui(&self, ui: &mut egui::Ui, id: &str) {
+        let Some(validation) = &self.merge.validation else {
+            return;
+        };
+        ui.add_space(6.0);
+        if !validation.is_current(
+            &self.merge.mod_plan_ids,
+            self.merge.choices_rev,
+            id,
+            self.merge.mod_plan_kind,
+        ) {
+            muted_small(
+                ui,
+                "Merged-result check is stale (picks, selection or id changed) — run Check merged result again.",
+            );
+            return;
+        }
+        let report = &validation.report;
+        let (errors, warnings, infos) = report.counts();
+        ui.label(
+            egui::RichText::new(format!(
+                "Merged-result check: {errors} error(s), {warnings} warning(s), {infos} info"
+            ))
+            .strong()
+            .color(if errors > 0 {
+                DANGER
+            } else if warnings > 0 {
+                WARNING
+            } else {
+                SUCCESS
+            }),
+        );
+        muted_small(
+            ui,
+            format!(
+                "Checked what export would produce: {} pak(s), {} entries, {} table XML file(s); {} localisation key(s) referenced, {} defined. Conflicts with mods outside this selection are not covered — the Conflict Checker scans those.",
+                report.paks,
+                report.pak_entries,
+                report.table_xml_checked,
+                report.lang_keys_referenced,
+                report.lang_keys_defined
+            ),
+        );
+        // Findings are sorted/deduped by the checker.
+        // Cap the rendered rows so a pathological merge
+        // cannot make the page unusable; the count above
+        // stays exact.
+        const MAX_SHOWN: usize = 200;
+        for finding in report.findings.iter().take(MAX_SHOWN) {
+            let color = match finding.severity() {
+                modforge_core::validate::Severity::Error => DANGER,
+                modforge_core::validate::Severity::Warning => WARNING,
+                modforge_core::validate::Severity::Info => MUTED,
+            };
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} [{}] {} — {}",
+                    finding.severity().name(),
+                    finding.kind.name(),
+                    finding.location(),
+                    finding.message()
+                ))
+                .color(color)
+                .small(),
+            );
+        }
+        if report.findings.len() > MAX_SHOWN {
+            muted_small(
+                ui,
+                format!(
+                    "…and {} more finding(s); Check mod folder on the exported mod shows every entry.",
+                    report.findings.len() - MAX_SHOWN
+                ),
+            );
+        }
+        for dep in &report.frameworks {
+            muted_small(ui, format!("Merged mod depends on {}", dep.summary()));
+        }
+        if report.findings.is_empty() && report.frameworks.is_empty() {
+            muted_small(ui, "No findings.");
+        }
     }
 
     /// Bundle picks: item collisions where taking one

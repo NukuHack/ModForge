@@ -2264,6 +2264,141 @@ pub fn export_mod_full(
     })
 }
 
+/// Where a merge to a chosen output folder lands:
+/// `<output_root>/<modid>/`. Refuses, without writing
+/// anything, an invalid modid (it becomes a path
+/// component), a file as output root or destination, a
+/// non-empty destination (a merge never overwrites an
+/// existing folder's content), and a destination inside
+/// the game folder — that is an install, which the plain
+/// merge (no output folder) already does; a chosen folder
+/// is for a bundle outside the game. The GUI shows this
+/// error as the merge problem before anything runs, and
+/// [`export_merged_to_folder`] re-checks it at write time.
+pub fn merge_output_dest(game_dir: &str, output_root: &Path, mod_id: &str) -> Result<PathBuf> {
+    if !crate::mods::mod_id_valid(mod_id) {
+        return Err(Error::msg(format!(
+            "merged mod id {mod_id:?} is not a valid mod id, so it cannot name the output folder"
+        )));
+    }
+    if output_root.as_os_str().is_empty() {
+        return Err(Error::msg("merge output folder is empty"));
+    }
+    if output_root.is_file() {
+        return Err(Error::msg(format!(
+            "merge output folder {} is a file, not a folder",
+            output_root.display()
+        )));
+    }
+    let dest = output_root.join(mod_id);
+    if !game_dir.trim().is_empty() && export_as::path_is_within(&dest, Path::new(game_dir)) {
+        return Err(Error::msg(format!(
+            "merge output {} is inside the game folder; pick a folder outside it, or clear the output folder to install the merged mod into the game",
+            dest.display()
+        )));
+    }
+    if dest.is_file() {
+        return Err(Error::msg(format!(
+            "merge output {} already exists as a file",
+            dest.display()
+        )));
+    }
+    if dest.is_dir() && std::fs::read_dir(&dest).is_ok_and(|mut entries| entries.next().is_some()) {
+        return Err(Error::msg(format!(
+            "merge output {} already exists and is not empty; refusing to overwrite it — pick another output folder or empty that one",
+            dest.display()
+        )));
+    }
+    Ok(dest)
+}
+
+/// Result of [`export_merged_to_folder`]: where the merged
+/// mod landed, plus the export outcome (its warnings
+/// include the post-merge check summary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedFolderExport {
+    pub dest: PathBuf,
+    pub outcome: FullExportOutcome,
+}
+
+/// Export a freshly merged mod into `<output_root>/<modid>/`
+/// instead of installing it into the game's `Mods/`: the
+/// same [`export_mod_full`] pipeline (manifest, config,
+/// merge prefiles, packing, post-merge check) aimed at the
+/// chosen folder, which must be absent or empty (see
+/// [`merge_output_dest`]). The merged model plus its
+/// prefiles are authoritative — no source folder is read —
+/// and the exported-paks record is scoped per destination
+/// like export-as, so the installed mods' records are
+/// untouched. The caller's `mod_data` is not mutated. A
+/// failure after writing started leaves the partial folder
+/// in place and says so: it is evidence, and the non-empty
+/// refusal keeps a retry from silently merging into it.
+pub fn export_merged_to_folder(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    output_root: &Path,
+    prefiles: MergePrefiles<'_>,
+    options: ExportOptions,
+) -> Result<MergedFolderExport> {
+    let dest = merge_output_dest(game_dir, output_root, &mod_data.id)?;
+    std::fs::create_dir_all(&dest)?;
+    let mut target = mod_data.clone();
+    target.source_folder = None;
+    target.target_folder = Some(dest.clone());
+    let scoped_config = export_as::scoped_export_config(config_dir, &dest);
+    match export_mod_full(&mut target, game_dir, &scoped_config, options, Some(prefiles)) {
+        Ok(outcome) => Ok(MergedFolderExport { dest, outcome }),
+        Err(e)
+            if std::fs::read_dir(&dest).is_ok_and(|mut entries| entries.next().is_some()) =>
+        {
+            Err(Error::msg(format!(
+                "{e} (partial merged folder left at {}; delete it or pick another output folder to retry)",
+                dest.display()
+            )))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Validate a merged mod *before* it is exported anywhere:
+/// export it through the exact merge pipeline into a
+/// scratch folder under the config dir, run the folder
+/// checker over what export actually produced, delete the
+/// scratch, and return the report. Nothing is installed
+/// and no chosen output folder is touched; the cost is one
+/// throwaway export's disk writes. The report's `mod_dir`
+/// names the (deleted) scratch folder — findings carry
+/// mod-relative locations, which is what callers show.
+pub fn validate_merged_output(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    prefiles: MergePrefiles<'_>,
+    options: ExportOptions,
+) -> Result<crate::validate::ValidationReport> {
+    let scratch = config_dir.join("merge-validate").join(format!(
+        "{}-{}",
+        std::process::id(),
+        crate::util::random_string(12)
+    ));
+    let result = export_merged_to_folder(
+        mod_data,
+        game_dir,
+        &scratch.join("config"),
+        &scratch,
+        prefiles,
+        options,
+    )
+    .and_then(|exported| crate::validate::validate_mod_folder(&exported.dest));
+    // Best effort: a locked scratch file must not turn a
+    // finished check into a failure. What remains is one
+    // clearly named folder under the config dir.
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
 /// The exported-paks record: one slash-relative pak path
 /// per line under the config dir, so a later export can
 /// prune paks it wrote before but no longer writes.

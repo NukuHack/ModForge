@@ -112,6 +112,31 @@ pub enum JobMsg {
         loaded: Vec<ModData>,
         then: Option<crate::app::PendingModAction>,
     },
+    /// Merge page: merged mod exported to a chosen output
+    /// folder (`<root>/<modid>/`, not installed). The plan
+    /// and picks stay put until this lands Ok, so a failure
+    /// retries from the same state.
+    MergeFolderExported {
+        id: String,
+        dest: PathBuf,
+        /// State the merge ran from: success clears the
+        /// form only if the user has not moved on to a
+        /// different selection/picks while it exported.
+        ids: Vec<String>,
+        choices_rev: u64,
+        result: Result<FullExportOutcome, Error>,
+    },
+    /// Merge page: pre-export check of the merged result
+    /// (scratch export + folder checker). Keyed by the
+    /// state it checked, so a landing after the picks
+    /// moved shows as stale, not as current findings.
+    MergeValidated {
+        ids: Vec<String>,
+        choices_rev: u64,
+        mod_id: String,
+        kind: crate::pages::MergePlanKind,
+        result: Result<Box<modforge_core::validate::ValidationReport>, Error>,
+    },
     /// Merge page: selected mods full-loaded and the mod
     /// merge plan computed on a worker.
     ModMergePlan {

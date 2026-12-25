@@ -2746,6 +2746,24 @@ impl App {
                 JobMsg::ModContentLoaded { loaded, then } => {
                     self.on_mod_content_loaded(loaded, then);
                 }
+                JobMsg::MergeFolderExported {
+                    id,
+                    dest,
+                    ids,
+                    choices_rev,
+                    result,
+                } => {
+                    self.on_merge_folder_exported(&id, &dest, &ids, choices_rev, result);
+                }
+                JobMsg::MergeValidated {
+                    ids,
+                    choices_rev,
+                    mod_id,
+                    kind,
+                    result,
+                } => {
+                    self.on_merge_validated(ids, choices_rev, mod_id, kind, result);
+                }
                 JobMsg::ModMergePlan {
                     loaded,
                     ids,

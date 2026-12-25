@@ -132,7 +132,7 @@ pub(super) fn prune_empty_export_dirs(folder: &Path) {
 // exception, generated over the destination with a
 // warning because the model is their source.
 
-fn path_is_within(child: &Path, parent: &Path) -> bool {
+pub(super) fn path_is_within(child: &Path, parent: &Path) -> bool {
     let canon = |p: &Path| {
         p.canonicalize().unwrap_or_else(|_| {
             // Non-existent destination: canonicalize the
@@ -616,6 +616,18 @@ fn sideline_loose_conflicts(
     Ok(warnings)
 }
 
+/// Per-destination config root (exported-paks record,
+/// backups) for an export that does not write the
+/// installed folder: keyed by destination so it can never
+/// corrupt the installed mod's stale-prune record.
+pub(super) fn scoped_export_config(config_dir: &Path, dest: &Path) -> PathBuf {
+    let dest_key = format!(
+        "{:016x}",
+        crate::util::fnv1a(dest.to_string_lossy().as_bytes())
+    );
+    config_dir.join("export-as").join(dest_key)
+}
+
 /// Export `mod_data` into the chosen destination folder
 /// through the normal export pipeline (generated paks,
 /// packed loose files, generated localization/manifest/
@@ -645,11 +657,7 @@ pub fn export_mod_as(
     // Separate exported-paks record/backup root per
     // destination: export-as must not corrupt the installed
     // mod's stale-prune record.
-    let dest_key = format!(
-        "{:016x}",
-        crate::util::fnv1a(dest.to_string_lossy().as_bytes())
-    );
-    let scoped_config = config_dir.join("export-as").join(dest_key);
+    let scoped_config = scoped_export_config(config_dir, dest);
     let mut outcome = export_mod_with_options(&target, game_dir, &scoped_config, options)?;
     outcome.lossy_warnings.extend(lossy);
     warnings.extend(outcome.warnings);
