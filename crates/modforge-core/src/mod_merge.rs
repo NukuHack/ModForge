@@ -21,6 +21,8 @@ pub enum ConflictKey {
     Config(String),
     /// language pak stem, key
     Loc(String, String),
+    /// icon inner mount path (lowercased, `/` separators;
+    /// the source pak is not part of the identity)
     Icon(String),
     /// "class|id|path", attribute name
     ItemAttr(String, String),
@@ -37,6 +39,10 @@ pub enum ConflictKey {
     Xml(String),
     /// detailed Lua merge: "dest|hunkN"
     Lua(String),
+    /// not a conflict: "dest|old modid" (lowercased) keys
+    /// the opt-in force override of one hardcoded-path
+    /// warning (see `lua_path`)
+    LuaPathOverride(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
@@ -104,7 +110,7 @@ const fn key_kind(key: &ConflictKey) -> ConflictKind {
         ConflictKey::File(_) => ConflictKind::File,
         ConflictKey::Adb(_) => ConflictKind::Adb,
         ConflictKey::Xml(_) => ConflictKind::Xml,
-        ConflictKey::Lua(_) => ConflictKind::Lua,
+        ConflictKey::Lua(_) | ConflictKey::LuaPathOverride(_) => ConflictKind::Lua,
     }
 }
 
@@ -251,6 +257,10 @@ pub enum Choice {
     KeepBoth,
     /// loose-file conflicts only: automated strategy for this file
     Loose(LooseStrategy),
+    /// hardcoded-path warnings only: rewrite exact
+    /// `mods/<old>/` string literals in that one shipped
+    /// script to the merged mod's path (opt-in per warning)
+    ForceLuaPathOverride,
 }
 
 /// Automated handling for loose files several mods ship at the
@@ -453,6 +463,10 @@ pub struct ModMergePlan {
     pub lua_diffs: Vec<AdbFileDiff>,
     /// Text variants for the manual merged-result editor.
     pub file_texts: Vec<FileText>,
+    /// Structured hardcoded-path warnings (also in
+    /// `warnings` as plain strings): counts plus the
+    /// per-warning force-override key for the GUI.
+    pub lua_path_warnings: Vec<LuaPathWarning>,
     pub warnings: Vec<String>,
     pub stats: MergeStats,
 }
@@ -545,6 +559,7 @@ struct Run {
     xml_diffs: Vec<AdbFileDiff>,
     lua_diffs: Vec<AdbFileDiff>,
     file_texts: Vec<FileText>,
+    lua_path_warnings: Vec<LuaPathWarning>,
     warnings: Vec<String>,
     errors: Vec<String>,
     stats: MergeStats,
@@ -760,7 +775,7 @@ fn pick_text<S: std::hash::BuildHasher>(
                 return v.clone();
             }
         }
-        None | Some(Choice::KeepBoth | Choice::Loose(_)) => {}
+        None | Some(Choice::KeepBoth | Choice::Loose(_) | Choice::ForceLuaPathOverride) => {}
     }
     r.conflicts.push(Conflict {
         key,
@@ -985,7 +1000,7 @@ fn run<S: std::hash::BuildHasher>(
         &out.id.clone(),
         &mut r,
     ));
-    add_lua_loader(mods, &out.id.clone(), &mut r, &mut copies);
+    add_lua_loader(mods, &out.id.clone(), choices, &mut r, &mut copies);
     (r, copies)
 }
 
@@ -996,11 +1011,19 @@ fn run<S: std::hash::BuildHasher>(
 /// `Script.LoadScript`s each source mod's shipped entry
 /// script (`<source_modid>.lua` at its shipped dest, so
 /// conflict picks / strategies are reflected) in
-/// selection order. Originals stay byte-identical;
-/// siblings (`elp_weapons.lua`) keep loading via their
-/// own entry, `.luaBACKUP` stays inert. Pak merge (one
-/// mod, entry already `<modid>.lua`) generates nothing.
-fn add_lua_loader(mods: &[&ModData], out_id: &str, r: &mut Run, copies: &mut Vec<LooseCopy>) {
+/// selection order. Originals stay byte-identical unless
+/// the user force-overrides a hardcoded old path in one
+/// (see `lua_path`); siblings (`elp_weapons.lua`) keep
+/// loading via their own entry, `.luaBACKUP` stays inert.
+/// Pak merge (one mod, entry already `<modid>.lua`)
+/// generates nothing.
+fn add_lua_loader<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
+    out_id: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    r: &mut Run,
+    copies: &mut Vec<LooseCopy>,
+) {
     let dest_of = |copy: &LooseCopy| crate::util::slash_path(&copy.dest);
     let entry_dest = format!("Data/Scripts/Mods/{out_id}.lua");
     // Shipped source entry scripts, selection order.
@@ -1023,36 +1046,14 @@ fn add_lua_loader(mods: &[&ModData], out_id: &str, r: &mut Run, copies: &mut Vec
             }
         }
     }
+    // Hardcoded old mod folder (`mods/armdayperk/...`)
+    // and other source-id references in shipped scripts:
+    // warn per script, rewrite only on per-warning opt-in.
+    // Before the loader exists, so its LoadScript lines
+    // never warn; also when no entry script ships at all.
+    lua_path::scan_shipped_scripts(mods, out_id, choices, r, copies);
     if load.is_empty() {
         return;
-    }
-    // Hardcoded old mod folder (`mods/armdayperk/...`):
-    // the merged folder breaks it; warn, never rewrite
-    // the script.
-    for (mi, inner) in &load {
-        let Some(copy) = copies.iter().find(|c| {
-            c.pack_into.is_none() && dest_of(c).eq_ignore_ascii_case(&format!("Data/{inner}"))
-        }) else {
-            continue;
-        };
-        let bytes = match &copy.kind {
-            LooseCopyKind::Generated(content) => Some(content.clone()),
-            LooseCopyKind::Memory(data) => Some(data.to_vec()),
-            LooseCopyKind::File(src) => std::fs::read(src).ok(),
-            LooseCopyKind::PakEntry(pak, name) => crate::pak::read_entry(pak, name).ok().flatten(),
-        };
-        if let Some(bytes) = bytes {
-            let text = String::from_utf8_lossy(&bytes)
-                .replace('\\', "/")
-                .to_lowercase();
-            let needle = format!("mods/{}/", mods[*mi].id.to_lowercase());
-            if text.contains(&needle) {
-                r.warnings.push(format!(
-                    "'{}' entry script {inner} hardcodes its old mod path '{needle}…' — that folder is not the merged mod, so paths built from it (e.g. modsettings.cfg) will not resolve; the script is shipped unchanged",
-                    mod_label(mods[*mi])
-                ));
-            }
-        }
     }
     // An entry point already ships at the merged name.
     if let Some(existing) = copies
@@ -1205,39 +1206,79 @@ fn merge_localization<S: std::hash::BuildHasher>(
 }
 
 /// Icons phase: identical icons dedupe, differing ones conflict.
+///
+/// Grouped by inner mount path alone, case-insensitive —
+/// never by full [`ItemPath`]: the pak half differs per
+/// source mod (`a.pak:Libs/…/x.dds` vs `b.pak:libs/…/x.dds`
+/// is one game path), and keying on it let differing
+/// copies sail past as separate packed textures with no
+/// conflict, racing for the same inner path in the merged
+/// pak. A differing icon is a manual texture conflict
+/// like any other DDS, whatever the loose-file strategy.
 fn merge_icons<S: std::hash::BuildHasher>(
     ctx: &MergeCtx<'_, S>,
     r: &mut Run,
     out: &mut ModData,
     copies: &mut Vec<LooseCopy>,
 ) {
-    let mut icon_order: Vec<ItemPath> = Vec::new();
-    let mut icons: HashMap<ItemPath, Vec<(usize, usize)>> = HashMap::new();
+    let mut icon_order: Vec<String> = Vec::new();
+    let mut icons: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     for (mi, m) in ctx.mods.iter().enumerate() {
         for (ii, icon) in m.icons().iter().enumerate() {
-            if !icons.contains_key(&icon.path) {
-                icon_order.push(icon.path);
+            let key = icon.path.inner().replace('\\', "/").to_ascii_lowercase();
+            if !icons.contains_key(&key) {
+                icon_order.push(key.clone());
             }
-            icons.entry(icon.path).or_default().push((mi, ii));
+            icons.entry(key).or_default().push((mi, ii));
         }
     }
-    for path in &icon_order {
-        let Some(refs) = icons.get(path) else {
+    for key in &icon_order {
+        let Some(all_refs) = icons.get(key) else {
             continue;
         };
+        // One candidate per mod: a mod shipping the same
+        // icon twice (two paks, pak + loose) collapses to
+        // its first copy — differing later copies are
+        // named, never silent (the icon top-up's rule).
+        let mut refs: Vec<(usize, usize)> = Vec::new();
+        for &(m, i) in all_refs {
+            match refs.iter().find(|(kept, _)| *kept == m) {
+                None => refs.push((m, i)),
+                Some(&(_, kept)) => {
+                    let icon = &ctx.mods[m].icons()[i];
+                    if icon.data != ctx.mods[m].icons()[kept].data {
+                        let warning = format!(
+                            "icon {} ships with different content in more than one place in mod {}; the first copy wins in the merge",
+                            icon.path.inner(),
+                            ctx.mods[m].id
+                        );
+                        if !r.warnings.contains(&warning) {
+                            r.warnings.push(warning);
+                        }
+                    }
+                }
+            }
+        }
         let (fm, fi) = refs[0];
         let first = &ctx.mods[fm].icons()[fi];
-        let fp = fingerprint(&first.data);
+        // Byte equality, not fingerprint equality: identical
+        // means identical.
         let same = refs
             .iter()
-            .all(|(m, i)| fingerprint(&ctx.mods[*m].icons()[*i].data) == fp);
+            .all(|(m, i)| ctx.mods[*m].icons()[*i].data == first.data);
+        // Card title like other DDS conflicts: the shipped
+        // dest, canonical casing, not a source pak path.
+        let title = format!(
+            "Data/{}",
+            crate::paths::canonical_inner_path(first.path.inner())
+        );
         let (chosen, chosen_ref) = if same {
             if refs.len() > 1 {
                 r.stats.identical += 1;
             }
             (first, (fm, fi))
         } else {
-            let key = ConflictKey::Icon(path.to_string());
+            let key = ConflictKey::Icon(key.clone());
             let candidates = dedupe_candidates(
                 refs.iter()
                     .map(|(m, i)| Candidate {
@@ -1260,8 +1301,8 @@ fn merge_icons<S: std::hash::BuildHasher>(
                     r.resolved.push(resolved_line(
                         ctx.mods,
                         ConflictKind::Icon,
-                        &path.to_string(),
-                        "icon",
+                        &title,
+                        "texture",
                         &candidates,
                         false,
                         &format!("took {}", mod_ref(ctx.mods, *want)),
@@ -1271,8 +1312,8 @@ fn merge_icons<S: std::hash::BuildHasher>(
                 _ => {
                     r.conflicts.push(Conflict {
                         key,
-                        title: path.to_string(),
-                        context: "icon".into(),
+                        title,
+                        context: "texture".into(),
                         candidates,
                         editable: false,
                         variants: Vec::new(),
@@ -1281,13 +1322,20 @@ fn merge_icons<S: std::hash::BuildHasher>(
                 }
             }
         };
-        out.push_icon(chosen.clone());
+        // Dest casing is the group's first-seen casing
+        // (like file textures), so the conflict title is
+        // the shipped path whoever wins the pick; the pool
+        // copy carries that same inner so export stages
+        // exactly the packed entry, not a case twin.
+        let inner = crate::paths::canonical_inner_path(first.path.inner());
+        let mut shipped = chosen.clone();
+        shipped.path = chosen.path.with_inner(&inner);
+        out.push_icon(shipped);
         r.stats.icons += 1;
         // The pool icon also ships as a packed copy, so
         // the merged folder holds it in the Data pak even
         // before export (export stages the same inner from
         // the pool and dedupes identical). Raw bytes only.
-        let inner = crate::paths::canonical_inner_path(chosen.path.inner());
         let dest = PathBuf::from("Data").join(&inner);
         let pak_rel = merged_pak_rel(&r.out_id);
         r.packed_copies.push(format!(
@@ -1300,7 +1348,7 @@ fn merge_icons<S: std::hash::BuildHasher>(
         ));
         count_emitted(&mut r.stats, &dest, true);
         if same {
-            for (m, _) in refs {
+            for (m, _) in &refs {
                 credit_packed(r, *m, 1);
             }
         } else {
@@ -3372,7 +3420,10 @@ fn unique_keep_all_base(
 
 mod adb;
 mod detail;
+mod lua_path;
 mod pak_merge;
+
+pub use lua_path::LuaPathWarning;
 
 pub use pak_merge::{
     build_pak_merge, pak_merge_sources, pak_merge_summary, pak_merge_worthwhile, plan_pak_merge,
@@ -3918,6 +3969,7 @@ pub fn plan_sources(
         xml_diffs: r.xml_diffs,
         lua_diffs: r.lua_diffs,
         file_texts: r.file_texts,
+        lua_path_warnings: r.lua_path_warnings,
         warnings,
         stats: r.stats,
     }

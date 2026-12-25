@@ -1531,8 +1531,17 @@ impl App {
             )
             .id_salt("merge_mods_warnings")
             .show(ui, |ui| {
+                // Hardcoded-path warnings render structured
+                // below (with their override button); their
+                // plain form is already in `warnings` for
+                // provenance, so skip it here.
                 for w in &plan.warnings {
-                    muted_small(ui, format!("• {w}"));
+                    if !plan.lua_path_warnings.iter().any(|lw| &lw.message == w) {
+                        muted_small(ui, format!("• {w}"));
+                    }
+                }
+                for warning in &plan.lua_path_warnings {
+                    self.merge_lua_path_warning_ui(ui, warning);
                 }
                 if ui.small_button("Open Conflict Checker").clicked() {
                     self.navigate(Page::Conflicts);
@@ -1604,7 +1613,7 @@ impl App {
                     self.merge.collapsed.clear();
                     self.merge.ui_gen = self.merge.ui_gen.wrapping_add(1);
                 }
-                if special_hover_button(ui, "Reset", "Forget all picks") {
+                if special_hover_button(ui, "Reset", "Forget all picks and path overrides") {
                     self.clear_mod_choices();
                     self.merge.mod_custom.clear();
                 }
@@ -1785,6 +1794,71 @@ impl App {
             }
         });
         merged
+    }
+
+    /// One hardcoded-path warning: the message, plus the
+    /// opt-in per-warning force override when the script
+    /// has an exact `mods/<old>/` path to rewrite (the
+    /// replacement count is on the button; mentions and
+    /// fragments stay warn-only).
+    fn merge_lua_path_warning_ui(&mut self, ui: &mut egui::Ui, warning: &mm::LuaPathWarning) {
+        muted_small(ui, format!("\u{2022} {}", warning.message));
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(14.0);
+            if !warning.overridable() {
+                muted_small(
+                    ui,
+                    format!(
+                        "Warn-only \u{2014} no exact 'mods/{}/' path in one literal to rewrite.",
+                        warning.old_id
+                    ),
+                );
+                return;
+            }
+            let merged_id = self.merge.mod_id.trim().to_owned();
+            if merged_id.eq_ignore_ascii_case(&warning.old_id) {
+                muted_small(
+                    ui,
+                    "The merged id already matches this path, so nothing needs rewriting.",
+                );
+                return;
+            }
+            let target = if merged_id.is_empty() {
+                "the merged mod's path (Id in step 4)".to_owned()
+            } else {
+                format!("mods/{merged_id}/")
+            };
+            let selected = self.merge.mod_choices.get(&warning.key)
+                == Some(&Choice::ForceLuaPathOverride);
+            if selected {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "\u{2713} Force override on: {} replacement(s) to {target} when merging",
+                        warning.exact_paths
+                    ))
+                    .color(SUCCESS),
+                );
+                if small_hover_button(
+                    ui,
+                    "Undo",
+                    "Ship this script unchanged instead (the warning stands)",
+                ) {
+                    self.remove_mod_choice(&warning.key);
+                }
+            } else if special_hover_button(
+                ui,
+                &format!(
+                    "Force override to {target} ({} replacement(s))",
+                    warning.exact_paths
+                ),
+                &format!(
+                    "Rewrite the exact 'mods/{}/' path(s) in this script's string literals to the merged mod's path when merging. Other mentions, comments and code stay unchanged. Opt-in for this warning only.",
+                    warning.old_id
+                ),
+            ) {
+                self.set_mod_choice(warning.key.clone(), Choice::ForceLuaPathOverride);
+            }
+        });
     }
 
     /// Collapse/expand button at the end of a filename

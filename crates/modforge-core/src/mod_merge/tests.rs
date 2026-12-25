@@ -1131,6 +1131,120 @@ fn perk_icons_pack_into_merged_pak_not_loose() {
 }
 
 #[test]
+fn same_icon_path_in_two_paks_is_a_texture_conflict() {
+    // Report shape: the conflict check flagged overlapping
+    // data/libs/ui/textures/icons/buffs/
+    // perk_general_speech_icon.dds between two mods, but
+    // the merge plan said "298 packed textures, no
+    // conflicts" — each mod's icon pool keyed the icon by
+    // its own pak name, so the two copies never met.
+    // Same inner path (case-insensitive), differing bytes
+    // = one manual texture conflict, whatever the
+    // loose-file strategy; identical bytes dedupe.
+    let dir = crate::util::temp_dir("merge-icon-conflict");
+    let game = dir.to_string_lossy().into_owned();
+    let icon_mod = |id: &str, inner: &str, bytes: &[u8]| {
+        let folder = dir.join(format!("Mods/{id}"));
+        std::fs::create_dir_all(folder.join("Data")).unwrap();
+        std::fs::write(
+            folder.join("mod.manifest"),
+            format!("<mod><modid>{id}</modid><name>{id}</name><version>1.0</version></mod>"),
+        )
+        .unwrap();
+        crate::pak::write_pak(
+            &folder.join(format!("Data/{id}.pak")),
+            &[(inner.to_owned(), bytes.to_vec())],
+        )
+        .unwrap();
+        // Fallback-only load (loadAllIcons off), as held.
+        let m = crate::services::load_mod_with_icon_loading(
+            &folder,
+            crate::services::IconLoading::FallbackOnly,
+        );
+        assert_eq!(m.icons().len(), 0, "fallback-only pool empty");
+        m
+    };
+    let a = icon_mod(
+        "speech_a",
+        "Libs/UI/Textures/Icons/Buffs/perk_general_speech_icon.dds",
+        b"\x00icon-a",
+    );
+    // Same mount path, shipped lowercase in another pak.
+    let b = icon_mod(
+        "speech_b",
+        "libs/ui/textures/icons/buffs/perk_general_speech_icon.dds",
+        b"\x00icon-bb",
+    );
+    let mods = [&a, &b];
+    for strategy in [LooseStrategy::Manual, LooseStrategy::Whatever] {
+        let p = plan_with(&mods, &game, strategy);
+        assert_eq!(p.conflicts.len(), 1, "{strategy:?}: {:?}", p.conflicts);
+        assert_eq!(p.conflicts[0].kind(), ConflictKind::Icon);
+        assert_eq!(
+            p.conflicts[0].title,
+            "Data/Libs/UI/Textures/Icons/Buffs/perk_general_speech_icon.dds"
+        );
+        assert!(
+            p.conflicts[0].context.contains("texture"),
+            "{}",
+            p.conflicts[0].context
+        );
+        assert_eq!(p.conflicts[0].candidates.len(), 2);
+        // One icon ships, packed once — not two packed
+        // copies racing for the same inner path.
+        assert_eq!(p.stats.icons, 1);
+        assert_eq!(p.stats.packed, 1);
+        assert_eq!(p.stats.files, 0);
+        build_with(&mods, &game, &HashMap::new(), strategy, &meta()).unwrap_err();
+    }
+    // The pick ships exactly the winner, packed.
+    let p = plan(&mods, &game);
+    let mut ch = HashMap::new();
+    ch.insert(p.conflicts[0].key.clone(), Choice::Mod(1));
+    let out = build(&mods, &game, &ch, &meta()).unwrap();
+    assert_eq!(out.data.icons().len(), 1);
+    assert_eq!(out.data.icons()[0].data, b"\x00icon-bb");
+    assert_eq!(out.stats.icons, 1);
+    assert_eq!(out.stats.packed, 1);
+    assert!(
+        out.provenance
+            .contains("1 icons, 1 packed textures, 0 loose files"),
+        "{}",
+        out.provenance
+    );
+    assert!(
+        out.provenance.contains("Packed textures (1):"),
+        "{}",
+        out.provenance
+    );
+    let folder = dir.join("Mods/merged");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    let entries = crate::pak::read_entries(&folder.join("Data/merged.pak")).unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(
+        entries[0].name,
+        "Libs/UI/Textures/Icons/Buffs/perk_general_speech_icon.dds"
+    );
+    assert_eq!(entries[0].data, b"\x00icon-bb");
+    // Identical bytes at the same path dedupe silently.
+    let c = icon_mod(
+        "speech_c",
+        "LIBS/UI/TEXTURES/ICONS/BUFFS/PERK_GENERAL_SPEECH_ICON.DDS",
+        b"\x00icon-a",
+    );
+    let p = plan(&[&a, &c], &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    assert_eq!(p.stats.icons, 1);
+    assert_eq!(p.stats.packed, 1);
+    assert_eq!(p.stats.identical, 1);
+    let out = build(&[&a, &c], &game, &HashMap::new(), &meta()).unwrap();
+    assert_eq!(out.data.icons().len(), 1);
+    assert_eq!(out.data.icons()[0].data, b"\x00icon-a");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn audio_mtl_unknown_binary_loose_and_pak() {
     let dir = crate::util::temp_dir("merge-kinds");
     let game = dir.to_string_lossy().into_owned();
