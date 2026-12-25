@@ -912,7 +912,15 @@ fn run<S: std::hash::BuildHasher>(
     merge_icons(&ctx, &mut r, out);
     let by_id = merge_items(&ctx, &mut r, out);
     resolve_duplicate_ids(&ctx, &mut r, out, &by_id);
-    let copies = merge_loose_files(sources, mods, game_dir, choices, loose, &mut r);
+    let copies = merge_loose_files(
+        sources,
+        mods,
+        game_dir,
+        choices,
+        loose,
+        &out.id.clone(),
+        &mut r,
+    );
     (r, copies)
 }
 
@@ -1641,6 +1649,7 @@ fn merge_loose_files<S: std::hash::BuildHasher>(
     game_dir: &str,
     choices: &HashMap<ConflictKey, Choice, S>,
     loose: LooseStrategy,
+    out_id: &str,
     r: &mut Run,
 ) -> Vec<LooseCopy> {
     let mut copies: Vec<LooseCopy> = Vec::new();
@@ -1648,7 +1657,7 @@ fn merge_loose_files<S: std::hash::BuildHasher>(
         return copies;
     }
     let candidates = collect_loose_candidates(sources, mods, game_dir, r);
-    let (file_order, files) = classify_loose_candidates(mods, r, candidates);
+    let (file_order, files) = classify_loose_candidates(mods, out_id, r, candidates);
     let (unit_order, units) = group_loose_units(&file_order, &files);
     // every dest name that exists, so keep-all renames never
     // collide with a real file or each other
@@ -1837,11 +1846,15 @@ fn collect_root_candidates(
 /// entries are dropped (warned where the user must know).
 fn classify_loose_candidates(
     mods: &[&ModData],
+    out_id: &str,
     r: &mut Run,
     candidates: Vec<LooseCandidate>,
 ) -> (Vec<String>, HashMap<String, Vec<FileSrc>>) {
     let mut file_order: Vec<String> = Vec::new();
     let mut files: HashMap<String, Vec<FileSrc>> = HashMap::new();
+    // Patch .tbl renames onto the merged modid, for one
+    // aggregated warning + provenance notes (old -> new).
+    let mut tbl_renames: Vec<(String, String)> = Vec::new();
     for (mi, top, rel_s, kind, size) in candidates {
         let m = mods[mi];
         let low = rel_s.to_ascii_lowercase();
@@ -1919,21 +1932,81 @@ fn classify_loose_candidates(
             }
             _ => {}
         }
-        let dest = if top.is_empty() {
-            PathBuf::from(&rel_s)
+        // Patch .tbl shadows/binary patch tables rename
+        // onto the merged modid: the game only loads
+        // `<table>__<modid>.tbl`, so keeping a source
+        // suffix (`perk__big_perks.tbl` in all_perks) is
+        // inert. Renaming before grouping means shadows
+        // from several sources meet at one dest and go
+        // through the normal identical-dedupe / collision
+        // handling. Vanilla-named .tbl never renames (the
+        // 0-byte crash class dropped above; binary vanilla
+        // tables carry verbatim).
+        let renamed_tbl = if top == "Data" {
+            crate::validate::patch_tbl_renamed(&rel_s, out_id)
         } else {
-            PathBuf::from(top).join(&rel_s)
+            None
+        };
+        let dest_rel = renamed_tbl.clone().unwrap_or_else(|| rel_s.clone());
+        if let Some(new_rel) = &renamed_tbl {
+            let pair = (format!("{top}/{rel_s}"), format!("{top}/{new_rel}"));
+            if !tbl_renames.contains(&pair) {
+                tbl_renames.push(pair);
+            }
+        }
+        let dest = if top.is_empty() {
+            PathBuf::from(&dest_rel)
+        } else {
+            PathBuf::from(&top).join(&dest_rel)
         };
         let key = dest.to_string_lossy().replace('\\', "/").to_lowercase();
         if !files.contains_key(&key) {
             file_order.push(key.clone());
         }
-        files.entry(key).or_default().push(FileSrc {
+        let src = FileSrc {
             mod_index: mi,
             dest,
             size,
             kind,
-        });
+        };
+        // Same mod shipping two differently-suffixed patch
+        // .tbl for one table: both rename to one dest and
+        // grouping keeps the first — warn when they differ
+        // instead of dropping one silently (identical
+        // 0-byte shadows dedupe quietly, as before).
+        if renamed_tbl.is_some()
+            && let Some(existing) = files
+                .get(&key)
+                .and_then(|srcs| srcs.iter().find(|s| s.mod_index == mi))
+            && (existing.size != src.size || existing.content_hash() != src.content_hash())
+        {
+            r.warnings.push(format!(
+                "'{}' ships two patch .tbl files for {top}/{dest_rel} with different content; only the first is kept.",
+                mod_label(m)
+            ));
+        }
+        files.entry(key).or_default().push(src);
+    }
+    if !tbl_renames.is_empty() {
+        let shown: Vec<String> = tbl_renames
+            .iter()
+            .take(4)
+            .map(|(old, new)| format!("{old} -> {new}"))
+            .collect();
+        r.warnings.push(format!(
+            "{} patch .tbl file(s) renamed to the merged modid suffix (the game only loads <table>__<modid>.tbl): {}{}",
+            tbl_renames.len(),
+            shown.join(", "),
+            if tbl_renames.len() > shown.len() {
+                ", …"
+            } else {
+                ""
+            }
+        ));
+        for (old, new) in &tbl_renames {
+            r.loose_notes
+                .push(format!("patch .tbl renamed: {old} -> {new}"));
+        }
     }
     (file_order, files)
 }
@@ -2277,7 +2350,17 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             self.emit_identical_unit(r, copies, &unit);
             return;
         }
-        let ckey = ConflictKey::File(unit.key.to_owned());
+        // Patch .tbl dests carry the output modid, which
+        // plan (placeholder id) and build (real id) spell
+        // differently; normalize the suffix in the key so
+        // a choice made on the plan still resolves at build.
+        let ckey = ConflictKey::File(
+            unit.key
+                .strip_prefix("data/")
+                .and_then(|inner| crate::validate::patch_tbl_renamed(inner, "*"))
+                .map(|renamed| format!("data/{renamed}"))
+                .unwrap_or_else(|| unit.key.to_owned()),
+        );
         let strategy = match self.choices.get(&ckey) {
             Some(Choice::Loose(s)) => *s,
             _ => self.loose,

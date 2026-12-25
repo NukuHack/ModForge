@@ -1279,3 +1279,55 @@ fn foreign_table_rows_are_an_error() {
     );
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
+
+#[test]
+fn patch_tbl_rename_and_suffix_mismatch() {
+    assert_eq!(
+        patch_tbl_renamed("Libs/Tables/rpg/perk__old.tbl", "all_perks").as_deref(),
+        Some("Libs/Tables/rpg/perk__all_perks.tbl")
+    );
+    assert_eq!(
+        patch_tbl_renamed(r"libs\tables\rpg\buff__old.TBL", "all_perks").as_deref(),
+        Some("libs/tables/rpg/buff__all_perks.tbl")
+    );
+    // Already the modid, vanilla-named, and non-table .tbl
+    // never rename.
+    assert_eq!(
+        patch_tbl_renamed("Libs/Tables/perk__all_perks.tbl", "all_perks"),
+        None
+    );
+    assert_eq!(
+        patch_tbl_renamed("Libs/Tables/perk__ALL_PERKS.tbl", "all_perks"),
+        None
+    );
+    assert_eq!(patch_tbl_renamed("Libs/Tables/perk.tbl", "all_perks"), None);
+    assert_eq!(
+        patch_tbl_renamed("Scripts/perk__old.tbl", "all_perks"),
+        None
+    );
+
+    // A shadow carried alone under a source suffix warns
+    // like the patch XML would (loose + pak).
+    let dir = temp("validate-tbl-suffix").join("all_perks");
+    manifest(&dir, "all_perks");
+    write(&dir.join("Data/Libs/Tables/rpg/perk__big_perks.tbl"), b"");
+    write_pak(
+        &dir.join("Data/all_perks.pak"),
+        &[(
+            "Libs/Tables/rpg/buff__merged_mod_aqmltcvt.tbl".to_owned(),
+            Vec::new(),
+        )],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    assert_eq!(
+        kinds(&report)
+            .iter()
+            .filter(|k| **k == FindingKind::PatchTableSuffixMismatch)
+            .count(),
+        2,
+        "{:?}",
+        report.findings
+    );
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}

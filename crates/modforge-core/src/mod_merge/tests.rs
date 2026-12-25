@@ -2329,3 +2329,106 @@ fn pak_merge_after_folder_deleted_reconstructs_sources() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn patch_tbl_shadows_rename_to_merged_modid() {
+    let dir = crate::util::temp_dir("merge-tbl-rename");
+    let game = dir.to_string_lossy().into_owned();
+    // big_perks shape: shadows under an old merged suffix
+    // inside a pak, plus a binary patch .tbl.
+    let a_data = dir.join("Mods/big_perks/Data");
+    std::fs::create_dir_all(&a_data).unwrap();
+    crate::pak::write_pak(
+        &a_data.join("data.pak"),
+        &[
+            (
+                "Libs/Tables/rpg/perk__merged_mod_aqmltcvt.tbl".into(),
+                Vec::new(),
+            ),
+            (
+                "Libs/Tables/rpg/buff__merged_mod_aqmltcvt.tbl".into(),
+                b"binary-buff".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    // small_perks: same perk shadow under its own suffix
+    // (identical 0-byte: dedupes at the renamed dest) and a
+    // differing binary buff .tbl (collision at renamed dest).
+    let b_data = dir.join("Mods/small_perks/Data");
+    std::fs::create_dir_all(&b_data).unwrap();
+    crate::pak::write_pak(
+        &b_data.join("small_perks.pak"),
+        &[
+            ("Libs/Tables/rpg/perk__small_perks.tbl".into(), Vec::new()),
+            (
+                "Libs/Tables/rpg/buff__small_perks.tbl".into(),
+                b"other-buff".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    let a = cfg_mod("big_perks", &[]);
+    let b = cfg_mod("small_perks", &[]);
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert_eq!(
+        p.conflicts.len(),
+        1,
+        "only the differing buff .tbl collides: {:?}",
+        p.conflicts.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    assert!(
+        p.warnings.iter().any(|w| w.contains("patch .tbl")),
+        "{:?}",
+        p.warnings
+    );
+    // Choice keyed from the plan (placeholder id) resolves
+    // the build under the real merged id.
+    let mut ch = HashMap::new();
+    ch.insert(p.conflicts[0].key.clone(), Choice::Mod(1));
+    let mut meta = meta();
+    meta.id = "all_perks".into();
+    let out = build(&mods, &game, &ch, &meta).unwrap();
+    let dests: Vec<String> = out
+        .copies
+        .iter()
+        .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert!(
+        dests.contains(&"Data/Libs/Tables/rpg/perk__all_perks.tbl".to_owned()),
+        "{dests:?}"
+    );
+    assert!(
+        dests.contains(&"Data/Libs/Tables/rpg/buff__all_perks.tbl".to_owned()),
+        "{dests:?}"
+    );
+    assert!(
+        !dests.iter().any(|d| d.contains("merged_mod_aqmltcvt")
+            || d.contains("__small_perks.tbl")
+            || d.contains("__big_perks.tbl")),
+        "old suffixes gone: {dests:?}"
+    );
+    assert_eq!(
+        dests
+            .iter()
+            .filter(|d| d.ends_with("perk__all_perks.tbl"))
+            .count(),
+        1,
+        "identical shadows dedupe"
+    );
+    // Picked binary content ships verbatim under new name.
+    let folder = dir.join("Mods/all_perks");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    assert_eq!(
+        std::fs::read(folder.join("Data/Libs/Tables/rpg/buff__all_perks.tbl")).unwrap(),
+        b"other-buff"
+    );
+    assert!(
+        out.provenance.contains("patch .tbl renamed"),
+        "{}",
+        out.provenance
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

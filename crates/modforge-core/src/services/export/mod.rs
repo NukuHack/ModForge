@@ -12,7 +12,7 @@ use crate::paths::{
     canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner, is_stage_rel,
 };
 use crate::util::{hash_file, os_string, same_path};
-use crate::validate::is_patch_table_name;
+use crate::validate::{is_patch_table_name, patch_tbl_renamed};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -240,6 +240,17 @@ fn source_paks_for(mod_data: &ModData, game_dir: &str, rel_dir: &str, stem: &str
     paks
 }
 
+/// Canonical entry name with a patch .tbl suffix renamed
+/// onto the current modid (`perk__old.tbl` ->
+/// `perk__<modid>.tbl`): the game only loads the
+/// `__<modid>` shape, so carried shadows/binary patch
+/// tables keeping a source suffix are inert. Content is
+/// untouched; vanilla-named .tbl never renames.
+fn renamed_entry_name(name: &str, mod_id: &str) -> String {
+    let canonical = canonical_inner_path(name);
+    patch_tbl_renamed(&canonical, mod_id).unwrap_or(canonical)
+}
+
 /// Entries of `paks` that export does not represent and
 /// does not override, canonicalized and deduped
 /// case-insensitively. Later paks win a differing entry
@@ -250,6 +261,7 @@ fn carried_entries_from(
     paks: &[PathBuf],
     overriding: &[String],
     represented: &dyn Fn(&str, &[u8]) -> bool,
+    mod_id: &str,
 ) -> Result<PakEntries> {
     let overriding: HashSet<String> = overriding
         .iter()
@@ -265,7 +277,7 @@ fn carried_entries_from(
             ))
         })?;
         for entry in entries {
-            let name = canonical_inner_path(&entry.name);
+            let name = renamed_entry_name(&entry.name, mod_id);
             let key = name.to_lowercase();
             if overriding.contains(&key) || represented(&name, &entry.data) {
                 continue;
@@ -313,6 +325,7 @@ fn memory_pak_entries(
     entries: &[&CarriedEntry],
     overriding: &[String],
     represented: &dyn Fn(&CarriedEntry) -> bool,
+    mod_id: &str,
 ) -> PakEntries {
     let overriding: HashSet<String> = overriding
         .iter()
@@ -321,7 +334,7 @@ fn memory_pak_entries(
     let mut out: PakEntries = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for entry in entries {
-        let name = canonical_inner_path(entry.inner());
+        let name = renamed_entry_name(entry.inner(), mod_id);
         let key = name.to_lowercase();
         if overriding.contains(&key) || represented(entry) {
             continue;
@@ -368,6 +381,7 @@ fn write_pak_carrying(
     represented: &dyn Fn(&str, &[u8]) -> bool,
     source_paks: &[PathBuf],
     memory: &[&CarriedEntry],
+    mod_id: &str,
 ) -> Result<PathBuf> {
     let entries = dedupe_entries(entries, dest)?;
     let overriding: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
@@ -383,12 +397,20 @@ fn write_pak_carrying(
     }
     // Disk authoritative, memory fills what disk no
     // longer has (source folder deleted after full load).
-    let disk = carried_entries_from(&paks, &overriding, represented)?;
-    let held = memory_pak_entries(memory, &overriding, &|entry| {
-        represented(&canonical_inner_path(entry.inner()), &entry.data)
-    });
+    let disk = carried_entries_from(&paks, &overriding, represented, mod_id)?;
+    let held = memory_pak_entries(
+        memory,
+        &overriding,
+        &|entry| represented(&canonical_inner_path(entry.inner()), &entry.data),
+        mod_id,
+    );
     let mut combined = merge_entries_later_wins(vec![held, disk]);
     combined.extend(entries);
+    // Renamed patch .tbl shadows can meet a generated or
+    // staged entry of the new name: identical dedupes,
+    // differing content is a loud collision, never a
+    // duplicate pak entry or silent overwrite.
+    let combined = dedupe_entries(combined, dest)?;
     // Case-variant spelling of the destination name
     // (`vietnamese_xml.pak` for `Vietnamese_xml.pak`): its
     // entries are carried in `combined` already. Move it
@@ -664,7 +686,7 @@ fn check_export_collisions(
                 let rel = loose_file.rel();
                 if loose_data_included(&loose_file.root, &rel) {
                     loose.push((
-                        canonical_inner_path(&rel),
+                        renamed_entry_name(&rel, &mod_data.id),
                         "loose Data file".to_owned(),
                         hash_file(&loose_file.file)?,
                     ));
@@ -1666,6 +1688,59 @@ pub(super) fn export_sources(
             });
         }
     }
+    // Patch .tbl suffix renames this export will apply
+    // (carried pak entries, in-memory entries, loose
+    // files): one aggregated warning so the preview/result
+    // names them instead of silently renaming. Discovery
+    // only reads central directories + file lists.
+    {
+        let mut renames: Vec<(String, String)> = Vec::new();
+        let mut note = |inner: &str| {
+            if let Some(new) = patch_tbl_renamed(&canonical_inner_path(inner), &mod_data.id) {
+                let pair = (canonical_inner_path(inner), new);
+                if !renames.contains(&pair) {
+                    renames.push(pair);
+                }
+            }
+        };
+        for root in [&folder, &source] {
+            for dir in child_dirs_ci(root, "Data") {
+                for pak in pak_files_in(&dir) {
+                    if let Ok(entries) = crate::pak::entry_index(&pak) {
+                        for (inner, _) in &entries {
+                            note(inner);
+                        }
+                    }
+                }
+                let mut files = Vec::new();
+                crate::pak::collect_files(&dir, &mut files);
+                for file in files {
+                    if let Ok(rel) = file.strip_prefix(&dir) {
+                        note(&crate::util::slash_path(rel));
+                    }
+                }
+            }
+        }
+        for entry in &mod_data.carried {
+            if entry.top() == "Data" {
+                note(entry.inner());
+            }
+        }
+        if !renames.is_empty() {
+            renames.sort();
+            let shown: Vec<String> = renames
+                .iter()
+                .take(4)
+                .map(|(old, new)| format!("{old} -> {new}"))
+                .collect();
+            warnings.push(format!(
+                "{} patch .tbl file(s) renamed to the modid suffix (the game only loads <table>__<modid>.tbl): {}{}",
+                renames.len(),
+                shown.join(", "),
+                if renames.len() > shown.len() { ", …" } else { "" }
+            ));
+        }
+    }
     ExportSources {
         staged_stems,
         localization,
@@ -1894,6 +1969,7 @@ pub fn export_mod_with_options(
         pack_localization(mod_data, game_dir, &sources.localization, exported)?;
         pack_voiceovers(mod_data, game_dir, &sources.voiceovers, exported)?;
         pack_loose_data(mod_data, game_dir, &sources, exported)?;
+        rename_loose_patch_tbls(mod_data, &folder, warnings);
         pack_carried_paks(mod_data, &sources, exported)?;
         // Renamed-away destination paks: entries landed in
         // `<modid>.pak` above; the old pak must not stay
@@ -1942,7 +2018,16 @@ pub fn export_mod_with_options(
         // file; a differing destination file wins and the
         // memory copy is preserved beside it, never lost.
         for entry in &sources.memory_loose {
-            let target = folder.join(&entry.dest);
+            // Merged copies already carry the merged modid;
+            // a later rename of the mod still renames a
+            // patch .tbl dest onto the current id.
+            let dest_rel = entry
+                .dest
+                .strip_prefix("Data/")
+                .and_then(|inner| patch_tbl_renamed(inner, &mod_data.id))
+                .map(|renamed| format!("Data/{renamed}"))
+                .unwrap_or_else(|| entry.dest.clone());
+            let target = folder.join(&dest_rel);
             if target.is_file() {
                 if std::fs::read(&target).is_ok_and(|bytes| bytes == entry.data.as_ref()) {
                     continue;
@@ -2305,7 +2390,11 @@ fn stale_pak_rescue(mod_data: &ModData, rel: &str, target: &Path) -> Option<(usi
     let mut seen: HashSet<String> = HashSet::new();
     let mut keep = Vec::new();
     for entry in &entries {
-        let name = canonical_inner_path(&entry.name);
+        let name = if in_data {
+            renamed_entry_name(&entry.name, &mod_data.id)
+        } else {
+            canonical_inner_path(&entry.name)
+        };
         let represented = if in_data {
             represented_data_entry(&name, &entry.data, &origins, &stem)
         } else {
@@ -2475,6 +2564,7 @@ fn create_mod_paks(
             &|name, data| represented_data_entry(name, data, &origins, &stem),
             &source_paks,
             &memory,
+            &mod_data.id,
         )?;
         exported.push(dest);
     }
@@ -2525,12 +2615,16 @@ fn create_single_data_pak(
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let carried = carried_entries_from(&[pak], &overriding, &|name, data| {
-            represented_data_entry(name, data, &origins, &stem)
-        })?;
+        let carried = carried_entries_from(
+            &[pak],
+            &overriding,
+            &|name, data| represented_data_entry(name, data, &origins, &stem),
+            &mod_data.id,
+        )?;
         combined = merge_entries_later_wins(vec![combined, carried]);
     }
     combined.extend(entries);
+    let combined = dedupe_entries(combined, &dest)?;
     let existing = existing_pak(&dest);
     write_pak(&dest, &combined)?;
     if let Some(existing) = existing
@@ -2620,6 +2714,7 @@ fn pack_localization(
                 &|name, data| represented_loc_entry(mod_data, Some(lang), name, data),
                 &source_paks,
                 &memory_entries(mod_data, "Localization", Some(&stem)),
+                &mod_data.id,
             )?;
             exported.push(dest);
             // Remove only the generated tables; user files in the
@@ -2723,6 +2818,7 @@ fn pack_voiceovers(
             &|_, _| false,
             &source_paks,
             &memory_entries(mod_data, "Localization", Some(voice.lang.pak_stem())),
+            &mod_data.id,
         )?);
     }
     Ok(())
@@ -2780,7 +2876,8 @@ fn pack_loose_data(
         .iter()
         .filter_map(|loose_file| {
             let rel = loose_file.rel();
-            loose_data_included(&loose_file.root, &rel).then(|| canonical_inner_path(&rel))
+            loose_data_included(&loose_file.root, &rel)
+                .then(|| renamed_entry_name(&rel, &mod_data.id))
         })
         .collect();
     // Destination data.pak first, source data.pak last
@@ -2811,17 +2908,21 @@ fn pack_loose_data(
             }
         }
     }
-    let disk = carried_entries_from(&paks, &loose_names, &|_, _| false)?;
+    let disk = carried_entries_from(&paks, &loose_names, &|_, _| false, &mod_data.id)?;
     let held = memory_pak_entries(
         &memory_entries(mod_data, "Data", Some("data")),
         &loose_names,
         &|_| false,
+        &mod_data.id,
     );
     let mut entries = merge_entries_later_wins(vec![held, disk]);
     for loose_file in files {
         let rel = loose_file.rel();
         if loose_data_included(&loose_file.root, &rel) {
-            entries.push((canonical_inner_path(&rel), std::fs::read(&loose_file.file)?));
+            entries.push((
+                renamed_entry_name(&rel, &mod_data.id),
+                std::fs::read(&loose_file.file)?,
+            ));
         }
     }
     // Set, not Vec: the .tbl probe below is one lookup per patch
@@ -2869,6 +2970,48 @@ fn pack_loose_data(
     Ok(())
 }
 
+/// Loose patch .tbl files left in the destination Data
+/// tree (non-empty binary tables export does not pack)
+/// rename onto the current modid, like carried entries:
+/// under a source suffix they are inert. Identical
+/// destination copy dedupes (old name removed); differing
+/// copy stays and warns — never overwritten silently.
+fn rename_loose_patch_tbls(mod_data: &ModData, folder: &Path, warnings: &mut Vec<String>) {
+    for dir in child_dirs_ci(folder, "Data") {
+        let mut files = Vec::new();
+        crate::pak::collect_files(&dir, &mut files);
+        files.sort();
+        for file in files {
+            let Ok(rel) = file.strip_prefix(&dir) else {
+                continue;
+            };
+            let rel_s = crate::util::slash_path(rel);
+            let Some(new_rel) = patch_tbl_renamed(&rel_s, &mod_data.id) else {
+                continue;
+            };
+            let target = dir.join(&new_rel);
+            if target.exists() {
+                if hash_file(&target).ok() == hash_file(&file).ok() {
+                    let _ = std::fs::remove_file(&file);
+                } else {
+                    warnings.push(format!(
+                        "loose patch .tbl {rel_s} was not renamed to {new_rel}: a different file already exists there"
+                    ));
+                }
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = std::fs::rename(&file, &target) {
+                warnings.push(format!(
+                    "loose patch .tbl {rel_s} could not be renamed to {new_rel}: {e}"
+                ));
+            }
+        }
+    }
+}
+
 /// Generate carried paks: unrepresented entries from
 /// destination/source paks, represented entries dropped
 /// (regenerated by their own phase or deleted from the
@@ -2887,20 +3030,25 @@ fn pack_carried_paks(
         // differing duplicate: disk is authoritative when
         // present, memory fills what deletion took.
         let memory_refs: Vec<&CarriedEntry> = carried.memory.iter().collect();
-        let mut entries: PakEntries = memory_pak_entries(&memory_refs, &[], &|entry| {
-            let origin_stem = entry.origin_stem().unwrap_or("data");
-            match carried.kind {
-                CarriedKind::Data => represented_data_entry(
-                    &canonical_inner_path(entry.inner()),
-                    &entry.data,
-                    &represented_origins(mod_data, origin_stem),
-                    origin_stem,
-                ),
-                CarriedKind::Localization => {
-                    represented_loc_entry(mod_data, None, entry.inner(), &entry.data)
+        let mut entries: PakEntries = memory_pak_entries(
+            &memory_refs,
+            &[],
+            &|entry| {
+                let origin_stem = entry.origin_stem().unwrap_or("data");
+                match carried.kind {
+                    CarriedKind::Data => represented_data_entry(
+                        &canonical_inner_path(entry.inner()),
+                        &entry.data,
+                        &represented_origins(mod_data, origin_stem),
+                        origin_stem,
+                    ),
+                    CarriedKind::Localization => {
+                        represented_loc_entry(mod_data, None, entry.inner(), &entry.data)
+                    }
                 }
-            }
-        });
+            },
+            &mod_data.id,
+        );
         // Per-source stem represented checks, later sources
         // winning a differing duplicate (destination first,
         // source last in discovery order).
@@ -2910,8 +3058,12 @@ fn pack_carried_paks(
                 CarriedKind::Data => represented_data_entry(name, data, &origins, &source.stem),
                 CarriedKind::Localization => represented_loc_entry(mod_data, None, name, data),
             };
-            let carried_entries =
-                carried_entries_from(std::slice::from_ref(&source.pak), &[], &represented)?;
+            let carried_entries = carried_entries_from(
+                std::slice::from_ref(&source.pak),
+                &[],
+                &represented,
+                &mod_data.id,
+            )?;
             entries = merge_entries_later_wins(vec![entries, carried_entries]);
         }
         if entries.is_empty() {

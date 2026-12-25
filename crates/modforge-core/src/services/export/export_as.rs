@@ -5,9 +5,9 @@
 use super::{
     canonical_inner_path, child_dirs_ci, ensured_clone, existing_child_ci, export_mod_with_options,
     export_plan_with_options, hash_file, is_plain_dir, is_stage_inner, is_stage_rel,
-    loose_data_included, read_entries, represented_loc_entry, source_folder, table_output_file,
-    write_pak, Error, ExportOptions, ExportOutcome, ExportPlan, HashMap, HashSet, Language,
-    ModData, PakEntries, Path, PathBuf, Result,
+    loose_data_included, patch_tbl_renamed, read_entries, represented_loc_entry, source_folder,
+    table_output_file, write_pak, Error, ExportOptions, ExportOutcome, ExportPlan, HashMap,
+    HashSet, Language, ModData, PakEntries, Path, PathBuf, Result,
 };
 
 /// Carry non-loadable loose files from the source folder
@@ -65,10 +65,16 @@ pub(super) fn carry_nonloadable_loose(
             true
         };
         if carry {
-            warnings.extend(copy_export_as_file(file, rel, dest)?);
+            // Patch .tbl (binary tables carry loose) renames
+            // onto the current modid, like carried entries.
+            let renamed_rel = rel_str
+                .strip_prefix("Data/")
+                .and_then(|inner| patch_tbl_renamed(inner, &mod_data.id))
+                .map(|renamed| PathBuf::from(format!("Data/{renamed}")));
+            let dest_rel = renamed_rel.as_deref().unwrap_or(rel);
+            warnings.extend(copy_export_as_file(file, dest_rel, dest, &mod_data.id)?);
         }
     }
-    let _ = mod_data;
     Ok(warnings)
 }
 
@@ -430,7 +436,7 @@ pub(super) fn unique_sibling(path: &Path) -> PathBuf {
 
 /// Copy one source file to its destination, resolving
 /// collisions without silent loss. Returns warnings.
-fn copy_export_as_file(file: &Path, rel: &Path, dest: &Path) -> Result<Vec<String>> {
+fn copy_export_as_file(file: &Path, rel: &Path, dest: &Path, mod_id: &str) -> Result<Vec<String>> {
     let target = dest.join(rel);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
@@ -466,11 +472,11 @@ fn copy_export_as_file(file: &Path, rel: &Path, dest: &Path) -> Result<Vec<Strin
         {
             let mut merged: PakEntries = dest_entries
                 .into_iter()
-                .map(|e| (canonical_inner_path(&e.name), e.data))
+                .map(|e| (super::renamed_entry_name(&e.name, mod_id), e.data))
                 .collect();
             let mut differing = 0usize;
             for entry in source_entries {
-                let name = canonical_inner_path(&entry.name);
+                let name = super::renamed_entry_name(&entry.name, mod_id);
                 match merged
                     .iter_mut()
                     .find(|(n, _)| n.eq_ignore_ascii_case(&name))

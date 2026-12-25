@@ -92,6 +92,36 @@ fn patch_suffix(rel: &str) -> Option<&str> {
         .map(|(_, suffix)| suffix)
 }
 
+/// Destination inner path for a patch-table `.tbl` carried
+/// into a mod whose id is `mod_id`: `<table>__<old>.tbl`
+/// under `Libs/Tables/` renames to `<table>__<mod_id>.tbl`
+/// (the game only loads the `__<modid>` shape, so a shadow
+/// or binary patch table keeping a source mod's suffix is
+/// inert — merge/export rename it, content untouched).
+/// `None` when no rename applies: not a `.tbl` in the table
+/// tree, vanilla-named (no `__` suffix — the 0-byte crash
+/// class, never generated or renamed into a patch), or the
+/// suffix already is the modid (case-insensitive).
+#[must_use]
+pub fn patch_tbl_renamed(inner: &str, mod_id: &str) -> Option<String> {
+    if !in_tables(inner) || !ends_with_ignore_case(inner, ".tbl") {
+        return None;
+    }
+    let suffix = patch_suffix(inner)?;
+    if suffix.eq_ignore_ascii_case(mod_id) {
+        return None;
+    }
+    let normalized = inner.replace('\\', "/");
+    let (dir, file) = normalized
+        .rfind('/')
+        .map_or(("", normalized.as_str()), |i| {
+            (&normalized[..=i], &normalized[i + 1..])
+        });
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let (table, _) = stem.rsplit_once("__")?;
+    Some(format!("{dir}{table}__{mod_id}.tbl"))
+}
+
 /// Vanilla localisation stems a mod may override wholesale
 /// (the aa_uk_spelling shape: the whole English table set).
 /// Anything else `text_*.xml` without a `__<modid>` suffix
@@ -465,8 +495,9 @@ impl FindingKind {
             }
             Self::PatchTableSuffixMismatch => {
                 "patch table suffix is not the manifest modid: the game only applies \
-                 <table>__<modid>.xml patches, so this table never applies — rename \
-                 the suffix to the modid (or fix the manifest modid)"
+                 <table>__<modid>.xml patches (and their .tbl shadows), so this \
+                 table never applies — rename the suffix to the modid (merge and \
+                 export do this automatically)"
             }
             Self::StormSuffixMismatch => {
                 "storm patch suffix is not the manifest modid: the game only loads \
@@ -1512,8 +1543,12 @@ fn read_dds_prefix(
 
 /// Patch table whose `__<suffix>` is not the modid: the
 /// game applies only `<table>__<modid>` (2026-12-24 log),
-/// so the table is dead weight. XML only — the `.tbl`
-/// shadow beside it is the same mistake, not a second one.
+/// so the table is dead weight. The `.tbl` shadow beside
+/// it is the same mistake under the same suffix, but a
+/// shadow carried alone (merged mods kept
+/// `perk__<source>.tbl` while the XML regenerated as
+/// `perk__<merged>.xml`) is exactly the inert file this
+/// must catch, so `.tbl` warns too.
 fn check_patch_table_suffix(
     collector: &mut Collector,
     inner: &str,
@@ -1521,7 +1556,7 @@ fn check_patch_table_suffix(
     origin: Origin,
     mod_id: Option<&str>,
 ) {
-    if is_table_xml(inner)
+    if (is_table_xml(inner) || (in_tables(inner) && ends_with_ignore_case(inner, ".tbl")))
         && let (Some(suffix), Some(mod_id)) = (patch_suffix(inner), mod_id)
         && !suffix.eq_ignore_ascii_case(mod_id)
     {

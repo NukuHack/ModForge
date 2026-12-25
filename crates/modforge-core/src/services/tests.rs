@@ -2859,3 +2859,106 @@ fn export_in_place_rename_prunes_old_stem_pak() {
     assert!(mod_dir.join("Data/data.pak").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn patch_tbl_shadows_rename_on_export_and_export_as() {
+    let (dir, game) = game_fixture("tbl-rename-export");
+    let config = dir.join("config");
+    let mod_dir = game.join("Mods/my_mod");
+    let tables = mod_dir.join("Data/Libs/Tables/rpg");
+    std::fs::create_dir_all(&tables).unwrap();
+    // Carried in a pak under old suffixes (big_perks shape)
+    // plus a loose binary patch .tbl.
+    crate::pak::write_pak(
+        &mod_dir.join("Data/old.pak"),
+        &[
+            (
+                "Libs/Tables/rpg/perk__merged_mod_aqmltcvt.tbl".into(),
+                Vec::new(),
+            ),
+            (
+                "Libs/Tables/rpg/buff__merged_mod_aqmltcvt.tbl".into(),
+                b"binary-buff".to_vec(),
+            ),
+            ("Libs/Tables/rpg/perk.tbl".into(), b"vanilla".to_vec()),
+        ],
+    )
+    .unwrap();
+    std::fs::write(tables.join("skill__old_mod.tbl"), b"binary-skill").unwrap();
+    let mut m = my_mod();
+    m.source_folder = Some(mod_dir.clone());
+    let outcome = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("patch .tbl") && w.contains("perk__my_mod.tbl")),
+        "{:?}",
+        outcome.warnings
+    );
+    let entries = read_entries(&mod_dir.join("Data/old.pak")).unwrap();
+    let by_name: std::collections::HashMap<&str, &[u8]> = entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.data.as_slice()))
+        .collect();
+    assert!(
+        by_name.contains_key("Libs/Tables/rpg/perk__my_mod.tbl"),
+        "{by_name:?}"
+    );
+    assert_eq!(
+        by_name.get("Libs/Tables/rpg/buff__my_mod.tbl"),
+        Some(&b"binary-buff".as_slice())
+    );
+    assert!(
+        !by_name.keys().any(|n| n.contains("merged_mod_aqmltcvt")),
+        "{by_name:?}"
+    );
+    // Vanilla-named binary .tbl carries verbatim, unrenamed.
+    assert_eq!(
+        by_name.get("Libs/Tables/rpg/perk.tbl"),
+        Some(&b"vanilla".as_slice())
+    );
+    // Loose binary patch .tbl renamed in place.
+    assert_eq!(
+        std::fs::read(tables.join("skill__my_mod.tbl")).unwrap(),
+        b"binary-skill"
+    );
+    assert!(!tables.join("skill__old_mod.tbl").exists());
+
+    // Export-as to a fresh folder renames the same way.
+    let dest = dir.join("elsewhere/my_mod_copy");
+    export_mod_as(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &dest,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    let mut names: Vec<String> = Vec::new();
+    let mut tree = Vec::new();
+    crate::pak::collect_files(&dest, &mut tree);
+    for pak in
+        std::fs::read_dir(dest.join("Data")).unwrap_or_else(|e| panic!("dest tree {tree:?}: {e}"))
+    {
+        let pak = pak.unwrap().path();
+        if pak.extension().is_some_and(|e| e == "pak") {
+            names.extend(read_entries(&pak).unwrap().into_iter().map(|e| e.name));
+        }
+    }
+    assert!(
+        names
+            .iter()
+            .any(|n| n == "Libs/Tables/rpg/perk__my_mod.tbl"),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.contains("merged_mod_aqmltcvt")),
+        "{names:?}"
+    );
+    assert!(
+        dest.join("Data/Libs/Tables/rpg/skill__my_mod.tbl").exists(),
+        "loose binary .tbl carried renamed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
