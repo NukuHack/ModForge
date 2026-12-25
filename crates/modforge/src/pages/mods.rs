@@ -141,6 +141,30 @@ impl App {
             if ui.button(self.t("ui_mod_restore")).clicked() {
                 self.restore_pick();
             }
+            // Mods root derives from the configured game
+            // directory (a mods-only workspace is its own
+            // root); without one there is nothing to open.
+            // The root itself resolves on click only:
+            // mods_dir probes the filesystem, which does
+            // not belong in every frame.
+            let has_game_dir = !self.forge().user_config.game_dir.trim().is_empty();
+            let open_mods_folder = ui
+                .add_enabled(has_game_dir, egui::Button::new("Open mod folder"))
+                .on_hover_text("Open the Mods folder in your file manager")
+                .on_disabled_hover_text(self.t("ui_loadout_no_gamedir"));
+            if open_mods_folder.clicked() {
+                let root = mods_dir(&self.forge().user_config.game_dir);
+                if root.is_dir() {
+                    open_in_file_manager(&root);
+                } else {
+                    // Spawning the file manager at a missing
+                    // path fails silently; say so instead.
+                    self.warn(format!(
+                        "Mods folder does not exist yet: {}",
+                        root.display()
+                    ));
+                }
+            }
         });
         ui.add_space(8.0);
         let hint = self.t("ui_search_all");
@@ -212,7 +236,8 @@ impl App {
                 // No full-card click interact on top: it was
                 // added after the buttons and stole their
                 // clicks (Copy ID never fired). Double-click
-                // lives on the name block; Edit is explicit.
+                // lives on the name block; Open/Edit are
+                // explicit and share the same open path.
                 filled_frame(TITLEBAR, 8.0, (14, 10)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let name_resp = ui
@@ -245,6 +270,17 @@ impl App {
                             if ui.button(copy_label.as_str()).clicked() {
                                 ui.ctx().copy_text(id.clone());
                                 copied_id = Some(id.clone());
+                            }
+                            // Right-to-left row: added last, so
+                            // Open sits left of Copy ID. Same
+                            // `open` path as Edit/double-click,
+                            // discard guard included.
+                            if ui
+                                .button("Open")
+                                .on_hover_text("Open this mod in the Mod Editor")
+                                .clicked()
+                            {
+                                open = Some(i);
                             }
                         });
                     });
