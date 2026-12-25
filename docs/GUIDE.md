@@ -869,17 +869,20 @@ says it changes nothing in game.
 Unknown sections/children are kept, never dropped; an `.adb` that
 does not parse falls back to the whole-file conflict with a
 warning, and the whatever/keep-all/sum-by strategies or an
-explicit whole-file pick still override the smart merge. A split-DDS texture
-(`tex.dds` + `.1`/`.a`/`.1a` mip parts) is one merge unit: one
-conflict/strategy decision for the whole set, keep-all renames every
-part together, sum-by falls back to keep-all; a texture is never half
-one mod's and half another's. Identical checks compare size then a
+explicit whole-file pick still override the smart merge. DDS textures
+are not loose files: a differing texture at the same path — single
+`.dds` or a split-DDS set (`tex.dds` + `.1`/`.a`/`.1a` mip parts, one
+merge unit) — is always a manual texture conflict where you pick the
+superior version, whatever the loose-file strategy says; identical
+textures dedupe, and a texture is never half one mod's and half
+another's. (An explicit per-file strategy pick on the card still
+applies, e.g. keep-all renaming every part together.) Identical checks compare size then a
 streamed hash, so large files are never held in memory to prove they
 match. Only
 genuinely unmergeable entries (unsafe inner paths, unreadable paks,
 0-byte vanilla `.tbl`) are skipped, each warned individually. Loose-file
 collisions default to a manual per-file pick; automated strategies can
-apply to all of them (or per file): *whatever* (last mod in merge order
+apply to all of them (or per file; DDS textures excepted, above): *whatever* (last mod in merge order
 wins), *keep-all* (every version renamed `name__<modid>.ext` — good for
 licences/docs, renamed game files won't load under the original path),
 and *sum-by* (text files combined into one with a header and a section
@@ -906,14 +909,21 @@ of its filename line and a collapsible **Edit merged result**
 editor (collapsed by default): write the merged file
 yourself — Lua glue code, hand-combined XML — and it ships
 exactly as written, with Lua/XML validation shown live and
-broken text warned about at build, never silently.
+broken text warned about at build, never silently. A
+sibling-row XML fragment (mod a's row plus mod b's row, no
+single root) is accepted too: it wraps into its table
+document (`<database><perk_companions>…`) so the shipped
+file loads, and provenance notes the wrap.
 Duplicate-id item conflicts (same class+id under several
 paths) have the same editor under their candidate list:
 seeded from a candidate row's XML (Start from: switches
-source), the manual text ships as the single resulting row
-instead of keep-both/one-mod's; Clear manual text returns
-to the candidate picks, and unparseable row text leaves the
-conflict unresolved. Duplicate-row `_dup<N>` paks zero-pad
+source), the manual text ships as the resulting row(s)
+instead of keep-both/one-mod's: one row, a sibling-row
+fragment, the table group, or a whole `<database>`
+document — every row in the text ships. Clear manual text
+returns to the candidate picks, and unparseable row text
+leaves the conflict unresolved, with the error naming the
+offending row. Duplicate-row `_dup<N>` paks zero-pad
 past 9 (`dup02`…`dup27`) whether newly generated or
 preserved from a source mod, so lexicographic pak load
 order stays numeric. Manual

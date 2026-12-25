@@ -1208,6 +1208,7 @@ impl App {
     fn merge_loose_strategy_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Loose-file collisions:");
+            muted_small(ui, "(DDS textures always ask — pick the superior one)");
             for (strategy, hint) in [
                 (LooseStrategy::Manual, "Pick the winner per file (default, nothing silent)"),
                 (LooseStrategy::Whatever, "Last mod in merge order wins, others overwritten"),
@@ -2011,7 +2012,27 @@ impl App {
         if dest.to_ascii_lowercase().ends_with(".xml")
             && modforge_core::xml::parse(text.as_bytes()).is_none()
         {
-            ui.label(egui::RichText::new("Does not parse as XML").color(WARNING));
+            // A sibling-row fragment is valid manual text:
+            // duplicate-id rows ship as rows, a file wraps
+            // into its table document. Only genuinely
+            // broken text warns, with the parse error.
+            match modforge_core::xml::parse_fragment(&text) {
+                Ok(rows) => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Row fragment: {} element(s), no single root — accepted",
+                            rows.len()
+                        ))
+                        .color(SUCCESS),
+                    );
+                }
+                Err(e) => {
+                    ui.label(
+                        egui::RichText::new(format!("Does not parse as XML or row fragment: {e}"))
+                            .color(WARNING),
+                    );
+                }
+            }
         }
     }
 
@@ -2459,7 +2480,7 @@ impl App {
                 let seed = c.variants.first().map(|(_, text)| text.as_str());
                 self.merge_manual_editor(ui, &c.key, "row.xml", seed, &c.variants, labels);
             }
-            if c.kind() == ConflictKind::File {
+            if c.kind() == ConflictKind::File && !c.context.contains("texture") {
                 let variants: &[(usize, String)] = file_texts
                     .iter()
                     .find(|t| mm::ConflictKey::File(t.key.clone()) == c.key)
@@ -2525,7 +2546,14 @@ impl App {
         c: &mm::Conflict,
         current: Option<&Choice>,
     ) {
-        if c.kind() == ConflictKind::File {
+        if c.kind() == ConflictKind::File && c.context.contains("texture") {
+            // Textures are not loose files: no automated
+            // strategy, the user picks the superior version.
+            muted_small(
+                ui,
+                "Texture — pick which version wins below; loose-file strategies don't apply.",
+            );
+        } else if c.kind() == ConflictKind::File {
             ui.horizontal_wrapped(|ui| {
                 muted_small(ui, "…or automated for this file:");
                 for strategy in [

@@ -141,6 +141,115 @@ fn duplicate_id_manual_text_ships_single_row() {
 }
 
 #[test]
+fn duplicate_id_manual_fragment_ships_every_row() {
+    // nukuhack's perk_companion case: two sibling rows, no
+    // single root — a valid fragment the editor must accept
+    // and ship as both rows, not reject as unparseable XML.
+    let a = perk_mod("a", "Tables.pak:Libs/Tables/rpg/perk.xml", "one");
+    let b = perk_mod("b", "Other.pak:Libs/Tables/rpg/perk.xml", "two");
+    let mods = [&a, &b];
+    let p = plan(&mods, "");
+    assert_eq!(p.conflicts.len(), 1);
+    let fragment = "<perk perk_id=\"11111111-1111-4111-8111-111111111111\" Name=\"a\" />\n\
+                    <perk perk_id=\"22222222-2222-4222-8222-222222222222\" Name=\"b\" />\n";
+    let mut ch = HashMap::new();
+    ch.insert(p.conflicts[0].key.clone(), Choice::Custom(fragment.into()));
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(out.data.items.len(), 2, "both fragment rows ship");
+    let names: Vec<String> = out
+        .data
+        .items
+        .iter()
+        .map(|i| {
+            i.attributes()
+                .iter()
+                .find(|a| a.name == "Name")
+                .map_or_else(String::new, Attribute::display_value)
+        })
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+    assert!(
+        out.provenance.contains("manual text (2 merged rows)"),
+        "{}",
+        out.provenance
+    );
+    // The same rows wrapped in their table group / database.
+    for wrapped in [
+        format!("<perks>{fragment}</perks>"),
+        format!("<database><perks>{fragment}</perks></database>"),
+    ] {
+        let mut ch = HashMap::new();
+        ch.insert(p.conflicts[0].key.clone(), Choice::Custom(wrapped));
+        let out = build(&mods, "", &ch, &meta()).unwrap();
+        assert_eq!(out.data.items.len(), 2);
+    }
+    // A fragment with a wrong-tag row says what is wrong and
+    // stays unresolved, never ships half of it.
+    let mut ch = HashMap::new();
+    ch.insert(
+        p.conflicts[0].key.clone(),
+        Choice::Custom(format!("{fragment}<buff buff_id=\"x\" />")),
+    );
+    build(&mods, "", &ch, &meta()).unwrap_err();
+    let err = crate::services::items_from_xml_text(
+        &format!("{fragment}<buff buff_id=\"x\" />"),
+        &a.items[0],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("row 3"), "{err}");
+    assert!(err.to_string().contains("<buff>"), "{err}");
+}
+
+#[test]
+fn file_manual_xml_fragment_wraps_into_table() {
+    // Same fragment in a file conflict's editor: rows wrap
+    // into <database><perk_companions>… so the shipped file
+    // is a loadable table, not a bare fragment.
+    let dir = crate::util::temp_dir("merge-file-fragment");
+    let game = dir.to_string_lossy().into_owned();
+    let (a, b, _c) = loose_mods(
+        &dir,
+        &[
+            ("a", "Data/Libs/Tables/custom.xml", b"<database/>"),
+            (
+                "b",
+                "Data/Libs/Tables/custom.xml",
+                b"<database><x/></database>",
+            ),
+        ],
+    );
+    let mods = [&a, &b];
+    let fragment = "<perk_companion companion_type_id=\"0\" \
+                    forward_perk_id=\"383f8565-6e98-421b-825a-acf130d763b3\" \
+                    perk_id=\"351a5c82-a17a-4df8-9bcf-9be9f1b2ce6b\" />\n\
+                    <perk_companion companion_type_id=\"0\" \
+                    forward_perk_id=\"b014a20b-235c-604c-42cb-ae3326c25c03\" \
+                    perk_id=\"c9a5f219-3407-44c7-a1a0-c94a7d89782b\" />\n";
+    let mut ch = HashMap::new();
+    ch.insert(
+        ConflictKey::File("data/libs/tables/custom.xml".into()),
+        Choice::Custom(fragment.into()),
+    );
+    let out = build(&mods, &game, &ch, &meta()).unwrap();
+    let copy = out
+        .copies
+        .iter()
+        .find(|c| c.dest.ends_with("custom.xml"))
+        .unwrap();
+    let text = String::from_utf8_lossy(copy.held_bytes().expect("manual text"));
+    let root = crate::xml::parse(text.as_bytes()).expect("wrapped table parses");
+    assert_eq!(root.tag, "database");
+    assert_eq!(root.children[0].tag, "perk_companions");
+    assert_eq!(root.children[0].children.len(), 2);
+    assert!(
+        !out.provenance.contains("does not parse"),
+        "{}",
+        out.provenance
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn provenance_dumps_conflicts_duplicates_loose_and_warnings() {
     let dir = crate::util::temp_dir("merge-provenance");
     let game = dir.to_string_lossy().into_owned();
@@ -193,7 +302,7 @@ fn provenance_dumps_conflicts_duplicates_loose_and_warnings() {
         "Of those: 0 auto-merged items; loose files include 4 scripts.",
         "Result: 2 items, 1 config, 1 text, 0 icons, 4 loose files, \
          1 identical duplicates, 1 duplicate ids.",
-        "Loose-file strategy: Manual pick (per-file picks override).",
+        "Loose-file strategy: Manual pick (per-file picks override; DDS textures are always picked manually).",
         "Conflicts resolved (3):",
         "[Config] x (mod.cfg): #1 a = \"3\"; #2 b = \"4\" -> custom value \"5\"",
         "[Text] test_key_x",
@@ -492,8 +601,8 @@ fn sum_by_binary_falls_back_to_keep_all() {
     let (a, b, _) = loose_mods(
         &dir,
         &[
-            ("a", "Data/tex.dds", b"\x00\x01a"),
-            ("b", "Data/tex.dds", b"\x00\x02b"),
+            ("a", "Data/blob.bin", b"\x00\x01a"),
+            ("b", "Data/blob.bin", b"\x00\x02b"),
         ],
     );
     let mods = [&a, &b];
@@ -511,8 +620,8 @@ fn sum_by_binary_falls_back_to_keep_all() {
         .iter()
         .map(|c| c.dest.to_string_lossy().replace('\\', "/"))
         .collect();
-    assert!(dests.contains(&"Data/tex__a.dds".to_owned()), "{dests:?}");
-    assert!(dests.contains(&"Data/tex__b.dds".to_owned()), "{dests:?}");
+    assert!(dests.contains(&"Data/blob__a.bin".to_owned()), "{dests:?}");
+    assert!(dests.contains(&"Data/blob__b.bin".to_owned()), "{dests:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[test]
@@ -697,9 +806,18 @@ fn split_dds_merges_as_one_texture() {
         "{dests:?}"
     );
     assert_eq!(out.stats.textures, 2);
-    // keep-all: parts renamed together
-    let opts = LooseStrategy::KeepAll;
-    let out = build_with(&mods, &game, &HashMap::new(), opts, &meta()).unwrap();
+    // A texture is not a loose file: the global keep-all
+    // strategy does not resolve it — the user picks.
+    let p = plan_with(&mods, &game, LooseStrategy::KeepAll);
+    assert_eq!(p.conflicts.len(), 1, "{:?}", p.conflicts);
+    assert!(p.conflicts[0].context.contains("texture"));
+    // An explicit per-file keep-all still renames parts together.
+    let mut ch = HashMap::new();
+    ch.insert(
+        p.conflicts[0].key.clone(),
+        Choice::Loose(LooseStrategy::KeepAll),
+    );
+    let out = build_with(&mods, &game, &ch, LooseStrategy::KeepAll, &meta()).unwrap();
     let mut dests: Vec<String> = out
         .copies
         .iter()
@@ -718,14 +836,65 @@ fn split_dds_merges_as_one_texture() {
         ],
         "{dests:?}"
     );
-    // sum-by falls back to keep-all for the set
-    let opts = LooseStrategy::SumBy;
-    let p = plan_with(&mods, &game, opts);
-    assert!(p.conflicts.is_empty());
+    // sum-by does not swallow the set either: manual pick.
+    let p = plan_with(&mods, &game, LooseStrategy::SumBy);
+    assert_eq!(p.conflicts.len(), 1, "{:?}", p.conflicts);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dds_collision_is_a_texture_pick_not_a_loose_file() {
+    let dir = crate::util::temp_dir("merge-dds-pick");
+    let game = dir.to_string_lossy().into_owned();
+    let (a, b, c) = loose_mods(
+        &dir,
+        &[
+            ("a", "Data/Objects/tex.dds", b"\x00tex-a"),
+            ("b", "Data/Objects/tex.dds", b"\x00tex-bb"),
+            ("c", "Data/Objects/tex.dds", b"\x00tex-a"),
+            ("a", "Data/Objects/same.dds", b"\x00same"),
+            ("b", "Data/Objects/same.dds", b"\x00same"),
+        ],
+    );
+    let mods = [&a, &b, &c];
+    // No global loose strategy resolves a differing DDS:
+    // manual pick, named a texture conflict, identical
+    // same.dds dedupes silently under every strategy.
+    for strategy in [
+        LooseStrategy::Manual,
+        LooseStrategy::Whatever,
+        LooseStrategy::KeepAll,
+        LooseStrategy::SumBy,
+    ] {
+        let p = plan_with(&mods, &game, strategy);
+        assert_eq!(p.conflicts.len(), 1, "{strategy:?}: {:?}", p.conflicts);
+        assert_eq!(p.conflicts[0].title, "Data/Objects/tex.dds");
+        assert!(
+            p.conflicts[0].context.contains("texture") && !p.conflicts[0].context.contains("loose"),
+            "{strategy:?}: {}",
+            p.conflicts[0].context
+        );
+        assert_eq!(p.conflicts[0].candidates.len(), 2, "a/c identical deduped");
+        build_with(&mods, &game, &HashMap::new(), strategy, &meta()).unwrap_err();
+    }
+    // The pick ships exactly the chosen texture; provenance
+    // calls it a texture, not a loose file.
+    let p = plan(&mods, &game);
+    let mut ch = HashMap::new();
+    ch.insert(p.conflicts[0].key.clone(), Choice::Mod(1));
+    let out = build(&mods, &game, &ch, &meta()).unwrap();
+    let folder = dir.join("Mods/merged");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    assert_eq!(
+        std::fs::read(folder.join("Data/Objects/tex.dds")).unwrap(),
+        b"\x00tex-bb"
+    );
+    assert!(out.provenance.contains("(texture)"), "{}", out.provenance);
     assert!(
-        p.warnings.iter().any(|w| w.contains("split-DDS")),
-        "{:?}",
-        p.warnings
+        !out.provenance.contains("tex.dds (loose file)"),
+        "{}",
+        out.provenance
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1985,10 +2154,18 @@ fn pak_merge_adb_lua_dds_tbl_and_loose() {
         p.warnings
     );
     assert_eq!(p.stats.identical, 1, "shared.lua identical in both paks");
-    // Whatever: last pak in load order wins the texture set
-    // whole; loose file packs in as a copy.
-    let out =
-        build_pak_merge(&m, &game, &HashMap::new(), LooseStrategy::Whatever, &meta()).unwrap();
+    // Whatever does not resolve the texture (DDS is not a
+    // loose file): pick b.pak's set whole; loose file packs
+    // in as a copy.
+    build_pak_merge(&m, &game, &HashMap::new(), LooseStrategy::Whatever, &meta()).unwrap_err();
+    let mut ch = HashMap::new();
+    let tex = p
+        .conflicts
+        .iter()
+        .find(|c| c.title.contains("tex.dds"))
+        .unwrap();
+    ch.insert(tex.key.clone(), Choice::Mod(1));
+    let out = build_pak_merge(&m, &game, &ch, LooseStrategy::Whatever, &meta()).unwrap();
     let dests: Vec<String> = out
         .copies
         .iter()

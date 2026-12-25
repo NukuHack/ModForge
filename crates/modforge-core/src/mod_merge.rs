@@ -1464,7 +1464,7 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
     let mut drop: crate::util::FastSet<usize> = crate::util::FastSet::default();
     // Manual rows apply after the loop: out_by_id borrows
     // out.items' class/id strings for its whole lifetime.
-    let mut manual_rows: Vec<(usize, ModItem)> = Vec::new();
+    let mut manual_rows: Vec<(usize, Vec<ModItem>)> = Vec::new();
     for (class, id) in dup_keys {
         let list = &by_id[&(class, id)];
         let Some(idxs) = out_by_id.get(&(class, id)) else {
@@ -1533,24 +1533,33 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
                 );
             }
             Some(Choice::Custom(text)) => {
-                // Manual merged row: ships as the single
-                // resulting row, replacing every candidate.
+                // Manual merged rows: one row, a sibling-row
+                // fragment (mod a's row + mod b's row), the
+                // table group, or a <database> document —
+                // every row in the text ships, replacing
+                // every candidate.
                 let template = out.items[idxs[0]].clone();
-                match crate::services::item_from_xml_text(text, &template) {
+                match crate::services::items_from_xml_text(text, &template) {
                     Ok(parsed) => {
                         for warning in &parsed.warnings {
                             r.warnings
-                                .push(format!("{class} '{id}' manual row: {warning}"));
+                                .push(format!("{class} '{id}' manual rows: {warning}"));
                         }
-                        manual_rows.push((idxs[0], parsed.item));
+                        let n = parsed.items.len();
+                        manual_rows.push((idxs[0], parsed.items));
                         r.duplicate_notes.push(format!(
-                            "{class} '{id}': {shipped} -> manual text (single merged row)"
+                            "{class} '{id}': {shipped} -> manual text ({})",
+                            if n == 1 {
+                                "single merged row".to_owned()
+                            } else {
+                                format!("{n} merged rows")
+                            }
                         ));
                         drop.extend(idxs[1..].iter().copied());
                     }
                     Err(e) => {
                         r.warnings.push(format!(
-                            "{class} '{id}' manual row does not parse ({e}); conflict stays unresolved"
+                            "{class} '{id}' manual rows do not parse ({e}); conflict stays unresolved"
                         ));
                         push_duplicate_conflict(ctx, r, class, id, idxs.len(), list, &shipped);
                     }
@@ -1561,8 +1570,28 @@ fn resolve_duplicate_ids<S: std::hash::BuildHasher>(
             }
         }
     }
-    for (i, item) in manual_rows {
-        out.items[i] = item;
+    // Manual rows replace their first candidate slot;
+    // extra rows insert right after it (descending index
+    // order keeps earlier slots valid).
+    manual_rows.sort_by_key(|(i, _)| std::cmp::Reverse(*i));
+    for (i, rows) in manual_rows {
+        let extra = rows.len().saturating_sub(1);
+        r.stats.items += extra;
+        let mut rows = rows.into_iter();
+        if let Some(first) = rows.next() {
+            out.items[i] = first;
+        }
+        for (offset, row) in rows.enumerate() {
+            out.items.insert(i + 1 + offset, row);
+        }
+        // Inserts shift later drop indices; drops were
+        // recorded pre-insert, so shift those past i.
+        if extra > 0 {
+            drop = drop
+                .into_iter()
+                .map(|d| if d > i { d + extra } else { d })
+                .collect();
+        }
     }
     if !drop.is_empty() {
         r.stats.items -= drop.len();
@@ -2231,6 +2260,31 @@ fn variant_label(parts: &[(String, FileSrc)]) -> String {
     }
 }
 
+/// Wrap a sibling-row XML fragment into a loadable
+/// table document: rows grouped under their table parent
+/// (registered parent name, else `<tag>s` — the game's
+/// convention, e.g. perk_companion -> perk_companions)
+/// inside `<database>`. `None` when the text is not a
+/// fragment of elements.
+fn wrap_xml_fragment(text: &str) -> Option<String> {
+    let rows = crate::xml::parse_fragment(text).ok()?;
+    let mut database = crate::xml::XmlNode::new("database");
+    for row in rows {
+        let parent = crate::model::ItemEntry::by_xml_obj_name(&row.tag)
+            .map_or_else(|| format!("{}s", row.tag), |e| e.parent_name.to_owned());
+        if let Some(group) = database.children.iter_mut().find(|g| g.tag == parent) {
+            group.children.push(row);
+        } else {
+            let mut group = crate::xml::XmlNode::new(parent);
+            group.children.push(row);
+            database.children.push(group);
+        }
+    }
+    let mut out = database.render(0);
+    out.push('\n');
+    Some(out)
+}
+
 /// One loose-file merge unit ready to resolve: its per-mod
 /// variants grouped by identical content, plus the dest naming
 /// every strategy shares.
@@ -2241,12 +2295,26 @@ struct LooseUnit<'a> {
     base_dest: PathBuf,
     dest_s: String,
     is_dds_set: bool,
+    /// A DDS texture (single file or split set). Textures
+    /// are not loose files: a collision is always the
+    /// user's pick, never the global loose strategy.
+    is_texture: bool,
 }
 
 impl LooseUnit<'_> {
     /// Parts of the first (merge-order) distinct variant.
     fn first_parts(&self) -> &[(String, FileSrc)] {
         &self.groups[0].1[0].1
+    }
+    /// Provenance/conflict context naming what collided.
+    const fn label(&self) -> &'static str {
+        if self.is_dds_set {
+            "split-DDS texture (whole set)"
+        } else if self.is_texture {
+            "texture"
+        } else {
+            "loose file"
+        }
     }
 }
 
@@ -2338,6 +2406,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         let is_dds_set = first_variant.len() > 1
             || variants.iter().any(|(_, parts)| parts.len() > 1)
             || dds_part_suffix(&first_variant[0].1.dest).is_some_and(|suf| !suf.is_empty());
+        let is_texture = crate::util::ends_with_ignore_case(&dest_s, ".dds");
         let unit = LooseUnit {
             key: unit_key,
             variants,
@@ -2345,6 +2414,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             base_dest,
             dest_s,
             is_dds_set,
+            is_texture,
         };
         if unit.groups.len() == 1 {
             self.emit_identical_unit(r, copies, &unit);
@@ -2361,8 +2431,14 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 .map(|renamed| format!("data/{renamed}"))
                 .unwrap_or_else(|| unit.key.to_owned()),
         );
+        // Textures are not loose files: the global loose
+        // strategy (whatever/keep-all/sum-by) never resolves
+        // a DDS collision silently — the user decides which
+        // texture is superior. An explicit per-file strategy
+        // pick on the conflict card still applies.
         let strategy = match self.choices.get(&ckey) {
             Some(Choice::Loose(s)) => *s,
+            _ if unit.is_texture => LooseStrategy::Manual,
             _ => self.loose,
         };
         if let Some(Choice::Mod(want)) = self.choices.get(&ckey)
@@ -2371,11 +2447,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             r.resolved.push(format!(
                 "[File] {} ({}): {} -> took {}",
                 unit.dest_s,
-                if unit.is_dds_set {
-                    "split-DDS texture (whole set)"
-                } else {
-                    "loose file"
-                },
+                unit.label(),
                 file_candidates(self.mods, &unit.groups),
                 mod_ref(self.mods, *want)
             ));
@@ -2384,14 +2456,29 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         }
         // Manual merged-result text (the merge editor):
         // exactly what the user wrote, validated loudly.
+        // A sibling-row XML fragment (mod a's row + mod b's
+        // row, no root) wraps into its table document so
+        // the shipped file loads; anything else broken
+        // ships verbatim with the parse error named.
         if let Some(Choice::Custom(text)) = self.choices.get(&ckey) {
             let dest_s = &unit.dest_s;
+            let mut shipped = text.clone();
             if crate::util::ends_with_ignore_case(dest_s, ".xml")
                 && crate::xml::parse(text.as_bytes()).is_none()
             {
-                r.warnings.push(format!(
-                    "Manual merged text for {dest_s} does not parse as XML; it ships exactly as written."
-                ));
+                if let Some(wrapped) = wrap_xml_fragment(text) {
+                    r.loose_notes.push(format!(
+                        "manual merged text for {dest_s} was a row fragment; wrapped into <database> table form"
+                    ));
+                    shipped = wrapped;
+                } else {
+                    let problem = crate::xml::parse_fragment(text)
+                        .err()
+                        .map_or_else(|| "unparseable".to_owned(), |e| e.to_string());
+                    r.warnings.push(format!(
+                        "Manual merged text for {dest_s} does not parse as XML or a row fragment ({problem}); it ships exactly as written."
+                    ));
+                }
             }
             if crate::util::ends_with_ignore_case(dest_s, ".lua") {
                 for problem in crate::lua::syntax_problems(text) {
@@ -2403,11 +2490,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             r.loose_notes.push(format!("manual merged text: {dest_s}"));
             r.resolved.push(format!(
                 "[File] {dest_s} ({}): {} -> manual merged text ({} bytes, {} lines)",
-                if unit.is_dds_set {
-                    "split-DDS texture (whole set)"
-                } else {
-                    "loose file"
-                },
+                unit.label(),
                 file_candidates(self.mods, &unit.groups),
                 text.len(),
                 text.lines().count()
@@ -2416,7 +2499,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 r,
                 copies,
                 &unit.base_dest,
-                text.clone().into_bytes(),
+                shipped.into_bytes(),
                 "manual merged text",
                 &group_mod_indices(&unit.groups),
             );
@@ -2750,11 +2833,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         {
             r.resolved.push(format!(
                 "[File] {dest_s} ({}): {} -> per-file strategy: {}",
-                if is_dds_set {
-                    "split-DDS texture (whole set)"
-                } else {
-                    "loose file"
-                },
+                unit.label(),
                 file_candidates(self.mods, groups),
                 strategy.name()
             ));
@@ -2764,11 +2843,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 r.conflicts.push(Conflict {
                     key: ckey,
                     title: dest_s.clone(),
-                    context: if is_dds_set {
-                        "split-DDS texture (whole set)".into()
-                    } else {
-                        "loose file".into()
-                    },
+                    context: unit.label().into(),
                     candidates: groups
                         .iter()
                         .map(|g| Candidate {
@@ -3205,7 +3280,7 @@ fn provenance<S: std::hash::BuildHasher>(
     }
     let _ = writeln!(
         text,
-        "Loose-file strategy: {} (per-file picks override).",
+        "Loose-file strategy: {} (per-file picks override; DDS textures are always picked manually).",
         loose.name()
     );
     let _ = writeln!(
