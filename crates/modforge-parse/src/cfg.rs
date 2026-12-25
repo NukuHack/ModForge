@@ -1042,27 +1042,21 @@ impl CfgDocument {
             _ => None,
         })
     }
-    #[must_use]
-    /// Setting line indices stable-sorted by key
-    /// (case-insensitive): equal keys form a run in file
-    /// order, so duplicate analysis needs no lowercased-key
-    /// maps at all (the old analysis lowercased every key
-    /// three-plus times into BTreeMaps).
-    fn setting_indices_by_key(&self) -> Vec<usize> {
-        let mut indices: Vec<usize> = self
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| line.setting_key().is_some())
-            .map(|(i, _)| i)
+    /// Runs of setting line indices sharing one key
+    /// (case-insensitive), in file order, duplicates only:
+    /// indices are stable-sorted by key so equal keys form a
+    /// run, with no lowercased-key maps at all.
+    fn duplicate_runs(&self) -> Vec<Vec<usize>> {
+        let key = |i: usize| self.lines[i].setting_key().unwrap_or("");
+        let mut indices: Vec<usize> = (0..self.lines.len())
+            .filter(|&i| self.lines[i].setting_key().is_some())
             .collect();
-        indices.sort_by(|&a, &b| {
-            crate::util::cmp_ignore_ascii_case(
-                self.lines[a].setting_key().unwrap_or(""),
-                self.lines[b].setting_key().unwrap_or(""),
-            )
-        });
+        indices.sort_by(|&a, &b| crate::util::cmp_ignore_ascii_case(key(a), key(b)));
         indices
+            .chunk_by(|&a, &b| key(a).eq_ignore_ascii_case(key(b)))
+            .filter(|run| run.len() > 1)
+            .map(<[usize]>::to_vec)
+            .collect()
     }
     #[must_use]
     pub fn active_key_counts(&self) -> BTreeMap<String, usize> {
@@ -1088,18 +1082,12 @@ impl CfgDocument {
                 ..CfgLineAnalysis::default()
             })
             .collect();
-        let indices = self.setting_indices_by_key();
-        for run in indices.chunk_by(|&a, &b| {
-            self.lines[a]
-                .setting_key()
-                .unwrap_or("")
-                .eq_ignore_ascii_case(self.lines[b].setting_key().unwrap_or(""))
-        }) {
-            if run.len() > 1 {
-                for &i in &run[..run.len() - 1] {
+        for run in self.duplicate_runs() {
+            if let Some((&last, shadowed)) = run.split_last() {
+                for &i in shadowed {
                     out[i].duplicate = DuplicateState::Shadowed;
                 }
-                out[run[run.len() - 1]].duplicate = DuplicateState::Effective;
+                out[last].duplicate = DuplicateState::Effective;
             }
         }
         let mut in_block = false;
@@ -1221,14 +1209,13 @@ impl CfgDocument {
     /// Remove every duplicate assignment except the effective last one
     /// for each key. Returns how many lines were removed.
     pub fn remove_earlier_duplicates(&mut self) -> usize {
-        let analysis = self.analysis();
         let before = self.lines.len();
-        let mut keep = analysis
-            .iter()
-            .map(|a| a.duplicate != DuplicateState::Shadowed)
-            .collect::<Vec<_>>()
-            .into_iter();
-        self.lines.retain(|_| keep.next().unwrap_or(true));
+        let mut analysis = self.analysis().into_iter();
+        self.lines.retain(|_| {
+            analysis
+                .next()
+                .is_none_or(|a| a.duplicate != DuplicateState::Shadowed)
+        });
         before - self.lines.len()
     }
     /// Duplicate groups in first-occurrence order, for the merge view.
@@ -1238,39 +1225,24 @@ impl CfgDocument {
         // only for actual duplicates, and no lowercased-key
         // map is built (the old shape did both, plus a full
         // active_key_counts pass first).
-        let indices = self.setting_indices_by_key();
         let mut groups: Vec<(usize, CfgDuplicateGroup)> = Vec::new();
-        for run in indices.chunk_by(|&a, &b| {
-            self.lines[a]
-                .setting_key()
-                .unwrap_or("")
-                .eq_ignore_ascii_case(self.lines[b].setting_key().unwrap_or(""))
-        }) {
-            if run.len() < 2 {
-                continue;
-            }
+        for run in self.duplicate_runs() {
             let mut occurrences: Vec<CfgDuplicateOccurrence> = run
                 .iter()
-                .map(|&index| match &self.lines[index] {
+                .filter_map(|&index| match &self.lines[index] {
                     CfgLine::Setting {
                         key,
                         value,
                         comment,
-                    } => CfgDuplicateOccurrence {
+                    } => Some(CfgDuplicateOccurrence {
                         index,
                         key: key.clone(),
                         value: value.clone(),
                         comment: comment.clone(),
                         effective: false,
-                    },
-                    // setting_indices_by_key only yields settings.
-                    _ => CfgDuplicateOccurrence {
-                        index,
-                        key: String::new(),
-                        value: String::new(),
-                        comment: None,
-                        effective: false,
-                    },
+                    }),
+                    // duplicate_runs only yields settings.
+                    _ => None,
                 })
                 .collect();
             if let Some(last) = occurrences.last_mut() {

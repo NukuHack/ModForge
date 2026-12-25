@@ -329,6 +329,26 @@ pub fn root_text_warning(root: &XmlNode) -> Option<String> {
     })
 }
 
+/// Text-editor parse shared by the typed documents: detailed
+/// errors, wrong root named (`expected`), lossy shapes and root
+/// text as warnings. `from_root` declines (`None`) a wrong root.
+pub fn parse_typed_detailed<T>(
+    text: &str,
+    expected: &str,
+    from_root: impl FnOnce(&XmlNode) -> Option<T>,
+) -> Result<(T, Vec<String>), XmlParseError> {
+    let root = parse_str_detailed(text)?;
+    let value = from_root(&root).ok_or_else(|| {
+        XmlParseError::at_root(
+            text,
+            format!("expected root element <{expected}>, found <{}>", root.tag),
+        )
+    })?;
+    let mut warnings = text_edit_warnings(text);
+    warnings.extend(root_text_warning(&root));
+    Ok((value, warnings))
+}
+
 fn line_col(text: &str, byte_pos: usize) -> (usize, usize) {
     let mut end = byte_pos.min(text.len());
     while end > 0 && !text.is_char_boundary(end) {

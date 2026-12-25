@@ -148,19 +148,9 @@ impl MaterialFile {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        let root = crate::xml::parse_str_detailed(text)?;
-        let mut warnings = crate::xml::text_edit_warnings(text);
-        if let Some(warning) = crate::xml::root_text_warning(&root) {
-            warnings.push(warning);
-        }
-        Self::from_root(&root, has_declaration(text))
-            .map(|file| (file, warnings))
-            .ok_or_else(|| {
-                crate::xml::XmlParseError::at_root(
-                    text,
-                    format!("expected root element <Material>, found <{}>", root.tag),
-                )
-            })
+        crate::xml::parse_typed_detailed(text, "Material", |root| {
+            Self::from_root(root, has_declaration(text))
+        })
     }
 
     /// Build from an already-parsed XML root.

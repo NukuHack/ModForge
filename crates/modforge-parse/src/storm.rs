@@ -76,18 +76,11 @@ impl Storm {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        let root = crate::xml::parse_str_detailed(text)?;
-        if !root.tag.eq_ignore_ascii_case("storm") {
-            return Err(crate::xml::XmlParseError::at_root(
-                text,
-                format!("expected root element <storm>, found <{}>", root.tag),
-            ));
-        }
-        let mut warnings = crate::xml::text_edit_warnings(text);
-        if let Some(warning) = crate::xml::root_text_warning(&root) {
-            warnings.push(warning);
-        }
-        Ok((Self::from_root(&root), warnings))
+        crate::xml::parse_typed_detailed(text, "storm", |root| {
+            root.tag
+                .eq_ignore_ascii_case("storm")
+                .then(|| Self::from_root(root))
+        })
     }
 
     pub fn from_root(root: &XmlNode) -> Storm {

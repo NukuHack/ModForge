@@ -182,7 +182,10 @@ fn legacy_two_cell_rows_parse() {
     let map = parse_table(xml.as_bytes());
     assert_eq!(map.len(), 3); // one-cell row still skipped
     assert_eq!(map["perk_armday_name"], "Arm Day");
-    assert_eq!(map["perk_armday_desc"], "Blacksmithing builds real strength ...");
+    assert_eq!(
+        map["perk_armday_desc"],
+        "Blacksmithing builds real strength ..."
+    );
     let two = "<Table><Row><Cell>k</Cell><Cell>v</Cell></Row></Table>";
     let (entries, _) = parse_table_entries_detailed(two).unwrap();
     assert_eq!(entries, vec![("k".to_owned(), "v".to_owned())]);
